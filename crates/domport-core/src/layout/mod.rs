@@ -16,6 +16,7 @@ pub(crate) use images::Images;
 pub use images::{ImageBackend, ImageRequest, ImageSize, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS};
 use measure::Content;
 use std::{collections::HashMap, rc::Rc};
+pub(crate) use style::control_size;
 use taffy::{
     TaffyTree,
     geometry::Size,
