@@ -136,6 +136,45 @@
       node.appendChild(content)
       this.selectNode(node)
     }
+    getClientRects() {
+      const rects=[]
+      const top=this.commonAncestorContainer
+      const [start,end]=points.get(this)
+      if (top && !this.collapsed) {
+        // A fully selected element contributes its transformed border boxes
+        // once, including foreign content such as SVG text spans.
+        const stack=[top]
+        while (stack.length) {
+          const child=stack.pop()
+          if (child!==top && child instanceof Element &&
+              order(start,before(child))<=0 && order(after(child),end)<=0) {
+            rects.push(...child.getClientRects())
+          } else if (child instanceof Text) {
+            if (child.parentElement && order(start,[child,child.length])<0 &&
+                order([child,0],end)<0) rects.push(...child.parentElement.getClientRects())
+          } else {
+            const nodes=Array.from(child.childNodes)
+            for (let i=nodes.length-1;i>=0;--i) stack.push(nodes[i])
+          }
+        }
+      }
+      Object.defineProperty(rects,'item',{value:i=>rects[i>>>0] ?? null})
+      return rects
+    }
+    getBoundingClientRect() {
+      const rects=this.getClientRects()
+      if (!rects.length) return new DOMRect()
+      const boxes=rects.filter(r=>r.width && r.height)
+      if (!boxes.length) return rects[0]
+      let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity
+      for (const b of boxes) {
+        left=Math.min(left,b.left)
+        top=Math.min(top,b.top)
+        right=Math.max(right,b.right)
+        bottom=Math.max(bottom,b.bottom)
+      }
+      return new DOMRect(left,top,right-left,bottom-top)
+    }
     detach() {}
     toString() { return this.cloneContents().textContent }
   }

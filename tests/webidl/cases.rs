@@ -724,6 +724,7 @@ fn xml_detached_document_range_and_shadow_boundaries() -> PortResult<()> {
       const parsed = new DOMParser().parseFromString(
         '<!DOCTYPE html><Root xmlns="urn:x" xmlns:q="urn:q"><q:Name id="v">one</q:Name></Root>', 'text/xml')
       check(parsed instanceof XMLDocument && parsed.defaultView === null, 'inert XML ownership')
+      throws('InvalidCharacterError', () => parsed.createElement('1invalid'))
       check(parsed.doctype.name === 'html' && parsed.documentElement.tagName === 'Root', 'XML case')
       const word = parsed.getElementById('v')
       check(word.ownerDocument === parsed && word.prefix === 'q' && word.namespaceURI === 'urn:q', 'XML namespace')
@@ -738,6 +739,11 @@ fn xml_detached_document_range_and_shadow_boundaries() -> PortResult<()> {
       range.setEnd(word.firstChild, 3)
       check(range.extractContents().textContent === 'ne' && word.textContent === 'o', 'range split')
       const host = document.createElement('div')
+      host.style.cssText = 'width:57px;height:40px'
+      document.body.appendChild(host)
+      const selected = new Range()
+      selected.selectNode(host)
+      check(selected.getClientRects().item(0).width === 57 && selected.getBoundingClientRect().height === 40, 'selected range geometry')
       const shadow = host.attachShadow({mode:'closed'})
       const child = shadow.appendChild(document.createElement('span'))
       throws('HierarchyRequestError', () => child.appendChild(host))

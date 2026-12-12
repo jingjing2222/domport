@@ -24,7 +24,7 @@
     port[kind] = (...args) => {
       try { return native(...args) }
       catch (error) {
-        const name = error.message === 'Syntax' && ['create','setAttribute'].includes(kind)
+        const name = error.message === 'Syntax' && ['create','createNS','setAttribute'].includes(kind)
           ? 'InvalidCharacterError' : names[error.message]
         if (name) failure(name, error.message)
         throw error
