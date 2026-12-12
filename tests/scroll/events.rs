@@ -239,3 +239,40 @@ fn mobile_fixture_uses_inverse_coordinates_and_reports_native_inertia() -> PortR
     assert!(vm.take_diagnostics().is_empty());
     Ok(())
 }
+
+#[test]
+fn cancelable_touch_and_radio_activation_defer_focus_and_restore_the_previous_group()
+-> PortResult<()> {
+    let (vm, mut input) = fixture(
+        r#"
+        const trace = [], next = document.createElement('input'), old = document.createElement('input')
+        for (const el of [next,old]) {
+            el.type='radio'
+            el.name='group'
+            el.style.height='44px'
+            document.body.append(el)
+        }
+        old.checked=true
+        next.addEventListener('touchstart', e => { trace.push('touch'); e.preventDefault() }, {once:true})
+        next.addEventListener('click', e => { trace.push(next.checked,old.checked); e.preventDefault() }, {once:true})
+        next.oninput = () => trace.push('input')
+        next.onchange = () => trace.push('change')
+    "#,
+    )?;
+    assert!(!vm.pointer(input)?);
+    input.phase = Phase::Up;
+    input.buttons = 0;
+    assert!(!vm.pointer(input)?);
+    assert!(!vm.click(input.hit)?);
+    assert!(vm.eval::<bool>("old.checked && !next.checked && document.activeElement !== next && trace.join() === 'touch'")?);
+    assert!(!vm.click(input.hit)?);
+    assert!(
+        vm.eval::<bool>("old.checked && !next.checked && trace.join() === 'touch,true,false'")?
+    );
+    assert!(vm.click(input.hit)?);
+    assert!(vm.eval::<bool>(
+        "!old.checked && next.checked && trace.join() === 'touch,true,false,input,change'"
+    )?);
+    assert!(vm.take_diagnostics().is_empty());
+    Ok(())
+}

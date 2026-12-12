@@ -37,6 +37,7 @@ internal class ScrollCoordinator(
     private var startY = 0f
     private var lastX = 0f
     private var lastY = 0f
+    private var lastTime = 0L
     private var target = 0L
     private var active = 0L
     private var axis = 0
@@ -87,7 +88,7 @@ internal class ScrollCoordinator(
         beforeMount()
         for ((id, container) in scrolls.toMap()) {
             val row = next.rows[id]
-            if (container.owner !== views[id] || row == null || row.limit(0, density) + row.limit(1, density) == 0) {
+            if (container.owner !== views[id] || row == null || (row.limit(0, density) == 0 && row.limit(1, density) == 0)) {
                 if (id == active) stop(false)
                 container.detach()
                 scrolls.remove(id)
@@ -186,12 +187,26 @@ internal class ScrollCoordinator(
         active = 0
     }
 
-    private fun release() {
+    private fun release(event: MotionEvent) {
         val view = scrolls[active] ?: return stop(false)
         val row = plan?.rows?.get(active) ?: return stop(false)
         val tracker = velocity ?: return stop(true)
-        tracker.computeCurrentVelocity(1000, configuration.scaledMaximumFlingVelocity.toFloat())
-        val speed = if (axis == 0) -tracker.getXVelocity(primary) else -tracker.getYVelocity(primary)
+        val deltaX = lastX - event.x
+        val deltaY = lastY - event.y
+        // A final event can carry displacement that was never represented
+        // by a MOVE. Consume it before choosing the native fling velocity.
+        move(view.scrollX + deltaX.roundToInt(), view.scrollY + deltaY.roundToInt(), "drag")
+        val bound = configuration.scaledMaximumFlingVelocity.toFloat()
+        tracker.computeCurrentVelocity(1000, bound)
+        var speed = if (axis == 0) -tracker.getXVelocity(primary) else -tracker.getYVelocity(primary)
+        val gap = event.eventTime - lastTime
+        val delta = if (axis == 0) deltaX else deltaY
+        // VelocityTracker discards older history after a gap. A stationary
+        // hold must not start a fling, but coalesced motion still has speed.
+        if (gap in 1..150 && abs(delta) > configuration.scaledTouchSlop &&
+            abs(speed) < configuration.scaledMinimumFlingVelocity) {
+            speed = (1000f * delta / gap).coerceIn(-bound, bound)
+        }
         if (abs(speed) < configuration.scaledMinimumFlingVelocity) return stop(true)
         scroller.fling(view.scrollX, view.scrollY,
             if (axis == 0) speed.roundToInt() else 0, if (axis == 1) speed.roundToInt() else 0,
@@ -303,6 +318,7 @@ internal class ScrollCoordinator(
             startY = event.y
             lastX = startX
             lastY = startY
+            lastTime = event.eventTime
             intercept = false
             nativeCancelled = false
         }
@@ -338,12 +354,13 @@ internal class ScrollCoordinator(
                     }
                     lastX = x
                     lastY = y
+                    lastTime = event.eventTime
                 }
                 if (!intercept) for (i in 0 until event.pointerCount) pointer(event, i, 2)
             }
             MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
                 if (!intercept) pointer(event, index, 3)
-                if (action == MotionEvent.ACTION_UP && intercept) release()
+                if (action == MotionEvent.ACTION_UP && intercept) release(event)
                 if (action == MotionEvent.ACTION_POINTER_UP && event.getPointerId(index) == primary) {
                     val next = if (index == 0) 1 else 0
                     primary = event.getPointerId(next)
@@ -351,6 +368,7 @@ internal class ScrollCoordinator(
                     startY = event.getY(next)
                     lastX = startX
                     lastY = startY
+                    lastTime = event.eventTime
                     velocity?.clear()
                 }
             }

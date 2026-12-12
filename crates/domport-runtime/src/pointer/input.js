@@ -192,11 +192,26 @@
     if (target.disabled && ['input', 'button', 'select', 'textarea'].includes(target.localName)) return false
     const activation = target.localName === 'input' && ['checkbox', 'radio'].includes(target.type)
     const previous = activation && target.checked
-    if (activation) target.checked = target.type === 'radio' || !previous
+    const changed = []
+    if (activation) {
+      if (target.type === 'radio' && target.name && !previous) {
+        const form = target.closest('form')
+        for (const other of document.querySelectorAll('input')) {
+          if (other !== target && other.type === 'radio' && other.name === target.name &&
+              other.checked && other.closest('form') === form) {
+            changed.push(other)
+            other.checked = false
+          }
+        }
+      }
+      target.checked = target.type === 'radio' || !previous
+    }
     const allowed = click(id(target) === nodes[0] ? nodes : port.path(id(target), 'click'), x, y, time)
     if (activation) {
-      if (!allowed) target.checked = previous
-      else if (target.checked !== previous && target.isConnected) {
+      if (!allowed) {
+        target.checked = previous
+        for (const old of changed) old.checked = true
+      } else if (target.checked !== previous && target.isConnected) {
         emit(target, new Event('input', { bubbles: true, composed: true }), time)
         emit(target, new Event('change', { bubbles: true }), time)
       }

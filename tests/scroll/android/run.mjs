@@ -41,6 +41,7 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
     save(step + '.xml', tree)
     assert(tree.includes('package="' + pkg + '"'))
     assert(!tree.includes('WebView'))
+    if (step === 'first') assert((tree.match(/class="android.widget.ScrollView"/g) ?? []).length >= 2)
   }
   assert(isAbsolute(out))
   assert.match(serial ?? '', /^emulator-\d+$/)

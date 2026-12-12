@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, readFileSync } from 'node:fs'
+import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -21,7 +21,18 @@ assert.equal(git('status', '--porcelain', '--untracked-files=no'), '', 'Dirty tr
 assert(['ios', 'android'].includes(platform))
 assert(['integration', 'w13', 'main', 'candidate'].includes(stage))
 
+// The two true-host lanes also exercise invalid/stale input and canceled
+// activation on the shared VM. A filtered suite with no tests is a failure.
+const host = execFileSync('cargo', ['test', '--locked', '-p', 'domport-core', '-p', 'domport-runtime',
+  '-p', 'domport-ffi', '--lib', 'pointer::'], { encoding: 'utf8', timeout: 900000 })
+for (const test of ['mobile_fixture_uses_inverse_coordinates_and_reports_native_inertia',
+  'scroll_lease_replay_and_programmatic_reply_are_guarded_by_revision',
+  'cancelable_touch_and_radio_activation_defer_focus_and_restore_the_previous_group',
+  'touch_action_intersects_parent_and_target_constraints']) assert(host.includes(test + ' ... ok'), test)
+
 function verify(trace) {
+  writeFileSync(join(out, 'host.log'), host)
+  writeFileSync(join(out, 'fixture.js'), script)
   assert.equal(trace.sha, sha)
   assert.equal(trace.digest, digest)
   assert.equal(trace.error, '')
@@ -64,7 +75,8 @@ function verify(trace) {
   assert(trace.events.some(e => e.view === 5 && e.phase === 'processedEnd' && e.y > 40))
   const native = trace.events.filter(e => ['drag', 'momentum', 'end', 'script'].includes(e.phase))
   assert(native.every((e, index) => e.sequence === index + 1))
-  return { fixtureSha256: digest, script, longTurnNs: busy.duration, framesDuringJS: frames.length,
+  return { engine: 'domport', host: 'runtime', adapter: platform === 'ios' ? 'uikit' : 'android-view',
+    physical: false, fallback: false, hostTests: 'host.log', fixtureSha256: digest, script, longTurnNs: busy.duration, framesDuringJS: frames.length,
     nativeMomentumSamples: motion.length, distanceDuringJS: frames.at(-1).y - frames[0].y,
     physicalObservation: 'NOT RUN', raw: 'scroll.json' }
 }
@@ -86,6 +98,9 @@ if (platform === 'ios') {
       const files = JSON.parse(readFileSync(join(path, 'manifest.json'))).flatMap(row => row.attachments)
       const image = label => join(path, files.find(file =>
         file.suggestedHumanReadableName.startsWith(label + '_') && file.exportedFileName.endsWith('.png')).exportedFileName)
+      for (const row of files.filter(file => file.exportedFileName.endsWith('.txt'))) {
+        assert(!/WKWebView|UIWebView/.test(readFileSync(join(path, row.exportedFileName), 'utf8')))
+      }
       const colors = stickyPixels(image('first'), image('final'), 3 * (16 + 120), 3 * (125 + 20))
       return { names, device, stickyPixels: colors, ...verify(JSON.parse(readFileSync(trace))) }
     } catch (error) {
