@@ -7,10 +7,13 @@ fn main() {
     println!("cargo:rerun-if-changed={extensions}");
     let text = "src/text/domport_text.h";
     println!("cargo:rerun-if-changed={text}");
+    let remote="src/remote/domport_remote.h";
+    println!("cargo:rerun-if-changed={remote}");
     bindgen::Builder::default()
         .header(header)
         .header(extensions)
         .header(text)
+        .header(remote)
         .clang_arg("-I../../contracts/include")
         .allowlist_type("Dp.*")
         .allowlist_var("DP_.*")
