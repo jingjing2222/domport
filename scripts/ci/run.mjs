@@ -24,7 +24,7 @@ export function parse(argv) {
   if (values.sha) assert.match(values.sha, shaPattern, 'Expected the full checked-out SHA')
   const task = tasks.find(t => t.id === values.id)
   if (mode === 'task') assert.ok(task, 'Unknown work order')
-  else if (mode === 'mobile' && values.id) assert.ok(['P07', 'P13'].includes(values.id))
+  else if (mode === 'mobile' && values.id) assert.ok(['P07', 'P08', 'P13'].includes(values.id))
   else assert.equal(values.id, undefined, '--id requires task or paired mobile mode')
   const gate = mode === 'full' || task?.scope === 'full'
   const platform = values.platform ?? (['ios', 'android'].includes(task?.scope) ? task.scope : 'shared')

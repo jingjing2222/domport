@@ -39,7 +39,7 @@ For Android, set `JAVA_HOME` to JDK 17 and `ANDROID_HOME` to the SDK with API 36
 node scripts/ci/run.mjs integration --platform android --sha "$sha" --out "$runs/android"
 ```
 
-The paired command requires both dedicated ARM64 devices with `DOMPORT_SIMULATOR` set to a booted simulator UDID and `ANDROID_SERIAL` set to a booted emulator. Specify `--id P07` or `--id P13` to run one probe.
+The paired command requires both dedicated ARM64 devices with `DOMPORT_SIMULATOR` set to a booted simulator UDID and `ANDROID_SERIAL` set to a booted emulator. Specify `--id P07`, `--id P08` or `--id P13` to run one probe.
 
 ```sh
 node scripts/ci/run.mjs mobile --sha "$sha" --out "$runs/paired"

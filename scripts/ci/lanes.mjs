@@ -21,7 +21,7 @@ const builtins = {
   '@ffi': ['crates/domport-ffi', cargo('ffi'), ['contracts/checks/abi.sh']],
   '@registry': ['crates/domport-runtime/tests/extensions/bundle.mjs',
     ['node', 'crates/domport-runtime/tests/extensions/bundle.mjs', '--check'],
-    cargo('runtime', '--test', 'extensions')],
+    cargo('runtime', '--test', 'extensions'), cargo('ffi', 'extensions')],
   '@bundle': ['examples/web/build.mjs', ['node', 'examples/web/build.mjs', '--check'],
     ['pnpm', 'exec', 'tsc', '-p', 'examples/web'], ['node', '--test', 'tests/bundle/build.test.mjs']],
   '@html': ['tests/html/parser.rs', cargo('core', 'html::'), cargo('runtime', 'loader::')],
@@ -107,7 +107,7 @@ export async function fast(run) {
     await exec(['cargo', 'clippy', '--locked', '--workspace', '--all-targets', '--', '-D', 'warnings'])
   })
   for (const task of tasks.filter(t => t.scope === 'shared')) {
-    await invokeTask(run, task, ['P00', 'P01', 'P02', 'P03', 'P06', 'P07', 'P13', 'W01'].includes(task.id))
+    await invokeTask(run, task, ['P00', 'P01', 'P02', 'P03', 'P06', 'P07', 'P08', 'P13', 'W01'].includes(task.id))
   }
 }
 
@@ -224,6 +224,7 @@ export async function full(run) {
 export async function mobile(run) {
   const checks = {
     'P07-paired': 'crates/domport-ffi/tests/surface/mobile.sh',
+    'P08-paired': 'crates/domport-ffi/src/extensions/mobile.sh',
     'P13-paired': 'tests/bundle/mobile.sh'
   }
   for (const [id, entry] of Object.entries(checks)) {
