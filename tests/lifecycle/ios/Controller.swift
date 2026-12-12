@@ -1,0 +1,110 @@
+#if DOMPORT_RUNTIME
+import Domport
+import UIKit
+
+/// Only reads committed UIKit views. The document alone supplies the titles,
+/// text, layout, network requests and state changes.
+final class RuntimePlaygroundController: UIViewController {
+    private let runtime = DomportDocumentRuntime()
+    private lazy var host = DomportView(surfaceId: 7, runtime: runtime)
+    private let status = UILabel()
+    private var original: UIButton?
+    private var originalText: UILabel?
+    private var oldGeneration: UInt64?
+    private var failure: String?
+    private var phases: [String] = []
+    private var observations: [[String: Any]] = []
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .white
+        status.accessibilityIdentifier = "lifecycle.status"
+        status.text = "Waiting for document"
+        status.adjustsFontSizeToFitWidth = true
+        status.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        for child in [host, status] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(child)
+        }
+        let safe = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            status.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+            status.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+            status.topAnchor.constraint(equalTo: safe.topAnchor),
+            status.heightAnchor.constraint(equalToConstant: 40),
+            host.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+            host.topAnchor.constraint(equalTo: status.bottomAnchor),
+            host.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
+        ])
+        host.onError = { [weak self] error in self?.fail(error.code) }
+        runtime.onEvent = { [weak self] event in
+            if case .acknowledged(_, _, true) = event { self?.inspect() }
+        }
+        do {
+            struct Config: Decodable { let ca: String, url: URL }
+            let file = Bundle.main.url(forResource: "variant", withExtension: "js")!
+            let config = try JSONDecoder().decode(Config.self, from: Data(contentsOf: file))
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try runtime.configureRemote(directory: dir.path, account: "reader",
+                                        testRootPEM: Data(config.ca.utf8), scripting: true)
+            try host.loadURL(config.url)
+        } catch { fail(String(describing: error)) }
+    }
+
+    private func fail(_ message: String) {
+        failure = message
+        status.text = "Failed " + message
+    }
+
+    private func inspect() {
+        guard failure == nil else { return }
+        host.layoutIfNeeded()
+        var all: [UIView] = []
+        func visit(_ node: UIView) {
+            all.append(node)
+            if !(node is UIButton) { node.subviews.forEach(visit) }
+        }
+        visit(host)
+        guard let button = all.compactMap({ $0 as? UIButton }).first,
+              let title = button.title(for: .normal), title != "Waiting" else { return }
+        let line = all.compactMap { $0 as? UILabel }.first { $0.text == "IIII" }
+        let images = all.compactMap { ($0 as? UIImageView)?.image?.cgImage }
+            .filter { $0.width == 24 && $0.height == 12 }
+        let names = ["Before EOF", "Interactive", "Ready", "Styled first"]
+        guard names.contains(title) else { fail("unexpected button " + title); return }
+        if title == "Styled first" {
+            guard oldGeneration != host.generation, button !== original,
+                  abs(button.bounds.width - 123) < 1, abs(button.bounds.height - 63) < 1
+            else { fail("first CSS frame unstyled or stale"); return }
+        } else {
+            if original == nil { original = button; oldGeneration = host.generation }
+            if originalText == nil { originalText = line }
+            guard original === button, oldGeneration == host.generation,
+                  abs(button.bounds.width - 208) < 1,
+                  line == nil || line === originalText else { fail("view replaced while streaming"); return }
+            if title == "Before EOF" && (line == nil || images.isEmpty) { return }
+            if title == "Ready" {
+                guard let line, line.font.fontName == "DomportTestSquare", images.count == 2 else { return }
+            }
+        }
+        guard phases.last != title else { return }
+        guard phases.count < names.count, names[phases.count] == title else { fail("wrong transition"); return }
+        phases.append(title)
+        button.isAccessibilityElement = true
+        button.accessibilityIdentifier = "lifecycle.advance"
+        button.accessibilityTraits = .button
+        button.accessibilityLabel = title
+        let record: [String: Any] = ["phase": title, "generation": host.generation, "revision": host.revision,
+            "width": button.bounds.width, "height": button.bounds.height, "images": images.count,
+            "font": line?.font.fontName ?? "", "created": host.creationCount]
+        observations.append(record)
+        do {
+            let file = URL.documentsDirectory.appendingPathComponent("observations.json")
+            try JSONSerialization.data(withJSONObject: observations).write(to: file, options: .atomic)
+        } catch { fail(String(describing: error)); return }
+        status.text = title + " revision " + String(host.revision)
+    }
+}
+#endif

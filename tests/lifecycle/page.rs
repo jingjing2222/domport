@@ -643,3 +643,162 @@ fn viewport_activates_only_intersecting_lazy_items_and_body_removal_clears_the_s
     );
     Ok(())
 }
+
+#[test]
+fn held_tls_fixture_advances_only_through_native_mount_and_trusted_clicks() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let work = tempfile::tempdir().unwrap();
+    let log = work.path().join("http.jsonl");
+    let mut fixture = Command::new("node")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/lifecycle/fixture.mjs"
+        ))
+        .arg(&log)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut config = String::new();
+    BufReader::new(fixture.stdout.take().unwrap())
+        .read_line(&mut config)
+        .unwrap();
+    let outcome = std::panic::catch_unwind(|| drive_held(&config));
+    drop(fixture.stdin.take());
+    let child = fixture.wait().unwrap();
+    let trace = std::fs::read_to_string(log).unwrap_or_default();
+    eprintln!("S05 loopback trace {trace}");
+    outcome.unwrap().unwrap();
+    assert!(child.success());
+    assert!(!trace.contains("error"));
+    assert!(trace.contains("open async") && trace.contains("end /held.css"));
+}
+
+fn drive_held(config: &str) -> PortResult<()> {
+    use crate::{navigation::Navigation, network::Profile, storage::Database};
+    use std::time::{Duration, Instant};
+    let env: serde_json::Value = serde_json::from_str(config).unwrap();
+    let profile = Profile::new(Database::memory()?, "held")?
+        .with_root(env["ca"].as_str().unwrap().as_bytes())?;
+    let mut url = env["url"].as_str().unwrap().to_owned();
+    let images = ImageBackend::new(|bytes| {
+        if bytes.get(..4) == Some(b"\x89PNG") {
+            ImageSize::checked(24, 12)
+        } else {
+            Err(PortError::Invalid)
+        }
+    });
+    let generations = Rc::new(Cell::new(DOC.generation));
+    let start = Instant::now();
+    let mut phases = Vec::new();
+    for offset in 0..2 {
+        let id = DocumentId {
+            generation: DOC.generation + offset,
+            ..DOC
+        };
+        generations.set(id.generation);
+        let policy = DocumentPolicy::web(id, &url, "reader")?;
+        let network = profile.connect(policy.clone(), &url, vec![])?;
+        network.start(Navigation::get(&url)?.resource(id, REQUEST))?;
+        let mut active = None::<Page>;
+        let mut eof = false;
+        let mut target = None;
+        loop {
+            assert!(
+                start.elapsed() < Duration::from_secs(18),
+                "page stopped at {phases:?}"
+            );
+            let now = start.elapsed().as_nanos() as u64;
+            if let Some((_, part)) = network.poll()? {
+                match part {
+                    ResponsePart::Head {
+                        final_url, headers, ..
+                    } => {
+                        let client =
+                            profile.connect(policy.clone(), &final_url, headers.clone())?;
+                        let mut page = Page::new(
+                            policy.clone(),
+                            Rc::new(client),
+                            &final_url,
+                            headers,
+                            REQUEST,
+                            Host {
+                                viewport: VIEW,
+                                text: None,
+                                images: Some(&images),
+                                native_scroll: false,
+                                generations: generations.clone(),
+                            },
+                        )?;
+                        page.set_asset_handler(Rc::new(|_, _, _, _| Ok(())), Rc::new(|_| {}))?;
+                        active = Some(page);
+                    }
+                    ResponsePart::Bytes(ref bytes) => assert_eq!(
+                        active.as_mut().unwrap().receive(id, REQUEST, &part)?,
+                        bytes.len()
+                    ),
+                    ResponsePart::End => {
+                        active.as_mut().unwrap().receive(id, REQUEST, &part)?;
+                        eof = true
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            if let Some(page) = active.as_mut() {
+                for _ in 0..8 {
+                    if !page.pump(now)? {
+                        break;
+                    }
+                }
+                if let Some(batch) = page.render(now)? {
+                    page.ack(id.generation, batch.revision, true)?;
+                    for op in &batch.ops {
+                        let (node, props) = match op {
+                            MountOp::Create {
+                                id,
+                                view: ViewKind::Button,
+                                initial,
+                            } => (*id, initial),
+                            MountOp::Update { id, patch } if target == Some(*id) => (*id, patch),
+                            _ => continue,
+                        };
+                        let Some(label) = props.text.as_deref() else {
+                            continue;
+                        };
+                        target = Some(node);
+                        if label == "Waiting" {
+                            continue;
+                        }
+                        phases.push(label.to_string());
+                        match label {
+                            "Before EOF" => assert!(!eof),
+                            "Interactive" => assert!(eof && !page.complete()),
+                            "Ready" => assert!(eof && page.complete()),
+                            "Styled first" => {
+                                assert_eq!(props.frame.unwrap().width, 123.);
+                                continue;
+                            }
+                            other => panic!("unexpected button {other}"),
+                        }
+                        page.click(click(&batch, node))?;
+                    }
+                }
+                if let Some(nav) = page.take_navigation()? {
+                    assert_eq!(offset, 0);
+                    url = nav.url.to_string();
+                    break;
+                }
+                if offset == 1 && page.complete() && target.is_some() {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    assert_eq!(
+        phases,
+        ["Before EOF", "Interactive", "Ready", "Styled first"]
+    );
+    Ok(())
+}
