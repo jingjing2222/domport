@@ -19,6 +19,7 @@ pub use modules::Execution;
 
 pub(crate) struct State {
     pub(crate) metadata: document::Metadata,
+    pub(crate) input: RefCell<crate::pointer::InputState>,
     modules: modules::Sources,
     now: Cell<u64>,
     jobs: Rc<Cell<usize>>,
@@ -37,6 +38,7 @@ impl State {
         })));
         Self {
             metadata: document::Metadata::default(),
+            input: RefCell::default(),
             modules,
             now: Cell::new(0),
             jobs,
@@ -66,6 +68,7 @@ pub(crate) fn install<'js>(
         include_str!("mutations.js"),
         include_str!("tasks.js"),
         include_str!("workers.js"),
+        include_str!("../pointer/input.js"),
     ] {
         let install: Function = ctx.eval(source)?;
         install.call::<_, ()>((port.clone(), dom.clone()))?;
@@ -81,7 +84,7 @@ pub(crate) fn install<'js>(
     Ok(click)
 }
 
-fn call<'js, T: rquickjs::FromJs<'js>>(
+pub(crate) fn call<'js, T: rquickjs::FromJs<'js>>(
     ctx: &Ctx<'js>,
     name: &str,
     args: impl IntoArgs<'js>,

@@ -1,0 +1,137 @@
+use super::*;
+use domport_core::pointer::Phase;
+
+fn fixture(js: &str) -> PortResult<(Vm<Document>, Sample)> {
+    let vm = Vm::new(Document::new(
+        DocumentId {
+            surface: 7,
+            generation: 1,
+        },
+        Viewport {
+            width: 320.,
+            height: 480.,
+            scale: 2.,
+        },
+    )?)?;
+    vm.execute(js)?;
+    let revision = vm.with_document(|doc| {
+        let batch = doc.flush()?.unwrap();
+        doc.ack(1, batch.revision, true)?;
+        Ok(batch.revision)
+    })?;
+    let hit = Tap {
+        surface_id: 7,
+        generation: 1,
+        revision,
+        view_id: 2,
+        x: 18.,
+        y: 19.,
+        monotonic_ns: 10_000,
+    };
+    Ok((
+        vm,
+        Sample {
+            hit,
+            pointer: 1,
+            phase: Phase::Down,
+            device: Device::Touch,
+            width: 8.,
+            height: 8.,
+            buttons: 1,
+            pressure: 0.5,
+        },
+    ))
+}
+
+#[test]
+fn capture_retargets_then_cancels_once_without_a_default_click() -> PortResult<()> {
+    let (vm, mut sample) = fixture(
+        r#"
+        const trace = [], a = document.createElement("div"), b = document.createElement("div")
+        a.style.height = b.style.height = '40px'
+        document.body.append(a, b)
+        a.onpointerdown = e => {
+          trace.push([e.type, e.isTrusted, e.pointerId, e.pointerType, e.isPrimary, e.clientX, e.clientY].join(':'))
+          b.setPointerCapture(e.pointerId)
+          trace.push(b.hasPointerCapture(e.pointerId))
+        }
+        a.ontouchstart = e => trace.push(e.touches.length, e.targetTouches[0].target === a)
+        b.ongotpointercapture = b.onpointercancel = b.onlostpointercapture = e => trace.push(e.type)
+        b.onpointermove = e => trace.push(e.type, e.target === b)
+        a.ontouchcancel = e => trace.push(e.type, e.touches.length)
+        a.onclick = () => trace.push('UNEXPECTED')
+    "#,
+    )?;
+    assert!(vm.pointer(sample)?);
+    sample.phase = Phase::Move;
+    vm.pointer(sample)?;
+    sample.phase = Phase::Cancel;
+    sample.buttons = 0;
+    vm.pointer(sample)?;
+    assert!(!vm.click(sample.hit)?);
+    assert_eq!(vm.pointer(sample), Err(PortError::Stale));
+    assert_eq!(
+        vm.eval::<String>("trace.join('|')")?,
+        "pointerdown:true:1:touch:true:18:19|true|1|true|gotpointercapture|pointermove|true|pointercancel|touchcancel|0|lostpointercapture"
+    );
+    assert!(vm.eval::<bool>("!b.hasPointerCapture(1)")?);
+    assert!(vm.take_diagnostics().is_empty());
+    Ok(())
+}
+
+#[test]
+fn tap_activation_and_prevent_default_have_one_owner() -> PortResult<()> {
+    let (vm, mut sample) = fixture(
+        r#"
+        const trace = [], input = document.createElement('input')
+        input.type = 'checkbox'
+        input.style.height = '36px'
+        document.body.append(input)
+        for (const name of ['click', 'input', 'change']) input.addEventListener(name, e => trace.push(e.type, input.checked))
+        input.addEventListener('click', e => e.preventDefault(), {once:true})
+    "#,
+    )?;
+    vm.pointer(sample)?;
+    sample.phase = Phase::Up;
+    sample.buttons = 0;
+    vm.pointer(sample)?;
+    assert!(!vm.click(sample.hit)?);
+    assert!(!vm.eval::<bool>("input.checked")?);
+    assert!(vm.click(sample.hit)?);
+    assert!(vm.eval::<bool>("input.checked && input === document.activeElement")?);
+    assert_eq!(
+        vm.eval::<String>("trace.join('|')")?,
+        "click|true|click|true|input|true|change|true"
+    );
+    assert!(vm.take_diagnostics().is_empty());
+    Ok(())
+}
+
+#[test]
+fn separate_touches_release_capture_and_passive_handlers_cannot_cancel() -> PortResult<()> {
+    let (vm, mut one) = fixture(
+        r#"
+        const panel = document.createElement('div'), trace = []
+        panel.style.height = '90px'
+        document.body.append(panel)
+        panel.addEventListener('touchstart', e => { e.preventDefault(); trace.push(e.touches.length,e.defaultPrevented) }, {passive:true})
+        panel.onpointerdown = e => { trace.push(e.isPrimary); panel.releasePointerCapture(e.pointerId) }
+        panel.ontouchend = e => trace.push(e.changedTouches[0].identifier, e.touches.length)
+        panel.ongotpointercapture = () => trace.push('unexpected capture')
+    "#,
+    )?;
+    let mut two = one;
+    two.pointer = 2;
+    assert!(vm.pointer(one)?);
+    assert!(vm.pointer(two)?);
+    one.phase = Phase::Up;
+    two.phase = Phase::Up;
+    assert!(vm.pointer(two)?);
+    assert!(vm.pointer(one)?);
+    assert_eq!(
+        vm.eval::<String>("trace.join('|')")?,
+        "true|1|false|false|2|false|2|1|1|0"
+    );
+    assert!(vm.take_diagnostics().is_empty());
+    Ok(())
+}
