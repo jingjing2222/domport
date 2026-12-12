@@ -13,13 +13,13 @@ function rubyForProject() {
   throw new Error('Set DOMPORT_RUBY to a Ruby installation with xcodeproj 1.28.1')
 }
 
-export async function ios({ sha, standard, work, out, app, sourceBytes, bundle }) {
+export async function ios({ sha, standard, work, out, app, sourceBytes, bundle, recovery = false }) {
   const ruby = rubyForProject()
   const { frameworks, dependencies } = extractFrameworks(work)
   logged(join(out, 'core.log'), 'platforms/ios/Runtime/build-xcframework.sh',
     [join(work, 'DomportCore.xcframework')])
   logged(join(out, 'project.log'), ruby, ['examples/rn/ios/project.rb',
-    work, frameworks, app, standard ? 'standard' : 'document', sha])
+    work, frameworks, app, recovery ? 'recovery' : standard ? 'standard' : 'document', sha])
   const xc = (...args) => text('xcrun', ...args)
   const existing = process.env.DOMPORT_SIMULATOR
   const device = existing ?? xc('simctl', 'create', 'Domport-RN-' + process.pid,
@@ -53,6 +53,11 @@ export async function ios({ sha, standard, work, out, app, sourceBytes, bundle }
     assert.ok(readFileSync(join(installed, 'input.json')).equals(sourceBytes))
     assert.ok(readFileSync(join(installed, 'main.jsbundle')).equals(bundle))
     copyFileSync(join(sim('get_app_container', app, 'data'), 'Documents/trace.jsonl'), join(out, 'trace.jsonl'))
+    if (recovery) {
+      assert.ok(readFileSync(join(installed, 'bundled.dpk')).equals(readFileSync(join(work, 'assets/bundled.dpk'))))
+      const dir = sim('get_app_container', app, 'data')
+      copyFileSync(join(dir, 'Documents/launches.jsonl'), join(out, 'launches.jsonl'))
+    }
     const files = join(work, 'attachments')
     xc('xcresulttool', 'export', 'attachments', '--path', result, '--output-path', files)
     const inventory = JSON.parse(readFileSync(join(files, 'manifest.json')))

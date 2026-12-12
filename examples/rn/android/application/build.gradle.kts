@@ -2,6 +2,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+val recovery = providers.gradleProperty("domportRecoveryProbe").isPresent
 android {
     namespace = "dev.domport.example"
     compileSdk = 36
@@ -17,6 +18,8 @@ android {
     buildToolsVersion = "36.0.0"
     defaultConfig {
         applicationId = providers.gradleProperty("domportPackage").get()
+        manifestPlaceholders["documentApplication"] =
+            if (recovery) "dev.domport.example.ActivationApplication" else "dev.domport.example.DomportApplication"
         minSdk = 24
         targetSdk = 36
         versionCode = 1
@@ -35,6 +38,11 @@ android {
     }
     sourceSets.named("main") {
         assets.srcDir(providers.gradleProperty("domportAssets").get())
+        if (recovery) {
+            require(project.hasProperty("domportRemoteTestCA"))
+            java.srcDir("../../../../integrations/ota/android")
+            java.srcDir("../../../../tests/ota/activation/android")
+        }
     }
     packaging { jniLibs.pickFirsts += "**/libc++_shared.so" }
 }
