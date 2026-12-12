@@ -1,4 +1,147 @@
 use super::*;
+use taffy::prelude::TaffyAuto;
+use taffy::style::{AlignContent, AlignItems, FlexWrap, LengthPercentageAuto};
+
+/// A contiguous run of inline-level children in block flow participates
+/// in one wrapping line context. These helpers are internal Taffy nodes.
+/// They never become DOM nodes, native views, scroll parents or hit targets.
+pub(super) struct Lines {
+    pub member: Vec<Option<NodeId>>,
+    pub styles: HashMap<NodeId, Style>,
+}
+
+impl Lines {
+    pub fn collect(plan: &mut [Plan], tree: &Tree, can_shape: bool) -> Self {
+        let mut lines = Self {
+            member: vec![None; plan.len()],
+            styles: HashMap::new(),
+        };
+        for parent in 1..plan.len() {
+            if plan[parent].style.display != Display::Block || plan[parent].children.is_empty() {
+                continue;
+            }
+            let pid = plan[parent].id;
+            let inline = |idx: usize| {
+                let child = &plan[idx];
+                if child.parent != Some(pid)
+                    || child.anchor.is_some()
+                    || matches!(child.style.position, Position::Fixed | Position::Absolute)
+                    // The legacy host has no intrinsic text advances. Keep
+                    // the block fallback for unsized runs there instead of
+                    // shrinking controls and links to zero-width tap targets.
+                    || (!can_shape && child.style.size.width.is_auto())
+                {
+                    return false;
+                }
+                let node = &tree.nodes[&child.id];
+                match &node.kind {
+                    NodeKind::Text(_) => true,
+                    NodeKind::Element(tag) => {
+                        !matches!(tag.as_str(), "br" | "wbr" | "svg")
+                            && matches!(
+                                tree.style(node.id, "display"),
+                                "inline"
+                                    | "inline-block"
+                                    | "inline-flex"
+                                    | "inline-grid"
+                                    | "inline flex"
+                                    | "inline grid"
+                            )
+                    }
+                    _ => false,
+                }
+            };
+            for run in plan[parent].children.split(|&i| !inline(i)) {
+                let Some(&first) = run.first() else { continue };
+                // A lone paragraph already owns a native wrapping context.
+                if run.len() == 1 && matches!(tree.nodes[&plan[first].id].kind, NodeKind::Text(_)) {
+                    continue;
+                }
+                let key = u64::MAX - plan[first].id;
+                let direction = plan[parent].style.direction;
+                let justify_content = match tree.style(pid, "text-align") {
+                    "center" => AlignContent::CENTER,
+                    "end" => AlignContent::END,
+                    "right" if tree.style(pid, "direction") != "rtl" => AlignContent::END,
+                    "left" if tree.style(pid, "direction") == "rtl" => AlignContent::END,
+                    _ => AlignContent::START,
+                };
+                let nowrap = matches!(tree.style(pid, "white-space"), "pre" | "nowrap");
+                lines.styles.insert(
+                    key,
+                    Style {
+                        display: Display::Flex,
+                        direction,
+                        justify_content,
+                        align_items: AlignItems::CENTER,
+                        align_content: AlignContent::START,
+                        flex_wrap: if nowrap {
+                            FlexWrap::NoWrap
+                        } else {
+                            FlexWrap::Wrap
+                        },
+                        ..Default::default()
+                    },
+                );
+                for &idx in run {
+                    lines.member[idx] = Some(key)
+                }
+            }
+        }
+        for (index, p) in plan.iter_mut().enumerate() {
+            if lines.member[index].is_none() {
+                continue;
+            }
+            Self::prepare(&mut p.style);
+        }
+        lines
+    }
+
+    pub fn prepare(style: &mut Style) {
+        // 'flex' on an inline sibling has no effect outside an authored
+        // flex container. Replaced elements retain their intrinsic size.
+        style.flex_grow = 0.;
+        style.flex_basis = Dimension::AUTO;
+        style.align_self = None;
+        if style.size.width.is_auto() {
+            style.flex_shrink = 1.;
+            if style.min_size.width.is_auto() {
+                style.min_size.width = LengthPercentageAuto::length(0.);
+            }
+        } else {
+            style.flex_shrink = 0.;
+        }
+    }
+
+    pub fn group(
+        &self,
+        children: &[usize],
+        keys: &[taffy::NodeId],
+        nodes: &HashMap<NodeId, taffy::NodeId>,
+        layout: &mut TaffyTree<Content>,
+    ) -> PortResult<Vec<taffy::NodeId>> {
+        let mut result = Vec::with_capacity(keys.len());
+        let mut start = 0;
+        while start < children.len() {
+            let Some(id) = self.member[children[start]] else {
+                result.push(keys[start]);
+                start += 1;
+                continue;
+            };
+            let mut end = start + 1;
+            while end < children.len() && self.member[children[end]] == Some(id) {
+                end += 1
+            }
+            let row = nodes[&id];
+            layout
+                .set_children(row, &keys[start..end])
+                .map_err(internal)?;
+            result.push(row);
+            start = end;
+        }
+        Ok(result)
+    }
+}
 
 impl Engine {
     /// An empty inline contributes an insertion position to its current

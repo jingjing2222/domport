@@ -581,6 +581,78 @@ fn four_glyphs(input: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn inline_flow_uses_native_advances_when_wrapping_and_returns_to_block_or_grid() -> PortResult<()> {
+    let backend = crate::text::NativeTextBackend::new(|packet| Ok(four_glyphs(packet)));
+    let mut doc = parse(
+        "<!doctype html><div id=stack style='width:96px'><div id=lead style='height:14px'></div><a id=a href='/walk'>walk</a><span id=b><i id=c>road</i></span><div id=tail style='height:10px'></div></div>",
+    )?;
+    doc.set_text_backend(Some(&backend))?;
+    let [stack, lead, a, b, c, tail] =
+        ["stack", "lead", "a", "b", "c", "tail"].map(|key| find(&doc, key));
+    approx(doc.frame(a)?, [0., 14., 40., 18.]);
+    approx(doc.frame(b)?, [40., 14., 40., 18.]);
+    approx(doc.frame(c)?, [40., 14., 40., 18.]);
+    approx(doc.frame(tail)?, [0., 32., 96., 10.]);
+    assert_eq!(doc.layout_parent(a)?, Some(stack));
+    assert_eq!(doc.layout_parent(c)?, Some(b));
+    doc.set_style(stack, "width", "60px")?;
+    approx(doc.frame(b)?, [0., 32., 40., 18.]);
+    approx(doc.frame(tail)?, [0., 50., 60., 10.]);
+    doc.set_style(a, "display", "block")?;
+    approx(doc.frame(a)?, [0., 14., 60., 18.]);
+    doc.set_style(a, "display", "inline")?;
+    doc.set_style(stack, "width", "96px")?;
+    doc.set_style(lead, "display", "none")?;
+    doc.set_style(tail, "display", "none")?;
+    doc.set_style(stack, "display", "grid")?;
+    doc.set_style(stack, "grid-template-columns", "48px 48px")?;
+    approx(doc.frame(a)?, [0., 0., 48., 18.]);
+    approx(doc.frame(b)?, [48., 0., 48., 18.]);
+    doc.set_style(stack, "display", "flex")?;
+    doc.set_style(a, "flex-grow", "1")?;
+    approx(doc.frame(a)?, [0., 0., 56., 18.]);
+    doc.set_style(stack, "display", "block")?;
+    approx(doc.frame(a)?, [0., 0., 40., 18.]);
+    approx(doc.frame(b)?, [40., 0., 40., 18.]);
+    Ok(())
+}
+
+#[test]
+fn inline_flow_clicks_respect_the_scrolled_transformed_line_and_clip() -> PortResult<()> {
+    let backend = crate::text::NativeTextBackend::new(|packet| Ok(four_glyphs(packet)));
+    let mut doc = parse(
+        "<!doctype html><div id=s style='width:90px;height:24px;overflow:auto;transform:translate(6px,8px)'><div style='height:40px'></div><a id=link href='/'>walk</a><button id=go style='width:32px;height:18px;margin-left:4px'>open</button><div style='height:42px'></div></div>",
+    )?;
+    doc.set_text_backend(Some(&backend))?;
+    doc.set_native_scroll(true)?;
+    let [s, a, go] = ["s", "link", "go"].map(|key| find(&doc, key));
+    let child = doc.children(a)?[0];
+    assert_eq!(doc.scroll_ancestor(a)?, Some(s));
+    approx(doc.frame(a)?, [0., 40., 40., 18.]);
+    approx(doc.frame(go)?, [44., 40., 32., 18.]);
+    assert_ne!(doc.hit_test(11., 52.)?, Some(child));
+    doc.set_scroll(s, 0., 40.)?;
+    approx(doc.bounding_rect(a)?, [6., 8., 40., 18.]);
+    assert_eq!(doc.hit_test(11., 12.)?, Some(child));
+    assert_ne!(doc.hit_test(48., 12.)?, Some(child));
+    let target = doc.hit_test(57., 12.)?.unwrap();
+    assert!(doc.contains(go, target)?);
+    let batch = doc.flush()?.unwrap();
+    doc.ack(ID.generation, batch.revision, true)?;
+    let tap = Tap {
+        surface_id: ID.surface,
+        generation: ID.generation,
+        revision: batch.revision,
+        view_id: doc.applied_view(child)?.unwrap(),
+        x: 11.,
+        y: 12.,
+        monotonic_ns: 500,
+    };
+    assert_eq!(doc.click(tap)?.nodes[1], a);
+    Ok(())
+}
+
+#[test]
 fn native_text_stays_on_the_document_stack_and_line_fragments_follow_grid_reflow() -> PortResult<()>
 {
     let marker = 0u8;

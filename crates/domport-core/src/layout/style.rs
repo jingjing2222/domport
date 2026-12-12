@@ -70,7 +70,9 @@ pub(super) fn needs_boxes(node: &NodeSnapshot, css: &ComputedStyle) -> bool {
     matches!(&node.kind,NodeKind::Element(name) if name=="img")
         || matches!(
             css.get("display"),
-            "flex"
+            "inline"
+                | "inline-block"
+                | "flex"
                 | "inline-flex"
                 | "inline flex"
                 | "block flex"

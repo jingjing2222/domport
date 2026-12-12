@@ -83,6 +83,7 @@ struct Topology {
     anchor: Option<NodeId>,
     order: i32,
     display: Display,
+    line: Option<NodeId>,
 }
 struct Plan {
     id: NodeId,
@@ -308,6 +309,9 @@ impl Engine {
             self.topology.clear();
             return Ok(1);
         }
+        let lines = inline::Lines::collect(&mut plan, tree, inputs.text.available());
+        // Each anonymous row adds at most one stack frame on a DOM edge.
+        depth += lines.styles.len().min(depth);
         // Grid has the largest stack frames. Measurements of an unoptimized
         // arm64 build give 25 KiB/level. Leave headroom for a native measure.
         let stack = (depth + 2)
@@ -321,12 +325,14 @@ impl Engine {
         // must also unsort previously ordered children when returning to block.
         let topology: Vec<_> = plan
             .iter()
-            .map(|p| Topology {
+            .enumerate()
+            .map(|(index, p)| Topology {
                 id: p.id,
                 parent: p.parent,
                 anchor: p.anchor,
                 order: p.order,
                 display: p.style.display,
+                line: lines.member[index],
             })
             .collect();
         let rebuild = topology != self.topology;
@@ -338,6 +344,10 @@ impl Engine {
                 self.layout.disable_rounding();
                 self.keys.clear();
                 self.anchors.clear();
+                for (&line, style) in &lines.styles {
+                    let key = self.layout.new_leaf(style.clone()).map_err(internal)?;
+                    self.keys.insert(line, key);
+                }
                 for p in &plan {
                     let key = self.layout.new_leaf(p.style.clone()).map_err(internal)?;
                     if let Some(content) = p.content.clone() {
@@ -373,8 +383,13 @@ impl Engine {
                             }
                         })
                         .collect();
+                    let grouped = if children.iter().any(|&i| lines.member[i].is_some()) {
+                        lines.group(&children, &keys, &self.keys, &mut self.layout)?
+                    } else {
+                        keys
+                    };
                     self.layout
-                        .set_children(self.keys[&plan[index].id], &keys)
+                        .set_children(self.keys[&plan[index].id], &grouped)
                         .map_err(internal)?;
                     children.retain(|idx| plan[*idx].parent == Some(plan[index].id));
                     plan[index].children = children;
@@ -393,6 +408,14 @@ impl Engine {
                 visits = plan.len() - 1;
                 self.topology = topology;
             } else {
+                for (&line, style) in &lines.styles {
+                    let key = self.keys[&line];
+                    if self.layout.style(key).map_err(internal)? != style {
+                        self.layout
+                            .set_style(key, style.clone())
+                            .map_err(internal)?;
+                    }
+                }
                 for p in &plan {
                     let key = self.keys[&p.id];
                     let mut changed = false;
@@ -444,6 +467,9 @@ impl Engine {
                 let css = tree.css(id).ok_or(PortError::NotFound)?;
                 let mut resolved = style::resolve(&tree.nodes[&id], css, basis)?;
                 resolved.position = plan[idx].style.position;
+                if lines.member[idx].is_some() {
+                    inline::Lines::prepare(&mut resolved);
+                }
                 if *self.layout.style(key).map_err(internal)? != resolved {
                     stacker::maybe_grow(stack, stack, || self.layout.set_style(key, resolved))
                         .map_err(internal)?;
@@ -485,7 +511,7 @@ impl Engine {
         self.boxes.clear();
         self.extended = inputs.images.enabled();
         self.native_scroll = inputs.native_scroll;
-        for p in plan.into_iter().skip(1) {
+        for (index, p) in plan.into_iter().enumerate().skip(1) {
             let id = p.id;
             let key = self.keys[&id];
             let layout = *self.layout.layout(key).map_err(internal)?;
@@ -495,6 +521,17 @@ impl Engine {
                 width: layout.size.width,
                 height: layout.size.height,
             };
+            // Anonymous line boxes participate in layout only. Fold their
+            // offset into the authored parent's coordinate space once.
+            if let Some(row) = lines.member[index] {
+                let origin = self
+                    .layout
+                    .layout(self.keys[&row])
+                    .map_err(internal)?
+                    .location;
+                local.x += origin.x;
+                local.y += origin.y;
+            }
             if let Some(&marker) = self.anchors.get(&id) {
                 let anchor = self.layout.layout(marker).map_err(internal)?.location;
                 let base = self.boxes[&p.parent.ok_or(PortError::Hierarchy)?].frame;
