@@ -23,7 +23,11 @@ export function fresh(sha) {
     git('read-tree', sha)
     git('checkout-index', '--all')
     invoke('install', '--frozen-lockfile')
-    const output = cli('codegen', '--kind', 'all')
+    const generated = git('ls-files', 'generated/extensions', 'generated/webidl',
+      'packages/android/probe.*', 'packages/ios/probe.*', 'packages/haptics/index.*').trim().split('\n')
+    assert.ok(generated.length >= 14)
+    for (const file of generated) rmSync(join(checkout, file))
+    cli('codegen', '--kind', 'all')
     cli('codegen', '--kind', 'all', '--check')
     invoke('exec', 'tsc', '-p', 'tests/cli')
     const assets = join(work, 'assets')
@@ -34,7 +38,7 @@ export function fresh(sha) {
     cli('compatibility', '--manifest', join(assets, 'ios/extensions/domport.requires.json'))
     assert.equal(git('diff', '--exit-code', sha, '--'), '')
     assert.equal(git('ls-files', '--others', '--exclude-standard'), '')
-    return { sha, generated:output.trim(), diff:'clean', bundleSha256:digest(bytes('ios')),
+    return { sha, generated, diff:'clean', bundleSha256:digest(bytes('ios')),
       lockSha256:digest(readFileSync(join(checkout, 'pnpm-lock.yaml'))) }
   } finally {
     rmSync(work, { recursive:true, force:true })

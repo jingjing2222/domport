@@ -4,7 +4,6 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { run as codegen } from '../../contracts/codegen/main.mjs'
-import { validateRequirements } from '../../examples/web/bundle.mjs'
 import { root } from '../../examples/rn/native.mjs'
 import { execute } from './execute.js'
 import { compare } from './results.js'
@@ -86,10 +85,12 @@ export async function dispatch(request, services = {}) {
       execFileSync(process.execPath, ['examples/web/build.mjs','--check','--deploy',request.output],
         { cwd:root, stdio:'inherit' })
       return { output:request.output }
-    case 'compatibility':
+    case 'compatibility': {
+      const { validateRequirements } = await import('../../examples/web/bundle.mjs')
       validateRequirements(json(request.manifest), { provides:request.provides.map(json),
         targets:request.target ? [request.target] : undefined })
       return { compatible:true }
+    }
     case 'run': return execute(request)
     case 'compare': return compare(request.inputs, request.output)
     case 'ota': return ota(request, services)

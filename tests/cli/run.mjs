@@ -8,6 +8,7 @@ import { json, root, readRows, text } from '../../examples/rn/native.mjs'
 import { validate } from '../../packages/cli/results.js'
 import { validateObservation } from '../harness/evidence.mjs'
 import { fresh } from './fresh.mjs'
+import { checkDeployment } from './deployment.mjs'
 
 const { values:{ stage, platform, sha, out } } = parseArgs({ options:Object.fromEntries(
   ['stage','platform','sha','out','base','head'].map(field => [field, { type:'string' }])) })
@@ -39,6 +40,7 @@ function rejectAlteredEvidence(metadata) {
 
 try {
   execFileSync(process.execPath, ['--test','tests/cli/commands.test.mjs'], { cwd:root, stdio:'inherit' })
+  if (existsSync(join(root, 'packages/ota/index.js'))) await checkDeployment()
   const generated = fresh(sha)
   execFileSync('pnpm', ['--dir','examples/rn','exec','domport','run','--example','standard',
     '--target',platform,'--output',out], {
