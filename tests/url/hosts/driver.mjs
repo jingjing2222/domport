@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { foreground, wakeEmulator } from '../../../examples/android/window.mjs'
 import { withSimulator, xc, json } from '../../../platforms/ios/RuntimeTests/simulator.mjs'
-import { digest } from '../../harness/evidence.mjs'
+import { androidImage, digest } from '../../harness/evidence.mjs'
 
 const { values: options } = parseArgs({ options: Object.fromEntries(
   ['out', 'sha', 'platform', 'stage', 'head', 'base'].map(k => [k, { type: 'string' }])) })
@@ -63,10 +63,8 @@ async function android() {
   assert.equal(prop('sys.boot_completed'), '1')
   const abi = prop('ro.product.cpu.abi')
   const osBuild = prop('ro.build.fingerprint')
-  const pins = JSON.parse(readFileSync('contracts/matrix/runners.json')).android.avdImages
-  const machine = pins.find(pin => pin.fingerprint === osBuild && shell('wm', 'size').endsWith(pin.screen) &&
-    shell('wm', 'density').endsWith(' ' + pin.dpi))
-  assert(machine && ['arm64-v8a', 'x86_64'].includes(abi))
+  const machine = androidImage({ stage, abi, osBuild,
+    screen: shell('wm','size'), density: shell('wm','density') })
   const save = (name, data) => writeFileSync(file(name), data)
   const build = execFileSync('./gradlew', ['--max-workers', '2', '-PdomportAbi=' + abi,
     '-PdomportBuildSha=' + sha, '-PdomportRemoteTestCA', '-PdomportURLProbe=' + assets,
