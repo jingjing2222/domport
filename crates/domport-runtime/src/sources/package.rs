@@ -90,6 +90,13 @@ impl Selection {
             .is_some_and(|asset| asset.mime.starts_with("text/html;")))
     }
     pub fn bind(&self, document: DocumentId, initial: bool) -> Rc<Bound> {
+        #[cfg(feature = "startup-probe")]
+        crate::startup_probe::record(
+            "selection",
+            document.generation,
+            self.lease.release().version as u64,
+            Some(&self.lease.release().digest),
+        );
         Rc::new(Bound {
             package: self.clone(),
             document,
@@ -258,6 +265,10 @@ impl Bound {
             self.initialized.set(true);
         }
         if matches!(signal, LaunchSignal::Presented { .. }) {
+            #[cfg(feature = "startup-probe")]
+            if let LaunchSignal::Presented { monotonic_ns, .. } = signal {
+                crate::startup_probe::record("body", self.document.generation, monotonic_ns, None);
+            }
             self.presented.set(true);
             if let Some(entry) = self.update.borrow_mut().as_mut() {
                 // A transient update problem cannot fail a valid launch.

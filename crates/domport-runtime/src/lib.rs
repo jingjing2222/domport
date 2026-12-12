@@ -13,6 +13,9 @@ pub mod resources;
 pub mod scheduler;
 pub mod scripts;
 pub mod sources;
+#[cfg(feature = "startup-probe")]
+#[path = "../../../tests/bench-startup/events.rs"]
+pub mod startup_probe;
 pub mod storage;
 pub mod streaming;
 pub mod updater;

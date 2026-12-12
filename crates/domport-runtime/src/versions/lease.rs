@@ -82,6 +82,13 @@ impl Lease {
         if format::hash(&contents) != asset.sha256 {
             return Err(Error::Integrity);
         }
+        #[cfg(feature = "startup-probe")]
+        crate::startup_probe::record(
+            "read",
+            0,
+            self.release().version as u64,
+            Some(&asset.sha256),
+        );
         self.0.reads.fetch_add(1, Ordering::Relaxed);
         self.0.bytes.fetch_add(asset.size, Ordering::Relaxed);
         Ok(contents)

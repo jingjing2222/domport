@@ -15,5 +15,8 @@ pub mod images;
 pub mod recovery;
 pub mod remote;
 pub mod sources;
+#[cfg(feature = "startup-probe")]
+#[path = "../../../tests/bench-startup/probe.rs"]
+mod startup_probe;
 pub mod surface;
 pub mod text;

@@ -64,6 +64,8 @@ impl<D: DocumentPort + 'static> Vm<D> {
     }
     pub(crate) fn with_budget(document: D, limits: Limits, resources: Budget) -> PortResult<Self> {
         let id = document.identity();
+        #[cfg(feature = "startup-probe")]
+        crate::startup_probe::record("vm", id.generation, id.surface, None);
         let document = Rc::new(RefCell::new(document));
         if id.surface == 0
             || id.generation == 0
