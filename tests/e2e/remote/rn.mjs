@@ -5,6 +5,7 @@ import { appendFileSync, closeSync, copyFileSync, mkdirSync, openSync, readFileS
   symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { extractFrameworks } from '../../../examples/rn/ios/artifacts.mjs'
+import { runtimeDigest } from '../../harness/android-runtime.mjs'
 import { patch } from './stage.mjs'
 
 export const rnOptions = {pkg:'dev.domport.rnsites',kind:'rn',activity:'dev.domport.example.DocumentActivity'}
@@ -79,7 +80,7 @@ function ruby() {
   throw new Error('Expected xcodeproj 1.28.1')
 }
 
-export function buildRN({project,work,sha},out,platform,abi) {
+export async function buildRN({project,work,sha},out,platform,abi) {
   const fd = openSync(join(out,platform+'-rn-build.log'),'w')
   const run = (tool,args,cwd=project) => execFileSync(tool,args,
     {cwd,env:{...process.env,DOMPORT_REMOTE_TEST_CA:'1'},stdio:['ignore',fd,fd],timeout:1200000})
@@ -100,6 +101,8 @@ export function buildRN({project,work,sha},out,platform,abi) {
         '-PdomportAbi='+abi,'-PdomportPackage='+rnOptions.pkg,'-PdomportRemoteTestCA',
         '-PdomportAssets='+assets,'-PdomportRNOut='+build,'-PdomportBuildSha='+sha,':application:assembleRelease'])
       app = join(build,'application/outputs/apk/release/application-release.apk')
+      const hash = await runtimeDigest(app,abi,['Java_dev_domport_RemoteNative_observe'])
+      writeFileSync(join(out,'android-rn-runtime.sha256'),hash+'\n')
       compiled = execFileSync('unzip',['-p',app,'assets/'+name],{maxBuffer:20<<20})
     } else {
       assert.equal(platform,'ios')
