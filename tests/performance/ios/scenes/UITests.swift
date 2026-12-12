@@ -44,7 +44,8 @@ import UIKit
         }
         let pending = try previous.map { try MarkerPixels($0, comparison, origin, scale).hash }
         var earliest = initial
-        let expires = now() + 12_000_000_000
+        guard let limit = request["deadline"] as? String, let expires = UInt64(limit),
+              initial < expires, expires <= now() + 12_000_000_000 else { throw ProbeError.protocolError }
         var attempts = 0
         while now() < expires {
             guard app.state == .runningForeground else { throw ProbeError.lifecycle }
@@ -71,6 +72,8 @@ import UIKit
                     }
                     measured["scope"] = proof
                 }
+                measured["observationStartNs"] = lower
+                measured["deadlineNs"] = limit
                 measured["earliestNs"] = String(earliest)
                 measured["sampleStartNs"] = String(start)
                 measured["latestNs"] = String(end)

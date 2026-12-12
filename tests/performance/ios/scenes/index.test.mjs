@@ -257,6 +257,31 @@ test('web markers require an exact current UIKit subtree with separate label evi
       row=>{row.tapMarker.rect[0]+=1}
     ])assert.throws(()=>verifyIOS(make(host,edit)))
   }
+  // A hydration commit may land while the first OS screenshot is in
+  // flight. The first pixels must be retained but cannot close the window.
+  const hydrated=(edit=()=>{})=>make('domport',row=>{
+    const real=row.display.before
+    Object.assign(real,{observationStartNs:row.clock.entry,deadlineNs:ms(500)})
+    const marker=structuredClone(real)
+    marker.scope.element.revision=3
+    Object.assign(marker,{sampleStartNs:ms(139),latestNs:ms(160)})
+    row.events.unshift({kind:'mount',generation:2,revision:3,time:ms(108)})
+    row.discardedFrames=[{phase:'body',marker,supersededBy:4}]
+    edit(row,marker)
+  })
+  const stable=hydrated()
+  assert.deepEqual(verifyIOS(stable),stable.rows)
+  for (const edit of [
+    row=>{delete row.display.before},
+    row=>{row.display.before=row.discardedFrames[0].marker},
+    row=>{row.discardedFrames[0].supersededBy=3},
+    row=>{row.display.before.deadlineNs=ms(700)},
+    row=>{row.display.before.observationStartNs=ms(170)},
+    (_,marker)=>{marker.scope.element.generation=3},
+    (_,marker)=>{marker.latestNs=ms(199)},
+    (_,marker)=>{delete marker.scope.labels[0].pixelSHA256},
+    (row,marker)=>{marker.deadlineNs=row.display.before.deadlineNs=ms(170)}
+  ])assert.throws(()=>verifyIOS(hydrated(edit)))
   for(const edit of [
     row=>{row.events.push({kind:'mount',generation:2,revision:5,time:ms(162)})},
     row=>{row.display.after.scope.element.generation=1},

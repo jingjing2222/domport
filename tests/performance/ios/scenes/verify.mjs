@@ -38,7 +38,44 @@ export function viewportOf({bounds,insets,content,remainder,scale}) {
   return {width,height,scale}
 }
 
+function checkDiscarded(row,viewport) {
+  if(row.discardedFrames===undefined)return
+  assert(row.trial.host==='domport'&&row.trial.source==='web')
+  assert(Array.isArray(row.discardedFrames)&&row.discardedFrames.length)
+  const windows={
+    body:[row.display.before,row.events,row.clock.entry,row.clock.body],
+    response:[row.display.after,row.events,row.clock.input,row.clock.response]
+  }
+  if(row.primed)windows.prime=[row.primed.display.marker,row.primed.events,row.primed.start,row.primed.body]
+  let previous=0n
+  for(const {phase,marker,supersededBy} of row.discardedFrames){
+    assert(Object.hasOwn(windows,phase))
+    const [final,events,start,end]=windows[phase]
+    const old=verifyScope(marker,'domport',events,viewport).element
+    const stable=verifyScope(final,'domport',events,viewport).element
+    assert.equal(marker.observationStartNs,start)
+    assert.equal(final.observationStartNs,start)
+    assert.equal(marker.deadlineNs,final.deadlineNs)
+    assert.equal(final.latestNs,end)
+    assert(time(marker.sampleStartNs)>previous && time(marker.sampleStartNs)>=time(start))
+    assert(time(marker.sampleStartNs)<time(marker.latestNs) && time(marker.latestNs)<time(final.sampleStartNs))
+    assert(time(final.sampleStartNs)<time(end)&&time(end)<=time(final.deadlineNs))
+    assert(positive(marker.samples)&&positive(marker.ink))
+    assert.match(marker.pixelSHA256,hash)
+    assert.match(marker.regionSHA256,hash)
+    assert.equal(stable.generation,old.generation)
+    assert.equal(stable.selector,old.selector)
+    assert([old.revision,supersededBy,stable.revision].every(Number.isSafeInteger))
+    assert(old.revision<supersededBy&&supersededBy<=stable.revision)
+    assert(events.some(e=>e.kind==='mount'&&e.generation===old.generation&&
+      e.revision===supersededBy&&time(e.time)<=time(final.sampleStartNs)))
+    assert.equal(events.filter(e=>e.kind==='mount'&&time(e.time)<=time(end)).at(-1)?.revision,stable.revision)
+    previous=time(marker.latestNs)
+  }
+}
+
 function check(row,viewport) {
+  checkDiscarded(row,viewport)
   const {observed,clock,display,contacts,trial,memory,timebase} = row
   assert.deepEqual(viewportOf(observed),viewport)
   assert.deepEqual(row.environment.viewport,[viewport.width,viewport.height])

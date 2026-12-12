@@ -161,14 +161,31 @@
               let response = peer.view["after"] as? JSONRow,
               let replyDescriptor = response["marker"] as? JSONRow else { throw ProbeError.preparation }
         func absolute(_ x: CGFloat, _ y: CGFloat) -> [CGFloat] { [origin.x+x,origin.y+y] }
-        func sample(_ scene: SceneHost, _ descriptor: JSONRow, _ start: UInt64) async throws -> (JSONRow, UInt64) {
-            let live = try await scene.marker(descriptor, ready: false)
-            let reply = try await command(socket, ["op": "observe", "marker": live,
-                                                   "origin": absolute(0,0), "scale": scale, "start": String(start)])
-            guard let evidence = reply["marker"] as? JSONRow, let stamp = evidence["latestNs"] as? String,
-                  let latest = UInt64(stamp), start < latest, latest <= now() else { throw ProbeError.display }
-            try scene.confirm(live)
-            return (reply, latest)
+        func sample(_ scene: SceneHost, _ descriptor: JSONRow, _ start: UInt64,
+                    phase: String) async throws -> (JSONRow, UInt64) {
+            var deadline = now() + 18_000_000_000
+            var generation: UInt64?
+            while now() < deadline {
+                let live = try await scene.marker(descriptor, ready: false, deadline: deadline)
+                // Never restart the clock or grant a new screenshot window
+                // when hydration supersedes a mounted frame.
+                deadline = min(deadline, now() + 12_000_000_000)
+                let reply = try await command(socket, ["op": "observe", "marker": live,
+                                                       "origin": absolute(0,0), "scale": scale,
+                                                       "start": String(start), "deadline": String(deadline)])
+                guard let evidence = reply["marker"] as? JSONRow, let stamp = evidence["latestNs"] as? String,
+                      let latest = UInt64(stamp), start < latest, latest <= now(), latest <= deadline
+                else { throw ProbeError.display }
+                if let newer = try scene.superseded(live, generation: generation) {
+                    generation = newer.generation
+                    var discarded = output["discardedFrames"] as? [JSONRow] ?? []
+                    discarded.append(["phase": phase, "marker": evidence, "supersededBy": newer.revision])
+                    output["discardedFrames"] = discarded
+                    continue
+                }
+                return (reply, latest)
+            }
+            throw ProbeError.deadline
         }
         let sid = UInt64(peer.index)*2 + 1
         var profile: WKWebsiteDataStore?
@@ -177,14 +194,15 @@
             host = primer
             let start = now()
             try primer.enter(view, frame: frame)
-            let (proof, body) = try await sample(primer, bodyDescriptor, start)
+            let (proof, body) = try await sample(primer, bodyDescriptor, start, phase: "prime")
             try primer.visible()
             _ = try await primer.marker(tapDescriptor, ready: true)
             try peer.signal("primeComplete")
             profile = primer.profile
             try await primer.dispose()
             host = nil
-            output["primed"] = ["complete": true, "body": String(body), "end": String(now()), "display": proof]
+            output["primed"] = ["complete": true, "start": String(start), "body": String(body), "end": String(now()),
+                                "events": primer.events, "display": proof]
         }
         let scene = SceneHost(peer: peer, surface: sid + 1, directory: directory, profile: profile)
         host = scene
@@ -225,7 +243,7 @@
         let bodyPhase = peer.streaming ? "first" : "before"
         try await capture(bodyPhase)
         let bodyTarget = try target(bodyPhase, "marker", bodyDescriptor)
-        let (first, body) = try await sample(scene, bodyTarget, entry)
+        let (first, body) = try await sample(scene, bodyTarget, entry, phase: "body")
         try scene.visible()
         output["display"] = ["before": first]
         if peer.streaming { try await capture("before") }
@@ -265,7 +283,7 @@
         interval("input", input, dispatch)
         try await capture("after")
         let replyTarget = try target("after", "marker", replyDescriptor)
-        let (after, visible) = try await sample(scene, replyTarget, input)
+        let (after, visible) = try await sample(scene, replyTarget, input, phase: "response")
         try scene.checkActivation()
         guard let beforeMarker = first["marker"] as? JSONRow, let afterMarker = after["marker"] as? JSONRow,
               let change = after["change"] as? JSONRow, let start = afterMarker["sampleStartNs"] as? String,

@@ -209,8 +209,8 @@
         throw ProbeError.deadline
     }
 
-    func marker(_ descriptor: JSONRow, ready: Bool) async throws -> JSONRow {
-        let end = now() + 18_000_000_000
+    func marker(_ descriptor: JSONRow, ready: Bool, deadline: UInt64? = nil) async throws -> JSONRow {
+        let end = deadline ?? (now() + 18_000_000_000)
         let expected = cleaned(descriptor["text"] as? String ?? "")
         let probe = MountedMarker()
         var last: JSONRow?
@@ -250,11 +250,20 @@
         throw ProbeError.deadline
     }
 
-    func confirm(_ reading: JSONRow) throws {
-        guard let dom, peer.page == nil else { return }
+    // A second revision in the same document can mount between marker
+    // lookup and the OS screenshot. Crossing documents is never allowed.
+    func superseded(_ reading: JSONRow, generation: UInt64?) throws -> (generation: UInt64, revision: UInt64)? {
+        guard let dom, peer.page == nil else { return nil }
         guard let scope = reading["scope"] as? JSONRow, let element = scope["element"] as? JSONRow,
+              let revision = element["revision"] as? UInt64,
               dom.generation == element["generation"] as? UInt64,
-              dom.revision == element["revision"] as? UInt64 else { throw ProbeError.display }
+              generation == nil || generation == dom.generation,
+              dom.revision >= revision else { throw ProbeError.display }
+        return dom.revision == revision ? nil : (dom.generation, dom.revision)
+    }
+
+    func confirm(_ reading: JSONRow) throws {
+        guard try superseded(reading, generation: nil) == nil else { throw ProbeError.display }
     }
 
     func visible() throws {
