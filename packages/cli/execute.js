@@ -45,7 +45,7 @@ export async function execute({ target, output, source, example, stage = process
     logged(join(out, 'metro.log'), process.execPath, ['examples/rn/bundle.mjs', target, entry])
     const bundle = readFileSync(entry)
     const app = 'dev.domport.rnexample.r' + randomUUID().replaceAll('-', '')
-    const native = await driver({ sha:head, standard, work, out, app, sourceBytes, bundle })
+    const native = await driver({ sha:head, stage, standard, work, out, app, sourceBytes, bundle })
     const metadata = { ...native, sha:head, runner:process.env.RUNNER ?? 'local-arm64', stage, standard,
       platform:target, source:request.kind, origin, sourceSha256:digest(sourceBytes),
       bundleSha256:digest(fixture?.bytes ?? (request.kind === 'document' ? Buffer.from(request.content) : sourceBytes)),
