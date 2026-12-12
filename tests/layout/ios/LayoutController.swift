@@ -52,7 +52,7 @@ final class RuntimePlaygroundController: UIViewController {
     private func inspect() {
         guard failure == nil else { return }
         if let message = host.subviews.first as? UILabel { fail(message.text ?? "script error"); return }
-        guard host.subviews.count >= 2 else { fail("missing roots"); return }
+        guard host.subviews.count >= 3 else { fail("missing roots"); return }
         let flex = host.subviews[0], grid = host.subviews[1]
         guard flex.subviews.count == 3, grid.subviews.count == 2,
               let image = grid.subviews[0] as? UIImageView,
@@ -69,6 +69,20 @@ final class RuntimePlaygroundController: UIViewController {
         target.accessibilityLabel = "Change image"
         let landscape = host.bounds.width > host.bounds.height
         let tapped = target.bounds.width > 70
+        let stage = host.subviews[2]
+        guard let panel = stage.subviews.first, let paint = panel.subviews.first,
+              !panel.clipsToBounds, let mask = panel.layer.mask else {
+            fail("missing overflow mask"); return
+        }
+        for (point, visible) in [(CGPoint(x: 10, y: 10), true),
+                                 (CGPoint(x: 60, y: 10), tapped),
+                                 (CGPoint(x: 10, y: 60), !tapped),
+                                 (CGPoint(x: 60, y: 60), false)] {
+            guard mask.frame.contains(point) == visible,
+                  (panel.hitTest(point, with: nil) === paint) == visible else {
+                fail("overflow axis at " + String(describing: point)); return
+            }
+        }
         let values: [(CGFloat, CGFloat)] = [
             (flex.bounds.width, host.bounds.width),
             (first.bounds.width, landscape ? 90 : 50),

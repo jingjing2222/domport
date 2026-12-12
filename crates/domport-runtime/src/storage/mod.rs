@@ -128,8 +128,66 @@ impl Bucket {
         changes: &[(String, Option<Vec<u8>>)],
         clear: bool,
     ) -> PortResult<u64> {
+        self.apply_checked(revision, changes, clear, None)
+    }
+    // Keep a separate invalidation counter. Two concurrent GETs may both
+    // populate the cache, but neither may repopulate it after a mutation.
+    fn http_epoch_key(&self) -> String {
+        format!("invalidated:{}", self.id)
+    }
+    fn read_epoch(&self, db: &Connection) -> PortResult<u64> {
+        sql(db
+            .query_row(
+                "SELECT revision FROM dp_generation WHERE bucket=?",
+                [self.http_epoch_key()],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional())
+        .and_then(|v| v.unwrap_or_default().try_into().map_err(|_| PortError::Io))
+    }
+    pub(crate) fn http_epoch(&self) -> PortResult<u64> {
+        let db = self.db.0.try_borrow().map_err(|_| PortError::Busy)?;
+        self.read_epoch(&db)
+    }
+    pub(crate) fn invalidate_http(&self, prefixes: &[String]) -> PortResult<()> {
         let mut db = self.db.0.try_borrow_mut().map_err(|_| PortError::Busy)?;
         let tx = sql(db.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        for prefix in prefixes {
+            // The prefix is a hex digest plus ':', never an SQL wildcard.
+            sql(tx.execute(
+                "DELETE FROM dp_values WHERE bucket=? AND key GLOB ?",
+                params![self.id, format!("{prefix}*")],
+            ))?;
+        }
+        sql(tx.execute(
+            "INSERT INTO dp_generation(bucket,revision) VALUES(?,1)
+            ON CONFLICT(bucket) DO UPDATE SET revision=revision+1",
+            [self.http_epoch_key()],
+        ))?;
+        sql(tx.commit())
+    }
+    pub(crate) fn apply_http(
+        &self,
+        epoch: u64,
+        changes: &[(String, Option<Vec<u8>>)],
+    ) -> PortResult<()> {
+        self.apply_checked(None, changes, false, Some(epoch))
+            .map(drop)
+    }
+    fn apply_checked(
+        &self,
+        revision: Option<u64>,
+        changes: &[(String, Option<Vec<u8>>)],
+        clear: bool,
+        epoch: Option<u64>,
+    ) -> PortResult<u64> {
+        let mut db = self.db.0.try_borrow_mut().map_err(|_| PortError::Busy)?;
+        let tx = sql(db.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        if let Some(epoch) = epoch
+            && self.read_epoch(&tx)? != epoch
+        {
+            return Err(PortError::Stale);
+        }
         let previous: i64 = sql(tx
             .query_row(
                 "SELECT revision FROM dp_generation WHERE bucket=?",
@@ -251,8 +309,54 @@ impl StoragePort for Areas {
 }
 impl Areas {
     /// Native registrations, outside of the public CacheStorage keyspace.
+    pub(crate) fn save_registration(&self, scope: &str, value: Option<Vec<u8>>) -> PortResult<()> {
+        self.policy.require_live()?;
+        self.service.put(scope, value)
+    }
+    pub(crate) fn scopes(&self) -> PortResult<Vec<String>> {
+        self.policy.require_live()?;
+        self.service.keys()
+    }
     pub fn registration(&self, scope: &str) -> PortResult<Option<Vec<u8>>> {
         self.policy.require_live()?;
         self.service.get(scope)
+    }
+}
+
+impl Areas {
+    pub(crate) fn operation(&self, data: &serde_json::Value) -> PortResult<serde_json::Value> {
+        use serde_json::json;
+        let area = match data["area"].as_str() {
+            Some("local") => Area::Local,
+            Some("session") => Area::Session,
+            Some("indexed") => Area::IndexedDb,
+            Some("caches") => Area::CacheStorage,
+            _ => return Err(PortError::Invalid),
+        };
+        let key = data["key"].as_str().unwrap_or_default();
+        let value = || data["value"].as_str().map(|v| v.as_bytes().to_vec());
+        match data["op"].as_str() {
+            Some("get") => Ok(json!(
+                self.read(area, key)?
+                    .map(|v| String::from_utf8(v).map_err(|_| PortError::Invalid))
+                    .transpose()?
+            )),
+            Some("keys") => Ok(json!(self.keys(area)?)),
+            Some("revision") => Ok(json!(self.revision(area)?)),
+            Some("commit") => Ok(json!(self.commit(
+                area,
+                data["revision"].as_u64().ok_or(PortError::Invalid)?,
+                &[(key.to_string(), value())]
+            )?)),
+            Some("set") => {
+                self.write(area, key, value())?;
+                Ok(json!(null))
+            }
+            Some("clear") => {
+                self.clear(area)?;
+                Ok(json!(null))
+            }
+            _ => Err(PortError::Invalid),
+        }
     }
 }

@@ -113,6 +113,56 @@ impl Read for Zlib {
     }
 }
 
+// miniz can consume the last compressed bytes of a sync flush and retain
+// decoded bytes in its sliding window. A short downstream read must not
+// make it ask the socket for another byte before returning that output.
+// Always refill through the next dictionary boundary, including when an
+// earlier packet ended partway into a window. Bound staging to one window.
+const WINDOW: usize = 32 << 10;
+type Member = flate2::bufread::GzDecoder<BufReader<Layer>>;
+enum Codec {
+    Gzip(Option<Member>),
+    Deflate(Zlib),
+}
+struct Window {
+    codec: Codec,
+    offset: usize,
+}
+impl Window {
+    fn buffered(codec: Codec) -> Layer {
+        Box::new(BufReader::with_capacity(WINDOW, Self { codec, offset: 0 }))
+    }
+}
+impl Read for Window {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            let available = bytes.len().min(WINDOW - self.offset);
+            let out = &mut bytes[..available];
+            let n = match &mut self.codec {
+                Codec::Deflate(reader) => reader.read(out)?,
+                Codec::Gzip(slot) => {
+                    let member = slot.as_mut().ok_or(ErrorKind::InvalidData)?;
+                    let n = member.read(out)?;
+                    if n == 0 && !member.get_mut().fill_buf()?.is_empty() {
+                        // The previous member verified its CRC and length.
+                        // Keep its unread compressed tail, reset the window.
+                        let input = slot.take().ok_or(ErrorKind::InvalidData)?.into_inner();
+                        *slot = Some(Member::new(input));
+                        self.offset = 0;
+                        continue;
+                    }
+                    n
+                }
+            };
+            self.offset = (self.offset + n) % WINDOW;
+            return Ok(n);
+        }
+    }
+}
+
 pub(super) struct Body {
     input: Rc<RefCell<Input>>,
     decoder: Layer,
@@ -135,15 +185,15 @@ impl Body {
         }
         while let Some(encoding) = encodings.pop() {
             decoder = match encoding.to_ascii_lowercase().as_str() {
-                "gzip" | "x-gzip" => Box::new(flate2::bufread::MultiGzDecoder::new(
-                    BufReader::new(decoder),
-                )),
+                "gzip" | "x-gzip" => {
+                    Window::buffered(Codec::Gzip(Some(Member::new(BufReader::new(decoder)))))
+                }
                 "br" => Box::new(Brotli(brotli::Decompressor::new(decoder, 8192))),
-                "deflate" => Box::new(Zlib {
+                "deflate" => Window::buffered(Codec::Deflate(Zlib {
                     input: BufReader::new(decoder),
                     decoder: Decompress::new(true),
                     done: false,
-                }),
+                })),
                 _ => return Err(PortError::Unsupported),
             };
             decoder = Box::new(Limit {

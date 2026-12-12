@@ -348,15 +348,14 @@ pub(super) fn inline(
     nonce: &str,
     source: &str,
     duplicate: bool,
-    parser_inserted: bool,
+    _parser_inserted: bool,
 ) -> PortResult<()> {
     let attr = dest.ends_with("-attr");
     directives(h, dest, |tokens| {
         let contains = |key: &str| tokens.iter().any(|v| v.eq_ignore_ascii_case(key));
         let strict = dest == "script" && contains("'strict-dynamic'");
-        if strict && !parser_inserted {
-            return true;
-        }
+        // Trust propagation for a dynamically fetched script does not
+        // authorize an inline body. Always require its own nonce or hash.
         let constrained = strict
             || tokens
                 .iter()
@@ -523,4 +522,22 @@ pub(super) fn frame_allowed(h: &Headers, target: &Url, parent: &Url, ancestors: 
                 && (!rule.eq_ignore_ascii_case("sameorigin")
                     || all().all(|a| target.origin() == a.origin()))
         })
+}
+impl super::Client {
+    pub fn check_reference(&self, destination: &str, url: &str) -> PortResult<()> {
+        self.policy.require_live()?;
+        let target = Url::parse(url).map_err(|_| PortError::Invalid)?;
+        let origin = &self.policy.principal().origin;
+        if !matches!(target.scheme(), "http" | "https" | "data")
+            || destination == "base" && target.scheme() == "data"
+        {
+            return Err(PortError::Denied);
+        }
+        directives(&self.headers, destination, |tokens| {
+            tokens
+                .iter()
+                .any(|source| source_matches(origin, self.source.scheme(), &target, source, false))
+        })
+        .map_err(|_| PortError::Denied)
+    }
 }

@@ -272,6 +272,7 @@ fn patch(old: &Props, new: &Props) -> Props {
         image: (old.image != new.image).then_some(new.image.unwrap_or(0)),
         transform: (old.transform != new.transform)
             .then_some(new.transform.unwrap_or(crate::layout::Affine::IDENTITY.0)),
+        clipping: (old.clipping != new.clipping).then_some(new.clipping.unwrap_or(0)),
     }
 }
 

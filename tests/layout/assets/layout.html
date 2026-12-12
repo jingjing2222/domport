@@ -8,10 +8,14 @@
 #grid { display:grid; height:100px; grid-template-columns:48px 1fr; column-gap:12px; grid-template-rows:100px }
 #pic { align-self:start; justify-self:start }
 #para { width:82px; font-size:16px; line-height:20px }
+#stage { width:100px; height:100px; background-color:white }
+#panel { width:40px; height:40px; overflow-x:clip; overflow-y:visible }
+#paint { width:80px; height:80px; background-color:red }
 @media (orientation: landscape) { #first { width:90px } }
 </style>
 <main id=flex><div id=slot><div id=first></div><div id=target></div></div><div id=fill></div></main>
 <section id=grid><img id=pic src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAMCAIAAAD3UuoiAAAAGElEQVR4nGP4f4aBKog6powaNGrQsDUIANJYBH/lHAvfAAAAAElFTkSuQmCC"><div id=para>one two three four five six</div></section>
+<section id=stage><div id=panel><div id=paint></div></div></section>
 <script>
 try {
 const el = document.getElementById('target')
@@ -30,6 +34,9 @@ check(el.offsetWidth, 60)
 check(el.getBoundingClientRect().width, 90)
 check(el.getBoundingClientRect().left - el.offsetLeft, 16)
 el.addEventListener('click', () => {
+  const panel = document.getElementById('panel')
+  panel.style.setProperty('overflow-x','visible')
+  panel.style.setProperty('overflow-y','clip')
   pic.setAttribute('src', 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAwAAAAYCAIAAABBUIs9AAAAF0lEQVR4nGOQqr1FEDGMKhpVNKqImooAURmfMIxc1KcAAAAASUVORK5CYII=')
   check(pic.offsetHeight, 24)
   check(pic.offsetWidth, 12)
