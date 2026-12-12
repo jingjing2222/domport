@@ -355,7 +355,7 @@ class NativeRuntime(
         var base = 0L
         val released: Int
         val prepared = try {
-            val batch = Dpm1.decode(bytes, layout = true, fonts = true)
+            val batch = Dpm1.decode(bytes, layout = true, fonts = true, clipping = true)
             base = batch.base
             require(batch.generation == generation && batch.surface == id)
             val images = batch.prepareImages { key -> SurfaceNative.image(handle, generation, key) }

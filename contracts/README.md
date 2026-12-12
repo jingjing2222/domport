@@ -37,6 +37,8 @@ Kinds 1 through 6 are box, text, image, editor, button and scroll. Props start w
 
 ### Optional layout properties
 
+Calling `dp_enable_clipping` after `dp_enable_layout` and before the first document separately enables property bit 6 on boxes. After the other enabled fields, read one byte. Values 1, 2 and 3 clip the horizontal axis, vertical axis or both. Zero restores visible overflow. An absent patch preserves the prior mask. Reject other values and clip updates on non-box views. Layout-only clients and original DPM1 clients receive their existing encodings.
+
 A surface that successfully registers [the layout backend](../crates/domport-ffi/src/images/domport_images.h) also accepts bits 3 and 4 in DPM1 property masks. All other surfaces retain the original encoding above. Bit 3 adds a little-endian u64 image key in the range 1 through 2⁶³ − 1 on an image view. An update may use zero to clear the previous image. Resolve keys on the document thread against the batch generation and release the returned buffer token exactly once after copying or decoding. Bit 4 adds six finite little-endian f32 values in CSS matrix order a, b, c, d, e, f. The transform already includes the CSS origin and is relative to the box's top-left corner. Translation values use CSS pixels. An identity matrix resets an earlier transform. Both decoders reject every remaining unknown mask bit.
 
 ## Sources, policy and evidence

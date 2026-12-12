@@ -44,6 +44,7 @@ pub struct Surface {
     current: Option<Active>,
     text: Option<NativeTextBackend>,
     images: Option<ImageBackend>,
+    clipping: bool,
 }
 
 impl Surface {
@@ -58,6 +59,7 @@ impl Surface {
             current: None,
             text: None,
             images: None,
+            clipping: false,
         })
     }
     pub fn id(&self) -> SurfaceId {
@@ -180,6 +182,19 @@ impl Surface {
     }
     pub fn layout_enabled(&self) -> bool {
         self.images.is_some()
+    }
+    pub fn enable_clipping(&mut self) -> PortResult<()> {
+        if !self.layout_enabled() {
+            return Err(PortError::Invalid);
+        }
+        if self.clipping || self.last_generation != 0 {
+            return Err(PortError::Busy);
+        }
+        self.clipping = true;
+        Ok(())
+    }
+    pub fn clipping_enabled(&self) -> bool {
+        self.clipping
     }
     pub fn resize(&mut self, viewport: Viewport) -> PortResult<()> {
         if !viewport.valid() {
