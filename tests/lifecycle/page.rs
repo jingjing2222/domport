@@ -977,3 +977,98 @@ fn strict_dynamic_trust_does_not_authorize_a_new_inline_script_body() -> PortRes
     assert!(f.page.complete());
     Ok(())
 }
+
+#[test]
+fn committed_cancel_keeps_the_live_scene_but_retires_old_work_before_or_after_eof() -> PortResult<()>
+{
+    use crate::{document::Surface, remote::Kind};
+    for eof in [false, true] {
+        let mut server = Server::new();
+        let mut surface = Surface::new(DOC.surface, VIEW)?;
+        let id = surface.load_url(&server.url("/document"))?;
+        let mut clock = 0;
+        let mut tick = |surface: &mut Surface| {
+            clock += 1_000_000;
+            surface.remote_step_with_cache(clock, true)
+        };
+        server.until(|s| {
+            tick(&mut surface)?;
+            Ok::<_, PortError>(s.requested("/document"))
+        })?;
+        let html = br#"<!doctype html><meta charset=utf-8><body><button>early</button>
+            <script>
+            globalThis.notices=[]
+            addEventListener("load",()=>notices.push("load"))
+            addEventListener("pageshow",()=>notices.push("show"))
+            const button=document.querySelector("button")
+            button.addEventListener("click",()=>button.textContent="still active")
+            fetch('/fetch').then(()=>notices.push("fetch")).catch(()=>notices.push("aborted fetch"))
+            import('/dynamic.mjs').then(()=>notices.push("module")).catch(()=>notices.push("aborted import"))
+            </script><img src="/pending.png"><script async src="/async.js"></script></body>"#;
+        if eof {
+            server.send(
+                "/document",
+                200,
+                "Content-Type: text/html; charset=utf-8\r\n",
+                html,
+            )
+        } else {
+            server.open_html("/document", html)
+        }
+        server.until(|server| {
+            let event = tick(&mut surface)?;
+            assert_ne!(event.kind, Kind::Failed);
+            let ready = surface.remote_page().is_some_and(|p| {
+                p.ready_state()
+                    == if eof {
+                        ReadyState::Interactive
+                    } else {
+                        ReadyState::Loading
+                    }
+            });
+            Ok::<_, PortError>(
+                ready
+                    && ["/pending.png", "/async.js", "/dynamic.mjs", "/fetch"]
+                        .iter()
+                        .all(|path| server.requested(path)),
+            )
+        })?;
+        let vm = surface.vm()?;
+        let first = surface.flush()?.unwrap();
+        let button = view(&first, "early");
+        surface.ack(first.generation, first.revision, true)?;
+        surface.cancel(id)?;
+        let terminal = tick(&mut surface)?;
+        assert_eq!((terminal.kind, terminal.request), (Kind::Cancelled, id));
+        assert_eq!(surface.cancel(id), Err(PortError::Stale));
+        assert_eq!(surface.generation(), Some(first.generation));
+        assert!(Rc::ptr_eq(&vm, &surface.vm()?));
+        let mut notices = vm.eval::<Vec<String>>("notices.slice()")?;
+        notices.sort();
+        assert_eq!(notices, ["aborted fetch", "aborted import"]);
+        assert_eq!(vm.eval::<String>("document.readyState")?, "complete");
+        assert!(vm.eval::<bool>("button.isConnected")?);
+        assert!(!surface.remote_page().unwrap().cacheable());
+        assert_eq!(surface.remote_page().unwrap().active_client().pending(), 0);
+        surface.click(click(&first, button))?;
+        for _ in 0..12 {
+            assert_eq!(tick(&mut surface)?.kind, Kind::None)
+        }
+        let update = surface.flush()?.unwrap();
+        assert!(update.ops.iter().any(|op|matches!(op,MountOp::Update{id,patch} if *id==button&&patch.text.as_deref()==Some("still active"))));
+        assert!(
+            !update
+                .ops
+                .iter()
+                .any(|op| matches!(op, MountOp::Create { .. }))
+        );
+        surface.ack(update.generation, update.revision, true)?;
+        assert_eq!(vm.eval::<i32>("notices.length")?, 2);
+        vm.eval::<()>("document.open();document.write('<body>after abort');document.close()")?;
+        let replacement = tick(&mut surface)?;
+        assert_eq!(replacement.kind, Kind::Commit);
+        assert!(replacement.generation > first.generation);
+        assert!(vm.eval::<bool>("true").is_err());
+    }
+    Ok(())
+}

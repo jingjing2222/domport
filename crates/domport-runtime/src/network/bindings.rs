@@ -379,6 +379,34 @@ impl Client {
     pub(super) fn forget_web(&self, id: RequestId) {
         self.web.requests.borrow_mut().remove(&id);
     }
+    pub(crate) fn abort_loading(&self, vm: &Rc<Vm<Document>>) -> PortResult<()> {
+        self.policy.require_live()?;
+        if !self
+            .web
+            .vm
+            .borrow()
+            .upgrade()
+            .is_some_and(|owner| Rc::ptr_eq(vm, &owner))
+        {
+            return Err(PortError::Stale);
+        }
+        let ids = self.web.requests.take();
+        self.cancel_all();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        vm.turn(|ctx| {
+            let hook: Function = ctx
+                .userdata::<Hooks>()
+                .ok_or_else(|| Exception::throw_message(ctx, "Missing network hooks"))?
+                .0
+                .clone();
+            for id in ids {
+                deliver(ctx, hook.clone(), id, ResponsePart::Cancelled)?;
+            }
+            Ok(())
+        })
+    }
     pub fn pump_web(&self, vm: &Rc<Vm<Document>>) -> PortResult<bool> {
         if let Err(e) = self.policy.require_live() {
             self.cancel_all();

@@ -7,6 +7,11 @@ pub(super) struct Child {
     offset: usize,
 }
 impl Child {
+    pub(super) fn abort_loading(&mut self) -> PortResult<()> {
+        self.ticket = None;
+        self.body = None;
+        self.page.abort_loading()
+    }
     fn advance(&mut self, now: u64) -> PortResult<bool> {
         if let Some(response) = self.body.as_ref() {
             let page = &mut self.page;

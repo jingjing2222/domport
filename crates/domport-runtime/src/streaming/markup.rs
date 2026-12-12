@@ -74,6 +74,10 @@ impl Markup {
     pub fn clear(&mut self) {
         self.0 = Rc::default();
     }
+    /// Discard pending input while retaining the installed document.open hook.
+    pub fn discard_input(&self) {
+        self.0.take();
+    }
     pub fn queued(&self) -> usize {
         self.0.borrow().bytes.len()
     }

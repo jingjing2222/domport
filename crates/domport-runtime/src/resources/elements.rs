@@ -165,6 +165,22 @@ impl Element {
         }
         Ok(())
     }
+    pub(super) fn abort_loading(&mut self, doc: &mut Document) -> PortResult<()> {
+        match &self.state {
+            State::Ready { .. } | State::Done => return Ok(()),
+            State::Sheet(sheet) if !sheet.pending() => return Ok(()),
+            State::Image(_, image) => {
+                if let Err(error) = doc.cancel_image(image)
+                    && !matches!(error, PortError::Stale | PortError::NotFound)
+                {
+                    return Err(error);
+                }
+            }
+            _ => {}
+        }
+        self.state = State::Done;
+        Ok(())
+    }
     pub fn lazy(&self) -> bool {
         matches!(self.state, State::Lazy)
     }

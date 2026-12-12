@@ -61,6 +61,7 @@ pub enum Event {
     Submitted(Revision),
     Acknowledged(Revision),
     Replaced,
+    Aborted,
     Closed,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -104,6 +105,7 @@ pub struct Page {
     submitted: Option<Revision>,
     blocked: bool,
     displayed: bool,
+    aborted: bool,
     closed: bool,
     trace: VecDeque<Trace>,
     sequence: u64,
@@ -182,6 +184,7 @@ impl Page {
             submitted: None,
             blocked: false,
             displayed: false,
+            aborted: false,
             closed: false,
             trace: Default::default(),
             sequence: 0,
@@ -289,7 +292,7 @@ impl Page {
         part: &ResponsePart,
     ) -> PortResult<usize> {
         self.active()?;
-        if self.identity() != document || self.request() != request {
+        if self.aborted || self.identity() != document || self.request() != request {
             return Err(PortError::Stale);
         }
         let result = self.stream.receive(document, request, part);
@@ -321,6 +324,7 @@ impl Page {
         self.dcl = false;
         self.blocked = false;
         self.displayed = false;
+        self.aborted = false;
         self.submitted = None;
         self.clock.elapsed = 0;
         self.note(Event::Replaced);
@@ -487,7 +491,8 @@ impl Page {
         Ok(())
     }
     pub fn cacheable(&self) -> bool {
-        self.complete()
+        !self.aborted
+            && self.complete()
             && self.submitted.is_none()
             && self.realm.client.pending() == 0
             && !self.stream.replacement_pending()
@@ -611,6 +616,28 @@ impl Page {
         if applied {
             self.note(Event::Acknowledged(revision))
         }
+        Ok(())
+    }
+    /// Stop only the current navigation. Preserve handlers, mounted views,
+    /// the acknowledged revision and the VM for subsequent user actions.
+    /// End readiness without manufacturing DOMContentLoaded, load or pageshow.
+    pub(crate) fn abort_loading(&mut self) -> PortResult<()> {
+        let vm = self.vm()?;
+        if self.aborted {
+            return Ok(());
+        }
+        self.aborted = true;
+        self.stream.abort_input();
+        self.requests = Default::default();
+        vm.with_document(|doc| self.graph.borrow_mut().abort_loading(doc))?;
+        for child in self.children.values_mut() {
+            child.abort_loading()?;
+        }
+        self.scripts.abort_loading()?;
+        self.realm.client.abort_loading(&vm)?;
+        self.ready = ReadyState::Complete;
+        vm.set_ready_state(self.ready)?;
+        self.note(Event::Aborted);
         Ok(())
     }
     pub fn close(&mut self) {
