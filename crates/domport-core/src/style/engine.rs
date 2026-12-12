@@ -295,7 +295,9 @@ impl StyleEngine {
             if tag == "base" {
                 if !has_base && let Some(href) = node.attributes.get("href") {
                     has_base = true;
-                    if let Ok(url) = Url::options().base_url(self.base.as_ref()).parse(href) {
+                    if let Ok(url) = Url::options().base_url(self.base.as_ref()).parse(href)
+                        && doc.allow_reference("base", url.as_str())
+                    {
                         base = Some(url)
                     }
                 }
@@ -308,6 +310,10 @@ impl StyleEngine {
                     continue;
                 }
                 let text = doc.text_content(node.id)?;
+                if !doc.allow_style(node.id, crate::dom::InlineKind::Element, &text) {
+                    self.owners.remove(&node.id);
+                    continue;
+                }
                 if self.owners.get(&node.id).and_then(|s| s.source.as_ref()) != Some(&text) {
                     let mut sheet = StyleSheet::parse(&text);
                     sheet.base_url = base.clone();
@@ -386,7 +392,7 @@ impl StyleEngine {
                     value,
                     ..
                 } => {
-                    if old_value == value {
+                    if old_value == value && name != "style" {
                         continue;
                     }
                     self.notify(&Read::Attribute(id, name.clone()));

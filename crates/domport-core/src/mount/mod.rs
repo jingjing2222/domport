@@ -3,6 +3,9 @@
 use crate::contract::*;
 use crate::dom::HOST_ROOT;
 use std::collections::{HashMap, HashSet};
+mod frames;
+pub use frames::FrameScene;
+pub(crate) use frames::is_frame_id;
 
 #[derive(Default)]
 pub(crate) struct MountState {
@@ -18,6 +21,20 @@ impl MountState {
     }
     pub fn busy(&self) -> bool {
         self.pending.is_some()
+    }
+    pub fn applied_node(&self, view: NodeId) -> Option<NodeId> {
+        self.applied.views.get(&view)?.node
+    }
+    pub fn applied_view(&self, node: NodeId) -> Option<NodeId> {
+        if self.applied_node(HOST_ROOT) == Some(node) {
+            return Some(HOST_ROOT);
+        }
+        let view = if node == HOST_ROOT {
+            u32::MAX as u64 + 1
+        } else {
+            node
+        };
+        (self.applied_node(view) == Some(node)).then_some(view)
     }
 
     pub fn target(&self, revision: Revision, view: NodeId) -> PortResult<NodeId> {
@@ -78,6 +95,7 @@ impl MountState {
     }
 }
 
+#[derive(Clone)]
 struct View {
     node: Option<NodeId>,
     parent: Option<NodeId>,
@@ -88,6 +106,8 @@ struct View {
 
 pub(crate) struct Scene {
     views: HashMap<NodeId, View>,
+    embedded: HashMap<NodeId, (DocumentId, NodeId)>,
+    bytes: HashMap<u64, std::rc::Rc<[u8]>>,
     // Stable traversal order with every parent before its children.
     order: Vec<NodeId>,
 }
@@ -99,6 +119,18 @@ impl Default for Scene {
 }
 
 impl Scene {
+    pub(crate) fn project_fonts(&mut self, font: impl Fn(NodeId) -> Option<TextFont>) {
+        for view in self.views.values_mut() {
+            if let Some(node) = view.node
+                && matches!(
+                    view.kind,
+                    ViewKind::Text | ViewKind::Button | ViewKind::Editor
+                )
+            {
+                view.props.font = font(node);
+            }
+        }
+    }
     pub fn new(body: Option<NodeId>, background: Option<u32>) -> Self {
         let root = View {
             node: body,
@@ -112,6 +144,8 @@ impl Scene {
         };
         Self {
             views: HashMap::from([(HOST_ROOT, root)]),
+            embedded: Default::default(),
+            bytes: Default::default(),
             order: vec![HOST_ROOT],
         }
     }
@@ -255,6 +289,10 @@ fn patch(old: &Props, new: &Props) -> Props {
         // Absent patch fields mean preserve, so clearing needs explicit values.
         background: (old.background != new.background).then_some(new.background.unwrap_or(0)),
         text: (old.text != new.text).then(|| new.text.clone().unwrap_or_default()),
+        image: (old.image != new.image).then_some(new.image.unwrap_or(0)),
+        transform: (old.transform != new.transform)
+            .then_some(new.transform.unwrap_or(crate::layout::Affine::IDENTITY.0)),
+        font: (old.font != new.font).then(|| new.font.clone()).flatten(),
     }
 }
 

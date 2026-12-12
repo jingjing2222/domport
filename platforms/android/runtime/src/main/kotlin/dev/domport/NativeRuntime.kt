@@ -32,6 +32,8 @@ class NativeRuntime(
     private var view = WeakReference<DomportView>(null)
     private val stopped = AtomicBoolean(false)
     private val active = AtomicLong(0)
+    private val presentation = BodyPresentation()
+    var onNavigation: ((DomportNavigation) -> Unit)? = null
     // Main thread, including completions delivered by arbitrary provider threads.
     private var extensions: DomportExtensions? = null
     private val pending = mutableMapOf<Long, ExtensionTicket>()
@@ -41,6 +43,8 @@ class NativeRuntime(
     private var trusted = false
     private val retired = mutableMapOf<ExtensionOperation, Long>()
     private var handle = 0L
+    private var remote: RemoteNavigation? = null
+    private lateinit var remoteDirectory: java.io.File
     private var widthSequence = 0L
     private var batchEpoch = 0L
     private val deferred = ArrayDeque<() -> Unit>()
@@ -50,6 +54,7 @@ class NativeRuntime(
         checkMain()
         check(!stopped.get() && !::document.isInitialized && id > 0)
         view = WeakReference(host)
+        remoteDirectory = java.io.File(host.context.applicationContext.noBackupFilesDir, "Domport/Remote")
         this.extensions = extensions
         thread.start()
         document = Handler(thread.looper)
@@ -98,9 +103,38 @@ class NativeRuntime(
         }
     }
 
+    private fun navigation(): RemoteNavigation = remote ?: RemoteNavigation(
+        handle, stopped::get, ::acceptNavigation, { status -> error(status, "navigation") },
+        { if (active.get() > 0) afterTurn() },
+    ).also { remote = it }
+
+    /** Host-owned profile. Custom roots are only admitted in opt-in test builds. */
+    fun configureRemote(directory: String, account: String, testRootPEM: ByteArray? = null,
+                        scripting: Boolean = true) {
+        checkMain()
+        val copied = testRootPEM?.copyOf()
+        whenReady { navigation().configure(directory, account, copied, scripting) }
+    }
+
+    private fun acceptNavigation(event: DomportNavigation) {
+        if (event.kind == DomportNavigation.Kind.COMMIT) {
+            if (event.generation <= active.get()) return
+            committed(event.generation, HTML, null, fromRemote = true, park = event.park, restore = event.restore)
+        }
+        main.post {
+            if (!stopped.get() && (event.kind == DomportNavigation.Kind.START ||
+                    event.generation == 0L || view.get()?.generation == event.generation)) {
+                onNavigation?.invoke(event)
+            }
+        }
+    }
+
     override fun enqueue(request: HostRequest) {
         when (request) {
             is HostRequest.Load -> load(HTML, request.document.content(), request.document.baseURL.toASCIIString())
+            is HostRequest.Navigate, HostRequest.Back, HostRequest.Forward,
+            HostRequest.Retry, HostRequest.Cancel ->
+                whenReady { navigation().navigate(request) { remoteDirectory.absolutePath } }
             else -> error(-1, "source")
         }
     }
@@ -114,12 +148,14 @@ class NativeRuntime(
         committed(generation, kind, null)
     }
 
-    private fun committed(generation: Long, kind: Int, host: TrustedExtensionHost?) {
+    private fun committed(generation: Long, kind: Int, host: TrustedExtensionHost?, fromRemote: Boolean = false,
+                          park: Long = 0, restore: Long = 0) {
         if (generation <= 0) {
             // Failed candidates preserve the current document and provider.
             error(generation.toInt(), "load")
             return
         }
+        if (!fromRemote) remote?.replaced()
         active.set(generation)
         trusted = host != null
         retired.clear()
@@ -130,10 +166,20 @@ class NativeRuntime(
             revoked.clear()
             accessByOperation.clear()
             host?.registrations?.forEach { accessByOperation[it.operation] = it.access }
-            view.get()?.commitGeneration(id, generation)
+            view.get()?.let { document ->
+                document.commitGeneration(id, generation, park, restore)
+                if (restore != 0L) {
+                    presentation.schedule(document, HostEvent(id, generation, document.revision, System.nanoTime())) { frame ->
+                        if (!stopped.get() && active.get() == frame.generation) {
+                            try { document.contentPresented(frame) }
+                            catch (_: RuntimeException) { error(FAILED, "observer", frame.generation) }
+                        }
+                    }
+                }
+            }
         }
         report("loaded", generation, "kind" to kind, "documentThread" to android.os.Process.myTid())
-        afterTurn()
+        if (!fromRemote) afterTurn()
     }
 
     /**
@@ -239,7 +285,7 @@ class NativeRuntime(
         val status = SurfaceNative.click(handle, tap.surfaceId, tap.generation, tap.revision,
             tap.viewId, tap.x, tap.y, tap.monotonicNs)
         when (status) {
-            OK -> afterTurn()
+            OK -> if (remote?.pollAfterInput() != true) afterTurn()
             STALE -> report("stale-input", active.get(), "oldGeneration" to tap.generation,
                 "oldRevision" to tap.revision, "status" to status)
             else -> error(status, "click")
@@ -300,6 +346,28 @@ class NativeRuntime(
         val token = output[1]
         val epoch = ++batchEpoch
         val length = bytes.capacity()
+        var base = 0L
+        val released: Int
+        val prepared = try {
+            val batch = Dpm1.decode(bytes, layout = true, fonts = true)
+            base = batch.base
+            require(batch.generation == generation && batch.surface == id)
+            val images = batch.prepareImages { key -> SurfaceNative.image(handle, generation, key) }
+            batch to images
+        } catch (_: RuntimeException) {
+            SurfaceNative.ack(handle, generation, base, false)
+            error(FAILED, "layout", generation)
+            return true
+        } catch (_: OutOfMemoryError) {
+            SurfaceNative.ack(handle, generation, base, false)
+            error(FAILED, "image-memory", generation)
+            return true
+        } finally {
+            // The batch and bitmaps own all data. A dropped UI callback
+            // or a failed image decode must never retain the native lease.
+            released = SurfaceNative.release(token)
+            if (released != OK) error(released, "release", generation)
+        }
         val posted = main.post {
             val host = view.get()
             var applied: HostEvent? = null
@@ -308,7 +376,7 @@ class NativeRuntime(
                 if (!stopped.get() && host != null && active.get() == generation &&
                     host.generation == generation && host.surfaceId == id) {
                     revision = host.revision
-                    applied = host.applyBatch(bytes.asReadOnlyBuffer())
+                    applied = host.applyBatch(prepared.first, prepared.second)
                 }
             } catch (_: RuntimeException) {
                 // Observers run after MountTree.commit(). A listener failure
@@ -319,9 +387,15 @@ class NativeRuntime(
                     error(FAILED, "observer", generation)
                 } else error(FAILED, "mount", generation)
             } finally {
-                val released = SurfaceNative.release(token)
-                if (released != OK) error(released, "release", generation)
                 val mounted = applied
+                if (mounted != null && host != null && !stopped.get()) {
+                    presentation.schedule(host, mounted) { frame ->
+                        if (!stopped.get() && active.get() == frame.generation) {
+                            try { host.contentPresented(frame) }
+                            catch (_: RuntimeException) { error(FAILED, "observer", frame.generation) }
+                        }
+                    }
+                }
                 schedule {
                     if (active.get() != generation) return@schedule
                     val status = SurfaceNative.ack(handle, generation, mounted?.revision ?: revision, mounted != null)
@@ -335,8 +409,7 @@ class NativeRuntime(
             }
         }
         if (!posted) {
-            SurfaceNative.release(token)
-            SurfaceNative.ack(handle, generation, 0, false)
+            SurfaceNative.ack(handle, generation, base, false)
             error(FAILED, "ui", generation)
         }
         return true
@@ -345,6 +418,8 @@ class NativeRuntime(
     override fun dispose() {
         checkMain()
         if (!stopped.compareAndSet(false, true)) return
+        presentation.stop()
+        onNavigation = null
         view.clear()
         pending.clear()
         revoked.clear()
@@ -352,6 +427,8 @@ class NativeRuntime(
         extensions = null
         if (!::document.isInitialized) return
         document.post {
+            remote?.replaced()
+            remote = null
             deferred.clear()
             val status = if (handle == 0L) OK else SurfaceNative.close(handle)
             handle = 0

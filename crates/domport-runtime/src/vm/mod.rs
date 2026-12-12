@@ -40,6 +40,7 @@ struct Realm {
 pub struct Vm<D: DocumentPort + 'static> {
     realm: RefCell<Option<Realm>>,
     revoked: Cell<bool>,
+    suspended: Cell<bool>,
     entered: Cell<bool>,
     pub(crate) web: crate::web::State,
     document: Rc<RefCell<D>>,
@@ -94,6 +95,7 @@ impl<D: DocumentPort + 'static> Vm<D> {
         let budget = TurnBudget::install(&runtime, limits.turn_timeout);
         Ok(Self {
             revoked: Cell::new(false),
+            suspended: Cell::new(false),
             entered: Cell::new(false),
             web,
             realm: RefCell::new(Some(Realm {
@@ -112,6 +114,9 @@ impl<D: DocumentPort + 'static> Vm<D> {
         self.id
     }
     pub fn last_width_read(&self) -> PortResult<Option<bindings::WidthRead>> {
+        if self.suspended.get() {
+            return Err(PortError::Stale);
+        }
         if self.revoked.get() {
             return Err(PortError::Closed);
         }
@@ -129,6 +134,9 @@ impl<D: DocumentPort + 'static> Vm<D> {
     // QuickJS must never be locked recursively. Nested script work runs
     // inside the current Ctx, without entering another top-level turn.
     fn in_realm<T>(&self, run: impl FnOnce(&Realm) -> PortResult<T>) -> PortResult<T> {
+        if self.suspended.get() {
+            return Err(PortError::Stale);
+        }
         if self.revoked.get() {
             return Err(PortError::Closed);
         }
@@ -198,7 +206,6 @@ impl<D: DocumentPort + 'static> Vm<D> {
     /// Returns whether the default action may run. Resolve the hit in Rust
     /// before entering JS, then release the document borrow for reentrant writes.
     pub fn click(&self, tap: Tap) -> PortResult<bool> {
-        let dispatch = self.in_realm(|realm| Ok(realm.dispatch.clone()))?;
         if tap.surface_id != self.id.surface || tap.generation != self.id.generation {
             return Err(PortError::Stale);
         }
@@ -210,6 +217,10 @@ impl<D: DocumentPort + 'static> Vm<D> {
             .try_borrow()
             .map_err(|_| PortError::Busy)?
             .click(tap)?;
+        self.click_path(path, tap)
+    }
+    pub(crate) fn click_path(&self, path: EventPath, tap: Tap) -> PortResult<bool> {
+        let dispatch = self.in_realm(|realm| Ok(realm.dispatch.clone()))?;
         self.turn(|ctx| {
             let deliver = dispatch.restore(ctx)?;
             deliver.call((path.nodes, tap.x, tap.y, tap.monotonic_ns as f64 / 1e6))
@@ -218,6 +229,9 @@ impl<D: DocumentPort + 'static> Vm<D> {
     /// Keep the RefCell and its guards private. The caller cannot retain a
     /// borrow past this call, including when the VM is about to be dropped.
     pub fn with_document<T>(&self, access: impl FnOnce(&mut D) -> PortResult<T>) -> PortResult<T> {
+        if self.suspended.get() {
+            return Err(PortError::Stale);
+        }
         if self.revoked.get() {
             return Err(PortError::Closed);
         }
@@ -241,14 +255,23 @@ impl<D: DocumentPort + 'static> Vm<D> {
     pub(crate) fn mark_revoked(&self) {
         self.revoked.set(true);
     }
+    pub(crate) fn suspend(&self, value: bool) -> PortResult<()> {
+        if self.revoked.get() {
+            return Err(PortError::Closed);
+        }
+        self.suspended.set(value);
+        Ok(())
+    }
     /// If an engine callback is still borrowing the VM, finish teardown on
     /// its return. Closing an already-closed VM is idempotent.
     pub(crate) fn revoke(&self) {
         self.mark_revoked();
         if let (Ok(mut realm), Ok(mut document)) =
             (self.realm.try_borrow_mut(), self.document.try_borrow_mut())
-            && realm.take().is_some()
+            && let Some(closing) = realm.take()
         {
+            closing.context.with(|ctx| crate::scripts::shutdown(&ctx));
+            drop(closing);
             document.close();
         }
     }

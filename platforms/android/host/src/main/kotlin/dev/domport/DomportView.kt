@@ -1,6 +1,7 @@
 package dev.domport
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Looper
 import android.util.AttributeSet
@@ -72,6 +73,11 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private var tree: MountTree? = null
     private val views = mutableMapOf<Long, View>()
     private val params = mutableMapOf<Long, FrameParams>()
+    private data class Parked(
+        val tree: MountTree, val views: Map<Long, View>, val params: Map<Long, FrameParams>,
+        val roots: List<View>, val created: Long, val color: Int,
+    )
+    private var parked: Parked? = null
     private var runtime: DomportRuntime? = null
     private var extensions: DomportExtensions? = null
     private var disposed = false
@@ -101,16 +107,32 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         viewport?.let(port::resize)
     }
     fun nativeView(id: Long): View? { mainThread(); return views[id] }
-    fun commitGeneration(surface: Long, next: Long) {
+    fun commitGeneration(surface: Long, next: Long) = commitGeneration(surface, next, 0, 0)
+    internal fun commitGeneration(surface: Long, next: Long, park: Long, restore: Long) {
         mainThread()
         check(!disposed)
         require(tree == null || (surfaceId == surface && next > generation))
-        val nextTree = MountTree(surface, next)
+        require(park == 0L || park == generation)
+        val incoming = if (restore == 0L) null else requireNotNull(parked).also {
+            require(it.tree.surface == surface && it.tree.generation == restore)
+        }
+        val nextTree = incoming?.tree?.restored(next) ?: MountTree(surface, next)
+        parked = if (park == 0L) null else Parked(
+            requireNotNull(tree), views.filterKeys { it != 1L }, params.toMap(),
+            List(childCount) { getChildAt(it) }, creationCount,
+            (background as? android.graphics.drawable.ColorDrawable)?.color ?: Color.TRANSPARENT,
+        )
         clearViews()
         views[1] = this
         tree = nextTree
-        installClick(this, 1L)
-        creationCount = 0
+        if (incoming != null) {
+            views.putAll(incoming.views)
+            params.putAll(incoming.params)
+            setBackgroundColor(incoming.color)
+            incoming.roots.forEach { addView(it) }
+        }
+        for ((id, view) in views) installClick(view, id)
+        creationCount = incoming?.created ?: 0
         presented = false
     }
     private fun clearViews() {
@@ -133,13 +155,14 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         val view = viewProvider?.create(op.kind, op.id) ?: when (op.kind) {
             ViewKind.BOX -> NativeBox(context)
             ViewKind.TEXT -> TextView(context).apply { includeFontPadding = false }
-            ViewKind.IMAGE -> ImageView(context)
+            ViewKind.IMAGE -> ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_XY }
             ViewKind.EDITOR -> EditText(context)
             ViewKind.BUTTON -> Button(context)
             ViewKind.SCROLL -> ScrollView(context)
         }
         require(view.parent == null && view !== this)
         if (op.kind == ViewKind.BOX || op.kind == ViewKind.SCROLL) require(view is ViewGroup)
+        if (op.kind == ViewKind.IMAGE) require(view is ImageView)
         if (op.kind in listOf(ViewKind.TEXT, ViewKind.BUTTON, ViewKind.EDITOR)) require(view is TextView)
         installClick(view, op.id)
         return view
@@ -189,7 +212,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             }
         }
     }
-    private fun patch(id: Long, props: Props) {
+    private fun patch(id: Long, props: Props, images: Map<Long, Bitmap>) {
         val view = views.getValue(id)
         props.frame?.let { frame ->
             val p = params.getValue(id)
@@ -204,13 +227,24 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         }
         props.rgba?.let { view.setBackgroundColor(Integer.rotateRight(it, 8)) }
         props.text?.let { (view as TextView).text = it }
+        props.font?.let { font ->
+            val label = view as TextView
+            label.typeface = font.face ?: DomportText.systemTypeface(font.family)
+            // Match the document shaper at fractional display densities.
+            label.paint.isSubpixelText = true
+            label.paint.hinting = android.graphics.Paint.HINTING_OFF
+            label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, font.size)
+        }
+        props.image?.let { (view as ImageView).setImageBitmap(images[it]) }
+        props.transform?.let { applyCssMatrix(view, it, resources.displayMetrics.density) }
     }
     /** Decode, validate topology and prepare native allocations before touching the tree. */
-    fun applyBatch(bytes: ByteBuffer): HostEvent {
+    fun applyBatch(bytes: ByteBuffer): HostEvent = applyBatch(Dpm1.decode(bytes), emptyMap())
+    internal fun applyBatch(batch: Batch, images: Map<Long, Bitmap>): HostEvent {
         mainThread()
         check(!disposed)
         val current = checkNotNull(tree)
-        val batch = Dpm1.decode(bytes)
+        require(batch.imageKeys().all(images::containsKey))
         val transaction = current.Transaction(batch, resources.displayMetrics.density)
         val fresh = mutableMapOf<Long, View>()
         for (op in batch.ops) if (op is Op.Create) {
@@ -225,9 +259,9 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
                     views[id] = fresh.getValue(id)
                     params[id] = FrameParams()
                     creationCount++
-                    patch(id, op.props)
+                    patch(id, op.props, images)
                 }
-                is Op.Update -> patch(id, op.props)
+                is Op.Update -> patch(id, op.props, images)
                 is Op.Insert -> {
                     val view = views.getValue(id)
                     if (op.move) (view.parent as ViewGroup).removeView(view)
@@ -298,6 +332,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         mainThread()
         if (disposed) return
         disposed = true
+        parked = null
         clearViews()
         runtime?.dispose()
         runtime = null

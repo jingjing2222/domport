@@ -1,1 +1,4 @@
 -keep class dev.domport.SurfaceNative { *; }
+-keep class dev.domport.RemoteNative { *; }
+-keep class dev.domport.DomportText { *; }
+-keep class dev.domport.DomportWebFonts { *; }

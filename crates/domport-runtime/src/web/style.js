@@ -49,9 +49,10 @@
       return computed ? '' : port.cssText?.(handle) ?? node.getAttribute('style') ?? ''
     }
     set cssText(value) {
-      const { node, computed } = records.get(this)
+      const { node, handle, computed } = records.get(this)
       if (computed) failure('NoModificationAllowedError')
-      node.setAttribute('style', value)
+      if (port.setCssText) port.setCssText(handle, String(value ?? ''))
+      else node.setAttribute('style', value)
     }
     get length() { return this.properties().length }
     item(index) { return this.properties()[index >>> 0] ?? '' }
@@ -89,38 +90,46 @@
     if (pseudo && /^(::part|::slotted)/i.test(pseudo)) throw new TypeError('Invalid pseudo-element')
     return new CSSStyleDeclaration(token, node, true, pseudo ?? '')
   }
-  const scroll = new WeakMap()
   const finite = x => Number.isFinite(x) ? x : 0
+  function offset(node, axis) {
+    const parent = node.offsetParent
+    return Math.round(port.frame(id(node))[axis] - (parent ? port.frame(id(parent))[axis] : 0))
+  }
   define(Element.prototype, {
-    getBoundingClientRect() { return new DOMRect(...port.frame(id(this))) },
+    getBoundingClientRect() { return new DOMRect(...port.rect(id(this))) },
     getClientRects() {
-      const rects = this.isConnected && (!port.computed || dom.computed(this).display !== 'none') ? [this.getBoundingClientRect()] : []
+      const boxed = this.isConnected && (!port.computed || !['contents', 'none'].includes(dom.computed(this).display))
+      const rects = boxed ? [this.getBoundingClientRect()] : []
       Object.defineProperty(rects, 'item', { value: i => rects[i >>> 0] ?? null })
       return rects
     },
-    get scrollTop() { return scroll.get(this)?.top ?? 0 },
+    get scrollTop() { return port.scrollMetrics(id(this))[1] },
     set scrollTop(v) { this.scrollTo({ top: v }) },
-    get scrollLeft() { return scroll.get(this)?.left ?? 0 },
+    get scrollLeft() { return port.scrollMetrics(id(this))[0] },
     set scrollLeft(v) { this.scrollTo({ left: v }) },
     scrollTo(options, y) {
       const { left = this.scrollLeft, top = this.scrollTop } = arguments.length === 2 ? { left: options, top: y } : options
-      scroll.set(this, { top: finite(top), left: finite(left) })
+      port.setScroll(id(this), finite(Number(left)), finite(Number(top)))
     },
-    get clientWidth() { return this === document.documentElement ? innerWidth : Math.round(this.getBoundingClientRect().width) },
-    get clientHeight() { return this === document.documentElement ? innerHeight : Math.round(this.getBoundingClientRect().height) },
-    get scrollWidth() { return Math.max(this.clientWidth, this.offsetWidth ?? 0) },
-    get scrollHeight() { return Math.max(this.clientHeight, this.offsetHeight ?? 0) }
+    get clientWidth() { return this === document.documentElement ? innerWidth : Math.round(port.scrollMetrics(id(this))[2]) },
+    get clientHeight() { return this === document.documentElement ? innerHeight : Math.round(port.scrollMetrics(id(this))[3]) },
+    get scrollWidth() { return Math.round(port.scrollMetrics(id(this))[4]) },
+    get scrollHeight() { return Math.round(port.scrollMetrics(id(this))[5]) }
   })
   define(HTMLElement.prototype, {
     get offsetParent() {
       if (!this.isConnected || this === document.body || this === document.documentElement) return null
       for (let p = this.parentElement; p; p = p.parentElement) {
-        if (p === document.body || (port.computed && dom.computed(p).position !== 'static')) return p
+        if (p === document.body) return p
+        if (port.computed) {
+          const style = dom.computed(p)
+          if (style.display !== 'contents' && style.position !== 'static') return p
+        }
       }
       return null
     },
-    get offsetLeft() { return Math.round(this.getBoundingClientRect().left - (this.offsetParent?.getBoundingClientRect().left ?? 0)) },
-    get offsetTop() { return Math.round(this.getBoundingClientRect().top - (this.offsetParent?.getBoundingClientRect().top ?? 0)) }
+    get offsetLeft() { return offset(this, 0) },
+    get offsetTop() { return offset(this, 1) }
   })
   for (const C of [HTMLElement, SVGElement]) define(C.prototype, {
     get style() {

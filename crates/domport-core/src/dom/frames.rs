@@ -1,0 +1,96 @@
+use super::*;
+use crate::mount::{FrameScene, Scene};
+
+/// A reusable factory for fresh per-document caches. It retains only weak
+/// references to the surface's synchronous native callbacks.
+#[derive(Default)]
+pub struct DocumentBackends {
+    text: NativeTextPort,
+    images: Images,
+}
+impl DocumentBackends {
+    pub fn new(text: Option<&NativeTextBackend>, images: Option<&ImageBackend>) -> Self {
+        let mut slots = Images::default();
+        slots.register(images);
+        Self {
+            text: text.map(NativeTextBackend::port).unwrap_or_default(),
+            images: slots,
+        }
+    }
+    pub fn empty(&self, id: DocumentId, viewport: Viewport) -> PortResult<Document> {
+        let mut doc = Document::empty(id, viewport)?;
+        doc.text = self.text.next_document();
+        doc.images = self.images.next_document();
+        Ok(doc)
+    }
+}
+impl Document {
+    pub(super) fn composite_scene(&self) -> PortResult<Scene> {
+        let mut scene = self.layout.scene(&self.tree);
+        if self.web_scope != 0 {
+            scene.project_fonts(|node| self.mounted_font(node));
+        }
+        for (&owner, child) in &self.frames {
+            scene.embed(owner, child)?;
+        }
+        Ok(scene)
+    }
+    /// Capture a changed child without opening a second ACK transaction.
+    /// The outer document owns the single native commit for the whole tree.
+    pub fn take_frame_scene(&mut self) -> PortResult<Option<FrameScene>> {
+        self.check()?;
+        if !self.render_dirty {
+            return Ok(None);
+        }
+        self.update_layout()?;
+        let scene = FrameScene::capture(self.id, self.viewport, self.composite_scene()?, |key| {
+            self.images.bytes(key)
+        })?;
+        self.render_dirty = false;
+        Ok(Some(scene))
+    }
+    pub fn publish_frame(&mut self, owner: NodeId, frame: FrameScene) -> PortResult<()> {
+        if !matches!(&self.node_ref(owner)?.kind,NodeKind::Element(tag) if tag=="iframe")
+            || !self.is_connected(owner)?
+        {
+            return Err(PortError::Hierarchy);
+        }
+        if frame.document.surface != self.id.surface
+            || frame.document.generation <= self.id.generation
+            || self
+                .frames
+                .iter()
+                .any(|(&id, other)| id != owner && other.document == frame.document)
+            || self
+                .frames
+                .get(&owner)
+                .is_some_and(|prior| prior.document.generation > frame.document.generation)
+        {
+            return Err(PortError::Stale);
+        }
+        self.frames.insert(owner, frame);
+        self.render_dirty = true;
+        Ok(())
+    }
+    pub fn unpublish_frame(&mut self, owner: NodeId, document: DocumentId) -> PortResult<()> {
+        self.check()?;
+        if let Some(child) = self.frames.get(&owner) {
+            if child.document != document {
+                return Err(PortError::Stale);
+            }
+            self.frames.remove(&owner);
+            self.render_dirty = true;
+        }
+        Ok(())
+    }
+    pub fn frame_target(&self, tap: Tap) -> PortResult<Option<(DocumentId, NodeId)>> {
+        self.check()?;
+        if !tap.x.is_finite() || !tap.y.is_finite() {
+            return Err(PortError::Invalid);
+        }
+        if tap.surface_id != self.id.surface || tap.generation != self.id.generation {
+            return Err(PortError::Stale);
+        }
+        self.mount.embedded(tap.revision, tap.view_id)
+    }
+}

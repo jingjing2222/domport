@@ -22,6 +22,20 @@ public enum RuntimeEvent: Sendable {
 /// first real viewport arrives. No synchronous UI-to-document wait is needed.
 @MainActor public final class DomportDocumentRuntime: DomportRuntime {
     public var onEvent: ((RuntimeEvent) -> Void)?
+    private let presentation = BodyPresentation()
+    private var cachedViews: (generation: UInt64, park: UInt64, restore: UInt64)?
+#if canImport(DomportRemoteCore)
+    public var onNavigation: ((DomportNavigation) -> Void)?
+
+    /// Configure only with native host state. A test CA requires an opt-in build.
+    public func configureRemote(directory: String, account: String, testRootPEM: Data? = nil,
+                                scripting: Bool = true) throws {
+        try requireHost()
+        let data = try RemoteCommand.profile(directory: directory, account: account,
+                                             testRootPEM: testRootPEM, scripting: scripting)
+        inbox.send(.remote(.configure(data)))
+    }
+#endif
     private weak var host: DomportView?
     private let inbox = DocumentInbox()
     private lazy var nativeDispatch = NativeDispatch(inbox: inbox)
@@ -44,6 +58,18 @@ public enum RuntimeEvent: Sendable {
         switch request {
         case .load(let document):
             inbox.send(.load(document, kind: DP_HTML))
+#if canImport(DomportRemoteCore)
+        case .navigate(let url):
+            guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  url.host?.isEmpty == false, url.user == nil, url.password == nil else {
+                throw HostFailure(generation: host?.generation ?? 0, code: "domport.runtime.invalidURL")
+            }
+            inbox.send(.remote(.navigate(url)))
+        case .back: inbox.send(.remote(.back))
+        case .forward: inbox.send(.remote(.forward))
+        case .retry: inbox.send(.remote(.retry))
+        case .cancel: inbox.send(.remote(.cancel))
+#endif
         default:
             throw HostFailure(generation: host?.generation ?? 0, code: "domport.runtime.unsupported")
         }
@@ -106,6 +132,12 @@ public enum RuntimeEvent: Sendable {
         }
         guard !disposed, let host, !host.isDisposed else { return }
         switch output {
+        case let .cachedViews(generation, park, restore):
+            cachedViews = (generation, park, restore)
+#if canImport(DomportRemoteCore)
+        case .navigation(let event):
+            onNavigation?(event)
+#endif
         case .trust(let trust):
             nativeDispatch.replace(with: trust)
         case .request(let call):
@@ -113,7 +145,15 @@ public enum RuntimeEvent: Sendable {
         case .event(let event):
             switch event {
             case .committed(let generation):
-                do { try host.commit(generation: generation) }
+                let transition = cachedViews?.generation == generation ? cachedViews : nil
+                cachedViews = nil
+                do {
+                    try host.commit(generation: generation, park: transition?.park ?? 0,
+                                    restore: transition?.restore ?? 0)
+                    if let transition, transition.restore != 0 {
+                        presentation.schedule(host) { [weak host] event in host?.contentPresented(event) }
+                    }
+                }
                 catch { reject("commit", host: host); return }
             case let .failed(generation, operation, status):
                 host.report(HostFailure(generation: generation, code: "domport.\(operation).\(status)"))
@@ -121,14 +161,17 @@ public enum RuntimeEvent: Sendable {
                 break
             }
             onEvent?(event)
-        case let .batch(generation, data):
+        case let .batch(generation, batch, images, byteCount):
             let previous = host.revision
             do {
                 guard generation == host.generation else { throw MountError.stale }
-                let revision = try host.apply(data)
+                let revision = try host.apply(batch, images: images)
                 inbox.send(.ack(generation: generation, revision: revision, applied: true))
+                presentation.schedule(host) { [weak host] event in
+                    host?.contentPresented(event)
+                }
                 if !disposed {
-                    onEvent?(.mounted(generation: generation, revision: revision, byteCount: data.count))
+                    onEvent?(.mounted(generation: generation, revision: revision, byteCount: byteCount))
                 }
             } catch {
                 inbox.send(.ack(generation: generation, revision: previous, applied: false))
@@ -145,6 +188,10 @@ public enum RuntimeEvent: Sendable {
     public func dispose() {
         guard !disposed else { return }
         disposed = true
+        presentation.stop()
+#if canImport(DomportRemoteCore)
+        onNavigation = nil
+#endif
         nativeDispatch.replace(with: nil)
         nativeDispatch.provider = nil
         host = nil

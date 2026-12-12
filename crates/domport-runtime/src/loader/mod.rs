@@ -5,7 +5,7 @@ use domport_core::{
     dom::Document,
     html::{DomAccess, HtmlFragment, HtmlMetadata, HtmlParser, ParserScript},
 };
-use rquickjs::{Ctx, Exception, Function};
+use rquickjs::{CatchResultExt, Ctx, Exception, Function};
 use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
@@ -21,6 +21,10 @@ mod tests;
 #[path = "../../../../tests/css/runtime.rs"]
 mod style_tests;
 
+#[cfg(test)]
+#[path = "../../../../tests/layout/runtime.rs"]
+mod layout_tests;
+
 impl DomAccess for Vm<Document> {
     fn with_dom<T>(&self, f: impl FnOnce(&mut Document) -> PortResult<T>) -> PortResult<T> {
         self.with_document(f)
@@ -28,11 +32,14 @@ impl DomAccess for Vm<Document> {
 }
 
 type Parser = HtmlParser<Rc<Vm<Document>>>;
+type WrittenPolicy = Rc<dyn Fn(&ParserScript) -> PortResult<bool>>;
 
 struct Stream {
     parser: RefCell<Parser>,
     active: Cell<Option<InsertionPoint>>,
     trusted_local: Cell<bool>,
+    written_policy: RefCell<Option<WrittenPolicy>>,
+    written_errors: RefCell<Vec<(InsertionPoint, String)>>,
     evaluated: RefCell<HashSet<u64>>,
 }
 
@@ -68,6 +75,8 @@ impl HtmlLoader {
             parser: RefCell::new(parser),
             active: Cell::new(None),
             trusted_local: Cell::new(false),
+            written_policy: RefCell::default(),
+            written_errors: RefCell::default(),
             evaluated: RefCell::default(),
         });
         let metadata = Rc::downgrade(&stream);
@@ -109,11 +118,29 @@ impl HtmlLoader {
     pub fn identity(&self) -> DocumentId {
         self.vm.identity()
     }
+
+    /// The remote scheduler must explicitly authorize each written inline
+    /// classic. Other scripts stay paused for normal document-thread routing.
+    pub(crate) fn written_policy(&self, policy: WrittenPolicy) {
+        self.stream.written_policy.replace(Some(policy));
+    }
+
+    pub(crate) fn active_point(&self) -> impl Fn() -> bool + 'static {
+        let owner = Rc::downgrade(&self.stream);
+        move || owner.upgrade().is_some_and(|s| s.active.get().is_some())
+    }
     pub fn url(&self) -> &Url {
         &self.base
     }
     pub fn state(&self) -> PortResult<ParserState> {
         self.stream.parser.borrow().state()
+    }
+    pub(crate) fn was_evaluated(&self, point: InsertionPoint) -> bool {
+        point.document == self.identity()
+            && self.stream.evaluated.borrow().contains(&point.sequence)
+    }
+    pub(crate) fn take_written_errors(&self) -> Vec<(InsertionPoint, String)> {
+        self.stream.written_errors.take()
     }
     pub fn script(&self, point: InsertionPoint) -> PortResult<ParserScript> {
         self.stream.parser.borrow().script(point)
@@ -268,15 +295,19 @@ impl Stream {
     fn write_from_js(&self, ctx: &Ctx<'_>, markup: &str) -> rquickjs::Result<()> {
         let failure = |e: PortError| Exception::throw_message(ctx, &e.to_string());
         let outer = self.active.get().ok_or_else(|| failure(PortError::Stale))?;
-        self.parser
-            .try_borrow_mut()
-            .map_err(|_| failure(PortError::Busy))?
-            .write(outer, markup)
-            .map_err(failure)?;
+        {
+            let mut parser = self
+                .parser
+                .try_borrow_mut()
+                .map_err(|_| failure(PortError::Busy))?;
+            if parser.state().map_err(failure)? != ParserState::Suspended(outer) {
+                return parser.queue_outer_write(outer, markup).map_err(failure);
+            }
+            parser.write(outer, markup).map_err(failure)?;
+        }
         crate::web::collect(ctx)?;
-        // Only the explicitly trusted local entry may immediately run nested
-        // inline scripts. A remote scheduler must authorize each new source.
-        if self.trusted_local.get() {
+        let policy = self.written_policy.borrow().clone();
+        if self.trusted_local.get() || policy.is_some() {
             loop {
                 let state = self.parser.borrow().state().map_err(failure)?;
                 let ParserState::Suspended(point) = state else {
@@ -286,6 +317,11 @@ impl Stream {
                     break;
                 }
                 let script = self.parser.borrow().script(point).map_err(failure)?;
+                if let Some(allow) = &policy
+                    && (inline_classic(&script) != Ok(true) || !allow(&script).map_err(failure)?)
+                {
+                    break;
+                }
                 if inline_classic(&script).map_err(failure)? {
                     self.begin(point).map_err(failure)?;
                     // Evaluate in the active context. Re-entering Vm::turn
@@ -293,7 +329,24 @@ impl Stream {
                     let result =
                         crate::web::classic(ctx, point.script, &script.source, "document.write");
                     self.active.set(Some(outer));
-                    result?;
+                    if policy.is_some() {
+                        // Script exceptions are reported after the active turn, not
+                        // thrown from document.write into the inserting script.
+                        if let Err(error) = result.catch(ctx) {
+                            self.written_errors
+                                .borrow_mut()
+                                .push((point, error.to_string()));
+                        }
+                        // A deeper external script can be waiting for bytes. Leave
+                        // both insertion points intact until the scheduler resumes.
+                        if self.parser.borrow().state().map_err(failure)?
+                            != ParserState::Suspended(point)
+                        {
+                            break;
+                        }
+                    } else {
+                        result?;
+                    }
                 }
                 self.parser.borrow_mut().resume(point).map_err(failure)?;
                 crate::web::collect(ctx)?;

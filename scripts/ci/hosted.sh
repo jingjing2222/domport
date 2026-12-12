@@ -116,14 +116,19 @@ case "$platform" in
         ;;
 esac
 
+# URL and lifecycle integration tests compare their actual engine traces
+# with the pinned browsers. Make them available before starting the lane.
+if [[ "$platform" == ios ]]; then
+    export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/references"
+    pnpm exec playwright install --only-shell chromium webkit
+fi
+
 args=("$mode" --sha "$DOMPORT_SHA" --out "$out/checks")
 if [[ "$mode" == integration ]]; then args+=(--platform "$platform"); fi
 node scripts/ci/run.mjs "${args[@]}"
 
 # Service checks run on compatible hosts separately from product results.
 if [[ "$platform" == ios ]]; then
-    export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/references"
-    pnpm exec playwright install --only-shell chromium webkit
     node scripts/ci/run.mjs services --service references --sha "$DOMPORT_SHA" --out "$out/references"
 elif [[ "$platform" == android ]]; then
     node scripts/ci/run.mjs services --service wordpress --sha "$DOMPORT_SHA" --out "$out/wordpress"

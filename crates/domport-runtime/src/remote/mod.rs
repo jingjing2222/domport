@@ -1,1 +1,627 @@
-//! Reserved for the remote implementation. No service is available yet.
+//! Document-thread URL loading. A pending request and its client have a
+//! distinct lifetime from both the visible page and the next admitted realm.
+//! The UI never drives parsing and a failed candidate never revokes a page.
+mod page;
+mod restoration;
+use crate::{
+    contract::*,
+    navigation::{Action, History, Navigation},
+    network::{Client, Options, Profile},
+    policy::DocumentPolicy,
+    storage::Database,
+    vm::Vm,
+};
+use domport_core::{dom::Document, text::NativeTextBackend};
+pub use page::Page;
+pub use restoration::CachedViews;
+use std::{
+    cell::Cell,
+    collections::VecDeque,
+    panic::{AssertUnwindSafe, catch_unwind},
+    rc::Rc,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Kind {
+    None,
+    Start,
+    Commit,
+    Fragment,
+    Complete,
+    NoContent,
+    Download,
+    Failed,
+    Cancelled,
+}
+#[derive(Clone, Debug)]
+pub struct Observation {
+    pub request: RequestId,
+    pub generation: Generation,
+    pub kind: Kind,
+    pub http_status: u16,
+    pub url: String,
+    pub active: bool,
+    pub work: bool,
+    pub views: CachedViews,
+}
+pub struct Settings {
+    pub profile: Profile,
+    pub account: String,
+    pub scripting: bool,
+}
+impl Settings {
+    pub fn ephemeral() -> PortResult<Self> {
+        Ok(Self {
+            profile: Profile::new(Database::memory()?, "surface")?,
+            account: String::new(),
+            scripting: true,
+        })
+    }
+}
+pub struct Host<'a> {
+    pub viewport: Viewport,
+    pub text: Option<&'a NativeTextBackend>,
+    pub generations: Rc<Cell<Generation>>,
+    pub scripting: bool,
+    pub images: Option<&'a domport_core::layout::ImageBackend>,
+    pub assets: Option<crate::lifecycle::AssetHandlers>,
+    pub native_scroll: bool,
+}
+struct Pending {
+    id: RequestId,
+    owner: DocumentPolicy,
+    client: Client,
+    input: Navigation,
+    committed: bool,
+    waiting: Option<ResponsePart>,
+}
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.client.cancel_all();
+        self.owner.close();
+    }
+}
+struct Committed {
+    page: Page,
+    client: Rc<Client>,
+    headers: Headers,
+    request: RequestId,
+    status: u16,
+    url: String,
+    complete: bool,
+    eligible: bool,
+    dispose: Vec<Box<dyn FnOnce()>>,
+}
+impl Drop for Committed {
+    fn drop(&mut self) {
+        self.client.cancel_all();
+        self.page.policy().retire_with_owner();
+        for f in self.dispose.drain(..).rev() {
+            let _ = catch_unwind(AssertUnwindSafe(f));
+        }
+    }
+}
+pub(crate) struct Controller {
+    pub(crate) images: Option<domport_core::layout::ImageBackend>,
+    pub(crate) assets: Option<crate::lifecycle::AssetHandlers>,
+    parked: Option<Committed>,
+    restoring: Option<restoration::Resume>,
+    pub(crate) cache_enabled: bool,
+    surface: SurfaceId,
+    next_request: RequestId,
+    generations: Rc<Cell<Generation>>,
+    pending: Option<Pending>,
+    current: Option<Committed>,
+    settings: Option<Settings>,
+    retry: Option<Navigation>,
+    events: VecDeque<Observation>,
+    pub(crate) now: u64,
+}
+fn header<'a>(h: &'a Headers, k: &str) -> Option<&'a str> {
+    h.iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(k))
+        .map(|(_, v)| v.as_str())
+}
+fn displayable(headers: &Headers) -> bool {
+    if header(headers, "content-disposition").is_some_and(|v| {
+        v.split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .eq_ignore_ascii_case("attachment")
+    }) {
+        return false;
+    }
+    let mime = header(headers, "content-type")
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    matches!(mime.as_str(), "" | "text/html" | "application/xhtml+xml")
+}
+
+impl Controller {
+    pub fn new(surface: SurfaceId) -> Self {
+        Self {
+            images: None,
+            assets: None,
+            parked: None,
+            restoring: None,
+            cache_enabled: false,
+            surface,
+            next_request: 1,
+            generations: Rc::new(Cell::new(0)),
+            pending: None,
+            current: None,
+            settings: None,
+            retry: None,
+            events: VecDeque::new(),
+            now: 0,
+        }
+    }
+    pub fn configure(&mut self, settings: Settings) -> PortResult<()> {
+        if self.pending.is_some() || self.restoring.is_some() {
+            return Err(PortError::Busy);
+        }
+        if self.current.is_some()
+            && self
+                .settings
+                .as_ref()
+                .is_some_and(|old| old.account != settings.account)
+        {
+            return Err(PortError::Denied);
+        }
+        // Profiles may have different trust anchors or storage even when
+        // their account labels match. Never move cached pages across them.
+        self.parked = None;
+        if let Some(current) = &mut self.current {
+            current.eligible = false;
+        }
+        self.settings = Some(settings);
+        Ok(())
+    }
+    pub fn request_id(&mut self) -> PortResult<RequestId> {
+        let id = self.next_request;
+        self.next_request = id.checked_add(1).ok_or(PortError::Quota)?;
+        Ok(id)
+    }
+    pub fn generation_id(&self) -> PortResult<Generation> {
+        let id = self
+            .generations
+            .get()
+            .checked_add(1)
+            .ok_or(PortError::Quota)?;
+        self.generations.set(id);
+        Ok(id)
+    }
+    pub fn page(&self) -> Option<&Page> {
+        self.current.as_ref().map(|v| &v.page)
+    }
+    pub fn page_mut(&mut self) -> Option<&mut Page> {
+        self.current.as_mut().map(|v| &mut v.page)
+    }
+    pub fn vm(&self) -> PortResult<Rc<Vm<Document>>> {
+        self.page().ok_or(PortError::Closed)?.vm()
+    }
+    pub fn generation(&self) -> Generation {
+        self.page().map_or(0, Page::presentation)
+    }
+    pub fn url(&self) -> Option<String> {
+        let doc = self.current.as_ref()?;
+        doc.client.history().ok()?.current().map(|v| v.to_string())
+    }
+    pub fn on_dispose(&mut self, callback: impl FnOnce() + 'static) -> PortResult<()> {
+        self.current
+            .as_mut()
+            .ok_or(PortError::Closed)?
+            .dispose
+            .push(Box::new(callback));
+        Ok(())
+    }
+    pub fn retire(&mut self) {
+        self.pending = None;
+        self.restoring = None;
+        self.parked = None;
+        self.events.clear();
+        self.retry = None;
+        if let Some(mut prior) = self.current.take() {
+            prior.page.hide(self.now)
+        }
+    }
+    fn notify(&mut self, id: RequestId, kind: Kind, url: String, status: u16) {
+        self.events.push_back(Observation {
+            kind,
+            request: id,
+            generation: self.generation(),
+            http_status: status,
+            url,
+            active: false,
+            work: false,
+            views: Default::default(),
+        });
+    }
+    fn history(&self) -> PortResult<History> {
+        self.current
+            .as_ref()
+            .map(|doc| doc.client.history())
+            .unwrap_or_else(|| Ok(History::default()))
+    }
+    pub fn cancel(&mut self, id: RequestId) -> PortResult<()> {
+        if self
+            .restoring
+            .as_ref()
+            .is_some_and(|r| id == 0 || r.request == id)
+        {
+            let discarded = self.restoring.take().unwrap();
+            self.notify(discarded.request, Kind::Cancelled, discarded.url, 0);
+            return Ok(());
+        }
+        // EOF retires the document transfer, but an async script, child,
+        // stylesheet or image can still own a pending load event.
+        if self.pending.is_none()
+            && let Some(current) = self.current.as_mut()
+            && (id == 0 || current.request == id)
+            && !current.complete
+            && !current.page.complete()
+        {
+            current.complete = true;
+            current.eligible = false;
+            current.page.abort_loading()?;
+            let (request, url) = (current.request, current.url.clone());
+            self.notify(request, Kind::Cancelled, url, 0);
+            return Ok(());
+        }
+        if id != 0 && self.pending.as_ref().is_none_or(|r| r.id != id) {
+            return Err(PortError::Stale);
+        }
+        if let Some(old) = self.pending.take() {
+            if old.committed
+                && let Some(current) = &mut self.current
+            {
+                current.complete = true;
+                current.eligible = false;
+                current.page.abort_loading()?;
+            }
+            self.notify(old.id, Kind::Cancelled, old.input.url.to_string(), 0);
+        }
+        Ok(())
+    }
+    pub fn traverse(&mut self, delta: i32) -> PortResult<RequestId> {
+        let request = self.history()?.traversal(delta)?;
+        self.start(request, true)
+    }
+    pub fn retry(&mut self) -> PortResult<RequestId> {
+        let input = match &self.retry {
+            Some(input) => input.clone(),
+            None => self.history()?.traversal(0)?,
+        };
+        self.start(input, true)
+    }
+    pub fn start(&mut self, mut input: Navigation, from_page: bool) -> PortResult<RequestId> {
+        if self.events.len() > 256 {
+            return Err(PortError::Quota);
+        }
+        if self.settings.is_none() {
+            self.settings = Some(Settings::ephemeral()?)
+        }
+        let id = self.request_id()?;
+        let mut history = self.history()?;
+        let mut local = false;
+        if let Some(c) = &self.current {
+            let owner = c.page.identity();
+            let current = history.current().ok_or(PortError::Closed)?;
+            if input.same_document(current) {
+                let replace = input.action == Action::Replace || input.url == *current;
+                history.state_change(owner, input.url.clone(), None, replace)?;
+                local = true
+            } else if let Action::Traverse(delta) = input.action {
+                local = history.traverse_local(owner, delta)?;
+            }
+        }
+        if local {
+            if self.pending.as_ref().is_some_and(|p| !p.committed) {
+                self.cancel(0)?
+            }
+            let current = self.current.as_mut().ok_or(PortError::Closed)?;
+            let old = current.url.clone();
+            current.client.restore_history(history)?;
+            current.url = input.url.to_string();
+            current.page.vm()?.dispatch_location_change(
+                &old,
+                &current.url,
+                matches!(input.action, Action::Traverse(_)),
+            )?;
+            self.notify(id, Kind::Fragment, input.url.to_string(), 0);
+            self.retry = None;
+            return Ok(id);
+        }
+        if self.restoring.is_some() {
+            self.cancel(0)?
+        }
+        if let Action::Traverse(delta) = input.action
+            && self.queue_restore(id, delta, &mut history, &input)?
+        {
+            return Ok(id);
+        }
+        let generation = self.generation_id()?;
+        let owner = DocumentId {
+            surface: self.surface,
+            generation,
+        };
+        let settings = self.settings.as_ref().ok_or(PortError::Closed)?;
+        let source = if from_page {
+            history.current().unwrap_or(&input.url)
+        } else {
+            &input.url
+        };
+        let policy = DocumentPolicy::web(owner, source.as_str(), &settings.account)?;
+        let headers = if from_page {
+            self.current
+                .as_ref()
+                .map_or_else(Vec::new, |v| v.headers.clone())
+        } else {
+            vec![]
+        };
+        let client = settings
+            .profile
+            .connect(policy.clone(), source.as_str(), headers)?;
+        let options = Options {
+            form: input.form,
+            referrer_policy: if from_page {
+                String::new()
+            } else {
+                "no-referrer".into()
+            },
+            cache: if input.action == Action::Reload {
+                "no-cache".into()
+            } else {
+                "default".into()
+            },
+            ..Options::default()
+        };
+        if input.action == Action::Replace && self.current.is_none() {
+            input.action = Action::Push
+        }
+        client.start_with(input.resource(owner, id), options)?;
+        self.cancel(0)?;
+        self.retry = None;
+        self.notify(id, Kind::Start, input.url.to_string(), 0);
+        self.pending = Some(Pending {
+            id,
+            owner: policy,
+            client,
+            input,
+            committed: false,
+            waiting: None,
+        });
+        Ok(id)
+    }
+    fn commit(
+        &mut self,
+        pending: &mut Pending,
+        status: u16,
+        url: String,
+        headers: Headers,
+        viewport: Viewport,
+        text: Option<&NativeTextBackend>,
+    ) -> PortResult<bool> {
+        if matches!(status, 204 | 205) {
+            self.notify(pending.id, Kind::NoContent, url, status);
+            return Ok(false);
+        }
+        if !displayable(&headers) {
+            self.notify(pending.id, Kind::Download, url, status);
+            return Ok(false);
+        }
+        let id = pending.owner.id();
+        let settings = self.settings.as_ref().ok_or(PortError::Closed)?;
+        let policy = DocumentPolicy::web(id, &url, &settings.account)?;
+        let client = Rc::new(
+            settings
+                .profile
+                .connect(policy.clone(), &url, headers.clone())?,
+        );
+        let mut history = self.history()?;
+        let effective = pending
+            .client
+            .effective_navigation(pending.id, pending.input.action.clone())?;
+        history.commit(id, effective.clone(), &url)?;
+        client.restore_history(history)?;
+        let host = Host {
+            viewport,
+            text,
+            images: self.images.as_ref(),
+            assets: self.assets.clone(),
+            native_scroll: false,
+            generations: self.generations.clone(),
+            scripting: settings.scripting,
+        };
+        let page = Page::new(
+            policy,
+            client.clone(),
+            &url,
+            headers.clone(),
+            pending.id,
+            host,
+        )?;
+        let park = self.leave_current(matches!(
+            effective.action,
+            Action::Push | Action::Traverse(_)
+        ));
+        let eligible = restoration::eligible(&headers, status, &effective);
+        self.current = Some(Committed {
+            page,
+            headers,
+            client,
+            request: pending.id,
+            status,
+            url: url.clone(),
+            complete: false,
+            eligible,
+            dispose: vec![],
+        });
+        pending.input = effective;
+        pending.committed = true;
+        self.notify(pending.id, Kind::Commit, url, status);
+        self.events.back_mut().unwrap().views.park = park;
+        Ok(true)
+    }
+    fn receive(
+        &mut self,
+        req: &mut Pending,
+        viewport: Viewport,
+        text: Option<&NativeTextBackend>,
+    ) -> PortResult<(bool, bool)> {
+        let part = if let Some(part) = req.waiting.take() {
+            part
+        } else if let Some((id, part)) = req.client.poll()? {
+            if id != req.id {
+                return Err(PortError::Stale);
+            }
+            part
+        } else {
+            return Ok((true, false));
+        };
+        match part {
+            ResponsePart::Head {
+                status,
+                final_url,
+                headers,
+            } => {
+                let keep = self.commit(req, status, final_url, headers, viewport, text)?;
+                Ok((keep, true))
+            }
+            ResponsePart::Bytes(_) | ResponsePart::End => {
+                let current = self.current.as_mut().ok_or(PortError::Closed)?;
+                if !req.committed || current.request != req.id {
+                    return Err(PortError::Stale);
+                }
+                let accepted = current.page.receive(&part)?;
+                if let ResponsePart::Bytes(mut data) = part {
+                    if accepted > data.len() {
+                        return Err(PortError::Invalid);
+                    }
+                    if accepted < data.len() {
+                        data.drain(..accepted);
+                        req.waiting = Some(ResponsePart::Bytes(data))
+                    }
+                    Ok((true, accepted > 0))
+                } else {
+                    Ok((false, true))
+                }
+            }
+            ResponsePart::Failed(_) | ResponsePart::Cancelled => Err(PortError::Io),
+        }
+    }
+    fn advance(
+        &mut self,
+        viewport: Viewport,
+        text: Option<&NativeTextBackend>,
+    ) -> PortResult<bool> {
+        let mut work = false;
+        if let Some(resume) = self.restoring.take() {
+            self.restore_previous(resume, viewport)?;
+            return Ok(true);
+        }
+        if let Some(mut pending) = self.pending.take() {
+            match self.receive(&mut pending, viewport, text) {
+                Ok((keep, progress)) => {
+                    work = progress;
+                    if keep {
+                        self.pending = Some(pending)
+                    }
+                }
+                Err(_) => {
+                    self.retry = Some(pending.input.clone());
+                    self.notify(pending.id, Kind::Failed, pending.input.url.to_string(), 0);
+                    if pending.committed
+                        && let Some(c) = &mut self.current
+                    {
+                        c.complete = true;
+                        c.eligible = false;
+                        c.page.abort_loading()?;
+                    }
+                }
+            }
+        }
+        if !self.events.is_empty() {
+            return Ok(true);
+        }
+        if let Some(doc) = &mut self.current {
+            let before = doc.page.identity();
+            work |= doc.page.pump(self.now)?;
+            if doc.page.identity() != before {
+                // document.open retired the old client and parser. Old
+                // navigation bytes can no longer be offered to this owner.
+                self.pending = None;
+                doc.client = doc.page.active_client();
+                doc.complete = false;
+                doc.eligible = false;
+                let request = doc.request;
+                let url = doc.url.clone();
+                let status = doc.status;
+                for dispose in doc.dispose.drain(..).rev() {
+                    let _ = catch_unwind(AssertUnwindSafe(dispose));
+                }
+                self.parked = None;
+                self.notify(request, Kind::Commit, url, status);
+                return Ok(true);
+            }
+            if let Some(nav) = doc.client.take_navigation()? {
+                self.start(nav, true)?;
+                return Ok(true);
+            }
+            let href = doc
+                .client
+                .history()?
+                .current()
+                .map(|u| u.to_string())
+                .ok_or(PortError::Closed)?;
+            if href != doc.url {
+                doc.url = href.clone();
+                let request = doc.request;
+                self.notify(request, Kind::Fragment, href, 0);
+            } else if doc.page.complete() && !doc.complete {
+                doc.complete = true;
+                let (request, url, status) = (doc.request, doc.url.clone(), doc.status);
+                self.notify(request, Kind::Complete, url, status);
+            }
+        }
+        Ok(work)
+    }
+    pub fn step(
+        &mut self,
+        now: u64,
+        viewport: Viewport,
+        text: Option<&NativeTextBackend>,
+    ) -> PortResult<Observation> {
+        if now < self.now {
+            return Err(PortError::Invalid);
+        }
+        self.now = now;
+        let progress = if self.events.is_empty() {
+            self.advance(viewport, text)?
+        } else {
+            false
+        };
+        let mut event = self.events.pop_front().unwrap_or(Observation {
+            kind: Kind::None,
+            request: 0,
+            generation: self.generation(),
+            http_status: 0,
+            url: String::new(),
+            active: false,
+            work: false,
+            views: Default::default(),
+        });
+        event.active = self.pending.is_some()
+            || self.current.is_some()
+            || !self.events.is_empty()
+            || self.restoring.is_some();
+        event.work = progress || !self.events.is_empty() || self.restoring.is_some();
+        Ok(event)
+    }
+}

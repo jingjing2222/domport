@@ -22,6 +22,16 @@ import UIKit
     private var lastViewport: HostViewport?
     private var presented = false
     private var touchTarget: (id: UInt64, generation: UInt64, revision: UInt64)?
+    private struct Parked {
+        let generation: UInt64
+        let tree: MountTree
+        let views: [UInt64: UIView]
+        let ids: [ObjectIdentifier: UInt64]
+        let roots: [UIView]
+        let created: Int
+        let background: UIColor?
+    }
+    private var parked: Parked?
 
     public init(surfaceId: UInt64, runtime: (any DomportRuntime)? = nil,
                 extensions: (any DomportExtensionPort)? = nil) {
@@ -59,11 +69,35 @@ import UIKit
     /// Call only after a replacement has committed. Pending navigation keeps
     /// the old tree interactive.
     public func commit(generation next: UInt64) throws {
+        try commit(generation: next, park: 0, restore: 0)
+    }
+    func commit(generation next: UInt64, park: UInt64, restore: UInt64) throws {
         guard !isDisposed else { throw MountError.disposed }
-        guard next > generation else { throw MountError.stale }
+        guard next > generation, park == 0 || park == generation,
+              restore == 0 || restore == parked?.generation else { throw MountError.stale }
+        let incoming = restore == 0 ? nil : parked
+        parked = nil
+        if park != 0 {
+            endEditing(true)
+            let roots = subviews.filter { ids[ObjectIdentifier($0)] != nil }
+            parked = Parked(generation: generation, tree: tree, views: views, ids: ids, roots: roots,
+                            created: creationCount, background: backgroundColor)
+            for root in roots { root.removeFromSuperview() }
+            // Keep each subtree intact while detaching it from the live hit-test root.
+            views = [:]
+            ids = [:]
+        }
         let previous = generation
         generation = next
         clearDocument()
+        if let incoming {
+            tree = incoming.tree
+            views = incoming.views
+            ids = incoming.ids
+            creationCount = incoming.created
+            backgroundColor = incoming.background
+            for root in incoming.roots { addSubview(root) }
+        }
         if previous != 0 { extensions?.close(generation: previous) }
     }
 
@@ -81,6 +115,7 @@ import UIKit
     public func dispose() {
         guard !isDisposed else { return }
         isDisposed = true
+        parked = nil
         if generation != 0 { extensions?.close(generation: generation) }
         runtime?.dispose()
         runtime = nil
@@ -101,6 +136,12 @@ import UIKit
     public func apply(_ data: Data) throws -> UInt64 {
         guard !isDisposed else { throw MountError.disposed }
         let batch = try MountBatch.decode(data)
+        return try apply(batch, images: [:])
+    }
+
+    func apply(_ batch: MountBatch, images: [UInt64: DomportImage]) throws -> UInt64 {
+        guard !isDisposed else { throw MountError.disposed }
+        guard batch.imageKeys.allSatisfy({ images[$0] != nil }) else { throw MountError.malformed }
         // Validation and topology planning are complete before touching UIKit.
         try tree.accept(batch, surface: surfaceId, generation: generation)
         UIView.performWithoutAnimation {
@@ -112,7 +153,7 @@ import UIKit
                     views[id] = view
                     ids[ObjectIdentifier(view)] = id
                     creationCount += 1
-                    configure(view, props)
+                    configure(view, props, images)
                     geometry.insert(id)
                 case let .insert(id, parent, index), let .move(id, parent, index):
                     let view = views[id]!
@@ -120,7 +161,7 @@ import UIKit
                     mountedView(id: parent)!.insertSubview(view, at: index)
                     geometry.insert(id)
                 case let .update(id, props):
-                    configure(mountedView(id: id)!, props)
+                    configure(mountedView(id: id)!, props, images)
                     if props.frame != nil { geometry.insert(id) }
                 case let .remove(id):
                     views[id]!.removeFromSuperview()
@@ -169,7 +210,22 @@ import UIKit
         return view
     }
 
-    private func configure(_ view: UIView, _ patch: ViewProperties) {
+    private func configure(_ view: UIView, _ patch: ViewProperties, _ images: [UInt64: DomportImage]) {
+        if let font = patch.font {
+            let face = font.face as UIFont
+            switch view {
+            case let label as UILabel: label.font = face
+            case let button as UIButton: button.titleLabel?.font = face
+            case let editor as UITextField: editor.font = face
+            default: break
+            }
+        }
+        if let key = patch.image, let image = view as? UIImageView {
+            image.image = images[key].map { UIImage(cgImage: $0.pixels) }
+        }
+        if let matrix = patch.transform {
+            view.transform = matrix
+        }
         if let rgba = patch.background {
             func channel(_ shift: Int) -> CGFloat { CGFloat((rgba >> shift) & 255) / 255 }
             view.backgroundColor = UIColor(red: channel(24), green: channel(16),
@@ -205,7 +261,11 @@ import UIKit
             guard let node = tree.nodes[id] else { continue }
             if let view = views[id] {
                 let frame = MountTree.aligned(node.frame, parent: parent, scale: scale)
-                if view.frame != frame { view.frame = frame }
+                // CSS matrices already include transform-origin. Do not write
+                // UIView.frame while a non-identity transform is installed.
+                view.layer.anchorPoint = .zero
+                view.bounds.size = frame.size
+                view.layer.position = frame.origin
             }
             let origin = CGPoint(x: parent.x + node.frame.origin.x, y: parent.y + node.frame.origin.y)
             for child in node.children { pending.append((child, origin)) }

@@ -1,6 +1,7 @@
 #include "domport.h"
 #include <jni.h>
 #include "domport_extensions.h"
+#include "domport_images_android.h"
 #if __has_include("domport_text_android.h")
 #include "domport_text_android.h"
 #endif
@@ -27,7 +28,13 @@ JNIEXPORT jlong JNICALL JNI_METHOD(create)(JNIEnv *env, jclass cls, jlong surfac
     status = dp_register_android_text(env, handle);
     if (status != DP_OK) { dp_close(handle); return status; }
 #endif
+    status = dp_register_android_images(env, handle);
+    if (status != DP_OK) { dp_close(handle); return status; }
     return (jlong)handle;
+}
+JNIEXPORT jbyteArray JNICALL JNI_METHOD(image)(JNIEnv *env,jclass cls,jlong h,jlong generation,jlong key) {
+    NO_CLASS;
+    return dp_android_image_bytes(env,h,generation,key);
 }
 JNIEXPORT jint JNICALL JNI_METHOD(resize)(JNIEnv *env, jclass cls, jlong h,
                                          jfloat width, jfloat height, jfloat scale) {
@@ -77,7 +84,11 @@ JNIEXPORT jobject JNICALL JNI_METHOD(flush)(JNIEnv *env, jclass cls, jlong h, jl
     NO_CLASS;
     if (!out || (*env)->GetArrayLength(env, out) != 2) return NULL;
     DpBuffer buffer = {0};
+#if __has_include("domport_text_android.h")
+    DpStatus status = dp_flush_with_fonts(h, &buffer);
+#else
     DpStatus status = dp_flush(h, &buffer);
+#endif
     jobject view = NULL;
     if (status == DP_OK) {
         if (buffer.len <= INT_MAX) {
