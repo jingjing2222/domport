@@ -1,7 +1,8 @@
 //! Document-scoped input routing. Event delivery runs only after releasing
 //! the DOM borrow. Native hit coordinates are always in viewport CSS pixels.
 pub mod plan;
-use crate::contract::{DocumentPort, NodeId, PortError, PortResult, Tap};
+use crate::contract::{DocumentPort, NodeId, PortError, PortResult, Revision, Tap};
+use crate::dom::Document;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +46,7 @@ struct Contact {
     device: Device,
     target: NodeId,
     primary: bool,
+    revision: Revision,
     monotonic_ns: u64,
 }
 
@@ -54,7 +56,7 @@ pub struct Router {
 }
 
 impl Router {
-    pub fn route(&mut self, document: &dyn DocumentPort, sample: Sample) -> PortResult<Dispatch> {
+    pub fn route(&mut self, document: &Document, mut sample: Sample) -> PortResult<Dispatch> {
         let hit = sample.hit;
         let id = document.identity();
         if hit.surface_id != id.surface || hit.generation != id.generation {
@@ -90,6 +92,7 @@ impl Router {
                         device: sample.device,
                         target,
                         primary,
+                        revision: hit.revision,
                         monotonic_ns: hit.monotonic_ns,
                     },
                 );
@@ -109,10 +112,28 @@ impl Router {
                 let target = if phase == Phase::Cancel {
                     active.target
                 } else {
-                    document.click(hit)?.target
+                    match document.click(hit) {
+                        Ok(path) => path.target,
+                        // A listener can remove the hit view before the queued
+                        // up reaches the VM. Native has already ended contact.
+                        // Retire it without activating the missing target.
+                        Err(PortError::Stale)
+                            if phase == Phase::Up
+                                && (active.revision..=document.applied_revision())
+                                    .contains(&hit.revision) =>
+                        {
+                            sample.phase = Phase::Cancel;
+                            sample.buttons = 0;
+                            sample.pressure = 0.;
+                            active.target
+                        }
+                        Err(error) => return Err(error),
+                    }
                 };
                 if phase == Phase::Move {
-                    self.active.get_mut(&sample.pointer).unwrap().monotonic_ns = hit.monotonic_ns;
+                    let contact = self.active.get_mut(&sample.pointer).unwrap();
+                    contact.monotonic_ns = hit.monotonic_ns;
+                    contact.revision = hit.revision;
                 } else {
                     self.active.remove(&sample.pointer);
                 }
