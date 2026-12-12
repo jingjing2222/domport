@@ -20,3 +20,7 @@ pub mod versions;
 pub mod vm;
 pub mod web;
 pub mod web_integration;
+
+#[cfg(feature = "conformance")]
+#[path = "../../../tests/conformance/negative.rs"]
+pub mod conformance_checks;

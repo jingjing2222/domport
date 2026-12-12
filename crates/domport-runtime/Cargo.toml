@@ -49,3 +49,11 @@ path = "../../tests/isolation/main.rs"
 [[example]]
 name = "isolation-probe"
 path = "../../tests/isolation/probe.rs"
+
+[features]
+conformance = []
+
+[[example]]
+name = "conformance"
+path = "../../tests/conformance/runner.rs"
+required-features = ["conformance"]
