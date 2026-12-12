@@ -56,9 +56,19 @@ pub enum Notice {
         result: Result<(), Failure>,
     },
     /// Read outcome(ticket), register on the native side, then finish_asset.
-    Asset { ticket: Ticket, asset: Asset },
+    Asset {
+        ticket: Ticket,
+        asset: Asset,
+    },
     /// Admit a separate W10 child realm and hold load through its completion.
-    Frame { ticket: Ticket, node: NodeId },
+    Frame {
+        ticket: Ticket,
+        node: NodeId,
+    },
+    FrameDetached {
+        node: NodeId,
+        document: DocumentId,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -152,6 +162,7 @@ pub struct Resources {
     fetches: Fetches,
     closed: bool,
     elements: BTreeMap<NodeId, Element>,
+    children: BTreeMap<NodeId, DocumentPolicy>,
     activated: HashSet<NodeId>,
     version: Option<u64>,
     env: Option<Environment>,
@@ -175,6 +186,7 @@ impl Resources {
             fetches: Fetches::new(policy),
             closed: false,
             elements: BTreeMap::new(),
+            children: BTreeMap::new(),
             activated: HashSet::new(),
             version: None,
             env: None,
@@ -304,6 +316,9 @@ impl Resources {
         }
         self.closed = true;
         self.fetches.close();
+        for (_, child) in std::mem::take(&mut self.children) {
+            child.close()
+        }
         self.elements.clear();
         self.assets.clear();
         self.notices.clear();
@@ -408,6 +423,9 @@ impl Resources {
             .ok_or(PortError::Stale)?
             .finish_frame(ticket)?;
         self.complete(ticket, result.clone());
+        if result.is_err() {
+            self.retire_child(node);
+        }
         self.notices.push_back(Notice::Element { node, result });
         Ok(())
     }
@@ -421,6 +439,39 @@ impl Resources {
             .get(&node)
             .ok_or(PortError::Stale)?
             .frame_info(ticket, &response)
+    }
+    /// The lifecycle owner allocates a fresh identity. The URL and sandbox
+    /// determine child authority, never a package or the parent's grants.
+    pub fn admit_child(
+        &mut self,
+        node: NodeId,
+        ticket: Ticket,
+        id: DocumentId,
+    ) -> PortResult<DocumentPolicy> {
+        let info = self.frame_info(node, ticket)?;
+        if self.children.contains_key(&node) || self.children.values().any(|p| p.id() == id) {
+            return Err(PortError::Busy);
+        }
+        let policy = self.policy();
+        let child = match info.origin {
+            FrameOrigin::Opaque => policy.opaque_child(id)?,
+            FrameOrigin::Inherited if policy.principal().origin == "null" => {
+                policy.opaque_child(id)?
+            }
+            FrameOrigin::Inherited => policy.child(id, &policy.principal().origin)?,
+            FrameOrigin::Response => policy.child(id, info.base.as_str())?,
+        };
+        self.children.insert(node, child.clone());
+        Ok(child)
+    }
+    fn retire_child(&mut self, node: NodeId) {
+        if let Some(child) = self.children.remove(&node) {
+            child.close();
+            self.notices.push_back(Notice::FrameDetached {
+                node,
+                document: child.id(),
+            })
+        }
     }
     fn update_dependencies(&mut self, doc: &mut Document, env: Environment) -> PortResult<()> {
         let needed = style::used(doc, &self.base, env)?;

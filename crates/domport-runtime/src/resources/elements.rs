@@ -519,6 +519,7 @@ impl Resources {
     }
     fn remove_element(&mut self, doc: &mut Document, node: NodeId) -> PortResult<()> {
         if let Some(element) = self.elements.remove(&node) {
+            self.retire_child(node);
             self.signals.forget(node);
             element.remove(node, doc, &mut self.fetches)?;
             self.notices.retain(|event|!matches!(event,Notice::Element{node:id,..}|Notice::Frame{node:id,..} if *id==node));

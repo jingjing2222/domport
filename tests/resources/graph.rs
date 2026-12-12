@@ -553,6 +553,20 @@ fn inline_frames_are_local_bounded_and_never_inherit_script_privileges_from_a_da
         };
         assert_eq!(node, p.element(name)?);
         let info = p.graph.frame_info(node, ticket)?;
+        let child = p.graph.admit_child(
+            node,
+            ticket,
+            DocumentId {
+                surface: 1000 + node,
+                generation: 1,
+            },
+        )?;
+        if origin == FrameOrigin::Opaque {
+            assert_eq!(child.principal().origin, "null");
+            assert_eq!(child.storage(), Err(PortError::Denied));
+        } else {
+            assert_eq!(child.principal().origin, "https://example.test")
+        }
         assert_eq!(info.origin, origin);
         assert_eq!(info.scripts, scripts);
         if name == "two" || name == "three" {
@@ -563,6 +577,10 @@ fn inline_frames_are_local_bounded_and_never_inherit_script_privileges_from_a_da
             html.as_bytes()
         );
         p.graph.finish_frame(node, ticket, Ok(()))?;
+        child.require_live()?;
+        p.vm.execute(&format!("document.getElementById('{name}').remove()"))?;
+        p.update()?;
+        assert!(child.require_live().is_err());
         assert_eq!(p.graph.frame_info(node, ticket), Err(PortError::Stale));
     }
     assert_eq!(p.graph.pending(), Pending::default());
