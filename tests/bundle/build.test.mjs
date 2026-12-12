@@ -107,3 +107,26 @@ test('explicit manifests reject malformed and mismatched contracts', async () =>
   assert.throws(() => validateRequirements(app.requirements, { targets: ['ios', 'ios'] }))
   assert.throws(() => validateRequirements(app.requirements, { provides: [registered[0], registered[0]] }))
 })
+
+test('classic validation sees the exact deployed bytes even when bundling removes a global function', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'domport-classic-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const path = join(dir, 'classic.js')
+  const source = 'function later() { return __dp_arbitrary_grant() }'
+  await writeFile(path, source)
+  const shaken = await bundle(path)
+  assert.deepEqual(shaken.requirements.features, [])
+  assert(!Buffer.from(shaken.code).toString().includes('__dp_arbitrary_grant'))
+  await assert.rejects(bundle(path, { classic: true }), /Unexpected grant in output __dp_arbitrary_grant/)
+  await writeFile(path, 'if (false) { __dp_unreachable() }')
+  await assert.rejects(bundle(path, { classic: true }), /Unexpected grant in output __dp_unreachable/)
+  await writeFile(path, 'function dormant() { return \\u005f_dp_escaped() }')
+  await assert.rejects(bundle(path, { classic: true }), /Unexpected grant in output __dp_escaped/)
+  await writeFile(path, 'function dormant() { return ' + slot + '() }')
+  await assert.rejects(bundle(path, { classic: true }), /Unexpected grant/)
+  const harmless = '// __dp_comment\r\nfunction later() { return "__dp_string" }\r\n'
+  await writeFile(path, harmless)
+  const classic = await bundle(path, { classic: true })
+  assert.deepEqual(classic.code, Buffer.from(harmless))
+  assert.deepEqual(classic.requirements.features, [])
+})
