@@ -76,9 +76,15 @@ impl<D: DocumentPort + 'static> Vm<D> {
         let diagnostics = Rc::new(RefCell::new(vec![]));
         let reads = Rc::new(Cell::new(None));
         let dispatch = context.with(|ctx| {
-            let f = bindings::install(&ctx, document.clone(), &web, diagnostics.clone(), reads.clone())
-                .catch(&ctx)
-                .map_err(exception)?;
+            let f = bindings::install(
+                &ctx,
+                document.clone(),
+                &web,
+                diagnostics.clone(),
+                reads.clone(),
+            )
+            .catch(&ctx)
+            .map_err(exception)?;
             Ok::<_, PortError>(Persistent::save(&ctx, f))
         })?;
         let budget = TurnBudget::install(&runtime, limits.turn_timeout);

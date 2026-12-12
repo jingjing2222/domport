@@ -285,6 +285,16 @@ impl Document {
             .as_ref()
             .map_or([false; 2], |engine| engine.clip_axes(node)))
     }
+    /// CSS pixels in left, top, right, bottom order. Auto edges are absent.
+    pub fn sticky_insets(&mut self, node: NodeId) -> PortResult<Option<[Option<f32>; 4]>> {
+        self.node_ref(node)?;
+        self.update_layout()?;
+        Ok(self
+            .layout
+            .complex
+            .as_ref()
+            .and_then(|engine| engine.sticky_insets(node)))
+    }
     pub fn sticky_offset(&mut self, node: NodeId) -> PortResult<(f32, f32)> {
         self.node_ref(node)?;
         self.update_layout()?;

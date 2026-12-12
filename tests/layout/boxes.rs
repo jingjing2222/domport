@@ -192,6 +192,36 @@ fn image_delivery_is_generation_and_source_scoped_and_size_is_intrinsic() -> Por
 }
 
 #[test]
+fn native_scrolling_keeps_mount_coordinates_and_exposes_resolved_sticky_geometry() -> PortResult<()>
+{
+    let mut doc = parse(
+        "<!doctype html><div id=top style='height:50px'></div><div id=bar style='height:30px'></div><div id=tail style='height:1200px'></div>",
+    )?;
+    let root = doc.body()?;
+    let bar = find(&doc, "bar");
+    approx(doc.frame(bar)?, [0., 50., 360., 30.]);
+    doc.set_native_scroll(true)?;
+    assert_eq!(doc.scroll_metrics(root)?, [0., 0., 360., 720., 360., 1280.]);
+    assert_eq!(doc.scroll_ancestor(bar)?, Some(root));
+    assert_eq!(doc.sticky_insets(bar)?, None);
+    doc.set_style(bar, "position", "sticky")?;
+    doc.set_style(bar, "top", "11px")?;
+    assert_eq!(doc.sticky_insets(bar)?, Some([None, Some(11.), None, None]));
+    let batch = doc.flush()?.unwrap();
+    doc.ack(ID.generation, batch.revision, true)?;
+    let view = doc.applied_view(bar)?.unwrap();
+    assert_eq!(doc.applied_node(view)?, Some(bar));
+    let before = doc.scroll_version();
+    doc.set_scroll(root, 0., 100.)?;
+    assert!(doc.scroll_version() > before);
+    assert_eq!(doc.sticky_offset(bar)?, (0., 61.));
+    approx(doc.frame(bar)?, [0., 50., 360., 30.]);
+    approx(doc.bounding_rect(bar)?, [0., 11., 360., 30.]);
+    assert!(doc.flush()?.is_none());
+    Ok(())
+}
+
+#[test]
 fn deep_native_grid_tree_preserves_every_descendant() -> PortResult<()> {
     let mut doc = Document::new(ID, VP)?;
     let mut parent = doc.body()?;

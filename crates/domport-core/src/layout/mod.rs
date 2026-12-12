@@ -538,6 +538,9 @@ impl Engine {
     pub fn sticky_offset(&self, id: NodeId) -> (f32, f32) {
         self.boxes.get(&id).map_or((0., 0.), |b| b.correction)
     }
+    pub fn sticky_insets(&self, id: NodeId) -> Option<[Option<f32>; 4]> {
+        self.boxes.get(&id)?.sticky
+    }
     pub fn scroll_ancestor(&self, id: NodeId) -> Option<NodeId> {
         let mut current = self.parent(id);
         while let Some(parent) = current {
