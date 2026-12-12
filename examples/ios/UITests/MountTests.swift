@@ -23,6 +23,14 @@ import XCTest
         XCTAssertEqual(box.frame.height, 48, accuracy: 0.01)
         capture("02-updated", app: app)
 
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCTAssertGreaterThan(app.frame.width, app.frame.height)
+        XCTAssertEqual(box.frame.width, 200, accuracy: 0.01)
+        XCTAssertEqual(box.frame.height, 48, accuracy: 0.01)
+        XCTAssertTrue(status.label.contains("Original UIView"))
+        capture("02-rotated", app: app)
+
         app.buttons["mount.remove"].tap()
         XCTAssertFalse(box.exists)
         XCTAssertTrue(status.label.contains("0 attached"))

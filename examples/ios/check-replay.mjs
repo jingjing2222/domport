@@ -60,7 +60,7 @@ const tap = trace[1].data
 assert.equal(tap.revision, String(input.revision))
 assert.ok(Math.abs(tap.x - input.x) < 0.5 && Math.abs(tap.y - input.y) < 0.5)
 const attachments = load('attachments/manifest.json').flatMap(x => x.attachments)
-for (const step of ['01-created', '02-updated', '03-destroyed']) {
+for (const step of ['01-created', '02-updated', '02-rotated', '03-destroyed']) {
   for (const suffix of ['.png', '.txt']) {
     const item = attachments.find(a => a.suggestedHumanReadableName.startsWith(step) &&
       a.exportedFileName.endsWith(suffix))

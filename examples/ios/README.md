@@ -8,7 +8,7 @@ From the repository root, run the following with Xcode 26.6, the iOS 26.5 simula
 examples/ios/test-replay.sh "$(mktemp -d)/replay"
 ```
 
-The script creates an isolated iPhone 17 Pro simulator, builds and runs the Swift package tests and drives the app with XCUITest. It deletes its simulator on exit. The output directory contains both result bundles, build logs, screenshots, accessibility hierarchies and the app's JSON trace. The verifier checks the tested Git HEAD, device build, input coordinates, fixture hashes, object identity and removal. The trace identifies the engine as `contract` and the adapter as `uikit`. Use a clean checkout for evidence.
+The script creates an isolated iPhone 17 Pro simulator, builds and runs the Swift package tests and drives the app with XCUITest. It deletes its simulator on exit. The output directory contains both result bundles, build logs, screenshots, accessibility hierarchies and the app's JSON trace. The verifier checks the tested Git HEAD, device build, input coordinates, fixture hashes, object identity through rotation and removal. The trace identifies the engine as `contract` and the adapter as `uikit`. Use a clean checkout for evidence.
 
 ## Integrating the document runtime
 
