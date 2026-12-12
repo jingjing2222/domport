@@ -10,7 +10,11 @@ def link = tasks.register('buildDomportNative', Exec) {
     }, new File(repo, 'Cargo.toml'), new File(repo, 'Cargo.lock'),
         new File(repo, 'generated/extensions/rust'), new File(repo, 'contracts'),
         fileTree(new File(repo, 'platforms/android/text/src/main/cpp')),
+        fileTree(new File(repo, 'platforms/android/remote/src/main/cpp')),
         new File(source, 'build.sh'), new File(source, 'src/main/cpp'))
+    def testCA = project.hasProperty('domportRemoteTestCA') ? '1' : '0'
+    inputs.property('remoteTestCA', testCA)
+    environment 'DOMPORT_REMOTE_TEST_CA', testCA
     inputs.property('abi', abi)
     inputs.property('profile', findProperty('domportProfile') ?: 'debug')
     outputs.file(libraries.map { it.file("${abi}/libdomport_android.so") })
