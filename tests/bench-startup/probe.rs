@@ -293,6 +293,7 @@ impl Session {
         }
         let trial = active.take().ok_or("missing trial")?;
         let trace = domport_runtime::startup_probe::end();
+        let freeze = trial.start.elapsed().as_nanos().to_string();
         drop(active);
         if let Some(addr) = trial.endpoint {
             // Wake the old listener. It observes the retired owner before
@@ -305,7 +306,7 @@ impl Session {
             Value::Null
         };
         Ok(
-            json!({"index":index,"events":trace,"requests":trial.requests,"connections":trial.connections,
+            json!({"index":index,"events":trace,"origin":self.assets.origin,"freezeNs":freeze,"requests":trial.requests,"connections":trial.connections,
             "before":trial.before,"after":after,"payload":self.assets.manifest["payloads"][trial.trial["version"].as_u64().ok_or("version")? as usize-1]}),
         )
     }
@@ -386,18 +387,27 @@ fn serve(
     } else {
         "200 OK"
     };
-    let delayed = {
+    let (order, delay) = {
         let mut guard = active.lock().map_err(|_| Error::other("active"))?;
         let trial = guard
             .as_mut()
             .filter(|t| t.index == index)
             .ok_or_else(|| Error::other("retired"))?;
-        trial.requests.push(json!({"order":trial.requests.len(),"elapsed":trial.start.elapsed().as_nanos().to_string(),
-            "kind":kind,"path":path,"method":method,"sha256":hash,"status":status}));
-        trial.trial["network"] == "update-delayed-5000ms" && kind != "web"
+        let order = trial.requests.len();
+        let delay = if trial.trial["network"] == "update-delayed-5000ms" && kind != "web" {
+            Duration::from_millis(5000)
+        } else {
+            Duration::ZERO
+        };
+        trial.requests.push(
+            json!({"order":order,"elapsed":trial.start.elapsed().as_nanos().to_string(),
+            "kind":kind,"path":path,"method":method,"sha256":hash,"status":status,
+            "delayNs": delay.as_nanos().to_string(),"flushNs":null}),
+        );
+        (order, delay)
     };
-    if delayed {
-        thread::sleep(Duration::from_millis(5000))
+    if !delay.is_zero() {
+        thread::sleep(delay);
     }
     write!(
         io,
@@ -408,7 +418,14 @@ fn serve(
         io.write_all(&bytes)?
     }
     io.conn.send_close_notify();
-    io.flush()
+    io.flush()?;
+    // The peer can outlive the measured frame and even the trial. Stamp a
+    // completed reply only while this request still belongs to the owner.
+    let mut guard = active.lock().map_err(|_| Error::other("active"))?;
+    if let Some(trial) = guard.as_mut().filter(|t| t.index == index) {
+        trial.requests[order]["flushNs"] = json!(trial.start.elapsed().as_nanos().to_string());
+    }
+    Ok(())
 }
 fn invoke(request: &Value) -> Result<Value> {
     let mut guard = SESSION.lock().map_err(|_| "session")?;

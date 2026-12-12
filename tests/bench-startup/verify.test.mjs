@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { cells, plan, hosts } from './plan.mjs'
+import { checkTrace, comparison, frameStats, nearestRank, timing, verifyCell } from './verify.mjs'
+import { focused, pss, webChildren } from './android/control.mjs'
+
+const sha='0'.repeat(40)
+const hardware={sha,platform:'android',physical:true,stage:'w13'}
+test('each physical cell has five warmups and a balanced interleaving of 100 measured trials per host',()=>{
+  for(const platform of ['android','ios']) {
+    const schedule=plan({...hardware,platform})
+    assert.equal(schedule.trials.length,6930)
+    const groups=cells(schedule)
+    assert.equal(groups.length,22)
+    for(const group of groups){
+      assert.equal(group.length,315)
+      for(const host of hosts){
+        assert.equal(group.filter(t=>t.host===host&&t.warmup).length,5)
+        assert.equal(group.filter(t=>t.host===host&&!t.warmup).length,100)
+      }
+      for(let i=0;i<group.length;i+=3){
+        assert.deepEqual(group.slice(i,i+3).map(t=>t.host).sort(),hosts.toSorted())
+        if(i)assert.notEqual(group[i].host,group[i-3].host)
+      }
+    }
+    assert.equal(verifyCell([],groups[0],schedule,{}).status,'FAIL')
+    const rehearsal=plan({...hardware,platform,physical:false,stage:'integration'})
+    assert.equal(rehearsal.trials.length,33)
+    assert(rehearsal.trials.every(t=>!t.warmup))
+  }
+})
+
+test('frame duration requires direct evidence and retains jank and duplicate callbacks',()=>{
+  const f=(measure,target,missed)=>frameStats({
+    periods:measure.map(String),expectedPeriods:measure.map(()=>String(target))},missed)
+  const direct=Array(6).fill(8333333)
+  assert.equal(f(Array(6).fill(16666667),8333333,6).stratum,'variable')
+  assert.equal(f(Array(6).fill(33333333),16666667,6).stratum,'variable')
+  const result=f([...direct,16666667,0,8333334,25000000],8333333,2)
+  assert.deepEqual(result,{period:8333333,stratum:120,jank:2,frames:9,duplicates:1})
+  assert.equal(f([8333333,...Array(6).fill(16666667)],16666667,0).stratum,'variable')
+  assert.throws(()=>f([0,0,0,0,0,0],8333333,0))
+  assert.throws(()=>f([...direct,16666667],8333333,0))
+  assert.throws(()=>frameStats({periods:direct.map(String),expectedPeriods:[]},0))
+})
+
+test('nearest-rank bounds never resolve an ambiguous p95 as a pass',()=>{
+  const sample=Array.from({length:100},(_,i)=>100-i)
+  assert.equal(nearestRank(sample,.95),95)
+  assert.equal(nearestRank(sample,.99),99)
+  assert.throws(()=>nearestRank([],1))
+  assert.throws(()=>nearestRank([Infinity],1))
+  const fixture=(lo,hi,memory)=>({content:{lo,hi},latency:{lo,hi},period:100,memory,apiWait:0,
+    settled:10000,jank:0,dispatchNs:2,settledNs:5000000000,frames:300,network:0,duplicates:0})
+  const rows=Array.from({length:100},()=>({domport:fixture(9,12,2),native:fixture(1,5,1),
+    webview:fixture(20,23,4)}))
+  assert.equal(comparison(rows).status,'PASS')
+  for(const r of rows)r.webview=fixture(10,15,4)
+  assert.equal(comparison(rows).status,'BLOCKED')
+  for(const r of rows)r.domport=fixture(120,130,8)
+  const failed=comparison(rows)
+  assert.equal(failed.status,'FAIL')
+  assert(failed.reasons.includes('median memory delta')&&failed.reasons.includes('p99 additional periods'))
+})
+
+test('the WebView PSS collector requires a renderer bound to the exact host',()=>{
+  const app='dev.domport.startup.r0123456789abcdef'
+  const block=(client,id)=>'  * ServiceRecord{a u0 '+app+'/org.chromium.content.app.SandboxedProcessService0:0}\n'+
+    '    app=ProcessRecord{abc '+id+':com.google.android.webview:sandboxed_process0/u0a390i42}\n'+
+    '    * Client AppBindRecord{abc ProcessRecord{abc '+client+'/u0a390}}\n'
+  const header='ACTIVITY MANAGER SERVICES (dumpsys activity services)\n'
+  assert.equal(pss('TOTAL PSS: 38,107 TOTAL RSS: 83129'),38107*1024)
+  assert.equal(pss('  TOTAL   19032  191'),19032*1024)
+  assert.equal(pss('No process found'),null)
+  const own=block('431:'+app,452)
+  const other=block('4311:'+app,457)+block('431:'+app+'a',444)+
+    block('431:'+app+'.other',445)+block('431:'+app+':foreign',446)
+  assert.deepEqual(webChildren(header+own+other+own,app,431),[452])
+  assert.deepEqual(webChildren(header+other,app,431),[])
+  assert.equal(webChildren(header+own.replace('452:','?:'),app,431),null)
+  assert.equal(webChildren(own,app,431),null)
+  assert.throws(()=>webChildren(header,'arbitrary',431))
+})
+
+test('only the exact benchmark activity on display zero may receive an input',()=>{
+  const app='dev.domport.startup.r0123456789abcdef'
+  const display=(id,target)=>'  Display: mDisplayId='+id+' (organized)\n  mCurrentFocus=Window{1a2 u0 '+target+'}\n'
+  const activity=app+'/dev.domport.bench.MainActivity'
+  const other=display(3,activity)
+  assert(focused(display(0,activity),app))
+  assert(focused(other+display(0,activity),app))
+  for(const invalid of [other,display(0,activity+'Other'),display(0,'another.'+activity),
+    display(0,'system/not-owned')+other, display(0,activity)+display(0,activity),
+    display(0,activity)+'  mCurrentFocus=null\n'])assert(!focused(invalid,app))
+})
+
+test('a fresh URL or acquisition requires a real body before any conditional reply',()=>{
+  const payload={html:'a'.repeat(64)},assets={payloads:[{},payload,payload]}
+  const make=(scenario,responses)=>{
+    const version=scenario==='first-acquisition'?2:3
+    const requests=responses.map((status,order)=>({order,method:'GET',kind:'web',sha256:payload.html,status,
+      elapsed:String(100+order*100),delayNs:'0',flushNs:String(130+order*100),path:'/app/card'+version+'.html'}))
+    return {trial:{index:1,host:'webview',scenario,network:'loopback',version},server:{
+      index:1,payload,requests,events:requests.map((r,i)=>({kind:'connection',at:String(i),generation:0,value:String(i+1)})),
+      connections:requests.length,before:null,after:null,freezeNs:'400'},
+      clock:{entry:'200'},environment:{scale:2},widths:[],lifecycle:[],presentedGenerations:[],
+      primed:scenario==='url-warm'?{latestNs:'150',width:200,color:'#0066ff'}:null}
+  }
+  const ok='200 OK',conditional='304 Not Modified'
+  for(const scenario of ['url-cold','url-warm','first-acquisition']) {
+    checkTrace(make(scenario,[ok]),assets)
+    assert.throws(()=>checkTrace(make(scenario,[conditional]),assets))
+    for(const bad of [null,'9','411']) {
+      const row=make(scenario,[ok])
+      row.server.requests[0].flushNs=bad
+      assert.throws(()=>checkTrace(row,assets))
+    }
+  }
+  checkTrace(make('url-warm',[ok,conditional]),assets)
+  assert.throws(()=>checkTrace(make('url-warm',[conditional,ok]),assets))
+})
+
+test('display proof requires sampled edge, dispatched input and bounded memory settlement',()=>{
+  const entry='1000',body='3000',input='4500',inputDispatch='4600',response='6000'
+  const frame=(color,width,lo,hi)=>({color,width,height:48,right:'#ffffff',bottom:'#ffffff',
+    samples:1,earliestNs:lo,sampleStartNs:String(Number(lo)+100),latestNs:hi})
+  const row={clock:{entry,body,input,inputDispatch,response,apiWait:'0',settled:'5000003000',
+    settledEnd:'5000013000'},environment:{scale:2},lostInput:0,display:{quantized:true,method:'PixelCopy.window',
+    before:frame('#0066ff',240,entry,body),after:frame('#ffaa00',190,input,response)}}
+  const trial={version:1,host:'native'}
+  const check=r=>timing(r,trial,'android')
+  assert.equal(check(row).dispatchNs,100)
+  for(const modify of [r=>{delete r.clock.inputDispatch},r=>{r.display.after.right='#000000'},
+    r=>{r.clock.inputDispatch='6001'},r=>{r.lostInput=1},r=>{r.display.before.color='#abcdef'},
+    r=>{r.display.before.sampleStartNs='4000'},r=>{r.clock.apiWait='100'}]){
+    const altered=structuredClone(row)
+    modify(altered)
+    assert.throws(()=>check(altered))
+  }
+  row.clock.settledEnd='5500003001'
+  assert.equal(check(row).onTime,false)
+})

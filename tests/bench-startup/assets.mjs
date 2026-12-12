@@ -16,7 +16,7 @@ export function screen(version) {
     'if(card.offsetWidth!=='+(width-50)+')throw Error("wrong response width")})'
   return Buffer.from('<!doctype html><html><head><meta charset="utf-8">'+
     '<meta name="viewport" content="width=device-width,initial-scale=1">'+
-    '<title>Card</title></head><body style="margin:0;background-color:white">'+
+    '<link rel="icon" href="data:,"><title>Card</title></head><body style="margin:0;background-color:white">'+
     '<div id="card" style="display:block;touch-action:manipulation;width:'+width+
     'px;height:48px;background-color:#0066ff"></div><script>'+code+'</script></body></html>')
 }
@@ -58,7 +58,7 @@ export async function materialize(assets,plan) {
     await json('server.json',{ca:ca.toString(),cert:new X509Certificate(tls.cert).raw.toString('base64'),
       key:createPrivateKey(tls.key).export({format:'der',type:'pkcs8'}).toString('base64'),
       channelPath:channelPath(ctx.host),packagePath:path,payloads})
-    evidence={payloads,channel:digest(channel),certificate:digest(tls.cert)}
+    evidence={payloads,channel:digest(channel),channelPath:channelPath(ctx.host),packagePath:path,certificate:digest(tls.cert)}
   })
   return evidence
 }

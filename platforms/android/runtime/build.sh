@@ -32,6 +32,11 @@ if [[ "${4:-default}" == "framework-fixtures" ]]; then
     args+=(--features framework-fixtures)
     sources+=(-Icrates/domport-ffi/src/frameworks tests/frameworks/android/fixture.c)
 fi
+if [[ "${4:-default}" == startup-probe ]]; then
+    [[ "$profile" == release && "${DOMPORT_REMOTE_TEST_CA:-0}" == 1 ]] || exit 2
+    args+=(--features startup-probe)
+    sources+=(tests/bench-startup/android/fixture.c)
+fi
 if [[ "${DOMPORT_REMOTE_TEST_CA:-0}" == "1" ]]; then
     args+=(--features remote-test-ca)
 fi
