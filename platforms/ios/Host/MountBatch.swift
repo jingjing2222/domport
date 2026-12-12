@@ -1,0 +1,123 @@
+import CoreGraphics
+import Foundation
+
+/// An invalid transaction never changes the mounted revision or any native view.
+public enum MountError: Error, Equatable, Sendable {
+    case malformed
+    case hierarchy
+    case stale
+    case disposed
+}
+
+enum ViewKind: UInt8 {
+    case box = 1, text, image, editor, button, scroll
+}
+
+struct ViewProperties: Equatable {
+    var frame: CGRect?
+    var background: UInt32?
+    var text: String?
+}
+
+enum MountOperation {
+    case create(UInt64, ViewKind, ViewProperties)
+    case insert(UInt64, parent: UInt64, index: Int)
+    case update(UInt64, ViewProperties)
+    case move(UInt64, parent: UInt64, index: Int)
+    case remove(UInt64)
+    case destroy(UInt64)
+}
+
+struct MountBatch {
+    let surface: UInt64
+    let generation: UInt64
+    let base: UInt64
+    let revision: UInt64
+    let operations: [MountOperation]
+
+    /// Decode while the input is borrowed. No pointer into the buffer escapes.
+    static func decode(_ data: Data) throws -> Self {
+        try data.withUnsafeBytes { bytes in
+            var cursor = Cursor(bytes: bytes)
+            guard try cursor.read(UInt32.self) == 0x314D5044 else { throw MountError.malformed }
+            let count = Int(try cursor.read(UInt32.self))
+            let surface = try cursor.read(UInt64.self)
+            let generation = try cursor.read(UInt64.self)
+            let base = try cursor.read(UInt64.self)
+            let revision = try cursor.read(UInt64.self)
+            guard surface > 0, generation > 0, revision > base,
+                  count > 0, count <= cursor.remaining / 9 else { throw MountError.malformed }
+            var operations: [MountOperation] = []
+            for _ in 0..<count {
+                let tag = try cursor.read(UInt8.self)
+                let id = try cursor.read(UInt64.self)
+                guard id > 0 else { throw MountError.malformed }
+                switch tag {
+                case 1:
+                    guard let kind = ViewKind(rawValue: try cursor.read(UInt8.self)) else {
+                        throw MountError.malformed
+                    }
+                    operations.append(.create(id, kind, try cursor.properties()))
+                case 2, 4:
+                    let parent = try cursor.read(UInt64.self)
+                    let index = Int(try cursor.read(UInt32.self))
+                    guard parent > 0, parent != id else { throw MountError.hierarchy }
+                    operations.append(tag == 2
+                        ? .insert(id, parent: parent, index: index)
+                        : .move(id, parent: parent, index: index))
+                case 3: operations.append(.update(id, try cursor.properties()))
+                case 5: operations.append(.remove(id))
+                case 6: operations.append(.destroy(id))
+                default: throw MountError.malformed
+                }
+            }
+            guard cursor.remaining == 0 else { throw MountError.malformed }
+            return Self(surface: surface, generation: generation, base: base,
+                        revision: revision, operations: operations)
+        }
+    }
+}
+
+private struct Cursor {
+    let bytes: UnsafeRawBufferPointer
+    var offset = 0
+    var remaining: Int { bytes.count - offset }
+
+    mutating func read<T: FixedWidthInteger>(_ type: T.Type) throws -> T {
+        let length = MemoryLayout<T>.size
+        guard remaining >= length else { throw MountError.malformed }
+        let value = bytes.loadUnaligned(fromByteOffset: offset, as: type)
+        offset += length
+        return T(littleEndian: value)
+    }
+
+    mutating func coordinate() throws -> CGFloat {
+        let value = Float(bitPattern: try read(UInt32.self))
+        guard value.isFinite else { throw MountError.malformed }
+        return CGFloat(value)
+    }
+
+    mutating func properties() throws -> ViewProperties {
+        let mask = try read(UInt8.self)
+        guard mask & ~7 == 0 else { throw MountError.malformed }
+        var props = ViewProperties()
+        if mask & 1 != 0 {
+            let x = try coordinate()
+            let y = try coordinate()
+            let width = try coordinate()
+            let height = try coordinate()
+            guard width >= 0, height >= 0 else { throw MountError.malformed }
+            props.frame = CGRect(x: x, y: y, width: width, height: height)
+        }
+        if mask & 2 != 0 { props.background = try read(UInt32.self) }
+        if mask & 4 != 0 {
+            let length = Int(try read(UInt32.self))
+            guard length <= remaining,
+                  let text = String(bytes: bytes[offset..<(offset + length)], encoding: .utf8)
+            else { throw MountError.malformed }
+            offset += length
+            props.text = text
+        }
+        return props
+    }
+}
