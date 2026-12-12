@@ -160,3 +160,22 @@ test('untrusted signature, path aliasing, omitted dependencies and malformed or 
       assert.throws(()=>verifyPackage(forged,ctx))
     }
   }))
+
+test('JSON modules and web manifests keep their destination even when the same URL is also data', ()=>
+  withBuild(async ctx=>{
+    await ctx.put('index.html','<link rel="preload" as="fetch" href="manifest.json">'+
+      '<link rel="manifest" href="manifest.json"><script type="module" src="json.js"></script>')
+    await ctx.put('json.js','import preview from "./first.json" with { "type": "json" };'+
+      'import("./more.json", { with: { type: "json" } });')
+    await ctx.put('manifest.json',JSON.stringify({icons:[{src:'icon.svg?size=22'}],
+      shortcuts:[{icons:[{src:'large.svg'}]}]}))
+    await assert.rejects(ctx.build(),/missing required resource icon.svg/)
+    await ctx.put('icon.svg','<svg xmlns="http://www.w3.org/2000/svg"/>')
+    const pkg=await ctx.build()
+    const {manifest}=verifyPackage(pkg.bytes,ctx)
+    assert.deepEqual(manifest.firstScreen,['first.json','icon.svg','index.html','json.js','large.svg',
+      'manifest.json','more.json'])
+    assert.deepEqual(manifest.files.find(f=>f.path==='icon.svg').queries,['','?size=22'])
+    await ctx.put('json.js','import("./tile.svg", {"with": {"type": "json"}})')
+    await assert.rejects(ctx.build(),/MIME mismatch for json/)
+  }))

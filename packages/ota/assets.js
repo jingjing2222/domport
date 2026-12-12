@@ -72,6 +72,16 @@ function literal(node) {
   if (node?.type==='TemplateLiteral' && !node.expressions.length) return node.quasis[0].value.cooked
 }
 
+function field(properties,name) {
+  const property=properties?.findLast(p=>p.key &&
+    (p.computed?literal(p.key):p.key.name??literal(p.key))===name)
+  return property?.value
+}
+function importType(node) {
+  const attributes=node.options ? field(node.options.properties,'with')?.properties : node.attributes
+  return literal(field(attributes,'type'))
+}
+
 // Only inspect syntax. Build output, including inline scripts and classic
 // workers, is never executed in the signing process.
 function script(text, add, resolve, worker) {
@@ -81,7 +91,7 @@ function script(text, add, resolve, worker) {
   const source = node => {
     const specifier=literal(node.source)
     if (specifier!==undefined) {
-      const json = node.attributes?.some(a=>a.key.name==='type' && a.value.value==='json')
+      const json = importType(node)==='json'
       add(resolve(specifier),json?'json':'script')
     }
   }
@@ -186,11 +196,14 @@ export function dependencies(index,contents,explicit=[]) {
       doc=base=fileURL(index,path)
       imports=emptyMap
     }
-    const context=JSON.stringify([path,doc,base,imports===emptyMap])
+    // A JSON document may be referenced as data and again as a linked
+    // web app manifest. Only the latter has icon discovery semantics.
+    const manifest=kind==='manifest' || mime==='application/manifest+json'
+    const context=JSON.stringify([path,doc,base,imports===emptyMap,manifest])
     if (!seen.has(context)) {
       check(seen.size<limits.files*4,'excessive document contexts')
       seen.add(context)
-      queue.push({path,doc,base,imports})
+      queue.push({path,doc,base,imports,manifest})
     }
   }
   enqueue(index.entry,'','document',entryURL,entryURL,emptyMap)
@@ -201,9 +214,9 @@ export function dependencies(index,contents,explicit=[]) {
       if (!found.has(path)) enqueue(path,'',null,entryURL,entryURL,emptyMap)
       continue
     }
-    const {path,doc,base:documentBase,imports:inherited}=queue[i++]
+    const {path,doc,base:documentBase,imports:inherited,manifest}=queue[i++]
     const type = mimeFor(path).split(';')[0]
-    if (!['text/html','text/javascript','text/css','image/svg+xml','application/manifest+json'].includes(type)) continue
+    if (!manifest && !['text/html','text/javascript','text/css','image/svg+xml'].includes(type)) continue
     const text = utf8.decode(contents.get(path))
     let base = fileURL(index,path), imports=inherited
     let effectiveBase = documentBase
@@ -219,8 +232,14 @@ export function dependencies(index,contents,explicit=[]) {
     const worker = (raw,kind)=>add(raw,kind,effectiveBase)
     if (type==='text/css') style(text,add)
     else if (type==='text/javascript') script(text,add,resolve,worker)
-    else if (type==='application/manifest+json') {
-      for (const icon of JSON.parse(text).icons??[]) add(icon.src,'image')
+    else if (manifest) {
+      const app=JSON.parse(text)
+      const image = item=>add(item.src,'image')
+      for (const icon of app.icons??[]) image(icon)
+      for (const shot of app.screenshots??[]) image(shot)
+      for (const entry of [...app.shortcuts??[], ...app.file_handlers??[]]) {
+        for (const icon of entry.icons??[]) image(icon)
+      }
     } else {
       let sawBase=false, sawMap=false, sawScript=false
       // Capture the URL base and module map at discovery time. Later tags
