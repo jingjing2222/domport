@@ -63,6 +63,8 @@ private class LayoutProbe(val activity: Activity, val host: DomportView, val sta
         }
     }
     private fun inspect() {
+        val message = host.getChildAt(0) as? TextView
+        if (message != null) { fail(message.text.toString()); return }
         val flex = host.getChildAt(0) as ViewGroup
         val grid = host.getChildAt(1) as ViewGroup
         check(flex.childCount == 3 && grid.childCount == 2)

@@ -51,6 +51,7 @@ final class RuntimePlaygroundController: UIViewController {
 
     private func inspect() {
         guard failure == nil else { return }
+        if let message = host.subviews.first as? UILabel { fail(message.text ?? "script error"); return }
         guard host.subviews.count >= 2 else { fail("missing roots"); return }
         let flex = host.subviews[0], grid = host.subviews[1]
         guard flex.subviews.count == 3, grid.subviews.count == 2,
