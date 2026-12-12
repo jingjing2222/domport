@@ -241,7 +241,10 @@ import UIKit
                 touchTarget = (id, generation, revision)
                 return true
             }
-            if view === self { break }
+            if view === self {
+                touchTarget = (1, generation, revision)
+                return true
+            }
             current = view.superview
         }
         return false
@@ -250,7 +253,7 @@ import UIKit
     @objc private func tapped(_ sender: UITapGestureRecognizer) {
         guard sender.state == .ended, !isDisposed, let target = touchTarget,
               target.generation == generation, target.revision == revision,
-              views[target.id]?.isDescendant(of: self) == true else { return }
+              target.id == 1 || views[target.id]?.isDescendant(of: self) == true else { return }
         touchTarget = nil
         let point = sender.location(in: self)
         let tap = NativeTap(surfaceId: surfaceId, generation: generation, revision: revision,

@@ -85,7 +85,20 @@ final class FixtureController: UIViewController {
         } catch { failed(error) }
     }
 
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: nil) { [weak self] transition in
+            guard let self, !transition.isCancelled else { return }
+            self.view.layoutIfNeeded()
+            self.status.accessibilityValue = size.width > size.height ? "landscape ready" : "portrait ready"
+        }
+    }
+
     private func resize(_ tap: NativeTap) {
+        if tap.viewId == 1 {
+            status.accessibilityValue = "root tap"
+            return
+        }
         do {
             taps += 1
             try record("tap", tap: tap)
