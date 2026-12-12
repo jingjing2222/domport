@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { runtimeDigest } from '../../harness/android-runtime.mjs'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -45,7 +48,7 @@ const uninstall = () => {
 
 // Read-only copies of the buffers delivered to the Android View decoder.
 // The build is private, clean, and never uses a replay application.
-function build() {
+async function build() {
   const paths = exec('git','ls-files','-z','Cargo.toml','Cargo.lock','crates','contracts','tests',
     'generated','platforms/android','examples/android','examples/web').toString().split('\0')
   for (const path of paths.filter(Boolean)) {
@@ -66,13 +69,13 @@ function build() {
                     packet.writeBytes(bytesObserved)`)
   logged(join(out,'gradle.log'),'./gradlew',['--max-workers','2','-PdomportAbi='+abi,
     '-PdomportBuildSha='+sha,':playground:assembleDebug'],join(work,'platforms/android'))
-  const lib = exec('unzip','-p',apk,'lib/'+abi+'/libdomport_android.so')
-  assert.equal(lib.readUInt32BE(),0x7f454c46)
   const symbols = ['create','load','width','flush','ack','release','click','close']
     .map(name=>'Java_dev_domport_SurfaceNative_'+name)
-  for (const symbol of symbols) assert.ok(lib.includes(symbol+'\0'),'Missing JNI '+symbol)
+  const runtime = await runtimeDigest(apk,abi,symbols)
   save('jni-symbols.txt',symbols.join('\n')+'\n')
-  return { runtime:digest(lib), apk:digest(readFileSync(apk)) }
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(apk)) hash.update(chunk)
+  return { runtime, apk:hash.digest('hex') }
 }
 
 async function run({name,filename}, built) {
@@ -81,8 +84,8 @@ async function run({name,filename}, built) {
   assert.match(net('install','-t',apk),/Success/)
   const installed = shell('pm','path',pkg)
   assert.match(installed,/^package:\/data\/app\/[^\n]+\/base\.apk$/)
-  const apkBytes = adb('exec-out','cat',installed.slice(8))
-  assert.equal(digest(apkBytes),built.apk,'Installed APK mismatch')
+  const installedHash = shell('sha256sum',installed.slice(8)).split(/\s+/)[0]
+  assert.equal(installedHash,built.apk,'Installed APK mismatch')
   const bytes = exec('unzip','-p',apk,'assets/'+filename)
   assert.ok(bytes.equals(input(name)), 'APK fixture differs from source')
   save(filename,bytes)
@@ -134,12 +137,12 @@ async function run({name,filename}, built) {
     save(key+step+'.bin',adb('exec-out','run-as',pkg,'cat','files/mount-'+generation+'-'+revision+'.bin'))
   }
   uninstall()
-  return {name,clean:true,removed:true,sha256:digest(bytes),installed:digest(apkBytes)}
+  return {name,clean:true,removed:true,sha256:digest(bytes),installed:installedHash}
 }
 
 let active = false
 try {
-  const built = build()
+  const built = await build()
   probe(out,'android')
   active = true
   const installs = []
