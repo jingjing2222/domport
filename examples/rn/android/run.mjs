@@ -2,9 +2,11 @@ import assert from 'node:assert/strict'
 import { writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { digest, exec, logged, readRows, runners } from '../native.mjs'
+import { digest, exec, logged, readRows } from '../native.mjs'
 
-export async function android({ sha, standard, work, out, app, sourceBytes, bundle }) {
+import { androidImage } from '../../../tests/harness/evidence.mjs'
+
+export async function android({ sha, stage, standard, work, out, app, sourceBytes, bundle }) {
   const serial = process.env.ANDROID_SERIAL
   assert.match(serial ?? '', /^emulator-\d+$/, 'Set ANDROID_SERIAL to the dedicated Android emulator')
   const adb = (...args) => exec('adb', '-s', serial, ...args)
@@ -14,10 +16,8 @@ export async function android({ sha, standard, work, out, app, sourceBytes, bund
   assert.equal(prop('sys.boot_completed'), '1')
   const abi = prop('ro.product.cpu.abi')
   const osBuild = prop('ro.build.fingerprint')
-  const pin = runners.android.avdImages.find(p => p.abi === abi && p.fingerprint === osBuild)
-  assert.ok(pin, 'Unregistered Android profile')
-  assert.ok(shell('wm', 'size').endsWith(pin.screen))
-  assert.ok(shell('wm', 'density').endsWith(' ' + pin.dpi))
+  const pin = androidImage({ stage, abi, osBuild,
+    screen: shell('wm', 'size'), density: shell('wm', 'density') })
   const build = join(work, 'build')
   logged(join(out, 'gradle.log'), 'platforms/android/gradlew', [
     '--max-workers', '2', '-p', 'examples/rn/android', '-PdomportAbi=' + abi, '-PdomportPackage=' + app,
@@ -104,7 +104,7 @@ export async function android({ sha, standard, work, out, app, sourceBytes, bund
     capture('closed', 'Closed')
     save('trace.jsonl', trace())
     return { device: pin.model + ' ' + serial, osBuild, apkSha256: digest(readFileSync(apk)),
-      abi, api: pin.api, package: app }
+      abi, api: pin.api, package: app, smoke: pin.smoke === true }
   } catch (error) {
     if (installed) {
       try { save('failure-trace.jsonl', trace()) } catch {}
