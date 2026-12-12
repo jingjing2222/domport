@@ -33,6 +33,21 @@ function instrument(project) {
   patch(source(ffi + 'Cargo.toml'), feature, feature +
     'default = ["remote-observation"]\nremote-observation = ["domport-runtime/remote-observation"]\n')
   append(rust + 'src/lifecycle/mod.rs', cfg + '\nmod observation;')
+  // Observe actual completed W11 local cache hits. Never infer hits from a
+  // missing wire request or conflate them with 304 validation responses.
+  const transport = source(rust + 'src/lifecycle/transport.rs')
+  const requests = 'pub(super) struct Requests {'
+  patch(transport,requests,requests + '\n    ' + cfg +
+    '\n    pub(super) local: std::collections::BTreeMap<RequestId, Url>,')
+  const publish = 'if let Some(record) = publish {'
+  patch(transport,publish,publish + '\n                ' + cfg + `
+                if record.local && matches!(part, ResponsePart::End)
+                    && let Ok(mut url) = Url::parse(&record.url)
+                {
+                    url.set_query(None);
+                    url.set_fragment(None);
+                    self.local.insert(id, url);
+                }`)
   append(rust + 'src/scripts/mod.rs', cfg + `
 impl Scripts {
     pub(crate) fn remote_events(&self) -> Vec<Trace> {

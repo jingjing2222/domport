@@ -133,6 +133,62 @@ function sessionReader() {
   }
 }
 
+// A conditional GET may finish in a different navigation from the same
+// resource's preload. Identify the exact packet and the requesting session
+// separately. Keys never leave this particular run. The public labels encode
+// equality only, never the credential, query, body, or validator itself.
+function captureReader(origin) {
+  const routes = new Map(), variants = new Map(), requests = new Map()
+  const sources = new WeakMap(), files = new Map()
+  return (scope, req, payload, key, response, conditional, entry) => {
+    const label = (set, value) => {
+      if (scope.mode === 'live' && !set.has(value)) set.set(value,set.size+1)
+      assert(set.has(value), 'Unobserved replay request context')
+      return set.get(value)
+    }
+    const route = label(routes,JSON.stringify([req.method,req.url,sha256(payload)]))
+    const cookies = (req.headers.cookie ?? '').split(/;\s*/).sort()
+    const request = label(requests,JSON.stringify([route,cookies,req.headers['x-wp-nonce'],req.headers.authorization]))
+    if (scope.mode === 'live') {
+      sources.set(response,{index:scope.log.length,request})
+      if (!files.has(route)) files.set(route,{eligible:true,rows:[]})
+      const file = files.get(route)
+      file.rows.push(entry)
+      const {headers,status,body} = response
+      const varies = (headers.vary ?? '').split(',').map(v=>v.trim().toLowerCase())
+      file.eligible &&= req.method === 'GET' && !req.headers.authorization &&
+        /^\/(?:wp\/|blog\/)?wp-(content|includes)\/.*\.(?:m?js|css|woff2?|png|svg|jpe?g|html)$/.test(entry.path.split('?')[0]) &&
+        !headers['set-cookie'] && !headers.location &&
+        !/\b(private|no-store)\b/i.test(headers['cache-control'] ?? '') &&
+        varies.every(v => !v || v === 'accept-encoding') &&
+        ((status === 304 && conditional && !body.length) || status === 200)
+      if (status === 200) {
+        file.body ??= body
+        file.eligible &&= file.body.equals(body)
+      }
+      for (const name of ['etag','last-modified']) if (headers[name]) {
+        file[name] ??= headers[name]
+        file.eligible &&= file[name] === headers[name]
+      }
+    }
+    const source = sources.get(response)
+    assert(source)
+    const file = files.get(route)
+    const shareable = !!(file.eligible && file.body)
+    if (scope.mode === 'replay') {
+      // Refuse before delivering any response whose cookie context differs
+      // unless every original for this route is the same public asset.
+      assert(shareable || source.request === request, 'Private replay crossed request contexts')
+      assert(shareable || !entry.reused, 'Private replay cannot repeat a response')
+    }
+    entry.capture = { source:source.index, route, request, variant:label(variants,key),
+      conditional, shareable, originSHA256:sha256(origin) }
+    if (scope.mode === 'live') {
+      for (const row of file.rows) row.capture.shareable = shareable
+    }
+  }
+}
+
 // One private endpoint stays at the same origin for live and replay. The raw tape,
 // including authentication state, exists only inside pair() and is never serialized.
 export async function withGateway(upstream, use, port = 0) {
@@ -190,7 +246,10 @@ export async function withGateway(upstream, use, port = 0) {
       }
       if (scope) {
         const entry = { ...record(origin, req, response), reused }
-        if (scope.session) entry.session = scope.session(req, target.pathname, payload, response.headers)
+        if (scope.session) {
+          entry.session = scope.session(req, target.pathname, payload, response.headers)
+          scope.capture(scope, req, payload, key, response, conditional, entry)
+        }
         scope.log.push(entry)
       }
       await deliver(res, response)
@@ -208,9 +267,10 @@ export async function withGateway(upstream, use, port = 0) {
     assert.ok(!active, 'Fixture recordings cannot overlap')
     const tape = new Map()
     const summaries = {}
+    const capture = sessions && captureReader(origin)
     try {
       for (const mode of ['live', 'replay']) {
-        const scope = active = { mode, tape, cursors: new Map(), log: [] }
+        const scope = active = { mode, tape, capture, cursors: new Map(), log: [] }
         if (sessions) scope.session = sessionReader()
         try {
           const observation = await run(mode)

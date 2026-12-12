@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict'
-import { digest } from '../../harness/evidence.mjs'
+import { verifyRecording } from './recordings.mjs'
 import { checkSecrets } from '../../sites/wordpress/verify.mjs'
 
-const required = row => row.method === 'POST' || row.redirect ||
-  /^(?:text\/html|application\/json)/.test(row.type)
-const fingerprint = ({reused,...row}) => digest(JSON.stringify(row))
 export const labels = [
   ['home','post','fragment','back-fragment','back-home','forward-post','forward-fragment','search','post-redirect'],
   ['home','step-1','step-2','step-3','visitor-rest','visitor-ajax','first-login','first-subscriber',
@@ -120,8 +117,5 @@ export function verifyPair(pair,site,scripting,secrets) {
     verifyHTTP(scope,site,scripting)
     verifyWalk(scope.observation,site,scripting)
   }
-  const mandatory = scope => scope.responses.filter(required).map(fingerprint).sort()
-  assert.deepEqual(mandatory(live),mandatory(replay),'Replay response mismatch')
-  const known = new Set(live.responses.map(fingerprint))
-  assert(replay.responses.every(row => known.has(fingerprint(row))))
+  return verifyRecording(live,replay,site.origin)
 }

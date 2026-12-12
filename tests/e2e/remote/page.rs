@@ -147,6 +147,10 @@ impl Page {
                     "grants":self.policy().remote_grants(), "dispatched":dispatched}
             }))
         })?;
+        let hits = self.requests.local.iter().map(|(id, url)| {
+            json!({"request":id, "origin":url.origin().ascii_serialization(), "path":url.path()})
+        });
+        data["localResponses"] = Value::Array(hits.collect());
         if read.traces {
             let mut activity = Vec::new();
             for row in &self.trace {

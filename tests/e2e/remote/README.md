@@ -43,3 +43,29 @@ Use a new absolute output directory for each command. The index links the 24 URL
 Use `node tests/e2e/remote/hosted.mjs --stage integration --platform "$platform" --sha "$(git rev-parse HEAD)" --out "$fresh"` with a fresh absolute output path. This job installs both disposable native and React Native applications. It drives real URLs through navigation, forms, incremental streaming and four framework cases on each host, checks malformed images and verifies Android scroll and redraw behavior. Results explicitly carry `smoke: true, acceptance: false`. Candidate verification requires the full paired commands above, including the live and replayed WordPress sites, browser references and loading-order evidence.
 
 The Android controller waits for the system keyboard to be hidden and for three stable frame callbacks after a native edit. It converts the visible part of the next control into screen coordinates before a single physical tap. A missing activation fails that operation without retrying it.
+
+## Reading a WordPress recording
+
+Each recorded response has a tape-local source number and separate integer
+labels for its exact route, requesting session and validator variant. Labels
+exist only inside one live/replay pair. The raw URL, payload, login cookies,
+validator values and nonces remain private. A mutable request must match
+its recorded response and session exactly once. Navigations, submissions,
+redirects and API actions must retain their original order.
+
+For public assets a preload racing with an import can change which request
+already has a cached body. Replay still requires the exact validator
+variant, captured status, headers, chunks, body and origin. Compare the
+ordered requesting sessions separately for each resource. A private or
+session-varying response cannot move across sessions. Reuse is limited to
+an exhausted, immutable variant. The verifier rejects unmarked duplication,
+missing sessions, changed validator combinations and altered responses.
+
+Each proof links a pair of recording audits, first with scripts disabled
+and then with scripts enabled. The audits count completed W11 local cache
+hits and HTTP 304 validations separately for live and replay. An omission is
+a live immutable response the replay did not use. A repeat is another read
+of a recorded immutable variant. Neither is counted as a local cache hit.
+The request counts describe extra or absent requests within the verified
+sequence of sessions. All underlying response and presentation records
+remain available for independent checks.

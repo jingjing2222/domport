@@ -30,7 +30,7 @@ export async function deployment(settings,site,devices) {
           console.log('Verified',name,scripting?'scripts':'document',mode,result.frames.length)
           return result
         },{sessions:true})
-        verifyPair(tape,site,scripting,secrets)
+        tape.recording = verifyPair(tape,site,scripting,secrets)
         tapes.push(tape)
         screenshots.push(images)
       }
