@@ -52,3 +52,11 @@ path = "../../tests/webidl/probe.rs"
 name = "framework-probe"
 required-features = ["framework-fixtures"]
 path = "../../tests/frameworks/probe.rs"
+
+[[test]]
+name = "isolation"
+path = "../../tests/isolation/main.rs"
+
+[[example]]
+name = "isolation-probe"
+path = "../../tests/isolation/probe.rs"

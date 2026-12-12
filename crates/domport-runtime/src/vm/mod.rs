@@ -3,6 +3,7 @@
 use crate::{
     bindings,
     contract::*,
+    policy::{Budget, Quotas},
     scheduler::{self, TurnBudget},
 };
 use rquickjs::{
@@ -58,6 +59,9 @@ impl<D: DocumentPort + 'static> Vm<D> {
         Self::with_limits(document, Limits::default())
     }
     pub fn with_limits(document: D, limits: Limits) -> PortResult<Self> {
+        Self::with_budget(document, limits, Budget::new(Quotas::default()))
+    }
+    pub(crate) fn with_budget(document: D, limits: Limits, resources: Budget) -> PortResult<Self> {
         let id = document.identity();
         let document = Rc::new(RefCell::new(document));
         if id.surface == 0
@@ -74,7 +78,7 @@ impl<D: DocumentPort + 'static> Vm<D> {
         let runtime = Runtime::new().map_err(exception)?;
         runtime.set_memory_limit(limits.heap_bytes);
         runtime.set_max_stack_size(limits.stack_bytes);
-        let web = crate::web::State::new(&runtime);
+        let web = crate::web::State::new(&runtime, resources);
         let context = Context::full(&runtime).map_err(exception)?;
         let diagnostics = Rc::new(RefCell::new(vec![]));
         let reads = Rc::new(Cell::new(None));
