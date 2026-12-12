@@ -720,3 +720,124 @@ fn completion_does_not_become_a_second_http_cache_and_cancelling_one_use_preserv
     assert_ne!(revalidate, flight);
     Ok(())
 }
+
+#[test]
+fn blocked_inline_sources_never_enter_sync_style_or_resource_discovery() -> PortResult<()> {
+    use domport_core::dom::InlineKind;
+    let mut doc = Document::empty(DOC, VIEW)?;
+    let checks = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let record = checks.clone();
+    doc.set_style_policy(move |source| {
+        record.borrow_mut().push((
+            source.kind,
+            source.duplicate_attributes,
+            source.parser_inserted,
+        ));
+        source.kind == InlineKind::Element
+            && source.nonce == "approved"
+            && !source.duplicate_attributes
+    })?;
+    let policy = DocumentPolicy::web(DOC, URL, "test")?;
+    let vm = Rc::new(Vm::with_budget(
+        doc,
+        Default::default(),
+        policy.budget().clone(),
+    )?);
+    let mut graph = Resources::new(policy, URL)?;
+    graph.bind(&vm)?;
+    let mut loader = HtmlLoader::new(vm.clone(), URL, Some("utf-8"))?;
+    loader.load_local(br#"<!DOCTYPE html><html><head>
+      <style nonce=approved>div {width:65px; height:4px}</style>
+      <style id=denied nonce=approved nonce=wrong>@import "forbidden.css";div{width:2px!important}</style>
+      <style id=live>div{width:7px!important}</style></head>
+      <body><div id=target nonce=approved style="width:11px;background-image:url(leak.png)"></div>
+      <script>
+      const target=document.getElementById('target'),live=document.getElementById('live')
+      globalThis.measured=[target.getAttribute('style'),target.style.cssText,
+         getComputedStyle(target).width,target.offsetWidth]
+      live.setAttribute('nonce','approved'); measured.push(target.offsetWidth)
+      live.removeAttribute('nonce'); measured.push(target.offsetWidth)
+      target.style.height='9px'; measured.push(target.style.height,target.offsetHeight)
+      target.setAttribute('style','width:4px'); measured.push(target.style.height,target.offsetWidth)
+      target.style.cssText='width:22px'; measured.push(target.offsetWidth)
+      const s=document.createElement('style');s.textContent='@import "leak.css";div{width:2px!important}'
+      document.head.appendChild(s); measured.push(target.offsetWidth)
+      </script>"#)?;
+    let measured = vm.eval::<String>("JSON.stringify(measured)")?;
+    assert_eq!(
+        measured,
+        r#"["width:11px;background-image:url(leak.png)","","65px",65,7,65,"9px",9,"9px",65,22,22]"#
+    );
+    vm.with_document(|doc| {
+        graph.update(doc, Discovery::Parser)?;
+        assert_eq!(doc.styles()?.sheet_ids().count(), 1);
+        assert_eq!(doc.set_style_policy(|_| true), Err(PortError::Busy));
+        Ok(())
+    })?;
+    assert!(graph.next_command().is_none());
+    let checks = checks.borrow();
+    for required in [
+        (InlineKind::Attribute, false, true),
+        (InlineKind::Attribute, false, false),
+        (InlineKind::Element, true, true),
+        (InlineKind::Element, false, false),
+    ] {
+        assert!(checks.contains(&required));
+    }
+    Ok(())
+}
+
+#[test]
+fn opaque_frames_do_not_inherit_credentials_or_reuse_the_parent_key() -> PortResult<()> {
+    let parent = DocumentPolicy::web(DOC, URL, "test")?;
+    let child = parent.opaque_child(DocumentId {
+        generation: 8,
+        ..DOC
+    })?;
+    let payload = "data:text/html,%3Cdiv%3E";
+    assert!(Resources::new(parent.clone(), payload).is_err());
+    assert!(Resources::new(child.clone(), "data:text/plain,wrong").is_err());
+    let mut resources = Resources::new(child.clone(), payload)?;
+    let base = resources.base().clone();
+    let ticket = resources.script(
+        &base,
+        "https://example.test/foreign.js",
+        &Attributes::new(),
+        false,
+        Queue::Async,
+    )?;
+    let Some(Command::Start { resource, job, .. }) = resources.next_command() else {
+        panic!("missing opaque frame request")
+    };
+    assert_eq!(resource.credentials, "omit");
+    assert_eq!(resource.request.document, child.id());
+    resources.started(job, Ok(80))?;
+    resources.receive(child.id(), 80, ResponsePart::Failed("CORS".into()))?;
+    resources.complete(ticket, Err(Failure::Network("CORS".into())));
+    let events: Vec<_> = resources.drain_trace().collect();
+    assert_eq!(events.len(), 4);
+    assert!(
+        events
+            .iter()
+            .all(|e| e.document == child.id() && e.ticket == ticket)
+    );
+    assert!(events.iter().skip(1).all(|e| e.request == Some(80)));
+    assert!(
+        events
+            .windows(2)
+            .all(|w| w[0].monotonic_ns <= w[1].monotonic_ns && w[0].sequence + 1 == w[1].sequence)
+    );
+    parent.close();
+    assert!(
+        resources
+            .script(
+                &base,
+                "https://example.test/later.js",
+                &Attributes::new(),
+                false,
+                Queue::Async
+            )
+            .is_err()
+    );
+    Ok(())
+}

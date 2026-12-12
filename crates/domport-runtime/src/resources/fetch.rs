@@ -7,6 +7,7 @@ use crate::{
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     rc::Rc,
+    time::Instant,
 };
 
 pub type Ticket = u64;
@@ -93,6 +94,10 @@ pub type Outcome = Result<Rc<Response>, Failure>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trace {
+    pub document: DocumentId,
+    pub request: Option<RequestId>,
+    pub element: Option<NodeId>,
+    pub monotonic_ns: u64,
     pub sequence: u64,
     pub ticket: Ticket,
     pub url: String,
@@ -132,6 +137,7 @@ struct Key {
     lease: Option<u64>,
 }
 struct User {
+    node: Option<NodeId>,
     job: Ticket,
     speculative: bool,
     blockers: Blockers,
@@ -141,6 +147,7 @@ struct User {
 struct Job {
     key: Key,
     request: Option<RequestId>,
+    finished_request: Option<RequestId>,
     consumers: usize,
     preload: Option<Ticket>,
     body: Option<Response>,
@@ -149,6 +156,7 @@ struct Job {
 
 pub(super) struct Fetches {
     pub policy: DocumentPolicy,
+    born: Instant,
     sequence: u64,
     epoch: u64,
     next: u64,
@@ -158,11 +166,13 @@ pub(super) struct Fetches {
     users: BTreeMap<Ticket, User>,
     commands: VecDeque<Command>,
     trace: VecDeque<Trace>,
+    traced_bytes: usize,
 }
 impl Fetches {
     pub fn new(policy: DocumentPolicy) -> Self {
         Self {
             policy,
+            born: Instant::now(),
             sequence: 0,
             epoch: 0,
             next: 0,
@@ -172,6 +182,7 @@ impl Fetches {
             users: BTreeMap::new(),
             commands: VecDeque::new(),
             trace: VecDeque::new(),
+            traced_bytes: 0,
         }
     }
     pub fn change_context(&mut self) -> PortResult<()> {
@@ -184,21 +195,60 @@ impl Fetches {
         self.trace.iter()
     }
     pub fn drain_trace(&mut self) -> impl Iterator<Item = Trace> + '_ {
+        self.traced_bytes = 0;
         self.trace.drain(..)
     }
-    pub fn record(&mut self, ticket: Ticket, phase: Phase) {
-        if let Some(user) = self.users.get(&ticket) {
-            if self.trace.len() == TRACE_CAP {
-                self.trace.pop_front();
+    pub fn associate(&mut self, ticket: Ticket, node: NodeId) {
+        if let Some(user) = self.users.get_mut(&ticket) {
+            user.node = Some(node);
+            for event in self
+                .trace
+                .iter_mut()
+                .rev()
+                .take_while(|t| t.ticket == ticket)
+            {
+                event.element = Some(node)
             }
-            self.sequence += 1;
-            self.trace.push_back(Trace {
-                sequence: self.sequence,
-                ticket,
-                url: user.url.clone(),
-                destination: user.destination.clone(),
-                phase,
-            });
+        }
+    }
+    pub fn record(&mut self, ticket: Ticket, phase: Phase) {
+        // A preload may have been removed while another consumer still owns
+        // the request. Preserve the transport's terminal record in that case.
+        let user = self.users.get(&ticket);
+        let job = self.jobs.get(&user.map_or(ticket, |u| u.job));
+        let (url, destination) = if let Some(u) = user {
+            (&u.url, &u.destination)
+        } else if let Some(job) = job {
+            (&job.key.url, &job.key.destination)
+        } else {
+            return;
+        };
+        let size = |event: &Trace| {
+            event.url.len()
+                + event.destination.len()
+                + match &event.phase {
+                    Phase::Received { final_url, .. } => final_url.len(),
+                    Phase::Failed(Failure::Network(reason)) => reason.len(),
+                    _ => 0,
+                }
+        };
+        self.sequence += 1;
+        let event = Trace {
+            document: self.policy.id(),
+            request: job.and_then(|job| job.request.or(job.finished_request)),
+            element: user.and_then(|u| u.node),
+            monotonic_ns: self.born.elapsed().as_nanos().min(u64::MAX as u128) as u64,
+            sequence: self.sequence,
+            ticket,
+            url: url.clone(),
+            destination: destination.clone(),
+            phase,
+        };
+        self.traced_bytes += size(&event);
+        self.trace.push_back(event);
+        while self.trace.len() > TRACE_CAP || self.traced_bytes > (2 << 20) {
+            let old = self.trace.pop_front().unwrap();
+            self.traced_bytes -= size(&old);
         }
     }
     pub fn reusable(&self, ticket: Ticket) -> bool {
@@ -278,6 +328,9 @@ impl Fetches {
         let mut url = network_url(&res.request.url)?;
         url.set_fragment(None);
         res.request.url = url.to_string();
+        if self.policy.principal().origin == "null" {
+            res.credentials = "omit".to_owned();
+        }
         self.enqueue(res, options, None)
     }
     fn enqueue(
@@ -317,6 +370,7 @@ impl Fetches {
         self.users.insert(
             ticket,
             User {
+                node: None,
                 job,
                 speculative,
                 blockers: if speculative {
@@ -349,6 +403,7 @@ impl Fetches {
                 Job {
                     key,
                     request: None,
+                    finished_request: None,
                     consumers: 1,
                     preload: speculative.then_some(ticket),
                     body: None,
@@ -474,6 +529,7 @@ impl Fetches {
             return;
         };
         if let Some(id) = data.request.take() {
+            data.finished_request = Some(id);
             self.by_request.remove(&id);
         }
         let no_store = result.as_ref().is_ok_and(|r| {

@@ -34,6 +34,7 @@ impl Plan {
     fn request(
         &self,
         fetches: &mut Fetches,
+        node: NodeId,
         destination: &str,
         speculative: bool,
     ) -> PortResult<Ticket> {
@@ -50,7 +51,9 @@ impl Plan {
             blockers,
             speculative,
         )?;
-        fetches.discover(resource, options(&self.attrs))
+        let ticket = fetches.discover(resource, options(&self.attrs))?;
+        fetches.associate(ticket, node);
+        Ok(ticket)
     }
 }
 enum State {
@@ -94,10 +97,10 @@ impl Element {
             State::Lazy
         } else {
             match &p.kind {
-                Kind::Preload(dest) => State::Preload(p.request(fetches, dest, true)?),
-                Kind::Style => {
-                    State::Sheet(style::Bundle::external(p.request(fetches, "style", false)?))
-                }
+                Kind::Preload(dest) => State::Preload(p.request(fetches, node, dest, true)?),
+                Kind::Style => State::Sheet(style::Bundle::external(
+                    p.request(fetches, node, "style", false)?,
+                )),
                 Kind::Inline => {
                     let Some(sheet) = doc.styles()?.sheet(SheetId::Element(node)) else {
                         return Ok(());
@@ -106,7 +109,7 @@ impl Element {
                 }
                 Kind::Image(density) => {
                     let src = p.base.join(&p.href).map_err(|_| PortError::Invalid)?;
-                    let ticket = p.request(fetches, "image", false)?;
+                    let ticket = p.request(fetches, node, "image", false)?;
                     match doc.begin_selected_image(node, src.as_str(), *density) {
                         Ok(image) => State::Image(ticket, image),
                         Err(error) => {
@@ -123,9 +126,11 @@ impl Element {
                             .is_some_and(|v| v.eq_ignore_ascii_case("data:"))
                     {
                         let (url, mime, bytes) = frame::inline(&p.href, srcdoc)?;
-                        fetches.local_frame(url, mime, bytes, !p.lazy())?
+                        let ticket = fetches.local_frame(url, mime, bytes, !p.lazy())?;
+                        fetches.associate(ticket, node);
+                        ticket
                     } else {
-                        p.request(fetches, "iframe", false)?
+                        p.request(fetches, node, "iframe", false)?
                     };
                     State::Frame {
                         ticket,
