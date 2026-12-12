@@ -30,3 +30,9 @@ node tests/e2e/remote/pair.mjs --stage integration --sha "$(git rev-parse HEAD)"
 Run the two platforms in sequence when using the same machine. Acceptance stages and paired integration runs bind eight distinct loopback ports derived from the stage and commit. A collision fails before navigation. Neither host can fall back to a different URL. The pairing check reopens the effective addresses and proof artifacts, checks both installation and public paths, and compares all twelve starting URLs across the four actual hosts. Ordinary unpaired development runs keep ephemeral ports.
 
 Use a new absolute output directory for each command. The index links the 24 URL proofs for that platform. Each combination of theme and installation layout runs live and again from the frozen responses, through the SDK and React Native hosts. The Android hosted integration image is marked as a smoke result and cannot substitute for the pinned acceptance runner.
+
+## Development without the dedicated reference stack
+
+Use `node tests/e2e/remote/hosted.mjs --stage integration --platform "$platform" --sha "$(git rev-parse HEAD)" --out "$fresh"` with a fresh absolute output path. This job installs both disposable native and React Native applications. It drives real URLs through navigation, forms, incremental streaming and four framework cases on each host, checks malformed images and verifies Android scroll and redraw behavior. Results explicitly carry `smoke: true, acceptance: false`. Candidate verification requires the full paired commands above, including the live and replayed WordPress sites, browser references and loading-order evidence.
+
+The Android controller waits for the system keyboard to be hidden and for three stable frame callbacks after a native edit. It converts the visible part of the next control into screen coordinates before a single physical tap. A missing activation fails that operation without retrying it.
