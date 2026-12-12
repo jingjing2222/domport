@@ -555,6 +555,25 @@ pub fn dom_limits() -> PortResult<()> {
     d.set_text(txt, "next")?;
     assert_eq!(d.text_content(txt)?, "next");
     assert_eq!(d.restrict(DomLimits::default()), Err(PortError::Invalid));
+    let mut ns_doc = Document::new(id(3), VP)?;
+    ns_doc.restrict(DomLimits {
+        nodes: 6,
+        strings: 12,
+        ..DomLimits::default()
+    })?;
+    let names = Vm::new(ns_doc)?;
+    names.execute(r#"
+        const ns = 'urn:éé';
+        const one = document.createElementNS(ns,'x')
+        if (one.namespaceURI!==ns) throw Error('foreign namespace')
+        for (let i=0;i<12;i++) {
+            let denied=false
+            try { document.createElementNS(ns,'x') } catch(e) { denied=e.name==='QuotaExceededError' }
+            if (!denied) throw Error('foreign namespace quota')
+        }
+        const two=document.createElementNS('http://www.w3.org/1999/xhtml','abc')
+        if (two.localName!=='abc') throw Error('quota rejection leaked a node or bytes')
+    "#)?;
     let mut observed = Document::new(id(2), VP)?;
     observed.restrict(DomLimits {
         records: 8,
