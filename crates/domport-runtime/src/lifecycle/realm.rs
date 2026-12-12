@@ -9,7 +9,17 @@ pub(super) fn platform_defaults(doc: &mut Document, os: &str) -> PortResult<()> 
     // zero-specificity selectors and explicit inheritance, take precedence.
     let css = match os {
         "android" => "html { font-family: sans-serif }",
-        "ios" => "button { color: #0088ff }",
+        "ios" => {
+            "button, input[type=button i], input[type=reset i], select {
+                     appearance: auto; color: #000
+                  }
+                  input[type=submit i] { color: #fff }
+                  input:disabled, textarea:disabled { color: #575757 }
+                  button:disabled, select:disabled, input[type=button i]:disabled,
+                  input[type=reset i]:disabled, input[type=submit i]:disabled {
+                      color: rgba(60, 60, 67, 0.298)
+                  }"
+        }
         _ => return Ok(()),
     };
     let mut sheet = StyleSheet::parse(css);

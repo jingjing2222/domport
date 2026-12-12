@@ -160,21 +160,18 @@ fn browser_heading_paragraph_and_link_defaults_preserve_authored_styles() -> Por
 
 #[test]
 fn browser_form_foregrounds_follow_cascade_and_enabled_state() -> PortResult<()> {
-    if cfg!(target_os = "ios") {
-        form_foregrounds(None, "rgb(0, 136, 255)", 0x0088_ffff)
-    } else {
-        form_foregrounds(None, "rgb(0, 0, 0)", 0x0000_00ff)
-    }
+    form_foregrounds(std::env::consts::OS)
 }
 
 #[test]
 fn ios_button_foreground_yields_to_author_styles_and_disabled_state() -> PortResult<()> {
-    form_foregrounds(Some("ios"), "rgb(0, 136, 255)", 0x0088_ffff)
+    form_foregrounds("ios")
 }
 
-fn form_foregrounds(os: Option<&str>, enabled: &str, rgba: u32) -> PortResult<()> {
+fn form_foregrounds(os: &str) -> PortResult<()> {
     let mut f = Fixture::new(URL)?;
-    if let Some(os) = os {
+    let ios = os == "ios";
+    if os != std::env::consts::OS {
         f.page
             .vm()?
             .with_document(|doc| realm::platform_defaults(doc, os))?;
@@ -188,19 +185,34 @@ fn form_foregrounds(os: Option<&str>, enabled: &str, rgba: u32) -> PortResult<()
         <textarea disabled>text</textarea><select disabled><option>disabled</option></select>
         <fieldset disabled><button>Field</button><input type=text></fieldset>
         <button style="color:inherit">Inherited</button>
-        <button class=override>Author</button>"#,
+        <button class=override>Author</button>
+        <button style="border:0">Border</button>
+        <button style="background:transparent">Background</button>
+        <input type=button style="appearance:none" value=Plain>
+        <input type=reset style="-webkit-appearance:none" value=Reset>
+        <input type=submit value=Submit>
+        <button class=override style="background:green">Branded</button>"#,
         true,
     )?;
     let black = "rgb(0, 0, 0)";
-    let button = "rgba(16, 16, 16, 0.3)";
-    let editor = "rgb(84, 84, 84)";
+    let button = if ios {
+        "rgba(60, 60, 67, 0.298)"
+    } else {
+        "rgba(16, 16, 16, 0.3)"
+    };
+    let editor = if ios {
+        "rgb(87, 87, 87)"
+    } else {
+        "rgb(84, 84, 84)"
+    };
+    let styled = if ios { "rgb(0, 136, 255)" } else { black };
     let colors = f.page.vm()?.eval::<Vec<String>>(
         "Array.from(document.querySelectorAll('button,input,textarea,select'),e=>getComputedStyle(e).color)"
     )?;
     assert_eq!(
         colors,
         [
-            enabled,
+            black,
             button,
             "rgb(18, 52, 86)",
             black,
@@ -209,18 +221,26 @@ fn form_foregrounds(os: Option<&str>, enabled: &str, rgba: u32) -> PortResult<()
             button,
             button,
             editor,
-            "rgb(128, 128, 128)",
+            if ios { button } else { "rgb(128, 128, 128)" },
             button,
             editor,
             "rgb(33, 51, 53)",
+            "rgb(18, 52, 86)",
+            styled,
+            styled,
+            styled,
+            styled,
+            if ios { "rgb(255, 255, 255)" } else { black },
             "rgb(18, 52, 86)",
         ]
     );
     let batch = f.commit()?;
     for (label, color) in [
-        ("Default", rgba),
+        ("Default", 0x0000_00ff),
+        ("Border", if ios { 0x0088_ffff } else { 0x0000_00ff }),
+        ("Branded", 0x1234_56ff),
         ("Author", 0x1234_56ff),
-        ("Disabled", 0x1010_104d),
+        ("Disabled", if ios { 0x3c3c_434c } else { 0x1010_104d }),
         ("Custom", 0x1234_56ff),
         ("Inherited", 0x2133_35ff),
     ] {
@@ -236,13 +256,13 @@ fn form_foregrounds(os: Option<&str>, enabled: &str, rgba: u32) -> PortResult<()
         f.page.vm()?.eval::<String>(
             "const control=document.querySelector('#disabled'); control.removeAttribute('disabled'); getComputedStyle(control).color"
         )?,
-        enabled
+        black
     );
     let actual = f.commit()?.ops.iter().find_map(|op| match op {
         MountOp::Update { id, patch } if *id == disabled => patch.foreground,
         _ => None,
     });
-    assert_eq!(actual, Some(rgba));
+    assert_eq!(actual, Some(0x0000_00ff));
     Ok(())
 }
 
