@@ -64,28 +64,54 @@ case "$platform" in
         export CC_x86_64_linux_android="$CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER"
         export AR_x86_64_linux_android="$ndk/bin/llvm-ar"
         export BINDGEN_EXTRA_CLANG_ARGS_x86_64_linux_android="--target=x86_64-linux-android24 --sysroot=$ndk/sysroot"
-        # No KVM permission changes. The x86_64 smoke device is ineligible for final evidence.
+        # This emulator is development evidence only. Use the existing KVM
+        # group for the emulator process on the disposable Linux runner. No
+        # global device mode, udev rule, group membership or ACL changes.
         image='system-images;android-36;google_apis;x86_64'
         sdkmanager emulator "$image"
         export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
         mkdir "$ANDROID_AVD_HOME"
         avdmanager create avd --name domport --package "$image" --device pixel_6 <<<no
         export ANDROID_SERIAL=emulator-5584
-        if emulator -accel-check >"$out/accel.log" 2>&1 && [[ -r /dev/kvm && -w /dev/kvm ]]; then
+        emulator_command=("$ANDROID_HOME/emulator/emulator")
+        if [[ ! -w /dev/kvm && -c /dev/kvm && "${RUNNER_ENVIRONMENT:-}" == github-hosted &&
+              "$(stat -c %G /dev/kvm)" == kvm && "$(id -u)" != 0 ]]; then
+            uid="$(id -u)"
+            gid="$(id -g)"
+            kvm_gid="$(stat -c %g /dev/kvm)"
+            # Only the trusted system setpriv utility runs as root. It drops
+            # credentials before execution of the emulator or any SDK code.
+            with_kvm=(sudo -n /usr/bin/setpriv --reuid "$uid" --regid "$gid"
+                --groups "$(id -G | tr ' ' ','),$kvm_gid" --no-new-privs --)
+            "${with_kvm[@]}" /usr/bin/id
+            [[ "$("${with_kvm[@]}" /usr/bin/id -u)" == "$uid" ]]
+            "${with_kvm[@]}" /usr/bin/test -w /dev/kvm
+            emulator_command=("${with_kvm[@]}" /usr/bin/env "HOME=$HOME" "USER=$(id -un)"
+                "PATH=$PATH" "ANDROID_HOME=$ANDROID_HOME" "ANDROID_SDK_ROOT=$ANDROID_HOME"
+                "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" "$ANDROID_HOME/emulator/emulator")
+        fi
+        if "${emulator_command[@]}" -accel-check >"$out/accel.log" 2>&1; then
             accel=on
-            boot_seconds=180
+            boot_seconds=300
         else
             echo "KVM unavailable, running development smoke tests in software"
             accel=off
             boot_seconds=600
         fi
         cat "$out/accel.log"
-        emulator -avd domport -port 5584 -no-window -no-boot-anim -no-audio \
-            -accel "$accel" -no-snapshot -gpu swiftshader_indirect >"$out/emulator.log" 2>&1 &
+        "${emulator_command[@]}" -avd domport -port 5584 -no-window -no-boot-anim -no-audio \
+            -accel "$accel" -no-snapshot -gpu swiftshader -cores 2 -memory 2048 \
+            >"$out/emulator.log" 2>&1 &
         emulator_pid=$!
-        timeout "$boot_seconds" adb -s "$ANDROID_SERIAL" wait-for-device
-        # shellcheck disable=SC2016 # Expand the property on the emulator.
-        timeout "$boot_seconds" adb -s "$ANDROID_SERIAL" shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
+        deadline=$((SECONDS + boot_seconds))
+        until [[ "$(timeout 10 adb -s "$ANDROID_SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; do
+            if ! kill -0 "$emulator_pid" 2>/dev/null || (( SECONDS >= deadline )); then
+                echo "The hosted emulator failed to boot"
+                tail -80 "$out/emulator.log"
+                exit 1
+            fi
+            sleep 2
+        done
         [[ "$(adb -s "$ANDROID_SERIAL" shell getprop ro.product.cpu.abi | tr -d '\r')" == x86_64 ]]
         ;;
 esac
