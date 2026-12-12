@@ -15,3 +15,5 @@ dependencyResolutionManagement {
 rootProject.name = "domport"
 include(":domport-android")
 project(":domport-android").projectDir = file("host")
+include(":playground")
+project(":playground").projectDir = file("../../examples/android")
