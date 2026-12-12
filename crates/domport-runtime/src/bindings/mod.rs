@@ -92,6 +92,15 @@ pub(crate) fn install<'js, D: DocumentPort + 'static>(
     bind!("style", |d, id: u64, name: String| d.style(id, &name));
     bind!("setStyle", |d, id: u64, name: String, value: String| d
         .set_style(id, &name, &value));
+    bind!("rect", |d, id: u64| {
+        let f = d.bounding_rect(id)?;
+        Ok(vec![f.x, f.y, f.width, f.height])
+    });
+    bind!("scrollMetrics", |d, id: u64| Ok(d
+        .scroll_metrics(id)?
+        .to_vec()));
+    bind!("setScroll", |d, id: u64, x: f32, y: f32| d
+        .set_scroll(id, x, y));
     bind!("width", |d, id: u64| {
         let width = d.offset_width(id)?;
         let sequence = reads

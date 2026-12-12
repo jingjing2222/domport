@@ -8,9 +8,12 @@ pub use tree::TextAppend;
 use crate::block::{BlockLayout, LayoutStats};
 use crate::contract::*;
 use crate::events::Listeners;
+use crate::layout::{Affine, ImageBackend, ImageRequest, ImageSize, Images, Inputs};
 use crate::mount::MountState;
 use crate::style::{ComputedStyle, DeclarationBlock as Declarations, StyleEngine, StyleStats};
+use crate::text::{NativeTextBackend, NativeTextPort, ParagraphLayout, TextStats};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 #[cfg(test)]
 #[path = "../../tests/base/mod.rs"]
@@ -61,6 +64,9 @@ pub(crate) struct Tree {
 }
 
 impl Tree {
+    pub fn css(&self, id: NodeId) -> Option<&ComputedStyle> {
+        self.computed.cached(id)
+    }
     pub fn style(&self, id: NodeId, name: &str) -> &str {
         self.computed.cached(id).map_or("", |style| style.get(name))
     }
@@ -82,6 +88,11 @@ pub struct Document {
     layout: BlockLayout,
     mount: MountState,
     render_dirty: bool,
+    text: NativeTextPort,
+    images: Images,
+    native_scroll: bool,
+    scroll_version: u64,
+    font_revision: u64,
 }
 
 impl Document {
@@ -117,6 +128,11 @@ impl Document {
             layout: BlockLayout::default(),
             mount: MountState::default(),
             render_dirty: false,
+            text: NativeTextPort::default(),
+            images: Images::default(),
+            native_scroll: false,
+            scroll_version: 0,
+            font_revision: 0,
         };
         result.install_node(DOCUMENT_NODE, NodeKind::Document, None);
         Ok(result)
@@ -130,15 +146,200 @@ impl Document {
         if generation <= self.id.generation {
             return Err(PortError::Stale);
         }
-        let new = Self::new(
+        let mut new = Self::new(
             DocumentId {
                 generation,
                 ..self.id
             },
             self.viewport,
         )?;
+        new.text = self.text.next_document();
+        new.images = self.images.next_document();
+        new.native_scroll = self.native_scroll;
+        new.font_revision = self.font_revision;
         self.close();
         Ok(new)
+    }
+
+    pub fn set_text_backend(&mut self, backend: Option<&NativeTextBackend>) -> PortResult<()> {
+        self.check()?;
+        self.text = backend.map(NativeTextBackend::port).unwrap_or_default();
+        self.layout = BlockLayout::default();
+        self.invalidate(self.body().unwrap_or(DOCUMENT_NODE));
+        Ok(())
+    }
+    pub fn measure_paragraph(&mut self, paragraph: &Paragraph) -> PortResult<Rc<ParagraphLayout>> {
+        self.check()?;
+        self.text.layout(paragraph)
+    }
+    pub fn set_font_revision(&mut self, revision: u64) -> PortResult<()> {
+        self.check()?;
+        if revision < self.font_revision {
+            return Err(PortError::Stale);
+        }
+        if revision != self.font_revision {
+            self.font_revision = revision;
+            self.text.clear();
+            self.layout = BlockLayout::default();
+            self.invalidate(self.body().unwrap_or(DOCUMENT_NODE));
+        }
+        Ok(())
+    }
+    pub fn text_layout(&mut self, node: NodeId) -> PortResult<Rc<ParagraphLayout>> {
+        if self.frame(node)?.height == 0. {
+            return Err(PortError::NotFound);
+        }
+        self.layout.paragraph(node).ok_or(PortError::NotFound)
+    }
+    pub fn text_stats(&self) -> TextStats {
+        self.text.stats()
+    }
+
+    pub fn set_image_backend(&mut self, backend: Option<&ImageBackend>) -> PortResult<()> {
+        self.check()?;
+        self.images.register(backend);
+        self.invalidate(self.body().unwrap_or(DOCUMENT_NODE));
+        Ok(())
+    }
+    pub fn begin_image(&mut self, node: NodeId) -> PortResult<ImageRequest> {
+        if !matches!(&self.node_ref(node)?.kind, NodeKind::Element(tag) if tag=="img") {
+            return Err(PortError::Invalid);
+        }
+        let source = self
+            .attribute(node, "src")?
+            .ok_or(PortError::NotFound)?
+            .to_string();
+        let request = self.images.begin(self.id, node, &source)?;
+        self.invalidate(node);
+        Ok(request)
+    }
+    pub fn finish_image(&mut self, request: &ImageRequest, data: &[u8]) -> PortResult<ImageSize> {
+        self.check()?;
+        if request.document != self.id
+            || !self.is_connected(request.node)?
+            || self.attribute(request.node, "src")? != Some(request.source.as_str())
+        {
+            return Err(PortError::Stale);
+        }
+        let size = self.images.finish(request, data)?;
+        self.invalidate(request.node);
+        Ok(size)
+    }
+    pub fn cancel_image(&mut self, request: &ImageRequest) -> PortResult<()> {
+        self.check()?;
+        if request.document != self.id {
+            return Err(PortError::Stale);
+        }
+        self.images.cancel(request)
+    }
+    pub fn image_bytes(&self, key: u64) -> PortResult<Rc<[u8]>> {
+        self.check()?;
+        self.images.bytes(key)
+    }
+    pub fn image_size(&mut self, node: NodeId) -> PortResult<Option<ImageSize>> {
+        self.node_ref(node)?;
+        self.update_layout()?;
+        Ok(self.images.intrinsic(node).map(|(_, s)| s))
+    }
+    pub fn world_transform(&mut self, node: NodeId) -> PortResult<Option<Affine>> {
+        let frame = self.frame(node)?;
+        Ok(match &self.layout.complex {
+            Some(engine) => engine.transform(node),
+            None => (frame.width > 0. || frame.height > 0.)
+                .then(|| Affine::translation(frame.x, frame.y)),
+        })
+    }
+    pub fn applied_view(&self, node: NodeId) -> PortResult<Option<NodeId>> {
+        self.check()?;
+        Ok(self.mount.applied_view(node))
+    }
+    pub fn applied_node(&self, view: NodeId) -> PortResult<Option<NodeId>> {
+        self.check()?;
+        Ok(self.mount.applied_node(view))
+    }
+    pub fn set_native_scroll(&mut self, enabled: bool) -> PortResult<()> {
+        self.check()?;
+        if self.native_scroll != enabled {
+            self.native_scroll = enabled;
+            self.invalidate(self.body().unwrap_or(DOCUMENT_NODE));
+        }
+        Ok(())
+    }
+    pub fn scroll_version(&self) -> u64 {
+        self.scroll_version
+    }
+    pub fn layout_parent(&mut self, node: NodeId) -> PortResult<Option<NodeId>> {
+        self.node_ref(node)?;
+        self.update_layout()?;
+        if let Some(engine) = &self.layout.complex {
+            return Ok(engine.parent(node));
+        }
+        if self.body() == Ok(node) {
+            return Ok(None);
+        }
+        self.parent(node)
+    }
+    pub fn clip_axes(&mut self, node: NodeId) -> PortResult<[bool; 2]> {
+        self.node_ref(node)?;
+        self.update_layout()?;
+        Ok(self
+            .layout
+            .complex
+            .as_ref()
+            .map_or([false; 2], |engine| engine.clip_axes(node)))
+    }
+    /// CSS pixels in left, top, right, bottom order. Auto edges are absent.
+    pub fn sticky_insets(&mut self, node: NodeId) -> PortResult<Option<[Option<f32>; 4]>> {
+        self.node_ref(node)?;
+        self.update_layout()?;
+        Ok(self
+            .layout
+            .complex
+            .as_ref()
+            .and_then(|engine| engine.sticky_insets(node)))
+    }
+    pub fn sticky_offset(&mut self, node: NodeId) -> PortResult<(f32, f32)> {
+        self.node_ref(node)?;
+        self.update_layout()?;
+        Ok(self
+            .layout
+            .complex
+            .as_ref()
+            .map_or((0., 0.), |engine| engine.sticky_offset(node)))
+    }
+    pub fn scroll_ancestor(&mut self, node: NodeId) -> PortResult<Option<NodeId>> {
+        self.node_ref(node)?;
+        self.update_layout()?;
+        Ok(self
+            .layout
+            .complex
+            .as_ref()
+            .and_then(|engine| engine.scroll_ancestor(node)))
+    }
+    pub fn hit_test(&mut self, x: f32, y: f32) -> PortResult<Option<NodeId>> {
+        if !x.is_finite() || !y.is_finite() {
+            return Err(PortError::Invalid);
+        }
+        self.update_layout()?;
+        if let Some(engine) = &self.layout.complex {
+            return Ok(engine.hit(x, y));
+        }
+        let Some(body) = self.body().ok() else {
+            return Ok(None);
+        };
+        let mut hit = None;
+        for node in self.subtree(body)? {
+            let frame = self.layout.frame(&self.tree, node.id);
+            if x >= frame.x
+                && y >= frame.y
+                && x < frame.x + frame.width
+                && y < frame.y + frame.height
+                && self.tree.style(node.id, "pointer-events") != "none"
+            {
+                hit = Some(node.id)
+            }
+        }
+        Ok(hit)
     }
 
     pub fn viewport(&self) -> Viewport {
@@ -177,6 +378,10 @@ impl Document {
     }
 
     fn record(&mut self, target: NodeId, kind: MutationKind) {
+        if matches!(&kind,MutationKind::Attributes{name,..} if matches!(name.as_str(),"src"|"srcset"|"sizes"))
+        {
+            self.images.invalidate(target)
+        }
         self.sequence += 1;
         self.mutations.push(Mutation {
             sequence: self.sequence,
@@ -307,7 +512,18 @@ impl Document {
         self.resolve_styles(self.viewport)?;
         if self.layout.dirty() {
             let body = self.body().ok();
-            self.layout.update(&self.tree, body, self.viewport)?;
+            self.layout.update(
+                &self.tree,
+                body,
+                Inputs {
+                    document: self.id,
+                    viewport: self.viewport,
+                    text: &mut self.text,
+                    revision: self.font_revision,
+                    images: &mut self.images,
+                    native_scroll: self.native_scroll,
+                },
+            )?;
         }
         Ok(())
     }
@@ -376,6 +592,47 @@ impl DocumentPort for Document {
         self.node_ref(node)?;
         self.update_layout()?;
         Ok(self.layout.frame(&self.tree, node))
+    }
+    fn bounding_rect(&mut self, node: NodeId) -> PortResult<Frame> {
+        let frame = self.frame(node)?;
+        Ok(self
+            .layout
+            .complex
+            .as_ref()
+            .map_or(frame, |engine| engine.bounds(node)))
+    }
+    fn scroll_metrics(&mut self, node: NodeId) -> PortResult<[f32; 6]> {
+        let node = if self.document_element()? == Some(node) {
+            self.body().unwrap_or(node)
+        } else {
+            node
+        };
+        let f = self.frame(node)?;
+        Ok(self
+            .layout
+            .complex
+            .as_ref()
+            .map_or([0., 0., f.width, f.height, f.width, f.height], |engine| {
+                engine.scroll_metrics(node)
+            }))
+    }
+    fn set_scroll(&mut self, node: NodeId, x: f32, y: f32) -> PortResult<()> {
+        if !x.is_finite() || !y.is_finite() {
+            return Err(PortError::Invalid);
+        }
+        self.node_ref(node)?;
+        let node = if self.document_element()? == Some(node) {
+            self.body().unwrap_or(node)
+        } else {
+            node
+        };
+        self.update_layout()?;
+        if let Some(engine) = &mut self.layout.complex {
+            engine.set_scroll(node, x, y)?;
+            self.scroll_version = self.scroll_version.checked_add(1).ok_or(PortError::Quota)?;
+            self.render_dirty |= !self.native_scroll;
+        }
+        Ok(())
     }
 
     fn add_listener(
@@ -455,6 +712,8 @@ impl DocumentPort for Document {
     fn close(&mut self) {
         self.closed = true;
         self.tree = Tree::default();
+        self.text = NativeTextPort::default();
+        self.images = Images::default();
         self.listeners = Listeners::default();
         self.layout = BlockLayout::default();
         self.mount = MountState::default();

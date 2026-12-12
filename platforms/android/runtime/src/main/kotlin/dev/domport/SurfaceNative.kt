@@ -20,6 +20,7 @@ internal object SurfaceNative {
     @JvmStatic external fun access(handle: Long, generation: Long, operation: Int, access: Int): Int
     @JvmStatic external fun width(handle: Long, generation: Long, result: LongArray): Int
     @JvmStatic external fun flush(handle: Long, statusAndToken: LongArray): ByteBuffer?
+    @JvmStatic external fun image(handle: Long, generation: Long, key: Long): ByteArray?
     @JvmStatic external fun release(token: Long): Int
     @JvmStatic external fun ack(handle: Long, generation: Long, revision: Long, applied: Boolean): Int
     @JvmStatic external fun click(handle: Long, surface: Long, generation: Long, revision: Long,

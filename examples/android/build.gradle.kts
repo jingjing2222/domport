@@ -4,6 +4,7 @@ plugins {
 }
 val bridgeProbe = providers.gradleProperty("domportBridgeProbe").isPresent
 val frameworks = providers.gradleProperty("domportFrameworkFixtures").orNull
+val layoutProbe = providers.gradleProperty("domportLayoutProbe").isPresent
 android {
     namespace = "dev.domport.example"
     compileSdk = 36
@@ -11,6 +12,7 @@ android {
     defaultConfig {
         applicationId = when {
             frameworks != null -> "dev.domport.frameworks"
+            layoutProbe -> "dev.domport.layoutprobe"
             bridgeProbe -> "dev.domport.bridgeprobe"
             else -> "dev.domport.playground"
         }
@@ -29,9 +31,14 @@ android {
         val provisional = project.providers.gradleProperty("domportProvisional").isPresent
         when {
             frameworks != null -> {
-                require(!provisional && !bridgeProbe && file(frameworks).isDirectory)
+                require(!provisional && !bridgeProbe && !layoutProbe && file(frameworks).isDirectory)
                 assets.srcDir(frameworks)
                 java.srcDir("../../tests/frameworks/android/app")
+            }
+            layoutProbe -> {
+                require(!provisional && !bridgeProbe)
+                assets.srcDir("../../tests/layout/assets")
+                java.srcDir("../../tests/layout/android")
             }
             bridgeProbe -> {
                 require(!provisional)
@@ -44,6 +51,9 @@ android {
             }
             else -> java.srcDir("src/provisional/kotlin")
         }
+    }
+    if (layoutProbe) sourceSets.named("debug") {
+        manifest.srcFile("../../tests/layout/android/AndroidManifest.xml")
     }
 }
 kotlin { jvmToolchain(17) }
