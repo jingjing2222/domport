@@ -73,6 +73,31 @@ function frameworks(read, lines) {
   return rows
 }
 
+// No fixture, observer or measurement headers belong in this list.
+const interfaces = ['accessibility', 'extensions', 'forms', 'images', 'pointer', 'recovery', 'remote', 'sources', 'text']
+export function publicFunctions() {
+  const headers = ['contracts/include/domport.h',
+    ...interfaces.map(id => 'crates/domport-ffi/src/' + id + '/domport_' + id + '.h')]
+  const expected = headers.flatMap(name => {
+    const body = bundled(name).toString().replace(/\/\*[\s\S]*?\*\//g, '')
+    const symbols = Array.from(body.matchAll(/^[\w\s*]+?\b(dp_\w+)\s*\(/gm), match => match[1])
+    assert(symbols.length > 0, name)
+    return symbols
+  }).sort()
+  assert.equal(new Set(expected).size, expected.length, 'Duplicate public C declaration')
+  return expected
+}
+
+export function verifyExports(read, target) {
+  const expected = publicFunctions()
+  const slices = target === 'aarch64-apple-ios-sim' ? ['aarch64-apple-ios', target] : [target]
+  for (const slice of slices) {
+    const actual = read(slice + '.exports').trimEnd().split(/\r?\n/)
+    assert.deepEqual(actual, expected, slice + ' production ABI')
+  }
+  return expected
+}
+
 export function verifyArm64(out, platform) {
   assert(['ios', 'android'].includes(platform))
   const ios = platform === 'ios'
@@ -85,6 +110,7 @@ export function verifyArm64(out, platform) {
   }
   const read = path => bytes(path).toString()
   const lines = path => read(path).trimEnd().split(/\r?\n/)
+  const abi = verifyExports(read, target)
   const runtime = lines('runtime')
   assert.equal(runtime.length, 1)
   if (ios) {
@@ -119,5 +145,5 @@ export function verifyArm64(out, platform) {
   }
   for (const [id, value] of Object.entries(expected)) assert.deepEqual(lines(id + '.stdout'), value, id + ' ARM64 trace')
   const snapshots = frameworks(read, lines('W06.stdout'))
-  return { inputs, target, orders, parity: digest(JSON.stringify({ bundle, snapshots, releases: version.inventory })) }
+  return { inputs, target, orders, abi, parity: digest(JSON.stringify({ abi, bundle, snapshots, releases: version.inventory })) }
 }

@@ -31,8 +31,11 @@ packaged bundles, Web IDL, framework recursion and recovery, isolation,
 network exchanges and versioned document reads. It saves the native outputs,
 executable digests, public OTA fixtures and independent framework reference
 traces. The [verifier](arm64.mjs) rechecks the raw traces and signatures.
-Pair review compares deployed bundle hashes, framework snapshots and signed
-resource inventories across platforms. The two test keys are ephemeral.
+Before fixture builds, it matches the exported `dp_` functions on the Android
+library and both Apple archives against every ordinary public C header. An
+extra test entry or missing production function fails the build. Pair review
+compares those exports, deployed bundle hashes, framework snapshots and
+signed resource inventories across platforms. The two test keys are ephemeral.
 Linking for an iPhone does not count as running on one.
 
 Have the operator ready for the [interaction tasks](interaction/README.md).

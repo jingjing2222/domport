@@ -64,6 +64,21 @@ if [[ "$platform" == ios ]]; then
 else
   cargo build --locked -p domport-ffi --target "$target"
 fi
+
+# Check ordinary exports before compiling any fixture-enabled binary.
+# Apple archives contain embedded Rust bitcode. Read the native symbol
+# tables without asking Xcode to parse a potentially newer LLVM dialect.
+export LC_ALL=C
+if [[ "$platform" == ios ]]; then
+  for slice in aarch64-apple-ios "$target"; do
+    xcrun nm --no-llvm-bc -gU "$out/$slice/debug/libdomport.a" |
+      awk '$3 ~ /^_dp_/ { print substr($3,2) }' | sort > "$evidence/$slice.exports"
+  done
+else
+  "$(dirname "$CC_aarch64_linux_android")/llvm-nm" -D --defined-only "$debug/libdomport.so" |
+    awk '$3 ~ /^dp_/ { print $3 }' | sort > "$evidence/$target.exports"
+fi
+
 cargo build --locked --target "$target" -p domport-runtime \
   --example vm-probe --example bundle-probe --example webidl-probe \
   --example isolation-probe --example data-probe --example version-probe
