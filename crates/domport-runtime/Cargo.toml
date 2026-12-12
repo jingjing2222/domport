@@ -7,6 +7,7 @@ publish.workspace = true
 
 
 [features]
+conformance = []
 framework-fixtures = ["dep:libc"]
 
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
@@ -85,9 +86,6 @@ path = "../../tests/data/probe.rs"
 [[test]]
 name = "url-navigation"
 path = "../../tests/url/main.rs"
-
-[features]
-conformance = []
 
 [[example]]
 name = "conformance"
