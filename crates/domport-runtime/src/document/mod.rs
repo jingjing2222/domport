@@ -219,7 +219,11 @@ impl Surface {
     }
     #[cfg(feature = "framework-fixtures")]
     pub fn load_framework_fixture(&mut self, input: &[u8]) -> PortResult<Generation> {
-        self.stage(Document::empty, |candidate| {
+        self.stage(Document::empty, DocumentPolicy::local, |candidate| {
+            let _bytes = candidate
+                .policy
+                .budget()
+                .reserve(Resource::ResponseBytes, input.len() as u64)?;
             let (loader, fixture) = crate::web_integration::Session::stage(&candidate.vm, input)?;
             candidate.loader = Some(loader);
             candidate.fixture = Some(fixture);
