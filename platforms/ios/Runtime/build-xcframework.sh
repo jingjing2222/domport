@@ -18,6 +18,8 @@ if [[ -f crates/domport-ffi/src/text/domport_text.h && -f platforms/ios/Text/Dom
     cp crates/domport-ffi/src/text/domport_text.h "$headers/"
     echo 'module DomportTextCore { header "domport_text.h" export * }' >> "$headers/module.modulemap"
 fi
+cp crates/domport-ffi/src/images/domport_images.h "$headers/"
+echo 'module DomportImageCore { header "domport_images.h" export * }' >> "$headers/module.modulemap"
 cp crates/domport-ffi/src/remote/domport_remote.h "$headers/"
 echo 'module DomportRemoteCore { header "domport_remote.h" export * }' >> "$headers/module.modulemap"
 features=()

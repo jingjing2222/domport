@@ -39,6 +39,7 @@ mkdir -p "$out"
     -Icrates/domport-ffi/src/extensions -Icrates/domport-ffi/src/text \
     -Iplatforms/android/text/src/main/cpp \
     -Icrates/domport-ffi/src/remote platforms/android/remote/src/main/cpp/*.c \
+    -Icrates/domport-ffi/src/images -Iplatforms/android/images/src/main/cpp \
     platforms/android/runtime/src/main/cpp/*.c \
     "${CARGO_TARGET_DIR:-target}/$target/$profile/libdomport.a" -ldl -llog -lm \
     -o "$out/libdomport_android.so"

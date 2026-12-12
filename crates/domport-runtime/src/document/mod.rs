@@ -8,7 +8,7 @@ use crate::{
     remote::{Controller, Kind, Observation, Page, Settings},
     vm::Vm,
 };
-use domport_core::{dom::Document, text::NativeTextBackend};
+use domport_core::{dom::Document, layout::ImageBackend, text::NativeTextBackend};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
@@ -43,6 +43,8 @@ pub struct Surface {
     remote: std::cell::RefCell<Controller>,
     current: Option<Active>,
     text: Option<NativeTextBackend>,
+    images: Option<ImageBackend>,
+    clipping: bool,
 }
 
 impl Surface {
@@ -56,6 +58,8 @@ impl Surface {
             remote: std::cell::RefCell::new(Controller::new(id)),
             current: None,
             text: None,
+            images: None,
+            clipping: false,
         })
     }
     pub fn id(&self) -> SurfaceId {
@@ -150,6 +154,30 @@ impl Surface {
         self.text = backend;
         Ok(())
     }
+    pub fn set_image_backend(&mut self, backend: ImageBackend) -> PortResult<()> {
+        if self.images.is_some() || self.generation().is_some() {
+            return Err(PortError::Busy);
+        }
+        self.remote.get_mut().images = Some(backend.clone());
+        self.images = Some(backend);
+        Ok(())
+    }
+    pub fn layout_enabled(&self) -> bool {
+        self.images.is_some()
+    }
+    pub fn enable_clipping(&mut self) -> PortResult<()> {
+        if !self.layout_enabled() {
+            return Err(PortError::Invalid);
+        }
+        if self.clipping || self.remote.get_mut().has_allocated_generation() {
+            return Err(PortError::Busy);
+        }
+        self.clipping = true;
+        Ok(())
+    }
+    pub fn clipping_enabled(&self) -> bool {
+        self.clipping
+    }
     pub fn resize(&mut self, viewport: Viewport) -> PortResult<()> {
         if !viewport.valid() {
             return Err(PortError::Invalid);
@@ -181,6 +209,9 @@ impl Surface {
         )?;
         if let Some(text) = &self.text {
             document.set_text_backend(Some(text))?;
+        }
+        if let Some(images) = &self.images {
+            document.set_image_backend(Some(images))?;
         }
         let policy = admit(document.identity())?;
         let vm = Rc::new(Vm::with_budget(

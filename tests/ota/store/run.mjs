@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
@@ -19,14 +20,20 @@ const log = openSync(path, 'wx')
 let status = 'FAIL'
 try {
   writeSync(log, [stage, platform, sha].join(' ')+'\n')
-  const args = ['test','--locked','-p','domport-runtime','--test','version-store','--','--nocapture']
+  const args = ['test','--locked','-p','domport-runtime','--test','version-store','--','--show-output']
   writeSync(log, '$ cargo '+args.join(' ')+'\n')
   const result = spawnSync('cargo', args, {cwd, stdio:['ignore',log,log]})
   if (result.error) throw result.error
   if (result.status !== 0) throw new Error('version storage tests failed')
   const trace = readFileSync(path,'utf8')
-  if (!/test result: ok\. [1-9]\d* passed; 0 failed; 0 ignored/.test(trace) ||
-      (trace.match(/^SIGKILL /gm)??[]).length !== 9) throw new Error('Missing forced termination cases')
+  assert.match(trace, /test result: ok\. [1-9]\d* passed; 0 failed; 0 ignored/)
+  // The parent uses libtest's per-test captured output. With --nocapture a
+  // concurrent test's progress message could split a SIGKILL observation.
+  // Child probes still stream their ready signal through a private pipe.
+  const transitions = ['Opened', 'IndexVerified', 'Chunk', 'PayloadVerified', 'PayloadSynced',
+    'Published', 'CatalogWritten', 'CatalogSynced', 'Committed']
+  assert.deepEqual(trace.split(/\r?\n/).filter(line => line.startsWith('SIGKILL ')),
+    transitions.map(step => 'SIGKILL '+step+': recovered release '+(step === 'Committed' ? 2 : 1)))
   status = 'PASS'
 } finally {
   closeSync(log)

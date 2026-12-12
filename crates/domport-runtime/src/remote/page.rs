@@ -26,6 +26,7 @@ impl Page {
         client.check_policy(&policy)?;
         let mut doc = Document::empty(policy.id(), host.viewport)?;
         doc.set_text_backend(host.text)?;
+        doc.set_image_backend(host.images)?;
         let vm = Rc::new(Vm::with_budget(
             doc,
             Default::default(),

@@ -60,6 +60,7 @@ pub struct Host<'a> {
     pub viewport: Viewport,
     pub text: Option<&'a NativeTextBackend>,
     pub generations: Rc<Cell<Generation>>,
+    pub images: Option<&'a domport_core::layout::ImageBackend>,
     pub scripting: bool,
 }
 struct Pending {
@@ -100,6 +101,7 @@ pub(crate) struct Controller {
     surface: SurfaceId,
     next_request: RequestId,
     generations: Rc<Cell<Generation>>,
+    pub(crate) images: Option<domport_core::layout::ImageBackend>,
     pending: Option<Pending>,
     current: Option<Committed>,
     settings: Option<Settings>,
@@ -138,6 +140,7 @@ impl Controller {
             surface,
             next_request: 1,
             generations: Rc::new(Cell::new(0)),
+            images: None,
             pending: None,
             current: None,
             settings: None,
@@ -165,6 +168,9 @@ impl Controller {
         let id = self.next_request;
         self.next_request = id.checked_add(1).ok_or(PortError::Quota)?;
         Ok(id)
+    }
+    pub(crate) fn has_allocated_generation(&self) -> bool {
+        self.generations.get() != 0
     }
     pub fn generation_id(&self) -> PortResult<Generation> {
         let id = self
@@ -428,6 +434,7 @@ impl Controller {
             viewport,
             text,
             generations: self.generations.clone(),
+            images: self.images.as_ref(),
             scripting: settings.scripting,
         };
         let page = Page::new(
