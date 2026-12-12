@@ -150,9 +150,17 @@ capture. Use the following sequence.
    unchanged into `row.calibration` under its phase and record the executed
    UTF-8 source hash under the same key in `row.calibrationScripts`.
 
-The collector reads visual bounds, visible text, nested same-origin frames,
-image identities and loaded font faces. It does not receive desktop geometry,
-change the document or trigger input. Archive the raw device evidence and
+The collector reads the rectangles of laid-out text and images, including
+content below the fold and in same-origin frames. Browser line wrapping may
+move an item across the viewport edge. The verifier compares complete text
+and image inventories in document order, then requires each visible list
+to equal the exact projection of its recorded rectangles against that
+host’s viewport. A missing line, a hidden in-bounds link or an altered
+offscreen image fails validation. Each trial uses the resulting fixed
+device template together with its recorded font faces. The collector never
+receives desktop geometry, changes the document or triggers input.
+
+Archive the raw device evidence and
 server receipts beside the original inputs. `verifyCalibration` checks every
 phase and payload, then returns the device templates and their provenance.
 Use these fixed templates for the entire series. `verifyCalibratedTrial`

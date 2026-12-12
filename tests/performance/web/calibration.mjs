@@ -25,14 +25,14 @@ function inspectDevice(config, captureFrame, captureFonts) {
     if (state.errors.length || !state.preservedButton || !state.preservedInput) throw Error('Framework state')
     if (phase === 'after' && (!state.clicks[0]?.trusted || state.responses[0] !== '1')) throw Error('Input state')
   }
-  const frame = captureFrame({ marker: selector, control })
+  const frame = captureFrame({ marker: selector, control, inventory: true })
   if (phase === 'after' && frame.marker.text !== config.response) return null
   function asset(url) {
     const file = assets.find(f => url === f.url)
     if (!file) throw Error('Unknown device asset')
     return file
   }
-  for (const item of frame.items) if (item.kind === 'image') {
+  for (const item of [...frame.items, ...frame.content]) if (item.kind === 'image') {
     item.sha256 = asset(item.source).sha256
     delete item.source
   }
@@ -138,9 +138,47 @@ function rectangle(item) {
   for (const key of ['source','url','href','cookie','headers','html']) assert.ok(!Object.hasOwn(item,key))
 }
 
-function observedFrame(actual, desktop, viewport, fonts) {
+function intersects([x,y,w,h], viewport) {
+  return x < viewport.width && y < viewport.height && x + w > 0 && y + h > 0
+}
+
+// The inventory comes from all laid-out text runs and images, including those
+// beyond the device's edges. Project the actual boxes against that viewport
+// before comparing either engine's scene. Joining only adjacent runs of the
+// same element permits different line breaks without dropping visible items.
+function documentContent(frame, viewport) {
+  const { content, items } = frame
+  assert.ok(Array.isArray(content) && content.length && content.length <= 10000)
+  const document = []
+  for (const run of content) {
+    const { kind, tag, id, rect } = run
+    assert.ok(['text','image'].includes(kind))
+    assert.equal(typeof tag, 'string')
+    assert.equal(typeof id, 'string')
+    assert.ok(rect.length === 4 && rect.every(Number.isFinite) && positive(rect[2]) && positive(rect[3]))
+    exact(run, ['kind','tag','id','rect', kind === 'text' ? 'text' : 'sha256'])
+    if (kind === 'image') {
+      assert.match(run.sha256, hash)
+      document.push({kind, tag, id, sha256: run.sha256})
+    } else {
+      assert.equal(typeof run.text, 'string')
+      const text = run.text.replace(/\s/g,'')
+      const previous = document.at(-1)
+      if (previous?.kind === kind && previous.tag === tag && previous.id === id) previous.text += text
+      else if (text) document.push({kind, tag, id, text})
+    }
+  }
+  for (const item of items) assert.ok(intersects(item.rect, viewport), 'Offscreen item in visible projection')
+  const actual = items.filter(item => item.kind !== 'box').map(({kind,tag,id,rect,text,sha256}) =>
+    ({kind,tag,id,rect,...(kind === 'text' ? {text} : {sha256})}))
+  const expected = content.filter(item => intersects(item.rect, viewport))
+  assert.deepEqual(actual, expected, 'Visible items differ from document intersections')
+  return document
+}
+
+export function observedFrame(actual, desktop, viewport, fonts) {
   const { documentScale, visualViewport, fonts: observed, ...frame } = actual
-  exact(frame,['viewport','marker','items','background',...(desktop.tap ? ['tap'] : [])])
+  exact(frame,['viewport','marker','items','content','background',...(desktop.tap ? ['tap'] : [])])
   assert.deepEqual(frame.viewport, viewport)
   assert.equal(documentScale, 1)
   for (const axis of ['width','height']) {
@@ -163,10 +201,8 @@ function observedFrame(actual, desktop, viewport, fonts) {
     if (item.kind === 'text') assert.equal(typeof item.text,'string')
     if (item.kind === 'image') assert.match(item.sha256,hash)
   }
-  const images = f => f.items.filter(i => i.kind === 'image').map(i => i.sha256).sort()
-  const words = f => f.items.filter(i => i.kind === 'text').map(i => i.text).join('').replace(/\s/g,'')
-  assert.deepEqual(images(frame), images(desktop))
-  assert.equal(words(frame), words(desktop), 'Visible document content changed')
+  assert.deepEqual(documentContent(frame, viewport), documentContent(desktop, viewport),
+    'Complete document content changed')
   return frame
 }
 

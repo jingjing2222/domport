@@ -19,7 +19,7 @@ const roles = {
 // Inspection only on the reference engine. No probe, style or script is added
 // to a measured response. Include visible siblings, nested frame content and
 // individual text lines so a native control cannot benchmark an isolated tap.
-export function captureFrame({ marker, control }) {
+export function captureFrame({ marker, control, inventory = false }) {
   const items = []
   const color = css => {
     if (css === 'transparent') return '#00000000'
@@ -31,6 +31,10 @@ export function captureFrame({ marker, control }) {
   const round = n => Math.round(n * 1000) / 1000
   const rect = (r, x = 0, y = 0) => [round(r.x + x), round(r.y + y), round(r.width), round(r.height)]
   const visible = ([x, y, w, h]) => w > 0 && h > 0 && x < innerWidth && y < innerHeight && x + w > 0 && y + h > 0
+  // An unmeasured web calibration records both the complete, laid-out
+  // document and the visible projection. The two engines can wrap a label
+  // differently and therefore put a later item below different folds.
+  const collect = r => inventory ? r[2] > 0 && r[3] > 0 : visible(r)
   function visual(el, x = 0, y = 0) {
     const cs = el.ownerDocument.defaultView.getComputedStyle(el)
     const borders = ['Top','Right','Bottom','Left'].map(edge => ({
@@ -52,8 +56,8 @@ export function captureFrame({ marker, control }) {
       range.setEnd(text, next)
       const r = rect(range.getBoundingClientRect(), x, y)
       const part = text.data.slice(i, next)
-      if (visible(r)) {
-        if (previous && previous.rect[1] === r[1]) {
+      if (collect(r)) {
+        if (previous && previous.rect[1] === r[1] && visible(previous.rect) === visible(r)) {
           const left = Math.min(previous.rect[0], r[0])
           previous.rect[2] = round(Math.max(previous.rect[0] + previous.rect[2], r[0] + r[2]) - left)
           previous.rect[0] = left
@@ -71,7 +75,7 @@ export function captureFrame({ marker, control }) {
     if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return
     const item = visual(el, x, y)
     const [ex, ey, ew] = item.rect
-    if (visible(item.rect)) {
+    if (collect(item.rect)) {
       items.push({ ...item, kind: 'box' })
       if (el.localName === 'img') items.push({ ...item, kind: 'image', source: el.currentSrc || el.src })
       if (el.localName === 'iframe' && el.contentDocument?.documentElement) {
@@ -91,7 +95,7 @@ export function captureFrame({ marker, control }) {
     }
     for (const child of el.childNodes) {
       if (child.nodeType === 1) visit(child, x, y)
-      else if (child.nodeType === 3 && child.data.trim() && visible(item.rect)) lineNodes(child, item, x, y)
+      else if (child.nodeType === 3 && child.data.trim() && collect(item.rect)) lineNodes(child, item, x, y)
     }
   }
   function read(selector) {
@@ -102,13 +106,18 @@ export function captureFrame({ marker, control }) {
     return { ...info, selector, text }
   }
   visit(document.documentElement, 0, 0)
-  return { items, marker: read(marker), ...(control ? { tap: read(control) } : {}),
+  const projection = inventory ? {
+    content: items.filter(row => row.kind !== 'box').map(({ kind, tag, id, rect, text, source }) =>
+      ({ kind, tag, id, rect, ...(kind === 'text' ? { text } : { source }) })),
+    items: items.filter(row => visible(row.rect)),
+  } : { items }
+  return { ...projection, marker: read(marker), ...(control ? { tap: read(control) } : {}),
     viewport: { width: innerWidth, height: innerHeight, scale: devicePixelRatio },
     background: color(getComputedStyle(document.body).backgroundColor) }
 }
 
-export async function describe(page, marker, control) {
-  return page.evaluate(captureFrame, { marker, control })
+export async function describe(page, marker, control, inventory = false) {
+  return page.evaluate(captureFrame, { marker, control, inventory })
 }
 
 export function captureFonts() {
@@ -157,7 +166,7 @@ export async function inspect(browser, viewport, scene, url, intercept, release,
     await page.locator(role.body).waitFor()
     let first
     if (release) {
-      first = await describe(page, role.body)
+      first = await describe(page, role.body, undefined, true)
       assert.equal(first.marker.text, 'Clear skies • 맑음')
       await observe?.(page, 'first', first)
       await release()
@@ -178,7 +187,7 @@ export async function inspect(browser, viewport, scene, url, intercept, release,
     }
     await page.evaluate(() => document.fonts.ready.then(() => undefined))
     const fontSources = await page.evaluate(captureFonts)
-    const before = await describe(page, role.body, role.tap)
+    const before = await describe(page, role.body, role.tap, true)
     assert.deepEqual(before.viewport, viewport, 'Reference CSS viewport did not match the host')
     await observe?.(page, 'before', before)
     if (!release) await onReady?.()
@@ -200,7 +209,7 @@ export async function inspect(browser, viewport, scene, url, intercept, release,
     } else {
       await page.waitForURL('**/paths/ridge.html')
     }
-    const after = await describe(page, role.response)
+    const after = await describe(page, role.response, undefined, true)
     await observe?.(page, 'after', after)
     assert.deepEqual(after.viewport, viewport)
     assert.deepEqual(errors, [])

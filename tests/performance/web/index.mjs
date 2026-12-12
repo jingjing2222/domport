@@ -36,7 +36,7 @@ function save(assets, data) {
       chunks: schedule.length, lastAtMs: schedule.at(-1).atMs }))
   const payloadSHA256 = digest(canonical(resources))
   for (const frame of [view.first, view.before, view.after].filter(Boolean)) {
-    for (const item of frame.items) {
+    for (const item of [...frame.items, ...frame.content]) {
       if (item.kind !== 'image') continue
       const image = files.find(r => origin + r.route === item.source)
       assert.ok(image, 'Missing image from replay graph')

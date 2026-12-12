@@ -96,6 +96,7 @@ async function visit(browser, prepared, scene, expressions) {
       assert.deepEqual(captured.tap, reference.tap)
       assert.deepEqual(captured.viewport, reference.viewport)
       assert.deepEqual(captured.items, scene.view[phase].items)
+      assert.deepEqual(captured.content, scene.view[phase].content)
       assert.deepEqual(captured.fonts, scene.view.fonts)
       assert.equal(captured.documentScale, 1)
       assert.ok(captured.visualViewport.width > 0 && captured.visualViewport.height > 0)

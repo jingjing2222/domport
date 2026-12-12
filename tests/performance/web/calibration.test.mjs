@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { installCalibration, verifyCalibration, verifyCalibratedTrial } from './calibration.mjs'
+import { observedFrame, installCalibration, verifyCalibration, verifyCalibratedTrial } from './calibration.mjs'
 import { canonical, digest } from './visual.mjs'
 
 // Validator-only fixtures. Neither test creates a timing sample.
@@ -79,4 +79,39 @@ test('a measured trial must reuse the original input, device, fonts and WebView 
   assert.throws(() => verifyCalibratedTrial({row,provenance,device:{physical:true}}))
   assert.throws(() => verifyCalibration({sha,stage:'integration',platform:'android',physical:false,
     viewport,device,rows:[],recipes:{},identity:{caSHA256:digest('a'),leafSHA256:digest('b')}}))
+})
+
+test('each engine must show every text and image intersecting its own measured viewport', () => {
+  const viewport = {width:411,height:845,scale:2.625}
+  const style = {color:'#102040ff',background:'#ffffffff'}
+  const link = {kind:'text',tag:'a',id:'last',text:'More walks',rect:[8,822,96,18]}
+  const marker = {tag:'button',id:'step',text:'Step 1',selector:'#step',rect:[8,8,72,36],...style}
+  const label = {kind:'text',tag:'button',id:'step',text:'Step 1',rect:[10,10,60,18]}
+  const picture = {kind:'image',tag:'img',id:'map',sha256:digest('map'),rect:[220,810,240,54]}
+  const draw = item => ({...item,...style})
+  const desktop = { viewport, marker, background:'#ffffffff',
+    content:[label,picture,link],items:[label,picture,link].map(draw) }
+  const actual = { ...desktop, documentScale:1, visualViewport:{width:411.04,height:845.3}, fonts:[],
+    content:[label,picture,{...link,rect:[8,855,96,18]}],items:[label,picture].map(draw) }
+  assert.equal(observedFrame(actual,desktop,viewport,[]).items.length,2)
+  const wrapped = { ...actual, content:[
+    {...label,text:'Step ',rect:[10,10,40,18]}, {...label,text:'1',rect:[10,28,10,18]},picture,link] }
+  wrapped.items = wrapped.content.map(draw)
+  assert.equal(observedFrame(wrapped,desktop,viewport,[]).items.length,4)
+  const changed = edit => {
+    const copy = structuredClone(actual)
+    edit(copy)
+    assert.throws(() => observedFrame(copy,desktop,viewport,[]))
+  }
+  changed(copy => { copy.content.pop() })
+  changed(copy => { copy.content.at(-1).text = 'Different destination' })
+  changed(copy => { copy.content.at(-1).rect[1] = 844.99 })
+  changed(copy => { copy.items.shift() })
+  changed(copy => { copy.items.pop() })
+  changed(copy => { copy.items.push(draw(copy.content.at(-1))) })
+  changed(copy => { copy.content[1].sha256 = copy.items[1].sha256 = digest('different') })
+  changed(copy => { copy.items[1].rect = [220,811,240,54] })
+  changed(copy => { copy.content.at(-1).rect[1] = Infinity })
+  changed(copy => { copy.content.at(-1).url = 'private' })
+  changed(copy => { copy.content[0].text = copy.items[0].text = 'Step 2' })
 })
