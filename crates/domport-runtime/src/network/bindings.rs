@@ -317,7 +317,13 @@ impl Client {
                 include_str!("window.js"),
                 "})()"
             ))?;
-            let dispatch: Function = init.call((port, self.policy.principal().origin.as_str()))?;
+            let activation: Function = ctx.eval(include_str!("../remote/activation.js"))?;
+            let dispatch: Function = init.call((
+                port,
+                self.policy.principal().origin.as_str(),
+                crate::web::network_hooks(ctx)?,
+                activation,
+            ))?;
             ctx.store_userdata(Hooks(dispatch))
                 .map_err(|_| Exception::throw_message(ctx, "Network hooks busy"))?;
             Ok(())

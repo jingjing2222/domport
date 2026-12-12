@@ -7,7 +7,7 @@ fn main() {
     println!("cargo:rerun-if-changed={extensions}");
     let text = "src/text/domport_text.h";
     println!("cargo:rerun-if-changed={text}");
-    let remote="src/remote/domport_remote.h";
+    let remote = "src/remote/domport_remote.h";
     println!("cargo:rerun-if-changed={remote}");
     bindgen::Builder::default()
         .header(header)
