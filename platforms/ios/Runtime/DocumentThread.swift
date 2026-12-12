@@ -24,7 +24,7 @@ enum DocumentCommand: Sendable {
     case framework(Data)
     case inspect(UInt64, Data)
 #endif
-#if canImport(DomportAppCore)
+#if canImport(DomportAppCore) && canImport(DomportRemoteCore)
     case app(AppCommand)
 #endif
 #if canImport(DomportRemoteCore)
@@ -38,13 +38,13 @@ enum DocumentOutput: Sendable {
     case trust(DocumentTrust?)
     case request(RuntimeCall)
     case event(RuntimeEvent)
-#if canImport(DomportAppCore)
+#if canImport(DomportAppCore) && canImport(DomportRemoteCore)
     case registrationFailed(String)
 #endif
-    case batch(generation: UInt64, batch: MountBatch, images: [UInt64: DomportImage], byteCount: Int)
 #if canImport(DomportRemoteCore)
     case navigation(DomportNavigation)
 #endif
+    case batch(generation: UInt64, batch: MountBatch, images: [UInt64: DomportImage], byteCount: Int)
 }
 
 /// Only the inbox crosses threads. The surface, VM and all borrowed C pointers
@@ -129,6 +129,9 @@ private struct Session {
     var awaitingAck = false
     var requestedFrame = false
     var trust: DocumentTrust?
+#if canImport(DomportAppCore) && canImport(DomportRemoteCore)
+    var principals = [String: TrustedTestIdentity]()
+#endif
     var accessRevisions: [RuntimeMethod: UInt64] = [:]
 
     func emit(_ event: RuntimeEvent) { deliver(.event(event)) }
@@ -165,13 +168,14 @@ private struct Session {
         case .recovery(let operation):
             _ = check(operation.perform(handle), "recovery")
 #endif
-#if canImport(DomportAppCore)
+#if canImport(DomportAppCore) && canImport(DomportRemoteCore)
         case .app(let app):
             let result = app.perform(handle)
             switch app {
-            case .register(let name, _):
-                if result != DP_OK { deliver(.registrationFailed(name)) }
+            case .register(let identity, _):
+                if result != DP_OK { deliver(.registrationFailed(identity.app)) }
                 guard check(result, "registerApp") else { return }
+                principals[identity.app] = identity
             case .open:
                 guard check(result, "open") else { return }
                 navigation.startedApp()
@@ -293,7 +297,18 @@ private struct Session {
                 if event.kind == .commit {
                     guard event.generation > generation else { return }
                     deliver(.cachedViews(generation: event.generation, park: event.park, restore: event.restore))
-                    commit(event.generation, trusted: nil)
+                    var next: DocumentTrust?
+#if canImport(DomportAppCore) && canImport(DomportRemoteCore)
+                    if !principals.isEmpty {
+                        let (result, name) = AppCommand.owner(handle, generation: event.generation)
+                        if result == DP_OK, let name, let principal = principals[name] {
+                            next = DocumentTrust(principal)
+                        } else if result != DP_EMPTY {
+                            _ = check(result == DP_OK ? DP_DENIED : result, "appExtensionOwner")
+                        }
+                    }
+#endif
+                    commit(event.generation, trusted: next)
                 }
                 if event.generation == 0 || event.generation == generation || event.kind == .start || event.kind == .downloading {
                     deliver(.navigation(event))
@@ -368,12 +383,12 @@ private struct Session {
         }
         emit(.released(generation: generation, byteCount: bytes.count))
         do {
-            let decoded = try MountBatch.decode(bytes, layout: true, fonts: true)
+            let decoded = try MountBatch.decode(bytes, layout: true, fonts: true, clipping: true)
             let images = try DomportImages.prepare(decoded, handle: handle)
             awaitingAck = true
             deliver(.batch(generation: generation, batch: decoded, images: images, byteCount: bytes.count))
         } catch {
-            let base = (try? MountBatch.decode(bytes, layout: true, fonts: true).base) ?? 0
+            let base = (try? MountBatch.decode(bytes, layout: true, fonts: true, clipping: true).base) ?? 0
             _ = dp_ack(handle, generation, base, 0)
             emit(.failed(generation: generation, operation: "layout", status: DP_INVALID))
         }

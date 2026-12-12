@@ -13,6 +13,8 @@ final class RuntimePlaygroundController: UIViewController {
     private var oldGeneration: UInt64?
     private var failure: String?
     private var phases: [String] = []
+    private var completed: [UInt64: UInt64] = [:]
+    private var presented: [UInt64: HostEvent] = [:]
     private var observations: [[String: Any]] = []
 
     override func viewDidLoad() {
@@ -38,6 +40,21 @@ final class RuntimePlaygroundController: UIViewController {
             host.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
         ])
         host.onError = { [weak self] error in self?.fail(error.code) }
+        host.onFirstContentPresented = { [weak self] event in
+            guard let self else { return }
+            guard event.generation == host.generation,
+                  presented.updateValue(event, forKey: event.generation) == nil else {
+                fail("duplicate or stale frame")
+                return
+            }
+            inspect()
+        }
+        runtime.onNavigation = { [weak self] event in
+            guard let self, event.kind == .complete else { return }
+            if completed.updateValue(event.request, forKey: event.generation) != nil {
+                fail("duplicate completion")
+            }
+        }
         runtime.onEvent = { [weak self] event in
             if case .acknowledged(_, _, true) = event { self?.inspect() }
         }
@@ -90,7 +107,11 @@ final class RuntimePlaygroundController: UIViewController {
                 guard let line, line.font.fontName == "DomportTestSquare", images.count == 2 else { return }
             }
         }
-        guard phases.last != title else { return }
+        if title == "Restored", completed[host.generation] == nil {
+            fail("missing native completion after restoration")
+            return
+        }
+        guard let frame = presented[host.generation], phases.last != title else { return }
         guard phases.count < names.count, names[phases.count] == title else { fail("wrong transition"); return }
         phases.append(title)
         button.isAccessibilityElement = true
@@ -99,6 +120,8 @@ final class RuntimePlaygroundController: UIViewController {
         button.accessibilityLabel = title
         let record: [String: Any] = ["phase": title, "generation": host.generation, "revision": host.revision,
             "width": button.bounds.width, "height": button.bounds.height, "images": images.count,
+            "completeRequest": completed[host.generation] ?? 0,
+            "presentationRevision": frame.revision, "presentationNs": String(frame.monotonicNs),
             "font": line?.font.fontName ?? "", "created": host.creationCount]
         observations.append(record)
         do {

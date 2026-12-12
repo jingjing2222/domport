@@ -65,6 +65,9 @@ impl Page {
     pub fn hide(&mut self, now: u64) {
         let _ = self.inner.hide(false, now);
     }
+    pub(super) fn abort_loading(&mut self) -> PortResult<()> {
+        self.inner.abort_loading()
+    }
     pub(super) fn freeze(&mut self, now: u64) -> PortResult<()> {
         self.inner.hide(true, now)
     }
@@ -77,9 +80,9 @@ impl Page {
         if generation <= self.presentation {
             return Err(PortError::Stale);
         }
-        self.inner.restore(now)?;
+        self.inner.restore_into(now, viewport)?;
         self.presentation = generation;
-        self.inner.resize(viewport)
+        Ok(())
     }
     pub fn resize(&mut self, viewport: Viewport) -> PortResult<()> {
         self.inner.resize(viewport)

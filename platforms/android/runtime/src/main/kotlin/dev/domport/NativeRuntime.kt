@@ -41,6 +41,7 @@ class NativeRuntime(
     // Remaining state belongs exclusively to the document Looper.
     private var trusted = false
     private var framework = false
+    private val principals = mutableMapOf<String, TrustedExtensionHost>()
     private val retired = mutableMapOf<ExtensionOperation, Long>()
     private var handle = 0L
     private var remote: RemoteNavigation? = null
@@ -150,13 +151,16 @@ class NativeRuntime(
             }
         }.also { apps = it }
         val data = configJSON.copyOf()
-        val name = catalog.register(data)
+        val principal = try { catalog.register(data) } catch (error: Exception) {
+            data.fill(0)
+            throw IllegalArgumentException("Invalid native registration", error)
+        }
         whenReady {
             val status = try { AppNative.command(handle, false, data) } finally { data.fill(0) }
             if (status != OK) {
-                main.post { apps?.failed(name) }
+                main.post { apps?.failed(principal.app) }
                 error(status, "registerApp")
-            }
+            } else principals[principal.app] = principal
         }
     }
 
@@ -174,12 +178,22 @@ class NativeRuntime(
     private fun acceptNavigation(event: DomportNavigation) {
         if (event.kind == DomportNavigation.Kind.COMMIT) {
             if (event.generation <= active.get()) return
-            committed(event.generation, HTML, null, fromRemote = true, park = event.park, restore = event.restore)
+            // A matching URL or even an earlier open is insufficient. Only
+            // this committed VM can supply the registered extension principal.
+            val status = intArrayOf(EMPTY)
+            val bytes = if (principals.isEmpty()) null else AppNative.owner(handle, event.generation, status)
+            val principal = if (status[0] == OK && bytes != null)
+                principals[bytes.decodeToString()] else null
+            committed(event.generation, HTML, principal, fromRemote = true, park = event.park, restore = event.restore)
+            if (status[0] != EMPTY && principal == null) {
+                error(if (status[0] == OK) FAILED else status[0], "appExtensionOwner", event.generation)
+            }
         }
         main.post {
             if (!stopped.get() && (event.kind == DomportNavigation.Kind.START ||
                     event.kind == DomportNavigation.Kind.DOWNLOADING ||
-                    event.generation == 0L || view.get()?.generation == event.generation)) {
+                    event.generation == 0L || (active.get() == event.generation &&
+                    view.get()?.generation == event.generation))) {
                 onNavigation?.invoke(event)
             }
         }
@@ -245,13 +259,18 @@ class NativeRuntime(
         retired.clear()
         widthSequence = 0
         main.post {
-            if (stopped.get() || active.get() != generation) return@post
+            if (stopped.get()) return@post
+            // The document thread can commit B and return to A before this
+            // Looper runs. Apply every structural transition in order so B
+            // parks the very hierarchy that the next callback will restore.
+            // Only the current generation may expose grants or presentation.
             pending.clear()
             revoked.clear()
             accessByOperation.clear()
-            host?.registrations?.forEach { accessByOperation[it.operation] = it.access }
             view.get()?.let { document ->
                 document.commitGeneration(id, generation, park, restore)
+                if (stopped.get() || active.get() != generation) return@post
+                host?.registrations?.forEach { accessByOperation[it.operation] = it.access }
                 if (restore != 0L) {
                     presentation.schedule(document, HostEvent(id, generation, document.revision, System.nanoTime())) { frame ->
                         presented(document, frame)
@@ -434,7 +453,7 @@ class NativeRuntime(
         var base = 0L
         val released: Int
         val prepared = try {
-            val batch = Dpm1.decode(bytes, layout = true, fonts = true)
+            val batch = Dpm1.decode(bytes, layout = true, fonts = true, clipping = true)
             base = batch.base
             require(batch.generation == generation && batch.surface == id)
             val images = batch.prepareImages { key -> SurfaceNative.image(handle, generation, key) }

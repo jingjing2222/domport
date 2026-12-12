@@ -6,6 +6,7 @@ import { parseArgs } from 'node:util'
 import { run as codegen } from '../../contracts/codegen/main.mjs'
 import { root } from '../../examples/rn/native.mjs'
 import { execute } from './execute.js'
+import { siteRequest, sites } from './sites.js'
 import { compare } from './results.js'
 import { ota } from './ota.js'
 
@@ -17,6 +18,7 @@ const usage = [
   'domport run --target ios|android --output DIR --document FILE --base-url HTTPS_URL',
   'domport run --target ios|android --output DIR --url HTTPS_URL',
   'domport run --target ios|android --output DIR --app ID [--channel NAME]',
+  'domport sites --target ios|android --output DIR [--paired] [--stage STAGE --sha COMMIT]',
   'domport compare --input IOS_DIR --input ANDROID_DIR --output FILE',
   'domport ota pack|verify|serve|status|activate --manifest FILE'
 ].join('\n')
@@ -28,6 +30,7 @@ const options = {
   compatibility:{ manifest:single, provides:many, target:single },
   run:{ target:single, output:single, example:single, url:single, app:single, channel:single,
     document:single, 'base-url':single },
+  sites:{ target:single, output:single, paired:{ type:'boolean' }, stage:single, sha:single },
   compare:{ input:many, output:single },
   ota:{ manifest:single }
 }
@@ -44,6 +47,7 @@ export function command(argv) {
   }
   const { target, output, example, app, channel, url, document, manifest } = values
   switch (command) {
+    case 'sites': return siteRequest(values)
     case 'codegen': return { command, kind:values.kind ?? 'all', check:values.check ?? false }
     case 'build':
       assert.ok(output, 'Missing --output')
@@ -92,6 +96,7 @@ export async function dispatch(request, services = {}) {
       return { compatible:true }
     }
     case 'run': return execute(request)
+    case 'sites': return sites(request)
     case 'compare': return compare(request.inputs, request.output)
     case 'ota': return ota(request, services)
     default: throw new Error(usage)

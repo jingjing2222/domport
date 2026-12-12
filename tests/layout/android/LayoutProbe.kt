@@ -2,6 +2,9 @@ package dev.domport.example
 
 import android.app.Activity
 import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.RectF
 import android.graphics.drawable.BitmapDrawable
 import android.view.View
@@ -79,6 +82,15 @@ private class LayoutProbe(val activity: Activity, val host: DomportView, val sta
         val line = block.getChildAt(0) as TextView
         val landscape = host.width > host.height
         val tapped = taps > 0
+        val stage = host.getChildAt(2) as ViewGroup
+        val sample = Bitmap.createBitmap(stage.width, stage.height, Bitmap.Config.ARGB_8888)
+        try {
+            stage.draw(Canvas(sample))
+            fun red(x: Int, y: Int) = sample.getPixel((x * density).toInt(), (y * density).toInt()) == Color.RED
+            check(red(10, 10) && red(60, 10) == tapped && red(10, 60) != tapped && !red(60, 60)) {
+                "mounted child did not clip on the requested axis"
+            }
+        } finally { sample.recycle() }
         val bounds = RectF(0f, 0f, target.width.toFloat(), target.height.toFloat())
         target.matrix.mapRect(bounds)
         bounds.offset(target.left.toFloat(), target.top.toFloat())

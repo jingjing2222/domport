@@ -31,3 +31,9 @@ The W06 native fixtures load those exact bytes from a test-only response port. T
 `tests/frameworks/mobile.sh "$output/cores"` runs the same native probes on a booted `DOMPORT_SIMULATOR` and `ANDROID_SERIAL` with the Rust cross targets and Android NDK linker configured. It checks failed replacement, stale snapshots, repeated hydration, subsequent ordinary document loads, and exact agreement between each ARM64 trace and both reference browsers. The separate UI runs above verify real mounted control input.
 
 On ARM64 debug builds the React layout effect exceeded a 480 KiB QuickJS stack and passed with 512 KiB. The default JS budget is 768 KiB. Native hosts request a 4 MiB document thread to leave headroom for adapter, text and layout frames. Dedicated workers use 384 KiB of JS stack on 2 MiB threads. The probes query the OS allocation on both kinds of threads, trigger excessive recursion, and verify a subsequent calculation in the same realm.
+
+## Hosted development
+
+Use `node tests/frameworks/hosted.mjs --stage integration --platform "$platform" --sha "$(git rev-parse HEAD)" --out "$fresh"` with a new absolute output path. This exercises all four production React DOM and Vue fixtures through the existing SDK harness and both real desktop engines. The macOS runner uses the pinned browser artifacts. Linux uses Chromium and WebKit from the locked Playwright package. Install those browsers before launching the smoke job. Its receipt is explicitly excluded from candidate and release evidence.
+
+Use `run.mjs` for the dedicated lane. It always requires the frozen macOS browser artifacts, including when the target is Android.

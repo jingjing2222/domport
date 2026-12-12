@@ -294,7 +294,7 @@ fn persisted_restore_reuses_vm_dom_ack_and_timer_without_reinitializing() -> Por
         &format!(
             r#"{OBSERVE}<body><button>same</button><script>
         globalThis.saved=document.querySelector('button')
-        saved.onclick=()=>mark('tapped')
+        saved.onclick=e=>(globalThis.tapTime=[e.timeStamp,performance.now(),e.isTrusted],mark('tapped'))
         setTimeout(()=>mark('timer'),20)
         mark('init')</script>"#
         ),
@@ -304,6 +304,9 @@ fn persisted_restore_reuses_vm_dom_ack_and_timer_without_reinitializing() -> Por
     assert_eq!(f.page.hide(true, f.time), Err(PortError::Busy));
     f.page.ack(DOC.generation, first.revision, true)?;
     let retained = f.page.vm()?;
+    let deadline = retained.next_timer_ns()?.unwrap();
+    let elapsed = retained.eval::<f64>("performance.now()")?;
+    assert!(elapsed < 1. && deadline > f.time);
     f.page.hide(true, f.time)?;
     f.time += 4_000_000_000;
     assert_eq!(f.page.pump(f.time), Err(PortError::Stale));
@@ -317,12 +320,18 @@ fn persisted_restore_reuses_vm_dom_ack_and_timer_without_reinitializing() -> Por
         Err(PortError::Stale)
     );
     f.page.restore(f.time)?;
+    assert_eq!(retained.next_timer_ns()?, Some(deadline + 4_000_000_000));
+    assert_eq!(retained.eval::<f64>("performance.now()")?, elapsed);
     assert_eq!(f.page.restore(f.time), Err(PortError::Stale));
     assert!(Rc::ptr_eq(&retained, &f.page.vm()?));
     assert!(retained.eval::<bool>("!document.hidden&&saved===document.querySelector('button')")?);
     f.drain()?;
     assert!(f.render()?.is_none());
-    f.page.click(click(&first, view(&first, "same")))?;
+    f.page.click(Tap {
+        monotonic_ns: f.time,
+        ..click(&first, view(&first, "same"))
+    })?;
+    assert!(retained.eval::<bool>("tapTime[0]===tapTime[1]&&tapTime[0]<1&&tapTime[2]")?);
     f.time += 21_000_000;
     f.drain()?;
     assert_eq!(
@@ -345,6 +354,39 @@ fn persisted_restore_reuses_vm_dom_ack_and_timer_without_reinitializing() -> Por
     assert_eq!(
         retained.execute("throw Error('stale')"),
         Err(PortError::Closed)
+    );
+    Ok(())
+}
+
+#[test]
+fn hidden_rotation_is_visible_to_pageshow_before_the_first_restored_mount() -> PortResult<()> {
+    let mut f = Fixture::new(URL)?;
+    f.feed(
+        r#"<!doctype html><body><script>
+        globalThis.observed=[]
+        const record=e=>observed.push([e.type,innerWidth,innerHeight,devicePixelRatio].join(':'))
+        document.addEventListener('visibilitychange',e=>{if(!document.hidden)record(e)})
+        addEventListener('pageshow',e=>{if(e.persisted)record(e)})
+        addEventListener('resize',record)
+        </script>"#,
+        true,
+    )?;
+    let landscape = Viewport {
+        width: 640.,
+        height: 360.,
+        scale: 3.,
+    };
+    f.page.hide(true, f.time)?;
+    f.time += 300_000_000;
+    f.page.restore_into(f.time, landscape)?;
+    f.page.resize(landscape)?;
+    assert_eq!(
+        f.page.vm()?.eval::<Vec<String>>("observed")?,
+        [
+            "visibilitychange:640:360:3",
+            "pageshow:640:360:3",
+            "resize:640:360:3"
+        ]
     );
     Ok(())
 }
@@ -814,6 +856,48 @@ fn drive_held(config: &str) -> PortResult<()> {
     Ok(())
 }
 
+fn supersede_queued_restore(
+    surface: &mut crate::document::Surface,
+    now: u64,
+    generation: Generation,
+) -> PortResult<()> {
+    use crate::remote::Kind;
+    let original = surface.effective_url().unwrap();
+    let page = surface.vm()?;
+    let url = format!("{original}#newer");
+    let step = |s: &mut crate::document::Surface| s.remote_step_with_cache(now, true);
+    for from_page in [false, true] {
+        // Queue a cached Back. A newer local navigation must win before the
+        // restoration gets a chance to replace the live document.
+        let pending = surface.traverse(-1)?;
+        let start = step(surface)?;
+        assert_eq!((start.kind, start.request), (Kind::Start, pending));
+        let expected = if from_page {
+            page.eval::<()>("location.hash='newer'")?;
+            None
+        } else {
+            Some(surface.load_url(&url)?)
+        };
+        let cancel = step(surface)?;
+        assert_eq!((cancel.kind, cancel.request), (Kind::Cancelled, pending));
+        let fragment = step(surface)?;
+        assert_eq!(
+            (fragment.kind, fragment.generation),
+            (Kind::Fragment, generation)
+        );
+        assert!(expected.is_none_or(|request| request == fragment.request));
+        assert_ne!(fragment.request, pending);
+        assert_eq!(fragment.url, url);
+        assert!(Rc::ptr_eq(&page, &surface.vm()?));
+        let rewind = surface.traverse(-1)?;
+        let fragment = step(surface)?;
+        assert_eq!((fragment.kind, fragment.request), (Kind::Fragment, rewind));
+        assert_eq!(fragment.url, original);
+        assert_eq!(surface.generation(), Some(generation));
+    }
+    Ok(())
+}
+
 fn drive_restoration(config: &str) -> PortResult<()> {
     use crate::{
         document::Surface,
@@ -875,6 +959,16 @@ fn drive_restoration(config: &str) -> PortResult<()> {
                         Err(PortError::Stale)
                     );
                     assert_eq!(surface.click(tap), Err(PortError::Stale));
+                    let now = start.elapsed().as_nanos() as u64;
+                    let complete = surface.remote_step_with_cache(now, true)?;
+                    assert_eq!(complete.kind, Kind::Complete);
+                    assert_eq!(complete.request, event.request);
+                    assert_eq!(complete.generation, event.generation);
+                    assert_eq!(complete.url, event.url);
+                    let id = surface.load_url(&format!("{}#again", event.url))?;
+                    let fragment = surface.remote_step_with_cache(now, true)?;
+                    assert_eq!((fragment.kind, fragment.request), (Kind::Fragment, id));
+                    assert_eq!(fragment.generation, event.generation);
                 }
                 3 => {
                     assert_eq!((event.views.park, event.views.restore), (0, 0));
@@ -916,7 +1010,14 @@ fn drive_restoration(config: &str) -> PortResult<()> {
                 match label {
                     "Before EOF" | "Interactive" => {}
                     "Ready" => saved = Some(tap),
-                    "Styled first" => assert_eq!(props.frame.unwrap().width, 123.),
+                    "Styled first" => {
+                        assert_eq!(props.frame.unwrap().width, 123.);
+                        supersede_queued_restore(
+                            &mut surface,
+                            start.elapsed().as_nanos() as u64,
+                            batch.generation,
+                        )?;
+                    }
                     "Restored" => {
                         assert_eq!(commits.len(), 3);
                         surface.vm()?.eval::<()>("document.open();document.write('<body><button>Replaced</button>');document.close()")?;
@@ -949,6 +1050,63 @@ fn drive_restoration(config: &str) -> PortResult<()> {
 }
 
 #[test]
+fn cached_traversals_follow_live_entry_keys_through_push_and_eviction() -> PortResult<()> {
+    use crate::{document::Surface, remote::Kind};
+    let mut server = Server::new();
+    let mut surface = Surface::new(DOC.surface, VIEW)?;
+    let mut now = 0;
+    let mut step = |s: &mut Surface| {
+        now += 1_000_000;
+        s.remote_step_with_cache(now, true)
+    };
+    let mut pages = vec![];
+    for path in ["/first", "/second"] {
+        let request = surface.load_url(&server.url(path))?;
+        server.until(|s| {
+            step(&mut surface)?;
+            Ok::<_, PortError>(s.requested(path))
+        })?;
+        server.send(
+            path,
+            200,
+            "Content-Type: text/html\r\nCache-Control: private, max-age=90\r\n",
+            b"<!doctype html><body>entry",
+        );
+        server.until(|_| {
+            let event = step(&mut surface)?;
+            assert!(event.request == request || event.kind == Kind::None);
+            Ok::<_, PortError>(event.kind == Kind::Complete)
+        })?;
+        pages.push(surface.vm()?);
+    }
+    // Supersede older queued activations even when Back uses a parked VM.
+    pages[1].eval::<()>("location.assign('/superseded')")?;
+    let back = surface.traverse(-1)?;
+    assert_eq!(step(&mut surface)?.kind, Kind::Start);
+    pages[1].eval::<()>("history.pushState(null,'','#additional')")?;
+    assert_eq!(step(&mut surface)?.kind, Kind::Fragment);
+    let restored = step(&mut surface)?;
+    assert_eq!((restored.kind, restored.request), (Kind::Commit, back));
+    assert_ne!(restored.views.park, 0);
+    assert_ne!(restored.views.restore, 0);
+    assert_eq!(step(&mut surface)?.kind, Kind::Complete);
+    assert!(Rc::ptr_eq(&pages[0], &surface.vm()?));
+    assert_eq!(pages[0].eval::<u32>("history.length")?, 3);
+
+    let forward = surface.traverse(1)?;
+    assert_eq!(step(&mut surface)?.kind, Kind::Start);
+    pages[0].eval::<()>("history.pushState(null,'','#truncate')")?;
+    assert_eq!(step(&mut surface)?.kind, Kind::Fragment);
+    let stopped = step(&mut surface)?;
+    assert_eq!((stopped.kind, stopped.request), (Kind::Cancelled, forward));
+    assert!(Rc::ptr_eq(&pages[0], &surface.vm()?));
+    assert_eq!(surface.traverse(1), Err(PortError::NotFound));
+    assert_eq!(surface.effective_url(), Some(server.url("/first#truncate")));
+    assert_eq!(server.requests.len(), 2);
+    Ok(())
+}
+
+#[test]
 fn strict_dynamic_trust_does_not_authorize_a_new_inline_script_body() -> PortResult<()> {
     let mut f = Fixture::with_headers(
         URL,
@@ -975,5 +1133,100 @@ fn strict_dynamic_trust_does_not_authorize_a_new_inline_script_body() -> PortRes
     assert!(log.iter().any(|s| s == "dynamic-allowed"), "{log:?}");
     assert!(!log.iter().any(|s| s.ends_with("-blocked")), "{log:?}");
     assert!(f.page.complete());
+    Ok(())
+}
+
+#[test]
+fn committed_cancel_keeps_the_live_scene_but_retires_old_work_before_or_after_eof() -> PortResult<()>
+{
+    use crate::{document::Surface, remote::Kind};
+    for eof in [false, true] {
+        let mut server = Server::new();
+        let mut surface = Surface::new(DOC.surface, VIEW)?;
+        let id = surface.load_url(&server.url("/document"))?;
+        let mut clock = 0;
+        let mut tick = |surface: &mut Surface| {
+            clock += 1_000_000;
+            surface.remote_step_with_cache(clock, true)
+        };
+        server.until(|s| {
+            tick(&mut surface)?;
+            Ok::<_, PortError>(s.requested("/document"))
+        })?;
+        let html = br#"<!doctype html><meta charset=utf-8><body><button>early</button>
+            <script>
+            globalThis.notices=[]
+            addEventListener("load",()=>notices.push("load"))
+            addEventListener("pageshow",()=>notices.push("show"))
+            const button=document.querySelector("button")
+            button.addEventListener("click",()=>button.textContent="still active")
+            fetch('/fetch').then(()=>notices.push("fetch")).catch(()=>notices.push("aborted fetch"))
+            import('/dynamic.mjs').then(()=>notices.push("module")).catch(()=>notices.push("aborted import"))
+            </script><img src="/pending.png"><script async src="/async.js"></script></body>"#;
+        if eof {
+            server.send(
+                "/document",
+                200,
+                "Content-Type: text/html; charset=utf-8\r\n",
+                html,
+            )
+        } else {
+            server.open_html("/document", html)
+        }
+        server.until(|server| {
+            let event = tick(&mut surface)?;
+            assert_ne!(event.kind, Kind::Failed);
+            let ready = surface.remote_page().is_some_and(|p| {
+                p.ready_state()
+                    == if eof {
+                        ReadyState::Interactive
+                    } else {
+                        ReadyState::Loading
+                    }
+            });
+            Ok::<_, PortError>(
+                ready
+                    && ["/pending.png", "/async.js", "/dynamic.mjs", "/fetch"]
+                        .iter()
+                        .all(|path| server.requested(path)),
+            )
+        })?;
+        let vm = surface.vm()?;
+        let first = surface.flush()?.unwrap();
+        let button = view(&first, "early");
+        surface.ack(first.generation, first.revision, true)?;
+        surface.cancel(id)?;
+        let terminal = tick(&mut surface)?;
+        assert_eq!((terminal.kind, terminal.request), (Kind::Cancelled, id));
+        assert_eq!(surface.cancel(id), Err(PortError::Stale));
+        assert_eq!(surface.generation(), Some(first.generation));
+        assert!(Rc::ptr_eq(&vm, &surface.vm()?));
+        let mut notices = vm.eval::<Vec<String>>("notices.slice()")?;
+        notices.sort();
+        assert_eq!(notices, ["aborted fetch", "aborted import"]);
+        assert_eq!(vm.eval::<String>("document.readyState")?, "complete");
+        assert!(vm.eval::<bool>("button.isConnected")?);
+        assert!(!surface.remote_page().unwrap().cacheable());
+        assert_eq!(surface.remote_page().unwrap().active_client().pending(), 0);
+        surface.click(click(&first, button))?;
+        for _ in 0..12 {
+            assert_eq!(tick(&mut surface)?.kind, Kind::None)
+        }
+        let update = surface.flush()?.unwrap();
+        assert!(update.ops.iter().any(|op|matches!(op,MountOp::Update{id,patch} if *id==button&&patch.text.as_deref()==Some("still active"))));
+        assert!(
+            !update
+                .ops
+                .iter()
+                .any(|op| matches!(op, MountOp::Create { .. }))
+        );
+        surface.ack(update.generation, update.revision, true)?;
+        assert_eq!(vm.eval::<i32>("notices.length")?, 2);
+        vm.eval::<()>("document.open();document.write('<body>after abort');document.close()")?;
+        let replacement = tick(&mut surface)?;
+        assert_eq!(replacement.kind, Kind::Commit);
+        assert!(replacement.generation > first.generation);
+        assert!(vm.eval::<bool>("true").is_err());
+    }
     Ok(())
 }

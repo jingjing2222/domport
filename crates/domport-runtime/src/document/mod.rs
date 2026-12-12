@@ -46,6 +46,7 @@ pub struct Surface {
     current: Option<Active>,
     text: Option<NativeTextBackend>,
     images: Option<ImageBackend>,
+    clipping: bool,
 }
 
 impl Surface {
@@ -60,6 +61,7 @@ impl Surface {
             current: None,
             text: None,
             images: None,
+            clipping: false,
         })
     }
     pub fn id(&self) -> SurfaceId {
@@ -115,6 +117,20 @@ impl Surface {
     }
     pub fn app_extensions(&self) -> Option<Rc<crate::extensions::ExtensionSession>> {
         self.remote.borrow().installed()?.extensions()
+    }
+    /// Bind provider lookup to the live signed lease and VM. A URL, an
+    /// in-flight app request or a previous registration cannot grant access.
+    pub fn app_extension_owner(&self, generation: Generation) -> PortResult<Option<String>> {
+        if self.generation() != Some(generation) {
+            return Err(PortError::Stale);
+        }
+        let Some(session) = self.app_extensions() else {
+            return Ok(None);
+        };
+        if session.identity() != self.vm()?.identity() {
+            return Err(PortError::Stale);
+        }
+        Ok(Some(self.app_lease().ok_or(PortError::Stale)?.app))
     }
     pub fn app_lease(&self) -> Option<ReleaseLease> {
         self.remote
@@ -213,6 +229,19 @@ impl Surface {
     }
     pub fn layout_enabled(&self) -> bool {
         self.images.is_some()
+    }
+    pub fn enable_clipping(&mut self) -> PortResult<()> {
+        if !self.layout_enabled() {
+            return Err(PortError::Invalid);
+        }
+        if self.clipping || self.remote.get_mut().has_allocated_generation() {
+            return Err(PortError::Busy);
+        }
+        self.clipping = true;
+        Ok(())
+    }
+    pub fn clipping_enabled(&self) -> bool {
+        self.clipping
     }
     pub fn resize(&mut self, viewport: Viewport) -> PortResult<()> {
         if !viewport.valid() {
