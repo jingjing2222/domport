@@ -82,6 +82,8 @@ pub(super) fn install<'js>(
             value.as_deref()
         )
     );
+    bind!("copyControl", |d, original: u64, clone: u64| d
+        .copy_control_state(original, clone));
     bind!("checked", |d, id: u64| d.control_checked(id));
     bind!("setChecked", |d, id: u64, value: bool| d
         .set_control_checked(id, value));

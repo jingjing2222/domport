@@ -60,6 +60,33 @@
     expect('listbox no default', [option.selected,select.selectedIndex],[false,-1])
     select.size = 1
     expect('size reset', [option.selected,select.selectedIndex],[true,0])
+    const original = document.createElement('option')
+    original.textContent = 'A'
+    const copied = original.cloneNode(true)
+    expect('clone option state', [copied.hasAttribute('value'), copied.isEqualNode(original)], [false,true])
+    copied.textContent = 'B'
+    expect('clone option follows text',copied.value,'B')
+    const group = document.createElement('div')
+    group.innerHTML = '<div><input name="grp" type="radio" checked></div>'
+    wrap.appendChild(group)
+    const radio = group.querySelector('input')
+    expect('insert radio subtree',[a.checked,b.checked,radio.checked,radio.matches(':checked')],[false,false,true,true])
+    let reads = 0
+    const obj = {get value() {return ++reads}}
+    const cyclic = {obj,ref:obj,map:new Map([[obj,obj]])}
+    cyclic.self = cyclic
+    const copiedGraph = structuredClone(cyclic)
+    expect('structured data getter', [reads,copiedGraph.ref.value,copiedGraph.obj===copiedGraph.ref,
+      copiedGraph.map.get(copiedGraph.obj)===copiedGraph.obj,copiedGraph.self===copiedGraph],[1,1,true,true,true])
+    const throwing = new Error('getter failure')
+    let caught
+    try {structuredClone({get value() {throw throwing}})} catch (error) {caught=error}
+    expect('getter exception',caught === throwing,true)
+    const channel = new MessageChannel()
+    channel.port1.postMessage(obj)
+    channel.port1.close()
+    channel.port2.close()
+    expect('message getter',reads,2)
     return report
   } finally {
     wrap.remove()

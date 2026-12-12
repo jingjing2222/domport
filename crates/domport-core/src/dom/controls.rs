@@ -123,6 +123,21 @@ impl Document {
             self.assign_checked(other, false);
         }
     }
+    /// Clone the live checkedness and dirty flag without reflecting a property
+    /// into the attribute list. Form ownership changes only on insertion.
+    pub fn copy_control_state(&mut self, original: NodeId, clone: NodeId) -> PortResult<()> {
+        self.require_element(original)?;
+        self.require_element(clone)?;
+        if self.tag_is(original, "input") || self.tag_is(original, "option") {
+            if let Some(state) = self.tree.computed.control_state(original) {
+                self.assign_checked(clone, state);
+            }
+            if self.tree.dirty_controls.contains(&original) {
+                self.tree.dirty_controls.insert(clone);
+            }
+        }
+        Ok(())
+    }
     pub fn set_control_checked(&mut self, id: NodeId, value: bool) -> PortResult<()> {
         self.require_element(id)?;
         self.tree.dirty_controls.insert(id);
@@ -196,6 +211,16 @@ impl Document {
                 };
                 self.single_selection(target, keep);
             }
+            MutationKind::Attributes {
+                namespace: None,
+                name,
+                ..
+            } if matches!(name.as_str(), "name" | "type" | "form")
+                && self.tag_is(target, "input")
+                && self.checked(target) =>
+            {
+                self.clear_radios(target);
+            }
             MutationKind::ChildList { added, removed, .. } => {
                 if added
                     .iter()
@@ -218,10 +243,21 @@ impl Document {
                         self.single_selection(select, prefer);
                     }
                 }
+                // A single insert may connect a whole detached subtree. Collect
+                // checked inputs in tree order before any peer is changed.
+                let mut inputs = Vec::new();
                 for &node in added {
-                    if self.tag_is(node, "input") && self.checked(node) {
-                        self.clear_radios(node);
+                    let mut stack = vec![node];
+                    while let Some(id) = stack.pop() {
+                        if self.tag_is(id, "input") && self.checked(id) {
+                            inputs.push(id);
+                        }
+                        stack.extend(self.tree.nodes[&id].children.iter().rev().copied());
                     }
+                }
+                for id in inputs {
+                    self.assign_checked(id, true);
+                    self.clear_radios(id);
                 }
             }
             _ => {}

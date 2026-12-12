@@ -580,7 +580,10 @@ pub fn workers() -> PortResult<()> {
         trace.push(e.data[1]+' '+e.data[2])
         worker.terminate()
       }
+      let getterReads=0
+      Object.defineProperty(input,'extra',{enumerable:true,get(){return ++getterReads}})
       worker.postMessage(input)
+      check(getterReads===1,'worker accesses a property once')
       input.bytes[0] = 3
       const moduleWorker = new Worker('./module.js', {type:'module'})
       moduleWorker.addEventListener('message', e => { trace.push('module '+e.data); moduleWorker.terminate() })
