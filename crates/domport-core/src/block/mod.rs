@@ -162,6 +162,27 @@ impl BlockLayout {
         Frame::default()
     }
 
+    // Buttons and editors are native leaves. Keep rich descendants in the DOM,
+    // but project their text onto the control instead of attaching a TextView
+    // to a platform widget that cannot contain children.
+    fn control_text(&self, tree: &Tree, node: &NodeSnapshot, visible_only: bool) -> String {
+        let mut text = String::new();
+        let mut stack: Vec<_> = node.children.iter().rev().copied().collect();
+        while let Some(id) = stack.pop() {
+            if visible_only && self.boxes.get(&id).is_none_or(|b| !b.visible) {
+                continue;
+            }
+            let child = &tree.nodes[&id];
+            match &child.kind {
+                NodeKind::Text(data) => text.push_str(data),
+                NodeKind::Element(tag) if visible_only && tag == "br" => text.push('\n'),
+                NodeKind::Element(_) => stack.extend(child.children.iter().rev().copied()),
+                _ => {}
+            }
+        }
+        text
+    }
+
     pub fn scene(&self, tree: &Tree) -> Scene {
         let Some(body) = self.body.filter(|n| self.boxes[n].visible) else {
             return Scene::default();
@@ -179,10 +200,17 @@ impl BlockLayout {
                     NodeKind::Text(data) => (ViewKind::Text, Some(data.clone())),
                     NodeKind::Element(tag) => match tag.as_str() {
                         "img" => (ViewKind::Image, None),
-                        "input" | "textarea" => {
-                            (ViewKind::Editor, node.attributes.get("value").cloned())
-                        }
-                        "button" => (ViewKind::Button, None),
+                        "input" => (ViewKind::Editor, node.attributes.get("value").cloned()),
+                        "textarea" => (
+                            ViewKind::Editor,
+                            Some(
+                                node.attributes
+                                    .get("value")
+                                    .cloned()
+                                    .unwrap_or_else(|| self.control_text(tree, node, false)),
+                            ),
+                        ),
+                        "button" => (ViewKind::Button, Some(self.control_text(tree, node, true))),
                         _ => (ViewKind::Box, None),
                     },
                     _ => continue,
@@ -205,7 +233,7 @@ impl BlockLayout {
                         text,
                     },
                 );
-                if !node.children.is_empty() {
+                if kind == ViewKind::Box && !node.children.is_empty() {
                     parents.push((child, view));
                 }
             }
