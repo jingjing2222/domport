@@ -118,6 +118,7 @@ async function interactions(site, page) {
   assert.deepEqual(initial.scripts.toSorted(), expected.toSorted())
   assert.deepEqual(initial.scripts.slice(0, 3), expected.slice(0, 3))
   assert.ok(initial.scripts.indexOf('footer') < initial.scripts.indexOf('deferred:interactive'))
+  await page.locator('#take-step:not([disabled])').waitFor()
   const steps = []
   for (let i = 1; i <= 3; i++) {
     await page.locator('#take-step').click()
@@ -126,6 +127,7 @@ async function interactions(site, page) {
     await text(page, '#steps', String(i))
     steps.push(i)
   }
+  assert.deepEqual(await page.evaluate(() => walkLog.filter(s => s.startsWith('step:'))), ['step:1','step:2','step:3'])
   return { ...initial, steps }
 }
 

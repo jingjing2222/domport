@@ -22,7 +22,7 @@ add_action('init', function () {
             return wp_interactivity_process_directives(
                 '<div class="step-counter" data-wp-interactive="field-notes" ' .
                 wp_interactivity_data_wp_context(['count'=>0]) . '>' .
-                '<button id="take-step" type="button" data-wp-on--click="actions.advance">Take one step</button> ' .
+                '<button id="take-step" type="button" disabled data-wp-init="callbacks.ready" data-wp-on--click="actions.advance">Take one step</button> ' .
                 '<output id="steps" data-wp-text="context.count"></output></div>');
         }
     ]);
