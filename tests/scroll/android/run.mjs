@@ -1,3 +1,4 @@
+import { stickyPixels } from '../pixel.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -32,10 +33,10 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
     throw new Error('Timed out waiting for native phase ' + expected)
   }
   function capture(step) {
+    shell('uiautomator', 'dump', tmp)
     const image = raw('exec-out', 'screencap', '-p')
     assert.equal(image.readUInt32BE(), 0x89504e47)
     save(step + '.png', image)
-    shell('uiautomator', 'dump', tmp)
     const tree = adb('exec-out', 'cat', tmp)
     save(step + '.xml', tree)
     assert(tree.includes('package="' + pkg + '"'))
@@ -81,13 +82,17 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
     swipe(103, 54, 170)
     swipe(214, 135, 130)
     await phase('Nested')
+    shell('input', 'tap', x(85), y(170))
+    shell('input', 'tap', x(85), y(170))
     shell('input', 'tap', x(120), y(264))
     await phase('Script')
     capture('nested')
     swipe(396, 245, 105)
     const result = await phase('Finished')
     capture('final')
-    json('observations.json', { sha, stage, platform, runner, device,
+    const colors = stickyPixels(join(out, 'first.png'), join(out, 'final.png'),
+      first.originX + 120 * first.density, first.originY + 20 * first.density)
+    json('observations.json', { sha, stage, platform, runner, device, stickyPixels: colors,
       apkSha256: createHash('sha256').update(readFileSync(apk)).digest('hex'), ...verify(result) })
     json('result.json', { sha, status: 'PASS', evidence: 'observations.json' })
   } catch (error) {

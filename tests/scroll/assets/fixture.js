@@ -12,6 +12,7 @@ const sticky = box(outer, 'width:300px;height:44px;position:sticky;top:0;backgro
 const locked = box(outer, 'width:300px;height:76px;touch-action:none;background:#a8dbcf')
 const inner = box(outer, 'width:300px;height:120px;overflow:auto;touch-action:pan-y;background:#eaefd8')
 const nested = box(inner, 'width:260px;height:490px;background:#f4a261')
+nested.setAttribute('tabindex', '0')
 const card = box(outer, 'width:96px;height:48px;transform-origin:0 0;transform:translate(60px,0) scale(1.5);background:#1555cf')
 card.setAttribute('tabindex', '0')
 const result = box(document.body, 'width:300px;height:44px', 'button')
@@ -20,6 +21,7 @@ for (let i = 0; i < 64; ++i) {
 }
 const stats = {
   down: 0, capture: 0, moved: 0, released: 0, cancelled: 0, touchCancelled: 0,
+  nestedHits: [], nestedFocus: [],
   innerMax: 0, beforeOuter: null, afterScript: null, clicks: 0, focus: false,
   blockedMs: 0, stickyError: 0, finalPosition: 0, output: 0
 }
@@ -45,6 +47,14 @@ inner.addEventListener('scroll', () => {
   stats.innerMax = Math.max(stats.innerMax, inner.scrollTop)
   if (stats.clicks === 1) stats.afterScript = inner.scrollTop
 })
+let latest
+nested.onpointerdown = event => { latest = [event.offsetY, inner.scrollTop] }
+nested.onmousedown = event => { if (!stats.nestedHits.length) event.preventDefault() }
+nested.onclick = event => {
+  if (!event.isTrusted || event.target !== nested) return
+  stats.nestedHits.push(latest)
+  stats.nestedFocus.push(document.activeElement === nested)
+}
 card.onpointerdown = event => {
   stats.hit = [event.clientX, event.clientY, event.offsetX, event.offsetY]
 }

@@ -5,6 +5,7 @@ import { copyFileSync, existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { stickyPixels } from './pixel.mjs'
 import { withSimulator } from '../../platforms/ios/RuntimeTests/simulator.mjs'
 
 process.chdir(fileURLToPath(new URL('../../', import.meta.url)))
@@ -27,11 +28,15 @@ function verify(trace) {
   assert.equal(trace.phase, 'Finished')
   assert(trace.same && trace.creationCount >= 71)
   assert.equal(trace.generation, 1)
-  assert.equal(trace.taps.filter(id => id === 7).length, 1)
-  assert(!trace.taps.some(id => [5, 6, 10].includes(id)))
+  assert.deepEqual(trace.taps, [6, 6, 7])
   const script = JSON.parse(trace.output)
   for (const name of ['down', 'capture', 'released', 'clicks', 'output']) assert.equal(script[name], 1, name)
   assert(script.moved >= 1 && script.focus)
+  assert.deepEqual(script.nestedFocus, [false, true])
+  assert.equal(script.nestedHits.length, 2)
+  for (const [offset, position] of script.nestedHits) {
+    assert(position > 40 && Math.abs(offset - position - 50) < 2, 'Scrolled hit was not rebased')
+  }
   assert.equal(script.cancelled, 2)
   assert.equal(script.touchCancelled, 2)
   assert.equal(script.beforeOuter, 0)
@@ -77,7 +82,12 @@ if (platform === 'ios') {
       assert(script.equals(readFileSync(join(app, 'render.js'))))
       const trace = join(sim('get_app_container', application, 'data'), 'Documents/scroll.json')
       copyFileSync(trace, join(out, 'scroll.json'))
-      return { names, device, ...verify(JSON.parse(readFileSync(trace))) }
+      const path = join(out, 'scroll-attachments')
+      const files = JSON.parse(readFileSync(join(path, 'manifest.json'))).flatMap(row => row.attachments)
+      const image = label => join(path, files.find(file =>
+        file.suggestedHumanReadableName.startsWith(label + '_') && file.exportedFileName.endsWith('.png')).exportedFileName)
+      const colors = stickyPixels(image('first'), image('final'), 3 * (16 + 120), 3 * (125 + 20))
+      return { names, device, stickyPixels: colors, ...verify(JSON.parse(readFileSync(trace))) }
     } catch (error) {
       try {
         const trace = join(sim('get_app_container', application, 'data'), 'Documents/scroll.json')

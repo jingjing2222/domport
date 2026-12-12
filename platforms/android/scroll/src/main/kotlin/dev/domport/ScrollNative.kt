@@ -29,6 +29,8 @@ internal class InputPlan private constructor(val surface: Long, val generation: 
     val revision: Long, val through: Long, val rows: Map<Long, Row>) {
 
     class Row(val view: Long, val owner: Long, val flags: Int, val action: Int, private val data: FloatArray) {
+        val clientWidth get() = data[2]
+        val clientHeight get() = data[3]
         val pinned get() = flags and 384 != 0
         val skipHit get() = flags and 64 != 0
         fun offset(axis: Int, density: Float): Int = (data[axis] * density).roundToInt()

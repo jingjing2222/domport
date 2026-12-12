@@ -43,6 +43,10 @@ open class NativeBox @JvmOverloads constructor(
     attrs: AttributeSet? = null,
 ) : ViewGroup(context, attrs) {
     internal var allowsTouches = true
+    internal fun placeViewport(viewport: ScrollView, width: Float, height: Float) {
+        val bounds = FrameParams(CssFrame(0f, 0f, width, height))
+        if (viewport.parent == null) addView(viewport, bounds) else viewport.layoutParams = bounds
+    }
     override fun dispatchTouchEvent(event: MotionEvent): Boolean = allowsTouches && super.dispatchTouchEvent(event)
     init { clipChildren = false; clipToPadding = false }
     override fun generateDefaultLayoutParams(): LayoutParams = FrameParams()
@@ -54,7 +58,8 @@ open class NativeBox @JvmOverloads constructor(
             val params = child.layoutParams as FrameParams
             val x = params.absoluteX
             val y = params.absoluteY
-            params.align(layoutParams as? FrameParams, scale)
+            val ownerParams = layoutParams as? FrameParams ?: (parent as? NativeViewport)?.layoutParams as? FrameParams
+            params.align(ownerParams, scale)
             if (x != params.absoluteX || y != params.absoluteY) child.forceLayout()
             child.measure(MeasureSpec.makeMeasureSpec(params.width, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(params.height, MeasureSpec.EXACTLY))
@@ -247,7 +252,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
                 is Op.Insert -> {
                     val view = views.getValue(id)
                     if (op.move) (view.parent as ViewGroup).removeView(view)
-                    val parent = views.getValue(op.parent) as ViewGroup
+                    val parent = scroll?.container(op.parent) ?: views.getValue(op.parent) as ViewGroup
                     val p = params.getValue(id)
                     parent.addView(view, op.index, if (parent is ScrollView) android.widget.FrameLayout.LayoutParams(p.width, p.height) else p)
                 }

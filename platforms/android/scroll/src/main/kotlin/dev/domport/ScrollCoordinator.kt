@@ -22,6 +22,10 @@ internal class ScrollCoordinator(
     private val scroller = OverScroller(host.context)
     private val density get() = host.resources.displayMetrics.density
     private var plan: InputPlan? = null
+    private val scrolls = mutableMapOf<Long, NativeViewport>()
+    private var nativeCancelled = false
+
+    fun container(id: Long) = scrolls[id]?.content
     private var pins = emptyMap<Long, List<InputPlan.Row>>()
     private val applied = mutableMapOf<Long, Pair<Float, Float>>()
     private val ids = mutableMapOf<View, Long>()
@@ -49,7 +53,8 @@ internal class ScrollCoordinator(
         primary = -1
         target = 0
         intercept = false
-        host.scrollTo(0, 0)
+        nativeCancelled = false
+        scrolls.clear()
         host.allowsTouches = true
         host.clipChildren = false
         plan = null
@@ -61,6 +66,7 @@ internal class ScrollCoordinator(
     }
 
     fun beforeMount() {
+        for (rows in pins.values) for (row in rows) views[row.view]?.translationZ = 0f
         for ((id, shift) in applied) {
             val view = views[id] ?: continue
             view.translationX -= shift.first
@@ -79,6 +85,15 @@ internal class ScrollCoordinator(
         if (next.surface != host.surfaceId || next.generation != host.generation || next.revision != host.revision) return
         require(next.rows.values.all { it.view in views && (it.owner == 0L || it.owner in views) })
         beforeMount()
+        for ((id, container) in scrolls.toMap()) {
+            val row = next.rows[id]
+            if (container.owner !== views[id] || row == null || row.limit(0, density) + row.limit(1, density) == 0) {
+                if (id == active) stop(false)
+                container.detach()
+                scrolls.remove(id)
+                last.remove(id)
+            }
+        }
         val prior = plan
         plan = next
         pins = next.rows.values.filter { it.pinned }.groupBy { it.owner }
@@ -88,7 +103,6 @@ internal class ScrollCoordinator(
                 if (view is NativeBox) {
                     view.clipChildren = false
                     view.allowsTouches = true
-                    view.scrollTo(0, 0)
                 } else if (prior?.rows?.get(id)?.skipHit == true) view?.isClickable = true
                 if (id == active) stop(false)
                 last.remove(id)
@@ -103,15 +117,26 @@ internal class ScrollCoordinator(
             }
             view.clipChildren = row.flags and 48 != 0
             view.allowsTouches = !row.skipHit
+            if (row.limit(0, density) == 0 && row.limit(1, density) == 0) continue
+            val viewport = scrolls.getOrPut(id) { NativeViewport(id, view) }
+            viewport.resize(row, density)
             // An older document turn can arrive while a newer native gesture
             // is moving. Respect new limits without rewinding its offset.
             val authoritative = next.through >= (last[id] ?: 0)
-            val x = (if (authoritative) row.offset(0, density) else view.scrollX).coerceIn(0, row.limit(0, density))
-            val y = (if (authoritative) row.offset(1, density) else view.scrollY).coerceIn(0, row.limit(1, density))
-            if (x != view.scrollX || y != view.scrollY) {
+            val x = (if (authoritative) row.offset(0, density) else viewport.scrollX).coerceIn(0, row.limit(0, density))
+            val y = (if (authoritative) row.offset(1, density) else viewport.scrollY).coerceIn(0, row.limit(1, density))
+            if (x != viewport.scrollX || y != viewport.scrollY) {
                 if (active == id) stop(false)
-                view.scrollTo(x, y)
-                changed.add(id)
+                viewport.requestOffset(x, y)
+                if (viewport.isLayoutRequested || !viewport.isLaidOut) {
+                    viewport.post {
+                        if (scrolls[id] === viewport && next === plan) {
+                            pin(id)
+                            publish(id, "script")
+                            publish(id, "end")
+                        }
+                    }
+                } else changed.add(id)
             }
         }
         afterMount()
@@ -120,9 +145,10 @@ internal class ScrollCoordinator(
     }
 
     private fun pin(owner: Long) {
-        val container = views[owner] ?: return
+        val container = scrolls[owner] ?: return
         for (row in pins[owner].orEmpty()) {
             val view = views[row.view] ?: continue
+            view.translationZ = density
             val dx = row.correction(0, container.scrollX, density)
             val dy = row.correction(1, container.scrollY, density)
             val previous = applied.put(row.view, dx to dy)
@@ -132,7 +158,7 @@ internal class ScrollCoordinator(
     }
 
     private fun publish(id: Long, phase: String) {
-        val view = views[id] ?: return
+        val view = scrolls[id] ?: return
         if (host.revision == 0L) return
         last[id] = ++sequence
         val tap = NativeTap(host.surfaceId, host.generation, host.revision, id,
@@ -143,7 +169,7 @@ internal class ScrollCoordinator(
     }
 
     private fun move(x: Int, y: Int, phase: String) {
-        val view = views[active] ?: return
+        val view = scrolls[active] ?: return
         val row = plan?.rows?.get(active) ?: return
         val nextX = if (axis == 0) x.coerceIn(0, row.limit(0, density)) else view.scrollX
         val nextY = if (axis == 1) y.coerceIn(0, row.limit(1, density)) else view.scrollY
@@ -161,7 +187,7 @@ internal class ScrollCoordinator(
     }
 
     private fun release() {
-        val view = views[active] ?: return stop(false)
+        val view = scrolls[active] ?: return stop(false)
         val row = plan?.rows?.get(active) ?: return stop(false)
         val tracker = velocity ?: return stop(true)
         tracker.computeCurrentVelocity(1000, configuration.scaledMaximumFlingVelocity.toFloat())
@@ -190,9 +216,12 @@ internal class ScrollCoordinator(
         val insideY = y >= 0 && y < view.height
         val clip = row?.flags ?: 0
         if ((!insideX && clip and 16 != 0) || (!insideY && clip and 32 != 0)) return null
-        if (view is ViewGroup) for (i in view.childCount - 1 downTo 0) {
-            val child = view.getChildAt(i)
-            val point = floatArrayOf(x + view.scrollX - child.left, y + view.scrollY - child.top)
+        val viewport = scrolls[id] ?: view
+        val plane = scrolls[id]?.content ?: view
+        if (plane is ViewGroup) for (pinned in listOf(true, false)) for (i in plane.childCount - 1 downTo 0) {
+            val child = plane.getChildAt(i)
+            if ((plan?.rows?.get(ids[child])?.pinned == true) != pinned) continue
+            val point = floatArrayOf(x + viewport.scrollX - child.left, y + viewport.scrollY - child.top)
             if (!child.matrix.isIdentity) {
                 val inverse = Matrix()
                 if (!child.matrix.invert(inverse)) continue
@@ -217,7 +246,8 @@ internal class ScrollCoordinator(
                 val limit = row.limit(axis, density)
                 if (limit > 0) {
                     constrained = false
-                    val offset = if (axis == 0) view.scrollX else view.scrollY
+                    val viewport = scrolls[row.view] ?: return 0
+                    val offset = if (axis == 0) viewport.scrollX else viewport.scrollY
                     if (row.flags and (4 shl axis) != 0 && if (delta < 0) offset < limit else offset > 0) return row.view
                     if (row.flags and (512 shl axis) != 0) return 0
                 }
@@ -274,6 +304,7 @@ internal class ScrollCoordinator(
             lastX = startX
             lastY = startY
             intercept = false
+            nativeCancelled = false
         }
         velocity?.addMovement(event)
         when (action) {
@@ -291,13 +322,18 @@ internal class ScrollCoordinator(
                         if (active != 0L) {
                             intercept = true
                             cancel(event.eventTime * 1_000_000L)
+                            host.parent?.requestDisallowInterceptTouchEvent(true)
+                        }
+                        if (!nativeCancelled && (intercept || views[target] !is android.widget.EditText)) {
+                            // A touch-action:none drag remains visible to JS
+                            // without turning into a native PerformClick on up.
+                            nativeCancelled = true
                             val cancellation = MotionEvent.obtain(event)
                             try { cancellation.action = MotionEvent.ACTION_CANCEL; native(cancellation) }
                             finally { cancellation.recycle() }
-                            host.parent?.requestDisallowInterceptTouchEvent(true)
                         }
                     }
-                    if (intercept) views[active]?.let {
+                    if (intercept) scrolls[active]?.let {
                         move(it.scrollX + (lastX - x).roundToInt(), it.scrollY + (lastY - y).roundToInt(), "drag")
                     }
                     lastX = x
@@ -320,12 +356,13 @@ internal class ScrollCoordinator(
             }
             MotionEvent.ACTION_CANCEL -> { cancel(event.eventTime * 1_000_000L); stop(true) }
         }
-        val consumed = intercept
+        val consumed = intercept || nativeCancelled
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             primary = -1
             velocity?.recycle()
             velocity = null
             intercept = false
+            nativeCancelled = false
         }
         return consumed || native(event)
     }

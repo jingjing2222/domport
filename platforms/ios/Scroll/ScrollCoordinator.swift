@@ -22,6 +22,12 @@ import UIKit
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
     override func touchesShouldCancel(in view: UIView) -> Bool { true }
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if self.point(inside: point, with: event), let hit = coordinator?.pinnedHit(node, point, event) {
+            return hit
+        }
+        return super.hitTest(point, with: event)
+    }
 
     override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
         if gesture === panGestureRecognizer {
@@ -75,6 +81,9 @@ import UIKit
     func beforeMount() {
         guard let host else { return }
         installing = true
+        for rows in pins.values {
+            for row in rows { host.mountedView(id: row.view)?.layer.zPosition = 0 }
+        }
         for (viewId, delta) in applied {
             guard let view = host.mountedView(id: viewId) else { continue }
             view.center.x -= delta.x
@@ -173,10 +182,22 @@ import UIKit
         return nil
     }
 
+    func pinnedHit(_ id: UInt64, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
+        guard let rows = pins[id], let scroll = scrolls[id] else { return nil }
+        for row in rows.reversed() {
+            guard let view = host?.mountedView(id: row.view), view.isDescendant(of: scroll) else { continue }
+            if let hit = view.hitTest(scroll.convert(point, to: view), with: event) { return hit }
+        }
+        return nil
+    }
+
     private func pin(_ scroller: ViewportScroll) {
         guard let rows = pins[scroller.node], let host else { return }
         for row in rows {
             guard let view = host.mountedView(id: row.view) else { continue }
+            // Sticky boxes paint and hit-test above in-flow siblings, while
+            // preserving the DOM order used by insert and move operations.
+            view.layer.zPosition = 1
             let shift = row.correction(scroller.contentOffset)
             let old = applied[row.view, default: .zero]
             view.center.x += shift.x - old.x

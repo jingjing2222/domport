@@ -4,6 +4,8 @@ import android.app.Activity
 import android.os.Looper
 import android.view.Choreographer
 import android.view.View
+import android.view.ViewGroup
+import android.widget.ScrollView
 import android.widget.TextView
 import dev.domport.DomportView
 import dev.domport.NativeRuntime
@@ -57,13 +59,14 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
     override fun doFrame(frameTimeNanos: Long) {
         if (stopped) return
         Choreographer.getInstance().postFrameCallback(this)
-        val viewport = host.nativeView(2) ?: return
+        val container = host.nativeView(2) as? ViewGroup ?: return
+        val viewport = container.getChildAt(0) as? ScrollView ?: return
         val sticky = host.nativeView(3) ?: return
         if (viewport.scrollY == last) return
         last = viewport.scrollY
         val top = (origin(sticky)[1] - origin(host)[1]) / density
         frames.put(JSONObject().put("time", System.nanoTime().toString()).put("y", last / density)
-            .put("sticky", top).put("viewCount", host.creationCount).put("same", viewport === initial)
+            .put("sticky", top).put("viewCount", host.creationCount).put("same", container === initial)
             .put("main", main).put("frame", frameTimeNanos.toString()))
     }
 

@@ -185,7 +185,28 @@ fn mobile_fixture_uses_inverse_coordinates_and_reports_native_inertia() -> PortR
     send(6, Phase::Down, 150., 204.)?;
     send(6, Phase::Cancel, 150., 160.)?;
     scroll(5, 121., false)?;
-    scroll(5, 121., true)?;
+    // A native position arrives between down and up. The original trusted
+    // target remains captured, and canceling mousedown suppresses focus once.
+    for offset in [122., 123.] {
+        send(6, Phase::Down, 85., 170.)?;
+        scroll(5, offset, false)?;
+        send(6, Phase::Up, 85., 170.)?;
+        vm.click(Tap {
+            view_id: 6,
+            x: 85.,
+            y: 170.,
+            ..hit
+        })?;
+    }
+    scroll(5, 123., true)?;
+    assert_eq!(
+        vm.eval::<String>("JSON.stringify(stats.nestedFocus)")?,
+        "[false,true]"
+    );
+    assert_eq!(
+        vm.eval::<String>("JSON.stringify(stats.nestedHits)")?,
+        "[[171,121],[172,122]]"
+    );
     send(7, Phase::Down, 120., 264.)?;
     send(7, Phase::Up, 120., 264.)?;
     vm.click(Tap {
@@ -203,7 +224,18 @@ fn mobile_fixture_uses_inverse_coordinates_and_reports_native_inertia() -> PortR
     scroll(2, 183., false)?;
     scroll(2, 225., false)?;
     scroll(2, 225., true)?;
-    assert!(vm.eval::<bool>("stats.focus && stats.clicks===1 && stats.cancelled===2 && stats.touchCancelled===2 && stats.capture===1 && stats.moved===1 && stats.released===1 && stats.beforeOuter===0 && stats.afterScript===37 && stats.stickyError===0 && stats.finalPosition===225 && stats.blockedMs>=200 && stats.output===1")?, "{}",vm.eval::<String>("JSON.stringify(stats)")?);
+    assert!(
+        vm.eval::<bool>(
+            r#"
+        stats.focus && stats.clicks===1 && stats.cancelled===2 && stats.touchCancelled===2 &&
+        stats.capture===1 && stats.moved===1 && stats.released===1 && stats.beforeOuter===0 &&
+        stats.afterScript===37 && stats.stickyError===0 && stats.finalPosition===225 &&
+        stats.blockedMs>=200 && stats.output===1
+    "#
+        )?,
+        "{}",
+        vm.eval::<String>("JSON.stringify(stats)")?
+    );
     assert!(vm.take_diagnostics().is_empty());
     Ok(())
 }

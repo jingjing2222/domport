@@ -33,6 +33,8 @@ import XCTest
         drag(103, 54)
         drag(214, 135)
         waitFor("Nested")
+        point(85, 170).tap()
+        point(85, 170).tap()
         point(120, 264).tap()
         waitFor("Script")
         capture("nested")
