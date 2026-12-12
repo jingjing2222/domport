@@ -46,14 +46,16 @@ export async function build(directory) {
       const name = framework + '-' + mode
       const files = { 'index.html':buildHTML(mode === 'hydrate' ? html[framework] : '', read('style.css')), ...shared }
       const hashes = Object.fromEntries(Object.entries(files).map(([key, content]) => [key, digest(content)]))
-      const fixture = { name, framework, mode, files }
+      // Only the server gate controls when the deferred script is available.
+      // The document itself selects the framework and mounting behavior.
+      const fixture = { name, files, holdEntry: mode === 'hydrate' }
       const bytes = stableJSON(fixture)
       writeFileSync(join(directory, name + '.json'), bytes)
-      output[name] = { ...fixture, hashes, digest:digest(bytes) }
+      output[name] = { ...fixture, framework, mode, hashes, digest:digest(bytes) }
     }
   }
   writeFileSync(join(directory, 'assets.json'), stableJSON(Object.fromEntries(
-    names.map(name => [name,{ hashes:output[name].hashes, digest:output[name].digest }]))))
+    names.map(name => [name,{ mode:output[name].mode, hashes:output[name].hashes, digest:output[name].digest }]))))
   return output
 }
 

@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util'
 import { names } from '../../examples/frameworks/build.mjs'
 import { withSimulator } from '../../platforms/ios/RuntimeTests/simulator.mjs'
 import { references, save } from './references.mjs'
-import { checkNative } from './checks.mjs'
+import { checkHierarchy, checkNative } from './checks.mjs'
 
 const { values } = parseArgs({ options:Object.fromEntries(
   ['out','sha','platform','stage','head','base'].map(key => [key, {type:'string'}])) })
@@ -33,9 +33,17 @@ try {
           cpSync(join(data,'Documents'), join(out,'receipts'), {recursive:true})
         } catch (error) { console.error('Could not collect sandbox receipts', error.message) }
       }
+      const archive = join(out,'frameworks-attachments')
+      const files = JSON.parse(readFileSync(join(archive,'manifest.json'))).flatMap(row => row.attachments)
       for (const name of names) {
         traces[name] = JSON.parse(readFileSync(join(out,'receipts',name+'.json')))
         checkNative(traces[name], fixtures[name], observations)
+        for (const {phase} of [...traces[name].records, {phase:'closed'}]) {
+          const prefix = name+'-'+phase+'-hierarchy_'
+          const hits = files.filter(file => file.suggestedHumanReadableName.startsWith(prefix))
+          assert.equal(hits.length, 1, 'Missing XCTest hierarchy '+prefix)
+          checkHierarchy('ios',name,phase,readFileSync(join(archive,hits[0].exportedFileName),'utf8'))
+        }
       }
       return { suite, traces, references:'references/references.json' }
     })

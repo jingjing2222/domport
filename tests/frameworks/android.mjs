@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { names, typedValue } from '../../examples/frameworks/build.mjs'
 import { runners, digest } from '../harness/evidence.mjs'
-import { checkNative } from './checks.mjs'
+import { checkHierarchy, checkNative } from './checks.mjs'
 import { save } from './references.mjs'
 
 const root = fileURLToPath(new URL('../../',import.meta.url))
@@ -85,8 +85,7 @@ export async function android({out, stage, platform, sha}, referenceDirectory, f
       const png = adb('exec-out','screencap','-p')
       assert.equal(png.readUInt32BE(),0x89504e47)
       log(key + '.png',png)
-      if (label === 'closed') assert(!xml.includes('android.widget.EditText'))
-      else assert(xml.includes('android.widget.EditText'))
+      checkHierarchy('android',name,label,xml)
       return trace
     }
     for (const name of names) {

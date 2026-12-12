@@ -193,7 +193,7 @@ impl Surface {
         }
         let fixture = active.fixture.as_mut().ok_or(PortError::Denied)?;
         if !text.is_empty() {
-            fixture.hydrate(&active.vm, text)?;
+            fixture.release_entry(&active.vm, text)?;
         }
         fixture.snapshot(&active.vm)
     }

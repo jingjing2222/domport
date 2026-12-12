@@ -29,8 +29,8 @@ use url::Url;
 #[serde(deny_unknown_fields)]
 struct Input {
     name: String,
-    framework: String,
-    mode: String,
+    #[serde(rename = "holdEntry")]
+    hold_entry: bool,
     files: BTreeMap<String, String>,
 }
 
@@ -48,9 +48,12 @@ impl Session {
             return Err(PortError::Quota);
         }
         let input: Input = serde_json::from_slice(bytes).map_err(|_| PortError::Invalid)?;
-        if !matches!(input.framework.as_str(), "react" | "vue")
-            || !matches!(input.mode.as_str(), "client" | "hydrate")
-            || input.name != format!("{}-{}", input.framework, input.mode)
+        if input.name.is_empty()
+            || input.name.len() > 80
+            || !input
+                .name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
             || !input.files.keys().map(String::as_str).eq([
                 "action.mjs",
                 "app.mjs",
@@ -128,7 +131,7 @@ impl Session {
             pending,
             clock: Cell::new(0),
         };
-        if input.mode == "client" {
+        if !input.hold_entry {
             session.launch(vm)?;
         }
         Ok((loader, session))
@@ -147,7 +150,7 @@ impl Session {
         self.advance(vm)
     }
 
-    pub(crate) fn hydrate(&mut self, vm: &Rc<Vm<Document>>, text: &str) -> PortResult<()> {
+    pub(crate) fn release_entry(&mut self, vm: &Rc<Vm<Document>>, text: &str) -> PortResult<()> {
         if self.pending.is_none() {
             return Err(PortError::Stale);
         }

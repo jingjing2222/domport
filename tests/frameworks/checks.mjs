@@ -140,3 +140,27 @@ export function checkNative(trace, fixture, observations) {
   }
   console.log('PASS native', name, records.length, 'mounted states,', actionTaps.length, 'action taps')
 }
+
+/** Independently check the hierarchy exposed by the operating system. These
+ * records are captured by XCTest / UI Automator outside the host process. */
+export function checkHierarchy(platform, name, phase, tree) {
+  assert.doesNotMatch(tree, /(?:WK|UI)?WebView|android\.webkit/i, 'Embedded web view detected')
+  const count = phase === 'server' ? '0' : phase.slice(-1)
+  if (phase === 'closed') {
+    assert.doesNotMatch(tree, /android\.widget\.EditText|identifier: 'note'/)
+    return
+  }
+  const heading = name.startsWith('react-') ? 'React DOM' : 'Vue'
+  if (platform === 'ios') {
+    assert(tree.includes("label: '" + heading + "'"))
+    assert(tree.includes("identifier: 'action', label: 'Count " + count + "'"))
+    assert(tree.includes("label: 'Step " + count + "'"))
+    assert(tree.includes("identifier: 'note'"))
+  } else {
+    assert.equal(platform, 'android')
+    assert(tree.includes('text="' + heading + '"'))
+    assert(tree.includes('text="COUNT ' + count + '"') || tree.includes('text="Count ' + count + '"'))
+    assert(tree.includes('text="Step ' + count + '"'))
+    assert(tree.includes('class="android.widget.EditText"'))
+  }
+}

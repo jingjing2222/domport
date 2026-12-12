@@ -25,6 +25,7 @@ import UIKit
                 trace.lifetime = .keepAlways
                 add(trace)
                 XCTAssertEqual(status.label, label, app.debugDescription)
+                XCTAssertFalse(app.webViews.firstMatch.exists, "Unexpected web view")
             }
             if name.hasSuffix("-hydrate") {
                 check("server")
