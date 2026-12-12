@@ -82,6 +82,7 @@ pub(super) fn needs_boxes(node: &NodeSnapshot, css: &ComputedStyle) -> bool {
                 | "-webkit-flex"
         )
         || css.get("position") != "static"
+        || matches!(css.get("visibility"), "hidden" | "collapse")
         || !matches!(css.get("aspect-ratio"), "" | "auto")
         || !matches!(css.get("overflow-x"), "" | "visible")
         || !matches!(css.get("overflow-y"), "" | "visible")

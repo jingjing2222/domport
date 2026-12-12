@@ -15,7 +15,10 @@ use crate::{
 pub(crate) use images::Images;
 pub use images::{ImageBackend, ImageRequest, ImageSize, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS};
 use measure::Content;
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 pub(crate) use style::control_size;
 use taffy::{
     TaffyTree,
@@ -44,7 +47,8 @@ pub(crate) struct Inputs<'a> {
 pub(crate) struct Engine {
     layout: TaffyTree<Content>,
     keys: HashMap<NodeId, taffy::NodeId>,
-    topology: Vec<(NodeId, Option<NodeId>, i32, Display)>,
+    anchors: HashMap<NodeId, taffy::NodeId>,
+    topology: Vec<Topology>,
     order: Vec<NodeId>,
     boxes: HashMap<NodeId, BoxRecord>,
     scroll: HashMap<NodeId, (f32, f32)>,
@@ -57,6 +61,7 @@ impl Default for Engine {
         Self {
             layout: TaffyTree::new(),
             keys: HashMap::new(),
+            anchors: HashMap::new(),
             topology: Vec::new(),
             order: Vec::new(),
             boxes: HashMap::new(),
@@ -67,13 +72,47 @@ impl Default for Engine {
         }
     }
 }
+#[derive(PartialEq)]
+struct Topology {
+    id: NodeId,
+    parent: Option<NodeId>,
+    anchor: Option<NodeId>,
+    order: i32,
+    display: Display,
+}
 struct Plan {
     id: NodeId,
     parent: Option<NodeId>,
+    anchor: Option<NodeId>,
     order: i32,
     style: Style,
     content: Option<Content>,
     children: Vec<usize>,
+}
+
+/// A non-painting out-of-flow placeholder at the authored insertion point.
+/// Taffy computes its static position in the original formatting context,
+/// in viewport coordinates, independent of intermediate scroll positions.
+fn static_anchor(style: &Style, size: Size<f32>) -> Style {
+    Style {
+        position: Position::Fixed,
+        direction: style.direction,
+        align_self: style.align_self,
+        justify_self: style.justify_self,
+        margin: style.margin,
+        size: Size {
+            width: Dimension::length(size.width),
+            height: Dimension::length(size.height),
+        },
+        ..Default::default()
+    }
+}
+fn auto_axes(style: &Style) -> [bool; 2] {
+    let i = style.inset;
+    [
+        i.left.is_auto() && i.right.is_auto(),
+        i.top.is_auto() && i.bottom.is_auto(),
+    ]
 }
 #[derive(Default)]
 struct BoxRecord {
@@ -120,6 +159,7 @@ impl Engine {
         let mut plan = vec![Plan {
             id: 0,
             parent: None,
+            anchor: None,
             order: 0,
             style: Style {
                 display: Display::Block,
@@ -161,6 +201,7 @@ impl Engine {
                 } else {
                     parent
                 };
+                let authored_parent = parent;
                 let parent = if fixed {
                     fixed_block.unwrap_or(parent)
                 } else {
@@ -228,10 +269,17 @@ impl Engine {
                 if css.is_some_and(style::establishes_fixed_block) {
                     fixed_block = Some(index);
                 }
+                let anchor = if parent != authored_parent && auto_axes(&style).contains(&true) {
+                    plan[authored_parent].children.push(index);
+                    Some(plan[authored_parent].id)
+                } else {
+                    None
+                };
                 plan[parent].children.push(index);
                 plan.push(Plan {
                     id,
                     parent: Some(plan[parent].id),
+                    anchor,
                     style,
                     order,
                     content,
@@ -267,7 +315,13 @@ impl Engine {
         // must also unsort previously ordered children when returning to block.
         let topology: Vec<_> = plan
             .iter()
-            .map(|p| (p.id, p.parent, p.order, p.style.display))
+            .map(|p| Topology {
+                id: p.id,
+                parent: p.parent,
+                anchor: p.anchor,
+                order: p.order,
+                display: p.style.display,
+            })
             .collect();
         let rebuild = topology != self.topology;
         let mut visits = 0;
@@ -277,6 +331,7 @@ impl Engine {
                 self.layout.clear();
                 self.layout.disable_rounding();
                 self.keys.clear();
+                self.anchors.clear();
                 for p in &plan {
                     let key = self.layout.new_leaf(p.style.clone()).map_err(internal)?;
                     if let Some(content) = p.content.clone() {
@@ -285,6 +340,13 @@ impl Engine {
                             .map_err(internal)?
                     }
                     self.keys.insert(p.id, key);
+                    if p.anchor.is_some() {
+                        let marker = self
+                            .layout
+                            .new_leaf(static_anchor(&p.style, Size::ZERO))
+                            .map_err(internal)?;
+                        self.anchors.insert(p.id, marker);
+                    }
                 }
                 for index in (0..plan.len()).rev() {
                     if plan[index].children.is_empty() {
@@ -296,11 +358,19 @@ impl Engine {
                     }
                     let keys: Vec<_> = children
                         .iter()
-                        .map(|idx| self.keys[&plan[*idx].id])
+                        .map(|idx| {
+                            let child = &plan[*idx];
+                            if child.anchor == Some(plan[index].id) {
+                                self.anchors[&child.id]
+                            } else {
+                                self.keys[&child.id]
+                            }
+                        })
                         .collect();
                     self.layout
                         .set_children(self.keys[&plan[index].id], &keys)
                         .map_err(internal)?;
+                    children.retain(|idx| plan[*idx].parent == Some(plan[index].id));
                     plan[index].children = children;
                 }
                 // Traverse the same stable sibling order used for layout.
@@ -378,6 +448,33 @@ impl Engine {
                 break;
             }
         }
+        // Static alignment (center, end, or RTL) needs the actual used size.
+        // Re-solve only when that size or the alignment of an anchor changes.
+        let mut realign = false;
+        for (&id, &marker) in &self.anchors {
+            let key = self.keys[&id];
+            let anchor = static_anchor(
+                self.layout.style(key).map_err(internal)?,
+                self.layout.layout(key).map_err(internal)?.size,
+            );
+            if self.layout.style(marker).map_err(internal)? != &anchor {
+                stacker::maybe_grow(stack, stack, || self.layout.set_style(marker, anchor))
+                    .map_err(internal)?;
+                realign = true;
+            }
+        }
+        if realign
+            && let Err(error) = measurements.solve(
+                &mut self.layout,
+                self.keys[&0],
+                dimensions,
+                stack,
+                inputs.text,
+            )
+        {
+            self.topology.clear();
+            return Err(error);
+        }
         self.root = Some(root);
         self.boxes.clear();
         self.extended = inputs.images.enabled();
@@ -386,12 +483,23 @@ impl Engine {
             let id = p.id;
             let key = self.keys[&id];
             let layout = *self.layout.layout(key).map_err(internal)?;
-            let local = Frame {
+            let mut local = Frame {
                 x: layout.location.x,
                 y: layout.location.y,
                 width: layout.size.width,
                 height: layout.size.height,
             };
+            if let Some(&marker) = self.anchors.get(&id) {
+                let anchor = self.layout.layout(marker).map_err(internal)?.location;
+                let base = self.boxes[&p.parent.ok_or(PortError::Hierarchy)?].frame;
+                let [x, y] = auto_axes(&p.style);
+                if x {
+                    local.x = anchor.x - base.x
+                }
+                if y {
+                    local.y = anchor.y - base.y
+                }
+            }
             if !finite(local) {
                 return Err(PortError::Invalid);
             }
@@ -443,6 +551,7 @@ impl Engine {
                 None => None,
             };
             let image = inputs.images.intrinsic(id).map(|(key, _)| key);
+            let inherited = css.or_else(|| tree.nodes[&id].parent.and_then(|p| tree.css(p)));
             self.boxes.insert(
                 id,
                 BoxRecord {
@@ -458,10 +567,9 @@ impl Engine {
                     image,
                     matrix,
                     fixed,
-                    visible: css.is_none_or(|s| s.get("visibility") != "hidden"),
-                    pointer: css
-                        .or_else(|| tree.nodes[&id].parent.and_then(|p| tree.css(p)))
-                        .is_none_or(|s| s.get("pointer-events") != "none"),
+                    visible: inherited
+                        .is_none_or(|s| !matches!(s.get("visibility"), "hidden" | "collapse")),
+                    pointer: inherited.is_none_or(|s| s.get("pointer-events") != "none"),
                     ..Default::default()
                 },
             );
@@ -633,7 +741,7 @@ impl Engine {
                 let item = &self.boxes[&n];
                 // pointer-events is inherited and can be explicitly reset.
                 // The ancestor chain still constrains the candidate's clip.
-                if !item.visible || (n == *id && !item.pointer) {
+                if n == *id && (!item.visible || !item.pointer) {
                     return false;
                 }
                 let Some(inverse) = item.world.inverse() else {
@@ -659,20 +767,43 @@ impl Engine {
         let Some(root) = self.root else {
             return Scene::default();
         };
-        let background = |id| color(tree.style(id, "background-color")).filter(|v| *v != 0);
+        let background = |id| {
+            color(tree.style(id, "background-color")).filter(|v| *v != 0 && self.boxes[&id].visible)
+        };
         let mut scene = Scene::new(Some(root), background(root));
         let mut native = HashMap::from([(root, HOST_ROOT)]);
+        // visibility is inherited, but a descendant can explicitly restore
+        // it. Preserve only the transparent ancestors needed to carry its
+        // transforms and scroll/clip chain, never hidden leaf content.
+        let mut containers = HashSet::new();
+        for &id in self.order.iter().rev() {
+            let item = &self.boxes[&id];
+            if (item.visible || containers.contains(&id))
+                && let Some(parent) = item.parent
+                && !self.boxes[&parent].visible
+            {
+                containers.insert(parent);
+            }
+        }
         for &id in &self.order {
             let item = &self.boxes[&id];
             let Some(parent) = item.parent else { continue };
             let Some(&view) = native.get(&parent) else {
                 continue;
             };
-            if !item.visible {
+            if !item.visible && !containers.contains(&id) {
                 continue;
             }
             let node = &tree.nodes[&id];
             let (kind, text) = match &node.kind {
+                // Native controls and replaced images are leaves. Never
+                // turn a mounted editor or button into a container.
+                NodeKind::Element(tag)
+                    if !item.visible
+                        && matches!(tag.as_str(), "img" | "input" | "textarea" | "button") =>
+                {
+                    continue;
+                }
                 NodeKind::Text(value) => (ViewKind::Text, Some(value.clone())),
                 NodeKind::Element(tag) => match tag.as_str() {
                     "img" => (ViewKind::Image, None),
@@ -726,7 +857,11 @@ impl Engine {
                     frame: Some(frame),
                     background: background(id),
                     text,
-                    image: if self.extended { item.image } else { None },
+                    image: if self.extended && item.visible {
+                        item.image
+                    } else {
+                        None
+                    },
                     transform: (self.extended && matrix != Affine::IDENTITY).then_some(matrix.0),
                 },
             );
@@ -741,12 +876,13 @@ impl Engine {
         let mut pending: Vec<_> = node.children.iter().rev().copied().collect();
         while let Some(id) = pending.pop() {
             let child = &tree.nodes[&id];
-            if visible && (hidden(tree, child) || self.boxes.get(&id).is_some_and(|b| !b.visible)) {
+            if visible && hidden(tree, child) {
                 continue;
             }
+            let painted = !visible || self.boxes.get(&id).is_none_or(|b| b.visible);
             match &child.kind {
-                NodeKind::Text(value) => text.push_str(value),
-                NodeKind::Element(tag) if visible && tag == "br" => text.push('\n'),
+                NodeKind::Text(value) if painted => text.push_str(value),
+                NodeKind::Element(tag) if visible && painted && tag == "br" => text.push('\n'),
                 NodeKind::Element(_) => pending.extend(child.children.iter().rev().copied()),
                 _ => {}
             }

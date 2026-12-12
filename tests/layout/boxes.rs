@@ -571,6 +571,123 @@ fn viewport_fixed_escapes_scrolled_wrappers_and_their_clips() -> PortResult<()> 
 }
 
 #[test]
+fn reviewed_visibility_override_paints_only_visible_descendants_with_clips() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><style>
+        #panel {visibility:hidden; background:red;transform:translate(13px,4px);overflow:hidden;width:65px;height:42px}
+        #mask {height:40px;background:blue}
+        #visible {visibility:visible;background:green;width:120px;height:18px}
+        #hidden {background:orange;height:12px}
+        </style><div id=panel><div id=mask><div id=visible></div><div id=hidden>secret</div></div></div>"#,
+    )?;
+    let [panel, mask, visible, hidden] =
+        ["panel", "mask", "visible", "hidden"].map(|n| find(&doc, n));
+    assert_eq!(doc.hit_test(19., 7.)?, Some(visible));
+    assert_ne!(doc.hit_test(85., 7.)?, Some(visible));
+    assert_ne!(doc.hit_test(19., 27.)?, Some(hidden));
+    assert_ne!(doc.hit_test(19., 41.)?, Some(mask));
+    let first = doc.flush()?.unwrap();
+    for (id, parent) in [(panel, HOST_ROOT), (mask, panel), (visible, mask)] {
+        assert!(
+            first
+                .ops
+                .iter()
+                .any(|op| matches!(op,MountOp::Insert{id:n,parent:p,..} if *n==id && *p==parent))
+        );
+        let initial = first
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                MountOp::Create { id: n, initial, .. } if *n == id => Some(initial),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(initial.background.is_some(), id == visible);
+    }
+    assert!(!first.ops.iter().any(|op|matches!(op,MountOp::Create{id,initial,..} if *id==hidden || initial.text.as_deref()==Some("secret"))));
+    doc.ack(ID.generation, first.revision, true)?;
+    doc.set_style(visible, "visibility", "hidden")?;
+    assert_ne!(doc.hit_test(19., 7.)?, Some(visible));
+    let removed = doc.flush()?.unwrap();
+    doc.ack(ID.generation, removed.revision, true)?;
+    doc.set_style(visible, "visibility", "visible")?;
+    assert_eq!(doc.hit_test(19., 7.)?, Some(visible));
+    assert!(doc.flush()?.is_some());
+    Ok(())
+}
+
+#[test]
+fn visibility_hidden_plain_blocks_and_button_titles_respect_inheritance() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><style>
+        .mask{visibility:hidden;background:red}
+        .reveal{visibility:visible;height:15px;width:20px}
+        </style><main class=mask id=main><div id=child class=reveal></div></main><button id=button>One<span class=mask>secret<span class=reveal>Two</span></span></button>"#,
+    )?;
+    let [child, button] = ["child", "button"].map(|n| find(&doc, n));
+    assert_eq!(doc.hit_test(1., 1.)?, Some(child));
+    let first = doc.flush()?.unwrap();
+    assert!(first.ops.iter().any(|op|matches!(op,MountOp::Create{id,initial,..} if *id==button && initial.text.as_deref()==Some("OneTwo"))));
+    Ok(())
+}
+
+#[test]
+fn transformed_fixed_static_position_tracks_flex_alignment_and_dynamic_size() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><style>
+        #box{transform:translate(2px,3px);height:170px;width:220px}
+        #line{display:flex;align-items:center;justify-content:center;width:180px;height:120px}
+        #item{position:fixed;width:20px;height:30px}
+        </style><div id=box><div id=line><div id=item></div></div></div>"#,
+    )?;
+    let [item, line] = ["item", "line"].map(|n| find(&doc, n));
+    approx(doc.bounding_rect(item)?, [82., 48., 20., 30.]);
+    doc.set_style(item, "width", "60px")?;
+    approx(doc.bounding_rect(item)?, [62., 48., 60., 30.]);
+    doc.set_style(line, "justify-content", "end")?;
+    approx(doc.bounding_rect(item)?, [122., 48., 60., 30.]);
+    Ok(())
+}
+
+#[test]
+fn reviewed_fixed_auto_axes_keep_the_static_anchor_across_wrappers() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><style>
+        #offset{height:30px}
+        #anchor{transform:translate(3px,4px);overflow:auto;margin-left:20px;width:200px;height:140px}
+        #wrapper{position:relative;margin-left:15px;padding:21px 0 0 13px;width:230px;height:300px}
+        #prefix{height:17px}#child{position:fixed;width:25%;height:12px}
+        #tail{height:1200px}
+        </style><div id=offset></div><div id=anchor><div id=wrapper><div id=prefix></div><div id=child></div></div></div><div id=tail></div>"#,
+    )?;
+    let [anchor, child, wrapper] = ["anchor", "child", "wrapper"].map(|n| find(&doc, n));
+    assert_eq!(doc.layout_parent(child)?, Some(anchor));
+    for (right, bottom, x, y) in [
+        ("auto", "auto", 48., 68.),
+        ("7px", "auto", 163., 68.),
+        ("auto", "9px", 48., 149.),
+        ("7px", "9px", 163., 149.),
+        ("auto", "auto", 48., 68.),
+    ] {
+        doc.set_style(child, "right", right)?;
+        doc.set_style(child, "bottom", bottom)?;
+        approx(doc.frame(child)?, [x, y, 50., 12.]);
+        approx(doc.bounding_rect(child)?, [x + 3., y + 4., 50., 12.]);
+    }
+    doc.set_style(wrapper, "padding-left", "17px")?;
+    doc.set_style(child, "top", "14px")?;
+    approx(doc.frame(child)?, [52., 44., 50., 12.]);
+    doc.set_style(child, "top", "auto")?;
+    doc.set_style(child, "left", "18px")?;
+    doc.set_scroll(anchor, 0., 10.)?;
+    doc.set_scroll(doc.body()?, 0., 14.)?;
+    approx(doc.frame(child)?, [38., 68., 50., 12.]);
+    approx(doc.bounding_rect(child)?, [41., 48., 50., 12.]);
+    assert_eq!(doc.hit_test(43., 50.)?, Some(child));
+    Ok(())
+}
+
+#[test]
 fn a_transform_claims_fixed_descendants_across_positioned_wrappers() -> PortResult<()> {
     let mut doc = parse(
         r#"<!doctype html><style>
