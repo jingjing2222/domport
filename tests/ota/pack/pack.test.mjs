@@ -51,17 +51,33 @@ test('missing HTML, stylesheets, CSS imports, fonts, pictures, modules and publi
       await rename(removed,absolute)
     }
     for (const markup of [
+      '<script src="text.js"></script><base href="js/">',
+      '<script type="importmap">{"imports":{"./js/text.js":"./missing.js"}}</script><script type="module">import "./js/text.js"</script>',
+      '<script>new Worker("./missing-worker.js")</script>',
+      '<script type="module">new Worker(new URL("./bad.js",import.meta.url))</script>',
+      '<script type="module" src="tile.svg"></script>',
+      '<link rel="stylesheet" href="first.json">',
+      '<style>@import url("tile.svg");</style>',
       '<script src="https://another.test/code.js"></script>', '<img src="/private/user.json">',
       '<img src="../outside.png">', '<img src="tile%2fetc">','<img src="unknown.svg">',
       '<style>article{background:url(no.svg)}</style>', '<script type="module">import "foo"</script>',
       '<img style="background:url(unknown.jpg)">','<script type="module">import("./absent.js")</script>',
     ]) {
       await ctx.put('index.html',markup)
-      await assert.rejects(ctx.build(),/missing required|outside approved|ambiguous|unmapped module/)
+      await assert.rejects(ctx.build(),/missing required|outside approved|ambiguous|unmapped module|MIME mismatch/)
     }
     await ctx.put('index.html','<script type="importmap">{"imports":{"foo":"./js/text.js"}}</script>'+
       '<script type="module">import "foo"</script>')
     assert.deepEqual((await ctx.build()).manifest.firstScreen,['index.html','js/text.js'])
+    await ctx.put('index.html','<script src="js/text.js"></script><base href="js/"><script src="more.js"></script>')
+    assert.deepEqual((await ctx.build()).manifest.firstScreen,['index.html','js/more.js','js/text.js','more.json'])
+    await ctx.put('index.html','<script type="importmap">{"imports":{"./js/text.js":"./js/more.js"}}</script>'+
+      '<script type="module">import "./js/text.js"</script>')
+    assert.deepEqual((await ctx.build()).manifest.firstScreen,['index.html','js/more.js','more.json'])
+    await ctx.put('index.html','<script type="module" src="./js/main.js"></script>')
+    await ctx.put('js/main.js','new Worker("./worker.js")')
+    await ctx.put('worker.js','importScripts("js/text.js")')
+    assert.deepEqual((await ctx.build()).manifest.firstScreen,['index.html','js/main.js','js/text.js','worker.js'])
     await ctx.put('index.html','<script>throw Error("signer must never run this")</script>')
     await ctx.build()
   }))
