@@ -4,9 +4,11 @@
 mod attributes;
 mod controls;
 mod limits;
+mod style_policy;
 mod tree;
 pub use limits::DomLimits;
 use limits::Usage;
+pub use style_policy::{InlineKind, InlineStyle};
 pub use tree::TextAppend;
 
 use crate::block::{BlockLayout, LayoutStats};
@@ -66,6 +68,7 @@ pub(crate) struct Tree {
     dirty_controls: std::collections::HashSet<NodeId>,
     attribute_order: HashMap<NodeId, Vec<attributes::Entry>>,
     styles: HashMap<NodeId, Declarations>,
+    style_policy: style_policy::StylePolicy,
     computed: StyleEngine,
 }
 

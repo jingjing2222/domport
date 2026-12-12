@@ -175,8 +175,15 @@ pub struct Resources {
 impl Resources {
     pub fn new(policy: DocumentPolicy, final_url: &str) -> PortResult<Self> {
         policy.require_live()?;
-        let url = network_url(final_url)?;
-        if policy.principal().origin != url.origin().ascii_serialization() {
+        let opaque =
+            policy.realm() == crate::policy::Realm::Child && policy.principal().origin == "null";
+        let url = if opaque && final_url.starts_with("data:") {
+            let (validated, _, _) = frame::inline(final_url, false)?;
+            Url::parse(&validated).map_err(|_| PortError::Invalid)?
+        } else {
+            network_url(final_url)?
+        };
+        if !opaque && policy.principal().origin != url.origin().ascii_serialization() {
             return Err(PortError::Denied);
         }
         Ok(Self {
@@ -267,6 +274,9 @@ impl Resources {
     }
     pub fn trace(&self) -> impl Iterator<Item = &Trace> {
         self.fetches.trace()
+    }
+    pub fn associate(&mut self, ticket: Ticket, node: NodeId) {
+        self.fetches.associate(ticket, node)
     }
     pub fn drain_trace(&mut self) -> impl Iterator<Item = Trace> + '_ {
         self.fetches.drain_trace()

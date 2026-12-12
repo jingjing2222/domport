@@ -27,7 +27,7 @@ try {
   if (run.error) throw run.error
   assert.equal(run.status, 0, log.slice(-4000))
   const result = log.match(/test result: ok\. (\d+) passed; 0 failed; 0 ignored;/)
-  assert(Number(result?.[1]) >= 12, 'Missing mandatory resource tests')
+  assert(Number(result?.[1]) >= 14, 'Missing mandatory resource tests')
   assert.match(log, /Two security-matched preloads reused/)
   assert.match(log, /Applied width 123 and imported height 47/)
   console.log(result[1], 'passing resource tests, reversed CSS, nested imports and exact preload keys')
