@@ -21,8 +21,8 @@ struct Active {
 
 impl Drop for Active {
     fn drop(&mut self) {
-        self.policy.close();
         self.vm.mark_revoked();
+        self.policy.retire_with_owner();
         // A host cleanup failure must neither revive an old realm nor
         // prevent other registrations releasing their persistent JS values.
         for dispose in self.dispose.drain(..).rev() {

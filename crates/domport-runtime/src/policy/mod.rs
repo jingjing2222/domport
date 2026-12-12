@@ -337,6 +337,12 @@ impl DocumentPolicy {
         *slot = Some(Rc::downgrade(vm));
         Ok(())
     }
+    /// Active retains the VM through its disposal handlers and loader cleanup.
+    /// Descendant realms still retire synchronously when this policy closes.
+    pub(crate) fn retire_with_owner(&self) {
+        self.0.attached.borrow_mut().take();
+        self.close();
+    }
     pub fn close(&self) {
         self.0.close();
     }
