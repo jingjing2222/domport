@@ -1,4 +1,4 @@
-(function serviceWorker(invoke,send,scriptURL,scope,now){
+(function serviceWorker(invoke,send,scriptURL,scope,now,lifetime){
   'use strict'
   const {parse,stringify}=JSON
   const call=(op,data={})=>{
@@ -94,8 +94,13 @@
     route.dispatchEvent(event)
     globalThis['on'+type]?.(event)
     open=false
-    await Promise.all(pending)
-    if(!request)return
+    if(!request){await Promise.all(pending);return}
+    // Fetch delivery is independent of waitUntil, including rejections.
+    // Keep this realm scheduled while its remaining lifetime work settles.
+    if(pending.length){
+      lifetime(true)
+      Promise.allSettled(pending).then(()=>lifetime(false))
+    }
     if(!response){finish({type:'fallback'});return}
     const result=await response
     if(!(result instanceof Response))throw new TypeError('Expected Response')
