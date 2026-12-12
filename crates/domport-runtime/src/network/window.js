@@ -151,6 +151,7 @@
     referrer:{get:()=>'',configurable:true},
     cookie:{get:()=>call('cookie'),set:value=>call('setCookie',{value:String(value)}),configurable:true}
   })
+  installFetch({call, requests, absolute, parse, stringify})
   return function deliver(id,kind,value){
     const receiver=requests.get(id)
     if(!receiver)return
