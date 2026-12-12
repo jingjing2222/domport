@@ -16,6 +16,17 @@ import UIKit
     public var onScrollObservation: ((ScrollObservation) -> Void)?
     private var scroll: ScrollCoordinator?
     private var editors: EditorCoordinator?
+    private var semantics: AccessibilityCoordinator?
+    public var onAccessibilityObservation: ((AccessibilityObservation) -> Void)?
+    public var accessibilityFocusedNode: UInt64? { semantics?.focused }
+    func installAccessibility(_ plan: AccessibilityPlan) { semantics?.apply(plan) }
+    func externalAccessibilityElements() -> [NSObject] {
+        views.keys.sorted().compactMap { id in
+            guard let view = views[id], view.isAccessibilityElement,
+                  let key = view.accessibilityIdentifier, !key.hasPrefix("domport.node.") else { return nil }
+            return view
+        }
+    }
     public var onEditorObservation: ((EditorObservation) -> Void)?
 
     public func nativeEditor(id: UInt64) -> UIView? {
@@ -55,6 +66,9 @@ import UIKit
         super.init(frame: .zero)
         if let port = runtime as? any NativeInputPort { scroll = ScrollCoordinator(host: self, port: port) }
         if let port = runtime as? any NativeEditorPort { editors = EditorCoordinator(host: self, port: port) }
+        if let port = runtime as? any NativeAccessibilityPort {
+            semantics = AccessibilityCoordinator(host: self, port: port)
+        }
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         tap.delegate = self
         tap.cancelsTouchesInView = false
@@ -94,6 +108,7 @@ import UIKit
 
     private func clearDocument() {
         touchTarget = nil
+        semantics?.clear()
         editors?.clear()
         scroll?.clear()
         for view in views.values { view.removeFromSuperview() }
@@ -118,6 +133,8 @@ import UIKit
         scroll = nil
         onEditorObservation = nil
         editors = nil
+        semantics = nil
+        onAccessibilityObservation = nil
         onFirstMount = nil
         onFirstContentPresented = nil
         onError = nil

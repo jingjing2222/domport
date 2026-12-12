@@ -59,6 +59,8 @@ import UIKit
 /// can change the live UITextInput. A CSS reflow never recreates its keyboard.
 @MainActor final class EditorBox: UIView, UITextFieldDelegate, UITextViewDelegate, UITextPasteDelegate {
     weak var coordinator: EditorCoordinator?
+    var assistiveActivate: (() -> Bool)?
+    var assistiveFocus: ((Bool) -> Void)?
     private(set) var input: (UIView & UITextInput)?
     private(set) var viewId: UInt64 = 0
     private(set) var command: UInt64 = 0

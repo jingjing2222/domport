@@ -5,6 +5,18 @@ import UIKit
 // only the final immutable text and marked range when the outer call returns.
 @MainActor final class DomportTextField: UITextField {
     weak var box: EditorBox?
+    override func accessibilityActivate() -> Bool {
+        box?.assistiveActivate?() ?? super.accessibilityActivate()
+    }
+    override func accessibilityElementDidBecomeFocused() {
+        super.accessibilityElementDidBecomeFocused()
+        box?.assistiveFocus?(true)
+    }
+    override func accessibilityElementDidLoseFocus() {
+        super.accessibilityElementDidLoseFocus()
+        box?.assistiveFocus?(false)
+    }
+
 
     override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
         box?.begin()
@@ -45,6 +57,18 @@ import UIKit
 
 @MainActor final class DomportTextView: UITextView {
     weak var box: EditorBox?
+    override func accessibilityActivate() -> Bool {
+        box?.assistiveActivate?() ?? super.accessibilityActivate()
+    }
+    override func accessibilityElementDidBecomeFocused() {
+        super.accessibilityElementDidBecomeFocused()
+        box?.assistiveFocus?(true)
+    }
+    override func accessibilityElementDidLoseFocus() {
+        super.accessibilityElementDidLoseFocus()
+        box?.assistiveFocus?(false)
+    }
+
 
     override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
         box?.begin()

@@ -11,6 +11,7 @@ enum DocumentCommand: Sendable {
     case tap(NativeTap)
     case pointer(NativePointer)
     case edit(NativeEdit)
+    case accessibility(AccessibilityRequest)
     case scroll(NativePosition)
     case ack(generation: UInt64, revision: UInt64, applied: Bool)
     case frame
@@ -22,6 +23,7 @@ enum DocumentOutput: Sendable {
     case event(RuntimeEvent)
     case input(InputPlan)
     case editors(EditorPlan)
+    case accessibility(AccessibilityPlan)
     case processed(generation: UInt64, ScrollObservation)
     case batch(generation: UInt64, batch: MountBatch, images: [UInt64: DomportImage], byteCount: Int)
 }
@@ -169,6 +171,13 @@ private struct Session {
             guard status != DP_STALE, check(status, "extensionAccess") else { return }
             accessRevisions[method] = revision
             observeRead()
+        case .accessibility(let request):
+            let status = dp_accessibility_action(handle, DpAccessibilityAction(
+                surface_id: request.surface, generation: request.generation, revision: request.revision,
+                sequence: request.sequence, node_id: request.node, monotonic_ns: request.monotonicNs,
+                action: request.action.rawValue))
+            guard status != DP_STALE, check(status, "accessibilityAction") else { return }
+            observeRead()
         case .edit(let edit):
             let text = edit.text
             let status = Data(text.value.utf8).withUnsafeBytes { raw in
@@ -266,6 +275,19 @@ private struct Session {
                         sequence: observation.sequence, width: observation.width))
     }
 
+    func accessibilityPlan() {
+        var buffer = DpBuffer()
+        let status = dp_accessibility_plan(handle, generation, &buffer)
+        guard status != DP_EMPTY, check(status, "accessibilityPlan") else { return }
+        let bytes = buffer.data.map { Data(bytes: $0, count: buffer.len) }
+        guard check(dp_release_buffer(buffer.token), "accessibilityRelease") else { return }
+        guard let bytes, let plan = try? AccessibilityPlan.decode(bytes) else {
+            emit(.failed(generation: generation, operation: "accessibilityDecode", status: DP_INVALID))
+            return
+        }
+        deliver(.accessibility(plan))
+    }
+
     func editorPlan() {
         var buffer = DpBuffer()
         let status = dp_editor_plan(handle, generation, &buffer)
@@ -299,6 +321,7 @@ private struct Session {
         if status == DP_EMPTY {
             inputPlan()
             editorPlan()
+            accessibilityPlan()
             if requestedFrame { emit(.idle(generation: generation)) }
             requestedFrame = false
             return

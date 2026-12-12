@@ -3,6 +3,8 @@ use std::{env, path::PathBuf};
 fn main() {
     let header = "../../contracts/include/domport.h";
     println!("cargo:rerun-if-changed={header}");
+    let accessibility = "src/accessibility/domport_accessibility.h";
+    println!("cargo:rerun-if-changed={accessibility}");
     let forms = "src/forms/domport_forms.h";
     println!("cargo:rerun-if-changed={forms}");
     let pointer = "src/pointer/domport_pointer.h";
@@ -17,6 +19,7 @@ fn main() {
         .header(header)
         .header(extensions)
         .header(forms)
+        .header(accessibility)
         .header(pointer)
         .header(text)
         .header(images)

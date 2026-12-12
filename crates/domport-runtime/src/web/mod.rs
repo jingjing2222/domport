@@ -21,6 +21,7 @@ pub(crate) struct State {
     pub(crate) metadata: document::Metadata,
     pub(crate) input: RefCell<crate::pointer::InputState>,
     pub(crate) forms: Rc<RefCell<domport_core::forms::Editors>>,
+    pub(crate) accessibility: RefCell<domport_core::accessibility::Tree>,
     modules: modules::Sources,
     now: Cell<u64>,
     jobs: Rc<Cell<usize>>,
@@ -41,6 +42,7 @@ impl State {
             metadata: document::Metadata::default(),
             input: RefCell::default(),
             forms: Rc::default(),
+            accessibility: RefCell::default(),
             modules,
             now: Cell::new(0),
             jobs,
@@ -73,6 +75,7 @@ pub(crate) fn install<'js>(
         include_str!("workers.js"),
         include_str!("../pointer/input.js"),
         include_str!("../forms/editing.js"),
+        include_str!("../accessibility/actions.js"),
     ] {
         let install: Function = ctx.eval(source)?;
         install.call::<_, ()>((port.clone(), dom.clone()))?;

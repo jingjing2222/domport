@@ -51,6 +51,9 @@ impl Document {
         Ok(self.checked(id))
     }
     fn assign_checked(&mut self, id: NodeId, value: bool) {
+        if self.checked(id) != value {
+            self.semantics_version = self.semantics_version.wrapping_add(1);
+        }
         self.tree.computed.set_state(id, "checked", Some(value));
         self.render_dirty = true;
     }

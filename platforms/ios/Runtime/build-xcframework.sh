@@ -12,8 +12,8 @@ case "$profile" in
 esac
 headers="$(mktemp -d "${TMPDIR:-/tmp}/domport-headers.XXXXXXXX")"
 trap 'rm -rf "$headers"' EXIT
-cp contracts/include/domport.h crates/domport-ffi/src/extensions/domport_extensions.h crates/domport-ffi/src/pointer/domport_pointer.h crates/domport-ffi/src/forms/domport_forms.h "$headers/"
-echo 'module DomportCore { header "domport.h" header "domport_extensions.h" header "domport_pointer.h" header "domport_forms.h" export * }' > "$headers/module.modulemap"
+cp contracts/include/domport.h crates/domport-ffi/src/extensions/domport_extensions.h crates/domport-ffi/src/pointer/domport_pointer.h crates/domport-ffi/src/forms/domport_forms.h crates/domport-ffi/src/accessibility/domport_accessibility.h "$headers/"
+echo 'module DomportCore { header "domport.h" header "domport_extensions.h" header "domport_pointer.h" header "domport_forms.h" header "domport_accessibility.h" export * }' > "$headers/module.modulemap"
 if [[ -f crates/domport-ffi/src/text/domport_text.h && -f platforms/ios/Text/DomportText.swift ]]; then
     cp crates/domport-ffi/src/text/domport_text.h "$headers/"
     echo 'module DomportTextCore { header "domport_text.h" export * }' >> "$headers/module.modulemap"
