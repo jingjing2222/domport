@@ -10,6 +10,62 @@ use taffy::{
     style::*,
 };
 
+/// Intrinsic dimensions for native controls with no authored size. A text
+/// field's size is in average character widths, textarea rows use line boxes.
+/// Leave buttons free to grow with their labels. Both layout paths use the
+/// same metrics, independent of whether a native view is mounted yet.
+pub(crate) fn control_size(node: &NodeSnapshot, css: &ComputedStyle) -> Option<(Option<f32>, f32)> {
+    let NodeKind::Element(tag) = &node.kind else {
+        return None;
+    };
+    if !matches!(tag.as_str(), "input" | "textarea" | "button" | "select") {
+        return None;
+    }
+    let count = |key: &str, default: u16| {
+        f32::from(
+            node.attributes
+                .get(key)
+                .and_then(|s| s.trim().parse::<u16>().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(default),
+        )
+    };
+    let em = css.font_size().max(1.);
+    let line = css
+        .get("line-height")
+        .parse::<f32>()
+        .ok()
+        .map(|n| n * em)
+        .or_else(|| used_length(css.get("line-height"), em))
+        .filter(|n| n.is_finite() && *n > 0.)
+        .unwrap_or(1.25 * em);
+    let row_height = |rows: f32| line * rows + 1.25 * em;
+    let columns = |n: f32| (0.5 * n + 1.) * em;
+    match tag.as_str() {
+        "input" => {
+            let kind = node.attributes.get("type").map_or("", String::as_str);
+            if kind.eq_ignore_ascii_case("checkbox") || kind.eq_ignore_ascii_case("radio") {
+                Some((Some(em), em))
+            } else {
+                Some((Some(columns(count("size", 20))), row_height(1.)))
+            }
+        }
+        "textarea" => Some((
+            Some(columns(count("cols", 20))),
+            row_height(count("rows", 2)),
+        )),
+        "select" => {
+            let default = if node.attributes.contains_key("multiple") {
+                4
+            } else {
+                1
+            };
+            Some((None, row_height(count("size", default))))
+        }
+        _ => Some((None, row_height(1.))),
+    }
+}
+
 pub(super) fn needs_boxes(node: &NodeSnapshot, css: &ComputedStyle) -> bool {
     matches!(&node.kind,NodeKind::Element(name) if name=="img")
         || matches!(
@@ -26,12 +82,19 @@ pub(super) fn needs_boxes(node: &NodeSnapshot, css: &ComputedStyle) -> bool {
                 | "-webkit-flex"
         )
         || css.get("position") != "static"
+        || matches!(css.get("visibility"), "hidden" | "collapse")
         || !matches!(css.get("aspect-ratio"), "" | "auto")
         || !matches!(css.get("overflow-x"), "" | "visible")
         || !matches!(css.get("overflow-y"), "" | "visible")
-        || ["transform", "translate", "rotate", "scale"]
-            .iter()
-            .any(|k| !matches!(css.get(k), "" | "none"))
+        || establishes_fixed_block(css)
+}
+
+pub(super) fn establishes_fixed_block(css: &ComputedStyle) -> bool {
+    // A specified transform, even an identity transform, establishes a new
+    // containing block for fixed and absolutely positioned descendants.
+    ["transform", "translate", "rotate", "scale"]
+        .iter()
+        .any(|k| !matches!(css.get(k), "" | "none"))
 }
 
 pub(super) fn resolve(
@@ -188,6 +251,22 @@ pub(super) fn resolve(
         style.grid_auto_flow = get("grid-auto-flow").parse().unwrap_or(GridAutoFlow::Row);
         style.grid_template_areas = areas(get("grid-template-areas"));
     }
+    if let Some((width, height)) = control_size(node, css) {
+        if style.size.width.is_auto()
+            && let Some(width) = width
+        {
+            style.size.width = Dimension::length(width);
+        }
+        if style.size.height.is_auto() {
+            if matches!(&node.kind, NodeKind::Element(name) if name=="button") {
+                if style.min_size.height.is_auto() {
+                    style.min_size.height = LengthPercentageAuto::length(height);
+                }
+            } else {
+                style.size.height = Dimension::length(height);
+            }
+        }
+    }
     if matches!(&node.kind,NodeKind::Element(tag) if tag=="img") {
         style.item_is_replaced = true;
         style.item_is_compressible_replaced = true;
@@ -205,6 +284,12 @@ pub(super) fn resolve(
                 *value = Dimension::length(n);
             }
         }
+    }
+    if style.position == Position::Static && establishes_fixed_block(css) {
+        // Taffy's relative position establishes an absolute containing block.
+        // Top/left declarations on a static CSS box still have no effect.
+        style.position = Position::Relative;
+        style.inset = Rect::AUTO;
     }
     Ok(style)
 }

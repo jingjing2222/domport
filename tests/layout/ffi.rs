@@ -63,6 +63,53 @@ fn batch(handle: DpHandle) -> Vec<u8> {
     payload
 }
 #[test]
+fn independent_clip_negotiation_preserves_layout_only_and_old_hosts() {
+    let backend = DpImageBackend {
+        context: std::ptr::null_mut(),
+        inspect: Some(inspect),
+    };
+    let ok = DP_OK as DpStatus;
+    let mut packets = Vec::new();
+    for mode in 0..3 {
+        let handle = open();
+        assert_eq!(dp_enable_clipping(handle), DP_INVALID);
+        if mode != 0 {
+            assert_eq!(unsafe { dp_enable_layout(handle, backend) }, ok)
+        }
+        if mode == 2 {
+            assert_eq!(dp_enable_clipping(handle), ok);
+            assert_eq!(dp_enable_clipping(handle), DP_BUSY);
+        }
+        let mut generation = 0;
+        let html = b"<!doctype html><div style='overflow-x:clip;width:32px;height:24px'></div>";
+        assert_eq!(
+            unsafe {
+                dp_load(
+                    handle,
+                    DP_HTML,
+                    content(html),
+                    content(b""),
+                    &mut generation,
+                )
+            },
+            ok
+        );
+        if mode != 0 {
+            assert_eq!(dp_enable_clipping(handle), DP_BUSY)
+        }
+        packets.push(batch(handle));
+        assert_eq!(dp_close(handle), ok);
+        assert_eq!(dp_enable_clipping(handle), DP_CLOSED);
+    }
+    assert_eq!(packets[0], packets[1]);
+    let mut negotiated = packets.pop().unwrap();
+    assert_eq!(negotiated[50], 65);
+    assert_eq!(negotiated.remove(67), 1);
+    negotiated[50] = 1;
+    assert_eq!(packets[0], negotiated);
+}
+
+#[test]
 fn native_layout_is_explicit_and_leases_are_owned_across_replacements() {
     let ok = DP_OK as DpStatus;
     let backend = DpImageBackend {

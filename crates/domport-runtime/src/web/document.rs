@@ -82,6 +82,9 @@ pub(super) fn install<'js>(
             value.as_deref()
         )
     );
+    bind!("copyControl", |d, original: u64, clone: u64| d
+        .copy_control_state(original, clone));
+    bind!("formOwner", |d, id: u64| d.form_owner(id));
     bind!("checked", |d, id: u64| d.control_checked(id));
     bind!("setChecked", |d, id: u64, value: bool| d
         .set_control_checked(id, value));
@@ -98,8 +101,10 @@ pub(super) fn install<'js>(
     bind!("closest", |d, id: u64, selector: String| d
         .closest(id, &selector));
     bind!("pointerLocal", |d, target: u64, x: f32, y: f32| {
-        let local = d.world_transform(target)?.and_then(|matrix| matrix.inverse())
-            .map_or((x,y), |matrix| matrix.apply(x, y));
+        let local = d
+            .world_transform(target)?
+            .and_then(|matrix| matrix.inverse())
+            .map_or((x, y), |matrix| matrix.apply(x, y));
         Ok(vec![local.0, local.1])
     });
     bind!("viewport", |d| {
@@ -190,6 +195,10 @@ pub(super) fn install<'js>(
     // not drain it just because a script started or stopped observing.
     let cursor = Rc::new(Cell::new(0));
     let reset = cursor.clone();
+    bind!("retireChanges", |d| {
+        d.retire_observations();
+        Ok(())
+    });
     bind!("resetChanges", |d| {
         reset.set(d.mutation_version());
         Ok(())

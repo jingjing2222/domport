@@ -5,6 +5,7 @@ import UIKit
 /// children to a UIKit viewport. A plain, unscrollable page has no wrappers.
 @MainActor private final class ViewportScroll: UIScrollView {
     weak var coordinator: ScrollCoordinator?
+    var allowsDirectHit = true
     let node: UInt64
     init(node: UInt64, coordinator: ScrollCoordinator) {
         self.node = node
@@ -23,10 +24,19 @@ import UIKit
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
     override func touchesShouldCancel(in view: UIView) -> Bool { true }
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        if self.point(inside: point, with: event), let hit = coordinator?.pinnedHit(node, point, event) {
-            return hit
+        guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return nil }
+        if self.point(inside: point, with: event) {
+            if let hit = coordinator?.pinnedHit(node, point, event) { return hit }
+            let hit = super.hitTest(point, with: event)
+            return hit === self && !allowsDirectHit ? nil : hit
         }
-        return super.hitTest(point, with: event)
+        // The surrounding CSS box already rejected clipped axes.
+        if !clipsToBounds {
+            for child in subviews.reversed() {
+                if let hit = child.hitTest(child.convert(point, from: self), with: event) { return hit }
+            }
+        }
+        return nil
     }
 
     override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
@@ -74,8 +84,10 @@ import UIKit
         last.removeAll()
         sequence = 0
         plan = nil
-        host?.clipsToBounds = false
-        host?.isUserInteractionEnabled = true
+        if let host {
+            applyCSSClip(host, 0)
+            host.setDirectHit(host, enabled: true)
+        }
     }
 
     func beforeMount() {
@@ -121,18 +133,22 @@ import UIKit
         for id in Array(scrolls.keys) where next.rows[id]?.scrolls != true { remove(id) }
         if let old {
             for id in old.rows.keys where next.rows[id] == nil {
-                host.mountedView(id: id)?.clipsToBounds = false
-                host.mountedView(id: id)?.isUserInteractionEnabled = true
+                guard let view = host.mountedView(id: id) else { continue }
+                applyCSSClip(view, 0)
+                host.setDirectHit(view, enabled: true)
             }
         }
         for row in next.rows.values {
             let id = row.view
             guard let parent = host.mountedView(id: id) else { continue }
             if row.pinned { pins[row.owner, default: []].append(row) }
-            parent.clipsToBounds = row.flags & 48 != 0
-            parent.isUserInteractionEnabled = !row.skipHit
+            let axes = UInt8((row.flags >> 4) & 3)
+            applyCSSClip(parent, axes)
+            host.setDirectHit(parent, enabled: !row.skipHit)
             guard row.scrolls else { continue }
             let scroller = scrolls[id] ?? ViewportScroll(node: id, coordinator: self)
+            scroller.clipsToBounds = axes == 3
+            scroller.allowsDirectHit = !row.skipHit
             if scroller.superview !== parent {
                 remove(id)
                 for child in parent.subviews where host.isMounted(child) { scroller.addSubview(child) }

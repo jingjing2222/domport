@@ -16,6 +16,23 @@ class LayoutTest {
         }
 
     @Test fun layoutFieldsRequireNegotiationAndValidateEveryComponent() {
+        fun clip(axes: Int, kind: Byte = 1) =
+            ByteBuffer.allocate(52).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putInt(0x314d5044).putInt(1).putLong(7).putLong(1).putLong(0).putLong(1)
+                put(1).putLong(2).put(kind).put(64).put(axes.toByte())
+                flip()
+            }
+        for (axes in 0..3) {
+            val bytes = clip(axes)
+            assertThrows(IllegalArgumentException::class.java) { Dpm1.decode(bytes, layout = true) }
+            val decoded = Dpm1.decode(bytes, layout = true, clipping = true)
+            assertEquals(axes, (decoded.ops.single() as Op.Create).props.clipping)
+        }
+        for (bytes in listOf(clip(4), clip(255), clip(1, 2), clip(2).apply { limit(51) })) {
+            assertThrows(IllegalArgumentException::class.java) {
+                Dpm1.decode(bytes, layout = true, clipping = true)
+            }
+        }
         val valid = packet()
         assertThrows(IllegalArgumentException::class.java) { Dpm1.decode(valid) }
         val batch = Dpm1.decode(valid, layout = true)
