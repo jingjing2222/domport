@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { verifyInventory } from '../inventory.mjs'
 import { execFileSync } from 'node:child_process'
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -43,7 +44,7 @@ try {
   const {manifest, exit} = await withServer(input, work, out, config=>execute(summary,app,config,out,log))
   checkout()
   const raw = read('results.jsonl')
-  Object.assign(summary,{evidence:'results.jsonl',digest:digest(raw),inputSHA256:digest(read('inputs.json'))})
+  Object.assign(summary,{evidence:'results.jsonl',digest:digest(raw),inputSHA256:verifyInventory('wpt',read('inputs.json'))})
   const details = verifyWPT(raw,manifest,summary)
   write('variants.json',details)
   Object.assign(summary,{

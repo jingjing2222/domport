@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { artifact, digest, runners, standards } from '../../harness/evidence.mjs'
+import { verifyInventory } from '../../conformance/inventory.mjs'
 import { verify262 } from '../../conformance/verify262.mjs'
 import { checkTransport, verifyWPT } from '../../conformance/wpt/verify.mjs'
 import { inputs } from '../../conformance/wpt/server.mjs'
@@ -40,7 +41,7 @@ export function standardResult(out, suite, identity, sources) {
   const raw = read('results.jsonl')
   assert.equal(digest(raw), summary.digest)
   const payload = read('inputs.json')
-  assert.equal(digest(payload), summary.inputSHA256)
+  assert.equal(verifyInventory(suite, payload), summary.inputSHA256)
   const input = JSON.parse(payload)
   let details
   if (suite === 'wpt') {

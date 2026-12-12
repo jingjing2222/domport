@@ -9,6 +9,11 @@ export function conformance(options) {
   const { summary, out, report, platform } = options
   const wpt = standardResult(join(out, 'wpt'), 'wpt', options)
   const test262 = standardResult(join(out, 'test262'), 'test262', options)
+  for (const [id, detail] of Object.entries({ wpt, test262 })) {
+    const step = summary.steps.find(row => row.id === id)
+    assert.deepEqual(step.details, { result: id + '/result.json', variants: detail.selected,
+      assertions: detail.assertions, rawSHA256: detail.rawSHA256, source: detail.source })
+  }
   const source = ref(out, 'test262/results.jsonl')
   const observation = JSON.parse(artifact(out, source.path).toString().split('\n', 1)[0])
   const runner = read(out, 'test262/result.json')

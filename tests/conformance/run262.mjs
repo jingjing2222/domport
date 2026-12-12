@@ -8,6 +8,7 @@ import { parseArgs } from 'node:util'
 import { digest, fullStages } from '../harness/evidence.mjs'
 import { target } from './target.mjs'
 import { pack262 } from './pack.mjs'
+import { verifyInventory } from './inventory.mjs'
 import { verify262 } from './verify262.mjs'
 
 process.chdir(fileURLToPath(new URL('../../',import.meta.url)))
@@ -43,7 +44,7 @@ try {
   const suite=pack262(sources,offline)
   const archive=JSON.stringify(suite)
   write('inputs.json',archive)
-  Object.assign(summary,{commit:suite.commit,tree:suite.tree,inputSHA256:digest(archive)})
+  Object.assign(summary,{commit:suite.commit,tree:suite.tree,inputSHA256:verifyInventory('test262',archive)})
   const args=['build','--locked','-p','domport-runtime','--features','conformance',
     '--example','conformance','--target',summary.target,...(release?['--release']:[])]
   emit({command:['cargo',...args],...summary})

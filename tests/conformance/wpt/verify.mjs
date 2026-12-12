@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { checkSubtests } from '../inventory.mjs'
 import { pins } from '../sources.mjs'
 import { digest } from './server.mjs'
 
@@ -56,6 +57,7 @@ export function verifyWPT(bytes, manifest, {sha, platform, arch}) {
       assertions: row.subtests.length, failed: failures.length, durationMs: row.elapsedMs
     }
   }
+  if (!failed) checkSubtests(rows)
   return {
     commit:pinned.commit, tree:pinned.tree, inventoryPaths:pinned.inventoryPaths,
     inventorySHA256:pinned.inventorySHA256, files, assertions, failedSubtests, failed,
