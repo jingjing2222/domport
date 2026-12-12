@@ -453,6 +453,31 @@ fn web_fetch(s: &Site) -> PortResult<()> {
     assert_eq!(client.pump_web(&vm), Err(PortError::Stale));
     assert!(!vm.eval::<bool>("retired")?);
     assert_eq!(client.pending(), 0);
+    profile.offline(true);
+    let q = DocumentPolicy::web(id(2), &s.first, "isolated")?;
+    let restored = profile.connect(q, &s.first, vec![])?;
+    let mut nav = get(&format!("{}/restored", s.first));
+    nav.request.document = id(2);
+    nav.mode = "navigate".into();
+    nav.destination = "document".into();
+    let reply = send(&restored, nav.clone())?;
+    assert_eq!(reply.text(), "online:7");
+    let stranger = profile.connect(
+        DocumentPolicy::web(id(2), &s.first, "other")?,
+        &s.first,
+        vec![],
+    )?;
+    send(&stranger, nav.clone())?.failed("offline");
+    nav.request.url = format!("{}/restored", s.second);
+    let other = profile.connect(
+        DocumentPolicy::web(id(2), &s.second, "isolated")?,
+        &s.second,
+        vec![],
+    )?;
+    send(&other, nav)?.failed("offline");
+    println!(
+        "PASS service worker installation, interception, activation failure and offline revisit"
+    );
     println!(
         "PASS native QuickJS Fetch, XHR, streams, CORS, clone, timeout, abort and replacement"
     );
