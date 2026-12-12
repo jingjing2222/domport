@@ -41,3 +41,9 @@ The live gateway records original status, header fields, response bytes and fixe
 The plugin provides the `#recent-walks` list, `#read-details` fragment, `#find-walk` search, `#send-note` form, `#steps` output and `#take-step` button, `#sign-in` and `#sign-out` links, `#reader` session status and `#rest` and `#ajax` buttons. Both themes render the same two posts. The counter uses the core Interactivity API, import map and the actual server-rendered block state. The button is disabled until its block initialization callback runs. Wait for the enabled state before tapping and check the action log alongside the visible count.
 
 The independent `../plain/site.mjs` server has a JS-free multipage site and a held streaming response. Capture an actual visible frame before invoking `stream.release()`. The reference runner checks the marker color in composited screenshots before EOF in both browsers.
+
+## Hosted development probes
+
+`node tests/sites/wordpress/hosted.mjs --stage integration --platform "$platform" --sha "$(git rev-parse HEAD)" --out "$fresh"` uses a fresh absolute output directory. Both hosts run the fixture integrity tests and negative replay checks. On macOS the iOS job exercises the pinned desktop browsers on the ordinary multi-page site and verifies a visible pre-EOF frame. On Linux the Android job opens a real, isolated classic-root WordPress deployment and replays its HTML, posts and denied private REST requests. It also verifies account cleanup and a repeatable reset. These are service results. They carry `smoke: true, acceptance: false` and never claim to exercise the mobile product.
+
+The dedicated `run.mjs` command remains the six-deployment browser verifier. It requires the pinned macOS arm64 browser builds, Docker Compose, both theme archives and the WordPress distribution. Use S08 for actual mobile navigation.
