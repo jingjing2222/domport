@@ -21,12 +21,13 @@ pub(crate) struct State {
     pub(crate) metadata: document::Metadata,
     pub(crate) input: RefCell<crate::pointer::InputState>,
     modules: modules::Sources,
+    resources: crate::policy::Budget,
     now: Cell<u64>,
     jobs: Rc<Cell<usize>>,
 }
 
 impl State {
-    pub(crate) fn new(runtime: &Runtime) -> Self {
+    pub(crate) fn new(runtime: &Runtime, resources: crate::policy::Budget) -> Self {
         let modules = modules::Sources::default();
         modules.install(runtime);
         let jobs = Rc::new(Cell::new(0usize));
@@ -40,6 +41,7 @@ impl State {
             metadata: document::Metadata::default(),
             input: RefCell::default(),
             modules,
+            resources,
             now: Cell::new(0),
             jobs,
         }
@@ -59,7 +61,7 @@ pub(crate) fn install<'js>(
     if let Ok(doc) = doc.downcast::<RefCell<Document>>() {
         document::install(ctx, &port, doc, &state.metadata)?;
     }
-    workers::install(ctx, &port, state.modules.clone())?;
+    workers::install(ctx, &port, state.modules.clone(), state.resources.clone())?;
     modules::install(ctx)?;
     for source in [
         include_str!("nodes.js"),
