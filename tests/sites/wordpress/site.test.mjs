@@ -131,3 +131,49 @@ test('preload and module fetch replay use the original conditional representatio
     await new Promise(resolve => server.close(resolve))
   }
 })
+
+test('document and asset replay match the captured session before serving a single byte', async () => {
+  const crypto = certificates()
+  const member = { Cookie: 'wordpress_logged_in_site=private-cookie; test=ok' }
+  const signed = { ...member, Authorization: 'Bearer private-authorization', 'X-WP-Nonce': 'private-code' }
+  let hits = 0
+  const server = createServer(crypto, (req, res) => {
+    hits++
+    res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'private', Vary: 'Cookie' })
+    res.end(req.headers.cookie === member.Cookie ? 'Subscriber' : 'Visitor')
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  try {
+    const url = 'https://127.0.0.1:' + server.address().port
+    await withGateway({ url, ca: crypto.ca }, async ({ origin, ca, pair }) => {
+      const get = (path, headers) => exchange(origin + path, ca, { headers })
+      const ok = await pair(async () => {
+        assert.equal((await get('/', signed)).body.toString(), 'Subscriber')
+        return 'complete'
+      })
+      assert.deepEqual(ok.live, ok.replay)
+      checkSecrets(ok, ['private-cookie', 'private-authorization', 'private-code'])
+      for (const [path, live, replay] of [
+        ['/', member, {}],
+        ['/blog/ridge-path/', member, { Cookie: 'wordpress_logged_in_site=someone-else' }],
+        ['/?s=Kestrels', {}, member],
+        ['/wp-content/theme/notes.js', member, {}],
+        ['/blog/', signed, { ...signed, Authorization: 'Bearer someone-else' }],
+        ['/ridge-path/', signed, { ...signed, 'X-WP-Nonce': 'someone-else' }],
+        ['/', { Cookie: 'id=first; id=second' }, { Cookie: 'id=second; id=first' }]
+      ]) {
+        const before = hits
+        await assert.rejects(pair(mode => get(path, mode === 'live' ? live : replay)), /Unrecorded replay/)
+        assert.equal(hits, before + 1)
+      }
+      await assert.rejects(pair(async mode => {
+        await get('/wp-content/theme/notes.js', member)
+        if (mode === 'replay') await get('/wp-content/theme/notes.js', member)
+      }), /Unrecorded replay/)
+    })
+  } finally {
+    server.closeAllConnections()
+    await new Promise(resolve => server.close(resolve))
+  }
+})
