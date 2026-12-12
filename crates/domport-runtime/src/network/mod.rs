@@ -1,10 +1,12 @@
 //! Fetch is driven by the document thread. Only owned HTTP messages cross
 //! the I/O boundary. Dropping a request, replacing the page or retiring the
 //! policy invalidates all queued response parts before they reach the VM.
+mod bindings;
 mod cache;
 mod cookies;
 mod exchange;
 mod security;
+mod service;
 mod transport;
 
 use crate::{
@@ -102,7 +104,10 @@ impl Profile {
             ]);
             (Some(areas), namespace)
         };
+        let web = bindings::State::new(policy.id(), source.clone());
         Ok(Client {
+            web,
+            service: service::Manager::default(),
             policy,
             profile: self.clone(),
             source,
@@ -117,6 +122,8 @@ impl Profile {
 }
 
 pub struct Client {
+    web: bindings::State,
+    service: service::Manager,
     profile: Profile,
     policy: DocumentPolicy,
     source: Url,
@@ -148,6 +155,9 @@ impl Client {
         }
         Ok(client)
     }
+    pub fn check_policy(&self, policy: &DocumentPolicy) -> PortResult<()> {
+        self.policy.callback().check(policy)
+    }
     pub fn storage(&self) -> PortResult<&Areas> {
         self.policy.require_live()?;
         self.areas.as_ref().ok_or(PortError::Denied)
@@ -161,12 +171,13 @@ impl Client {
             && self.ancestors.iter().all(|a| cookies::same_site(a, url))
     }
     pub fn cookie(&self) -> PortResult<String> {
-        self.jar(&self.source)?
-            .header(&self.source, true, self.same_site(&self.source), false)
+        let url = self.document_url()?;
+        self.jar(&url)?
+            .header(&url, true, self.same_site(&url), false)
     }
     pub fn set_cookie(&self, value: &str) -> PortResult<()> {
-        self.jar(&self.source)?
-            .set(&self.source, value, true, self.same_site(&self.source))
+        let url = self.document_url()?;
+        self.jar(&url)?.set(&url, value, true, self.same_site(&url))
     }
     pub fn check_inline(
         &self,
@@ -216,17 +227,36 @@ impl Client {
         queue.push_back(exchange);
         Ok(id)
     }
+    /// Snapshot on the accepted Head, before End removes the exchange. The
+    /// original action survives, while body, authorization and method reflect
+    /// every redirect since the provisional request was created.
+    pub fn effective_navigation(
+        &self,
+        id: RequestId,
+        action: crate::navigation::Action,
+    ) -> PortResult<crate::navigation::Navigation> {
+        self.policy.require_live()?;
+        self.pending
+            .try_borrow()
+            .map_err(|_| PortError::Busy)?
+            .iter()
+            .find(|item| item.id() == id)
+            .ok_or(PortError::Stale)?
+            .navigation(action)
+    }
     pub fn cancel(&self, id: RequestId) {
         self.pending.borrow_mut().retain(|v| v.id() != id)
     }
     pub fn cancel_all(&self) {
-        self.pending.borrow_mut().clear()
+        self.pending.borrow_mut().clear();
+        self.web.clear();
+        self.service.clear()
     }
     pub fn pending(&self) -> usize {
         self.pending.borrow().len()
     }
     pub fn poll(&self) -> PortResult<Option<(RequestId, ResponsePart)>> {
-        self.poll_matching(|_| true)
+        self.poll_matching(|id| !self.web.owns(id))
     }
     fn poll_matching(
         &self,
@@ -237,6 +267,7 @@ impl Client {
             queue.clear();
             return Err(error);
         }
+        self.service.advance_background();
         for _ in 0..queue.len() {
             let Some(mut item) = queue.pop_front() else {
                 break;

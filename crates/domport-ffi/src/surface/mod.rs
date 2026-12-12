@@ -209,7 +209,7 @@ pub unsafe extern "C" fn dp_flush(handle: DpHandle, out: *mut DpBuffer) -> DpSta
                 return Ok(DP_EMPTY as DpStatus);
             };
             let buffer = match batch
-                .encode_with_layout(surface.layout_enabled())
+                .encode_with_clipping(surface.layout_enabled(), surface.clipping_enabled())
                 .and_then(buffers::retain)
             {
                 Ok(buffer) => buffer,
