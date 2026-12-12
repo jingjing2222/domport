@@ -98,6 +98,41 @@ async function deliver(res, response) {
   res.end()
 }
 
+// Scope identifiers to this half of one private tape. They encode equality
+// inside a session without making cookie values or nonces recoverable offline.
+function sessionReader() {
+  const cookies = new Map(), rest = new Map(), ajax = new Map()
+  const tag = (index, value) => {
+    if (!value) return null
+    if (!index.has(value)) index.set(value, index.size + 1)
+    return index.get(value)
+  }
+  const loggedIn = /^wordpress_logged_in_[^=]+=(.*)$/
+  return (req, path, body, headers) => {
+    const sent = (req.headers.cookie ?? '').split(/;\s*/).flatMap(part => {
+      const found = loggedIn.exec(part)
+      return found ? [tag(cookies, found[1])] : []
+    })
+    const issued = (headers['set-cookie'] ?? []).flatMap(part => {
+      const [pair, ...fields] = part.split(/;\s*/)
+      const found = loggedIn.exec(pair)
+      if (!found) return []
+      const path = fields.find(k => /^path=/i.test(k))?.slice(5)
+      const value = found[1]
+      return [{ id: !value || value === 'deleted' ? null : tag(cookies, value),
+        path: /^\/(?:blog\/|wp\/)?$/.test(path) ? path : 'other',
+        secure: fields.some(k => /^secure$/i.test(k)),
+        httpOnly: fields.some(k => /^httponly$/i.test(k)) }]
+    })
+    const result = { sent, issued }
+    if (path.includes('/wp-json/')) result.rest = tag(rest, req.headers['x-wp-nonce'])
+    if (path.endsWith('/wp-admin/admin-ajax.php')) {
+      result.ajax = tag(ajax, new URLSearchParams(body.toString('utf8')).get('confirmation'))
+    }
+    return result
+  }
+}
+
 // One private endpoint stays at the same origin for live and replay. The raw tape,
 // including authentication state, exists only inside pair() and is never serialized.
 export async function withGateway(upstream, use) {
@@ -143,7 +178,11 @@ export async function withGateway(upstream, use) {
           scope.tape.get(key).push(response)
         }
       }
-      if (scope) scope.log.push({ ...record(origin, req, response), reused })
+      if (scope) {
+        const entry = { ...record(origin, req, response), reused }
+        if (scope.session) entry.session = scope.session(req, target.pathname, payload, response.headers)
+        scope.log.push(entry)
+      }
       await deliver(res, response)
     })().catch(error => {
       if (!res.destroyed && scope) scope.error ??= error
@@ -155,13 +194,14 @@ export async function withGateway(upstream, use) {
   await once(server, 'listening')
   origin = 'https://127.0.0.1:' + server.address().port
   const ca = options.ca
-  async function pair(run) {
+  async function pair(run, { sessions = false } = {}) {
     assert.ok(!active, 'Fixture recordings cannot overlap')
     const tape = new Map()
     const summaries = {}
     try {
       for (const mode of ['live', 'replay']) {
         const scope = active = { mode, tape, cursors: new Map(), log: [] }
+        if (sessions) scope.session = sessionReader()
         try {
           const observation = await run(mode)
           await Promise.all([...pending])

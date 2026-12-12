@@ -74,3 +74,46 @@ test('replay comparison rejects changed payloads, cookie headers, redirect order
     assert.throws(() => compare({ live, replay: altered }))
   }
 })
+
+test('session observation keeps equality and cookie attributes without exporting secret material', async () => {
+  const crypto = certificates()
+  const secrets = ['login-secret', 'nonce-one', 'nonce-two', 'ajax-secret', 'test-user', 'test-password']
+  const server = createServer(crypto, (req, res) => {
+    res.writeHead(200, { 'Set-Cookie': [
+      'wordpress_logged_in_site=login-secret; Path=/blog/; HttpOnly; Secure',
+      'other=test-password; Path=/'
+    ] })
+    res.end('ok')
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const url = 'https://127.0.0.1:' + server.address().port
+  try {
+    await withGateway({ url, ca: crypto.ca }, async ({ origin, ca, pair }) => {
+      const run = async () => {
+        for (const nonce of ['nonce-one','nonce-one','nonce-two']) {
+          await exchange(origin + '/blog/wp-json/notes', ca, { headers: {
+            Cookie:'wordpress_logged_in_site=login-secret', 'X-WP-Nonce':nonce
+          } })
+        }
+        await exchange(origin + '/blog/wp-admin/admin-ajax.php', ca, { method:'POST' },
+          'confirmation=ajax-secret&user=test-user&pass=test-password')
+      }
+      const result = await pair(run, { sessions:true })
+      checkSecrets(result, secrets)
+      assert.deepEqual(result.live, result.replay)
+      const rows = result.live.responses.map(r => r.session)
+      assert.deepEqual(rows.map(r => r.rest), [1,1,2,undefined])
+      assert.deepEqual(rows[0].issued, [{ id:1,path:'/blog/',secure:true,httpOnly:true }])
+      assert.deepEqual(rows[0].sent,[1])
+      assert.deepEqual(rows[3].sent,[])
+      assert.equal(rows[3].ajax,1)
+      const plain = await pair(run)
+      assert.ok(plain.live.responses.every(r => !Object.hasOwn(r,'session')))
+      checkSecrets(plain,secrets)
+    })
+  } finally {
+    server.closeAllConnections()
+    await new Promise(resolve => server.close(resolve))
+  }
+})
