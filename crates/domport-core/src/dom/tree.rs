@@ -12,6 +12,13 @@ pub struct TextAppend {
 }
 
 impl TextAppend {
+    pub(super) fn retained_bytes(&self, continued: bool) -> usize {
+        if continued {
+            self.end - self.start
+        } else {
+            self.end
+        }
+    }
     pub fn old_value(&self) -> String {
         self.history.borrow()[..self.start].to_owned()
     }
@@ -168,9 +175,23 @@ impl Document {
     }
 
     pub(crate) fn allocate(&mut self, kind: NodeKind) -> PortResult<NodeId> {
+        self.allocate_with_extra(kind, 0)
+    }
+
+    pub(super) fn allocate_with_extra(
+        &mut self,
+        kind: NodeKind,
+        extra: usize,
+    ) -> PortResult<NodeId> {
         self.check()?;
-        if self.next_id >= HEAD {
+        if self.next_id >= HEAD || self.tree.nodes.len() >= self.limits.nodes {
             return Err(PortError::Quota);
+        }
+        match &kind {
+            NodeKind::Element(s) | NodeKind::Comment(s) | NodeKind::Text(s) => {
+                self.resize_strings(0, s.len().checked_add(extra).ok_or(PortError::Quota)?)?
+            }
+            _ => {}
         }
         let id = self.next_id;
         self.next_id += 1;
@@ -212,14 +233,22 @@ impl Document {
     }
 
     pub(crate) fn append_parser_text(&mut self, id: NodeId, value: &str) -> PortResult<()> {
-        self.check()?;
-        let node = self.tree.nodes.get_mut(&id).ok_or(PortError::NotFound)?;
-        let NodeKind::Text(text) = &mut node.kind else {
+        let NodeKind::Text(text) = &self.node_ref(id)?.kind else {
             return Err(PortError::Invalid);
         };
         if value.is_empty() {
             return Ok(());
         }
+        let prefix = if self.continued_text(id) {
+            0
+        } else {
+            text.len()
+        };
+        self.check_journal(1, prefix + value.len())?;
+        self.resize_strings(0, value.len())?;
+        let NodeKind::Text(text) = &mut self.tree.nodes.get_mut(&id).unwrap().kind else {
+            unreachable!()
+        };
         let history = match self.mutations.last() {
             Some(Mutation {
                 target,
@@ -244,7 +273,20 @@ impl Document {
     }
 
     pub(super) fn write_text(&mut self, id: NodeId, data: &str) -> PortResult<()> {
-        self.node_ref(id)?;
+        let prior = self.node_ref(id)?;
+        match &prior.kind {
+            NodeKind::Text(old) | NodeKind::Comment(old) => {
+                self.check_journal(1, old.len() + data.len())?;
+                self.resize_strings(old.len(), data.len())?;
+            }
+            NodeKind::Element(_) | NodeKind::Fragment => {
+                let count = prior.children.len() + usize::from(!data.is_empty());
+                if count != 0 {
+                    self.check_journal(1, count * size_of::<NodeId>())?;
+                }
+            }
+            NodeKind::Document => {}
+        }
         let node = self.tree.nodes.get_mut(&id).unwrap();
         match &mut node.kind {
             NodeKind::Text(text) | NodeKind::Comment(text) => {
@@ -334,6 +376,9 @@ impl Document {
         if added.is_empty() {
             return Ok(());
         }
+        // Reserve room for both sides of a move before exposing either mutation.
+        let records = 1 + usize::from(fragment || source.parent.is_some());
+        self.check_journal(records, records * added.len() * size_of::<NodeId>())?;
         let before = if before == Some(child) {
             self.next_sibling(child)?
         } else {
@@ -379,6 +424,7 @@ impl Document {
         if self.parent(child)? != Some(parent) {
             return Err(PortError::NotFound);
         }
+        self.check_journal(1, size_of::<NodeId>())?;
         let children = &mut self.tree.nodes.get_mut(&parent).unwrap().children;
         let index = children.iter().position(|id| *id == child).unwrap();
         children.remove(index);
