@@ -162,6 +162,16 @@
   const cache=await caches.open('pages')
   await cache.put('/document',new Response('cached 한글'))
   assert(await (await caches.match('/document#frag')).text()==='cached 한글','cache match')
+  const language=lang=>new Request('/vary-key#ignored',{credentials:'include',headers:{'Accept-Language':lang,'X-Source':'test'}})
+  for(const lang of ['en','ko'])await cache.put(language(lang),new Response(lang,{headers:{'Vary':'Accept-Language'}}))
+  const variants=await cache.keys(language('fr'),{ignoreVary:true})
+  assert(variants.length===2&&variants[0].credentials==='include'&&variants[0].headers.get('x-source')==='test','request metadata')
+  for(const stored of variants){
+    const language=stored.headers.get('accept-language')
+    assert((await (await cache.match(stored)).text())===language&&await cache.delete(stored),'match/delete cached variant')
+    assert(!await cache.match(stored),'variant eviction')
+  }
+  assert(!(await cache.keys('/vary-key',{ignoreVary:true})).length,'empty after enumeration')
   await cache.addAll(['/api?id=1','/api?id=2'])
   assert(await (await cache.match('/api?id=1')).text()==='online:1','addAll')
   let rejected=false

@@ -456,6 +456,8 @@
       status:entry.status,statusText:entry.statusText,headers:entry.headers
     })
     response.url=entry.source
+    response.redirected=entry.redirected??false
+    response.type=entry.type??'default'
     return response
   }
   async function snapshot(req,response){
@@ -464,6 +466,10 @@
     const names=(response.headers.get('vary')??'').split(',').map(v=>v.trim().toLowerCase()).filter(Boolean)
     if(names.includes('*'))throw new TypeError('Wildcard vary')
     return {url:normalize(req),source:response.url,status:response.status,statusText:response.statusText,
+      type:response.type,redirected:response.redirected,
+      request:{headers:[...req.headers],mode:req.mode==='navigate'?'same-origin':req.mode,
+        credentials:req.credentials,redirect:req.redirect,integrity:req.integrity,
+        referrerPolicy:req.referrerPolicy,cache:req.cache},
       vary:names.map(k=>[k,req.headers.get(k)]),headers:[...response.headers],
       body:response.body?encoded(await response.bytes()):null}
   }
@@ -477,7 +483,8 @@
     }
     async keys(input,opts){
       const req=input==null?null:requestFor(input)
-      return readCache(identities.get(this)).filter(e=>!req||matches(req,e,opts)).map(e=>new Request(e.url))
+      return readCache(identities.get(this)).filter(e=>!req||matches(req,e,opts)).map(e=>
+        new Request(e.url,e.request??{headers:e.vary.filter(([,value])=>value!==null)}))
     }
     async delete(input,opts){
       const name=identities.get(this),req=requestFor(input),old=readCache(name)
@@ -487,14 +494,15 @@
       return true
     }
     async put(input,response){
-      const name=identities.get(this),req=requestFor(input),entry=await snapshot(req,response)
+      const name=identities.get(this),req=new Request(input),entry=await snapshot(req,response)
       const remaining=readCache(name).filter(e=>!matches(req,e))
       k('caches','set',name,stringify([...remaining,entry]))
     }
     async add(input){return this.addAll([input])}
     async addAll(inputs){
       const settled=await Promise.allSettled(Array.from(inputs,async input=>{
-        const req=requestFor(input)
+        const req=new Request(input)
+        if(req.method!=='GET')throw new TypeError('Expected GET')
         const response=await fetch(req)
         if(!response.ok){await response.body?.cancel();throw new TypeError('Unsuccessful response')}
         return [req,await snapshot(req,response)]
