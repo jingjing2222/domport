@@ -44,10 +44,12 @@ struct MountTree {
                 // recycle its native ID while the current batch is in flight.
                 guard id > 1, !removed.contains(id), find(id) == nil else { throw MountError.hierarchy }
                 guard props.image == nil || (kind == .image && props.image != 0) else { throw MountError.malformed }
+                guard props.font == nil || [.text, .editor, .button].contains(kind) else { throw MountError.malformed }
                 staged[id] = Node(kind: kind, frame: props.frame ?? .zero)
             case let .update(id, props):
                 var node = try require(id)
                 guard props.image == nil || node.kind == .image else { throw MountError.malformed }
+                guard props.font == nil || [.text, .editor, .button].contains(node.kind) else { throw MountError.malformed }
                 if let frame = props.frame { node.frame = frame }
                 staged[id] = node
             case let .insert(id, parent, index), let .move(id, parent, index):

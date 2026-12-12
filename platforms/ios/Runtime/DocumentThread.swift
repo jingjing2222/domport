@@ -1,5 +1,8 @@
 #if canImport(UIKit) && canImport(DomportCore)
 import DomportCore
+#if canImport(DomportTextCore)
+import DomportTextCore
+#endif
 import Foundation
 
 enum DocumentCommand: Sendable {
@@ -215,7 +218,11 @@ private struct Session {
     mutating func flush() {
         guard generation > 0, !awaitingAck else { return }
         var batch = DpBuffer()
+        #if canImport(DomportTextCore)
+        let status = dp_flush_with_fonts(handle, &batch)
+        #else
         let status = dp_flush(handle, &batch)
+        #endif
         if status == DP_EMPTY {
             if requestedFrame { emit(.idle(generation: generation)) }
             requestedFrame = false
@@ -233,12 +240,12 @@ private struct Session {
         }
         emit(.released(generation: generation, byteCount: bytes.count))
         do {
-            let decoded = try MountBatch.decode(bytes, layout: true)
+            let decoded = try MountBatch.decode(bytes, layout: true, fonts: true)
             let images = try DomportImages.prepare(decoded, handle: handle)
             awaitingAck = true
             deliver(.batch(generation: generation, batch: decoded, images: images, byteCount: bytes.count))
         } catch {
-            let base = (try? MountBatch.decode(bytes, layout: true).base) ?? 0
+            let base = (try? MountBatch.decode(bytes, layout: true, fonts: true).base) ?? 0
             _ = dp_ack(handle, generation, base, 0)
             emit(.failed(generation: generation, operation: "layout", status: DP_INVALID))
         }

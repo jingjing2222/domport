@@ -486,14 +486,41 @@ fn late_font_falls_back_to_valid_source_and_registry_survives_only_cached_lifeti
         r#"<!doctype html><style>
        @font-face{font-family:Square;src:url(a.woff2),url(b.woff2)}
        p{font-family:Square,serif;font-size:19px}
-       </style><body><p>IIII</p>"#,
+       </style><body><p>IIII</p><span>unchanged</span>"#,
         true,
     )?;
     server.until(|s| {
         f.drain()?;
         Ok::<_, PortError>(s.requested("/a.woff2"))
     })?;
-    f.commit()?;
+    let first = f.commit()?;
+    let affected = view(&first, "IIII");
+    let installed = view(&first, "unchanged");
+    let before = first
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            MountOp::Create { id, initial, .. } if *id == affected => initial.font.as_ref(),
+            _ => None,
+        })
+        .expect("initial font");
+    assert_eq!(before.size, 19.);
+    assert_eq!(before.revision as u32, 0);
+    assert_ne!(
+        first.encode_for_host(true, true)?,
+        first.encode_with_layout(true)?
+    );
+    let mut legacy = first.clone();
+    for op in &mut legacy.ops {
+        if let MountOp::Create { initial, .. } = op {
+            initial.font = None
+        }
+    }
+    assert_eq!(first.encode()?, legacy.encode()?);
+    assert_eq!(
+        first.encode_with_layout(true)?,
+        legacy.encode_with_layout(true)?
+    );
     server.send("/a.woff2", 200, "Content-Type: font/woff2\r\n", b"invalid");
     server.until(|s| {
         f.drain()?;
@@ -511,14 +538,26 @@ fn late_font_falls_back_to_valid_source_and_registry_survives_only_cached_lifeti
         Ok::<_, PortError>(!seen.borrow().is_empty() && f.page.complete())
     })?;
     assert_eq!(seen.borrow().len(), 1);
-    if let Some(late) = f.render()? {
-        assert!(
-            late.ops
-                .iter()
-                .all(|op| matches!(op, MountOp::Update { .. }))
-        );
-        f.page.ack(late.generation, late.revision, true)?;
-    }
+    let mut late = f.commit()?;
+    assert!(
+        late.ops
+            .iter()
+            .all(|op| matches!(op,MountOp::Update{id,..} if *id!=installed))
+    );
+    let changed = late
+        .ops
+        .iter_mut()
+        .find_map(|op| match op {
+            MountOp::Update { id, patch } if *id == affected => patch.font.as_mut(),
+            _ => None,
+        })
+        .expect("registered font");
+    assert_eq!(changed.revision, before.revision + 1);
+    assert_eq!(changed.size, 19.);
+    assert!(changed.family.eq_ignore_ascii_case("square"));
+    changed.size = f32::NAN;
+    assert_eq!(late.encode_for_host(true, true), Err(PortError::Invalid));
+    assert!(late.encode_with_layout(true).is_ok());
     f.page.hide(true, f.time)?;
     assert!(retired.borrow().is_empty());
     f.page.restore(f.time + 10000)?;

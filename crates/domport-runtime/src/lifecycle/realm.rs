@@ -52,6 +52,7 @@ impl Realm {
             .backends
             .empty(self.policy.id(), self.viewport.get())?;
         doc.set_native_scroll(self.host.native_scroll)?;
+        doc.set_web_font_scope(self.fonts.scope)?;
         let owner = Rc::downgrade(self);
         doc.set_reference_policy(move |destination, url| {
             owner

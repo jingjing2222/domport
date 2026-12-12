@@ -25,6 +25,9 @@ import java.util.Locale;
 
 /** Called by the document thread. Never touches a View, Window or Looper. */
 public final class DomportText {
+    static Typeface systemTypeface(String family) {
+        return Paragraph.typeface(family, 0);
+    }
     // StaticLayout requires an integer width. Measure in subpixels and convert
     // every coordinate back to CSS units, independently of device density.
     private static final float SCALE = 8f;

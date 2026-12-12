@@ -107,6 +107,8 @@ pub struct Document {
     native_scroll: bool,
     scroll_version: u64,
     font_revision: u64,
+    web_scope: u32,
+    web_fonts: HashMap<String, u64>,
 }
 
 impl Document {
@@ -150,6 +152,8 @@ impl Document {
             native_scroll: false,
             scroll_version: 0,
             font_revision: 0,
+            web_scope: 0,
+            web_fonts: Default::default(),
         };
         result.install_node(DOCUMENT_NODE, NodeKind::Document, None);
         Ok(result)
@@ -173,7 +177,9 @@ impl Document {
         new.text = self.text.next_document();
         new.images = self.images.next_document();
         new.native_scroll = self.native_scroll;
-        new.font_revision = self.font_revision;
+        if self.web_scope == 0 {
+            new.font_revision = self.font_revision;
+        }
         self.close();
         Ok(new)
     }
@@ -201,6 +207,59 @@ impl Document {
             self.invalidate(self.body().unwrap_or(DOCUMENT_NODE));
         }
         Ok(())
+    }
+    pub fn set_web_font_scope(&mut self, scope: u32) -> PortResult<()> {
+        if scope == 0 || self.web_scope != 0 || self.tree.nodes.len() != 1 {
+            return Err(PortError::Invalid);
+        }
+        self.set_font_revision(u64::from(scope) << 32)?;
+        self.web_scope = scope;
+        Ok(())
+    }
+    pub fn publish_web_font(&mut self, family: &str, revision: u64) -> PortResult<()> {
+        if self.web_scope == 0
+            || revision >> 32 != u64::from(self.web_scope)
+            || revision as u32 == 0
+            || family.is_empty()
+        {
+            return Err(PortError::Invalid);
+        }
+        self.set_font_revision(revision)?;
+        self.web_fonts.insert(family.to_lowercase(), revision);
+        Ok(())
+    }
+    fn mounted_font(&self, node: NodeId) -> Option<TextFont> {
+        let source = &self.tree.nodes[&node];
+        let styled = if matches!(source.kind, NodeKind::Text(_)) {
+            source.parent?
+        } else {
+            node
+        };
+        let css = self.tree.css(styled)?;
+        let size = css.font_size().clamp(0., 16384.);
+        let list = css.get("font-family");
+        for name in list.split(',').map(|v| v.trim().trim_matches(['\'', '"'])) {
+            if let Some(&revision) = self.web_fonts.get(&name.to_lowercase())
+                && name.len() <= 4096
+                && !name.contains('\0')
+            {
+                return Some(TextFont {
+                    revision,
+                    size,
+                    family: name.into(),
+                });
+            }
+        }
+        let family = if list.is_empty() || list.len() > 4096 || list.contains('\0') {
+            "serif"
+        } else {
+            list
+        };
+        Some(TextFont {
+            revision: self.font_revision & (!0u64 << 32),
+            size,
+            family: family.into(),
+        })
     }
     pub fn text_layout(&mut self, node: NodeId) -> PortResult<Rc<ParagraphLayout>> {
         if self.frame(node)?.height == 0. {

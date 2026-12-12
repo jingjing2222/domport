@@ -631,12 +631,16 @@ impl Resources {
             })
             .ok_or(PortError::Stale)?;
         let state = if result.is_ok() {
-            if matches!(dep.asset, Asset::Font(_)) {
+            if let Asset::Font(face) = &dep.asset {
                 if self.font_revision as u32 == u32::MAX {
                     return Err(PortError::Quota);
                 }
                 let next = self.font_revision.checked_add(1).ok_or(PortError::Quota)?;
-                doc.set_font_revision(next)?;
+                if next >> 32 == 0 {
+                    doc.set_font_revision(next)?;
+                } else {
+                    doc.publish_web_font(&face.family, next)?;
+                }
                 self.font_revision = next;
             }
             AssetState::Complete
