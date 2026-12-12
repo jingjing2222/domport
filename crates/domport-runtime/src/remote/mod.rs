@@ -420,9 +420,7 @@ impl Controller {
         {
             // A cached traversal is an admitted navigation too. Do not let
             // older page actions win the race against restore_previous.
-            if initiator != Initiator::PageQueue
-                && let Some(current) = &self.current
-            {
+            if !queued && let Some(current) = &self.current {
                 current.client.supersede_queued_navigations();
             }
             return Ok(id);
