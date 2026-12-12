@@ -97,8 +97,8 @@
   class HTMLInputElement extends HTMLElement {
     get value() { return this._value ?? this.getAttribute('value') ?? '' }
     set value(v) { this._value = String(v ?? '') }
-    get checked() { return this._checked ?? this.hasAttribute('checked') }
-    set checked(v) { this._checked = !!v }
+    get checked() { return port.checked?.(id(this)) ?? this._checked ?? this.hasAttribute('checked') }
+    set checked(v) { if (port.setChecked) port.setChecked(id(this), !!v); else this._checked = !!v }
     get defaultValue() { return this.getAttribute('value') ?? '' }
     set defaultValue(v) { this.setAttribute('value', v) }
     get defaultChecked() { return this.hasAttribute('checked') }
@@ -119,20 +119,41 @@
   class HTMLButtonElement extends HTMLElement {}
   class HTMLIFrameElement extends HTMLElement {}
   class HTMLFormElement extends HTMLElement {
-    get elements() { return elements(() => descendants(this).filter(e => /^(input|button|textarea|select)$/.test(e.localName))) }
+    get elements() {
+      return elements(() => descendants(this.getRootNode()).filter(e =>
+        /^(input|button|textarea|select)$/.test(e.localName) && e.form === this &&
+        !(e.localName === 'input' && e.type.toLowerCase() === 'image')))
+    }
   }
   class HTMLSelectElement extends HTMLElement {
-    get options() { return this.getElementsByTagName('option') }
+    get options() {
+      return elements(() => Array.from(this.children).flatMap(n => n.localName === 'option' ? [n]
+        : n.localName === 'optgroup' ? Array.from(n.children).filter(o => o.localName === 'option') : []))
+    }
+    get selectedOptions() { return elements(() => [...this.options].filter(o => o.selected)) }
+    get size() { const size = parseInt(this.getAttribute('size'), 10); return size > 0 ? size : 0 }
+    set size(v) { this.setAttribute('size', Number(v) >>> 0) }
     get selectedIndex() { return [...this.options].findIndex(option => option.selected) }
-    set selectedIndex(i) { this.options.forEach((option, index) => { option.selected = index === +i }) }
+    set selectedIndex(i) {
+      if (port.selectIndex) port.selectIndex(id(this), Number(i) | 0)
+      else Array.from(this.options).forEach((option, index) => { option.selected = index === +i })
+    }
     get value() { return this.options[this.selectedIndex]?.value ?? '' }
     set value(v) { this.selectedIndex = [...this.options].findIndex(o => o.value === String(v)) }
   }
   class HTMLOptionElement extends HTMLElement {
-    get selected() { return this._selected ?? this.hasAttribute('selected') }
-    set selected(v) { this._selected = !!v }
+    get defaultSelected() { return this.hasAttribute('selected') }
+    set defaultSelected(v) { this.toggleAttribute('selected', !!v) }
+    get selected() { return port.checked?.(id(this)) ?? this._selected ?? this.defaultSelected }
+    set selected(v) { if (port.setChecked) port.setChecked(id(this), !!v); else this._selected = !!v }
     get value() { return this.getAttribute('value') ?? this.textContent }
     set value(v) { this.setAttribute('value', v) }
+  }
+  for (const C of [HTMLInputElement, HTMLSelectElement, HTMLButtonElement]) {
+    define(C.prototype, {get form() {
+      const owner = port.formOwner(id(this))
+      return owner == null ? null : wrap(owner)
+    }})
   }
   const specialized = new Map([
     ['template', HTMLTemplateElement], ['input', HTMLInputElement], ['textarea', HTMLTextAreaElement],

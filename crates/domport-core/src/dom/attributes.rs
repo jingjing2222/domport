@@ -169,6 +169,7 @@ impl Document {
     }
 
     fn plain_attribute(&mut self, id: NodeId, name: String, value: Option<&str>) -> PortResult<()> {
+        self.attribute_room(id, &name, value)?;
         if name == "style" {
             if let Some(css) = value {
                 self.tree.styles.insert(id, Declarations::parse(css));
@@ -188,8 +189,13 @@ impl Document {
         qualified: &str,
         value: Option<&str>,
     ) -> PortResult<()> {
-        let entries = self.tree.attribute_order.entry(id).or_default();
+        let entries = self.entries(id);
         let index = entries.iter().position(|entry| entry.key() == (ns, local));
+        let old = index.map(|i| entries[i].value(&self.tree.nodes[&id]).len());
+        let key = ns.len() + local.len();
+        let name = index.map_or(qualified, |i| entries[i].qualified());
+        self.account_attribute(old, value, key + name.len(), key)?;
+        let entries = self.tree.attribute_order.entry(id).or_default();
         let old_value = match (index, value) {
             (Some(i), Some(value)) => {
                 let Entry::Qualified { value: slot, .. } = &mut entries[i] else {
