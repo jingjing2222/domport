@@ -84,6 +84,7 @@ fn normalize(r: &mut Resource, options: &Options) -> PortResult<Url> {
 }
 
 pub(super) struct Exchange {
+    pub(super) frame: Option<Box<super::FrameSource>>,
     r: Resource,
     opts: Options,
     url: Url,
@@ -152,6 +153,7 @@ impl Exchange {
             opts.referrer_policy = referrer_policy(&c.headers).unwrap_or_default().into()
         }
         let mut item = Self {
+            frame: None,
             r,
             opts,
             url,
@@ -297,14 +299,17 @@ impl Exchange {
         // checked by begin. A redirect is a network decision, never a new
         // way to borrow the entry's package authority.
         if self.redirects == 0
-            && let Some(installed) = &c.installed
-            && let Some((lease, file)) = installed
-                .resolve(&self.url, &self.r)
+            && let Some((lease, file)) = c
+                .static_asset(&self.url, &self.r)
                 .map_err(|_| "unsigned or missing asset")?
         {
-            c.policy
-                .check_lease(&lease.identity())
-                .map_err(|_| "stale lease")?;
+            if self.r.destination == "iframe" {
+                self.frame = Some(Box::new(super::FrameSource {
+                    parent: c.policy.id(),
+                    url: self.url.clone(),
+                    lease: lease.clone(),
+                }));
+            }
             self.from_cache = true;
             self.connection = Some(transport::local(lease, file).map_err(|_| "local read")?);
             return Ok(());
