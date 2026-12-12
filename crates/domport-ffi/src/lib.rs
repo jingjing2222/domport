@@ -12,3 +12,4 @@ pub mod extensions;
 pub mod remote;
 pub mod sources;
 pub mod surface;
+pub mod text;
