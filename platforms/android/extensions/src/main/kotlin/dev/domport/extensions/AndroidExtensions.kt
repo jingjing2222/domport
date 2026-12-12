@@ -18,6 +18,7 @@ class AndroidExtensions(
     private var retired = 0L
     private var current = 0L
     private var lastRequest = 0L
+    private val executing = mutableSetOf<Pair<Long, Long>>()
 
     private fun mainThread() = check(Looper.myLooper() == Looper.getMainLooper())
     val methods: List<DomportMethod>
@@ -37,6 +38,8 @@ class AndroidExtensions(
         val method = methods.singleOrNull {
             it.capability == request.capability && it.id == request.methodId.toLong()
         }
+        val key = doc to request.requestId
+        executing.add(key)
         val result = try {
             when {
                 method == null -> ExtensionResponse.Unsupported
@@ -46,26 +49,31 @@ class AndroidExtensions(
                     DomportDenial.POLICY -> ExtensionResponse.PolicyDenied
                     DomportDenial.PERMISSION -> ExtensionResponse.PermissionDenied
                     null -> {
-                        if (doc <= retired || generation() != doc) return
+                        if (generation() != doc || doc <= retired || key !in executing) {
+                            executing.remove(key)
+                            return
+                        }
                         registry.dispatch(method).response()
                     }
                 }
             }
         } catch (_: SecurityException) { ExtensionResponse.PermissionDenied }
           catch (_: RuntimeException) { ExtensionResponse.Failed("domport.native_call") }
-        if (doc > retired && generation() == doc) completion(result)
+        if (generation() == doc && doc > retired && executing.remove(key)) completion(result)
+        else executing.remove(key)
     }
 
     override fun cancel(generation: Long, requestId: Long) {
         mainThread()
-        // Both generated methods execute synchronously on this looper. P08
-        // owns the asynchronous reply queue and invalidates it on revocation.
-        if (generation == current) lastRequest = maxOf(lastRequest, requestId)
+        // A permission or native callback may re-enter the host and cancel
+        // while the current invocation is still on the stack.
+        executing.remove(generation to requestId)
     }
 
     override fun close(generation: Long) {
         mainThread()
         retired = maxOf(retired, generation)
+        executing.removeAll { it.first <= retired }
     }
 }
 

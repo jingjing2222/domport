@@ -109,6 +109,22 @@ class ProviderTest : Activity() {
         provider.close(generation)
         send(15, doc = generation)
         check(calls.length() == 4 && probes == 2 && replies.length() == 11)
+        var detached: HapticAttempt? = null
+        val detachedResult = AndroidHaptics(TextView(this), observe = { detached = it }).selectionChanged()
+        check(detachedResult == NativeResult.Failed("haptics.execution"))
+        check(detached?.invoked == false && detached?.returned == null)
+        record.put("detachedInvoked", detached?.invoked)
+        lateinit var reentrant: AndroidExtensions
+        var delivered = false
+        reentrant = AndroidExtensions(7, { 46 }, registry) {
+            reentrant.cancel(46, 19)
+            null
+        }
+        reentrant.submit(ExtensionRequest(7,46,19,"domport.haptics",1,1,byteArrayOf())) {
+            delivered = true
+        }
+        check(!delivered && calls.length() == 4)
+        record.put("cancelledInPolicyDelivered", delivered)
         record.put("calls", calls).put("replies", replies).put("androidProbes", probes)
             .put("controlledClassifications", JSONArray(FeedbackChecks.run()))
     }

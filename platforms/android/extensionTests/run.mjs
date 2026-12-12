@@ -66,6 +66,8 @@ try {
   assert.deepEqual(registered.map(m=>m.capability).sort(),names)
   assert(registered.every(m=>m.testOnly===(m.capability===names[0])))
   assert.equal(record.androidProbes,2)
+  assert.equal(record.detachedInvoked,false)
+  assert.equal(record.cancelledInPolicyDelivered,false)
   assert.deepEqual(replies.map(r=>r.id),[1,2,3,4,5,6,7,8,11,12,14])
   assert.deepEqual(replies.slice(2).map(r=>r.outcome),['android','unsupported','incompatible',
     'domport.invalid_arguments','policy','permission','permission','policy','android'])

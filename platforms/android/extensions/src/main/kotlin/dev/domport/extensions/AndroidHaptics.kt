@@ -17,7 +17,7 @@ data class HapticAttempt(
 )
 
 internal fun interface Feedback {
-    fun perform(event: Int): Boolean
+    fun perform(event: Int, onInvocation: () -> Unit): Boolean
 }
 
 /** Uses no override flags, vibration permission, alternate actuator or retry. */
@@ -43,9 +43,10 @@ class AndroidHaptics internal constructor(
         },
         permission = permission,
         enabled = { view.get()?.isHapticFeedbackEnabled == true },
-        feedback = Feedback { event ->
+        feedback = Feedback { event, onInvocation ->
             val target = checkNotNull(view.get())
             check(target.isAttachedToWindow)
+            onInvocation()
             target.performHapticFeedback(event)
         },
         observe = observe,
@@ -63,8 +64,7 @@ class AndroidHaptics internal constructor(
                 !enabled() -> NativeResult.Denied(DomportDenial.POLICY)
                 !available() -> NativeResult.Unavailable(DomportUnavailable.UNSUPPORTED)
                 else -> {
-                    invoked = true
-                    returned = feedback.perform(event)
+                    returned = feedback.perform(event) { invoked = true }
                     if (returned) NativeResult.Ok(Unit) else NativeResult.Failed("haptics.not_performed")
                 }
             }

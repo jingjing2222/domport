@@ -12,7 +12,7 @@ object FeedbackChecks {
                         permission: Boolean = true, enabled: Boolean = true,
                         action: () -> Boolean = { error("unexpected native dispatch") }) {
             val adapter = AndroidHaptics({ available }, { permission }, { enabled },
-                Feedback { calls++; action() }) { rows.add(it.outcome) }
+                Feedback { _, invoked -> invoked(); calls++; action() }) { rows.add(it.outcome) }
             check(adapter.selectionChanged() == expected)
         }
         checkResult(NativeResult.Denied(DomportDenial.PERMISSION), permission = false)
