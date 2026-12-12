@@ -7,13 +7,13 @@ import { withReferenceBrowsers, withHttpServer } from '../harness/services.mjs'
 import { checkReport, checkRequests, normalized } from './checks.mjs'
 
 export function save(path, value) { writeFileSync(path, JSON.stringify(value, null, 2) + '\n') }
-export async function references(out) {
+export async function references(out, browsers = withReferenceBrowsers) {
   mkdirSync(out)
   const fixtures = await build(join(out,'assets'))
   const trace = []
   let release = Promise.resolve()
   const route = server(fixtures, row => trace.push(row), () => release)
-  const observations = await withHttpServer(route, base => withReferenceBrowsers(async (browser, engine) => {
+  const observations = await withHttpServer(route, base => browsers(async (browser, engine) => {
     const entries = {}
     for (const name of names) {
       const page = await browser.newPage({ viewport:{ width:390, height:844 }, deviceScaleFactor:2 })

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { existsSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { command, dispatch } from '../../packages/cli/index.js'
 import { commands, encodeSource } from '../../packages/react-native/request.js'
 import { root } from '../../examples/rn/native.mjs'
@@ -66,4 +67,40 @@ test('recovery actions use the native controller selected by the embedder', asyn
     assert.deepEqual(observed, { manifest })
   }
   assert.throws(() => command(['ota','inject','--manifest','arbitrary']))
+})
+
+test('sites selects the integrated origin suite without accepting URL, CA or alternate script inputs', async () => {
+  const sha = 'a'.repeat(40)
+  for (const target of ['ios', 'android']) {
+    const parse = (...rest) => command(['sites', '--target', target, '--output', 'sites-run', ...rest])
+    assert.deepEqual(parse(), { command: 'sites', target, output: resolve('sites-run'), stage: 'integration',
+      sha: undefined, paired: false })
+    assert.equal(parse('--paired').paired, true)
+    for (const stage of ['w13', 'candidate', 'main']) {
+      assert.throws(() => parse('--stage', stage))
+      assert.equal(parse('--stage', stage, '--sha', sha).paired, true)
+    }
+    for (const args of [['--url', 'https://invalid.example'], ['--ca', 'arbitrary.pem'], ['--driver', 'bad'],
+      ['--target', target], ['--paired', '--paired'], ['--stage', 'unknown'], ['--sha', 'origin/main']]) {
+      assert.throws(() => parse(...args))
+    }
+  }
+  assert.throws(() => command(['sites', '--target', 'other', '--output', 'sites-run']))
+  assert.throws(() => command(['sites', '--target', 'ios']))
+  const directory = mkdtempSync(join(tmpdir(), 'domport-cli-guard-'))
+  try {
+    const file = join(directory, 'never-created')
+    const run = (...args) => spawnSync(process.execPath, ['packages/cli/bin.mjs', 'sites', '--target', 'ios',
+      '--output', file, ...args], { cwd: root, encoding: 'utf8' })
+    const stale = run('--sha', '0'.repeat(40))
+    assert.equal(stale.status, 1)
+    assert.match(stale.stderr, /selected commit/)
+    await assert.rejects(dispatch(command(['sites', '--target', 'ios', '--output', directory])), /fresh output/)
+    if (!existsSync(join(root, 'tests/e2e/remote/run.mjs'))) {
+      const unavailable = run('--paired')
+      assert.equal(unavailable.status, 1)
+      assert.match(unavailable.stderr, /S08 URL suite is unavailable/)
+    }
+    assert.ok(!existsSync(file))
+  } finally { rmSync(directory, { recursive: true, force: true }) }
 })

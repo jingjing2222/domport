@@ -29,6 +29,34 @@ override or script substitution takes place in the CLI. Use public inputs
 or isolated test accounts. The source is packaged inside a temporary
 example application. Keep report directories private.
 
+## Website and navigation checks
+
+Run the integrated S08 suite on the configured iOS simulator and dedicated
+Android emulator. These commands use the same S01 URL loader, local HTTPS
+gateways and fixture profiles as the native and RN tests. Install the pinned
+browser, Docker and mobile toolchains first. Run the two commands sequentially
+from the same clean commit with fresh output directories.
+
+```sh
+pnpm --dir examples/rn exec domport sites --target ios --paired --output "$PWD/results/sites-ios"
+pnpm --dir examples/rn exec domport sites --target android --paired --output "$PWD/results/sites-android"
+node tests/e2e/remote/pair.mjs --stage integration --sha "$(git rev-parse HEAD)" \
+  --ios "$PWD/results/sites-ios" --android "$PWD/results/sites-android" --out "$PWD/results/sites-pair"
+```
+
+The suite exercises multipage navigation, streaming responses, React and Vue
+activation, loading order, and six WordPress deployments in both live and
+replay mode. The `--paired` option reserves matching loopback origins across
+the two runs. A collision fails the run. The default integration mode without
+`--paired` uses independent origins for development.
+
+Use `--stage w13`, `--stage candidate` or `--stage main` together with
+`--sha COMMIT` for a full verification stage. These modes always use paired
+origins. A successful command writes `sites-cli.json` with source and
+evidence digests alongside the original `result.json`, observations, traces
+and captures. Keep this directory private. The command requires the integrated
+site runner and takes no custom trust root, script, URL or account input.
+
 ## Deployment integration
 
 `domport ota pack|verify|serve|status|activate --manifest FILE` accepts a
