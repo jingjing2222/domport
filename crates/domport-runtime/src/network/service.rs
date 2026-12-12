@@ -325,7 +325,9 @@ impl Job {
             .map_err(exception)?;
             let init: Function = ctx
                 .eval(concat!(
-                    "(function(){const installFetch=",
+                    "(function(){const installURL=",
+                    include_str!("url.js"),
+                    ";const installFetch=",
                     include_str!("fetch.js"),
                     ";const installStorage=",
                     include_str!("../storage/web.js"),
