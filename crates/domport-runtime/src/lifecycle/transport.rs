@@ -1,6 +1,6 @@
 use super::*;
 use crate::resources::Dispatch;
-use std::{collections::HashMap, time::Instant};
+use std::collections::HashMap;
 use url::Url;
 
 struct Record {
@@ -12,22 +12,11 @@ struct Record {
     local: bool,
     details: bool,
 }
+#[derive(Default)]
 pub(super) struct Requests {
-    born: Instant,
     pending: HashMap<RequestId, Record>,
 }
-impl Default for Requests {
-    fn default() -> Self {
-        Self {
-            born: Instant::now(),
-            pending: HashMap::new(),
-        }
-    }
-}
 impl Requests {
-    fn now(&self) -> f64 {
-        self.born.elapsed().as_secs_f64() * 1000.
-    }
     pub fn submit(&mut self, realm: &Realm, graph: &mut Resources) -> PortResult<bool> {
         graph.submit_to(&realm.client, |event| match event {
             Dispatch::Started {
@@ -47,7 +36,7 @@ impl Requests {
                         "image" => "img",
                         _ => "other",
                     },
-                    start: self.now(),
+                    start: realm.time_origin.elapsed().as_secs_f64() * 1000.,
                     head: 0.,
                     decoded: 0,
                     local: false,
@@ -76,7 +65,7 @@ impl Requests {
                 ResponsePart::Head {
                     headers, final_url, ..
                 } => {
-                    record.head = self.born.elapsed().as_secs_f64() * 1000.;
+                    record.head = realm.time_origin.elapsed().as_secs_f64() * 1000.;
                     record.local = realm.client.locally_served(id);
                     let origin = realm.policy.principal().origin.as_str();
                     record.details = (origin != "null"
@@ -97,7 +86,7 @@ impl Requests {
                 }
             }
             if let Some(record) = publish {
-                finished.push((record, self.now()))
+                finished.push((record, realm.time_origin.elapsed().as_secs_f64() * 1000.))
             }
         })?;
         for (r, end) in finished {

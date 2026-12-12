@@ -1,6 +1,10 @@
 (function pageHooks(port, dom) {
   'use strict'
   const {dispatch, targets, events, id, failure, handler} = dom
+  dom.resourceClock = now => {
+    // Task and animation delivery remain driven by the host scheduler.
+    Object.assign(performance, { timeOrigin: Date.now() - now(), now })
+  }
   dom.setupPage = (post, child, parentIsTop, origin, sheet) => {
     const scope = globalThis, doc = document
     const codec = port.structuredData(port.isProxy,
