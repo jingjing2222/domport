@@ -145,6 +145,8 @@ impl Engine {
         let mut depth = 1;
         let mut adjustable = vec![];
         while let Some((id, parent, language, level)) = pending.pop() {
+            #[cfg(feature = "engine-probe")]
+            crate::counters::record(|c| c.layout_visits += 1);
             let node = &tree.nodes[&id];
             if hidden(tree, node) {
                 continue;

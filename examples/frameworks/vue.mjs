@@ -1,13 +1,14 @@
 import { createApp, createSSRApp, h, onMounted, onUpdated, ref } from 'vue'
 
 export const Counter = {
-  props: ['onCommit','onPress'],
+  props: ['onCommit','onPress','onRendered'],
   setup(props) {
     const count = ref(0)
     const left = ref(null)
     const action = ref(null)
     const hint = ref(null)
     function measure() {
+      props.onRendered?.(count.value)
       const position = action.value.offsetWidth - hint.value.offsetWidth
       if (left.value !== position) left.value = position
       else props.onCommit(count.value)
@@ -32,7 +33,7 @@ export const Counter = {
   },
 }
 
-export function launch(root, onCommit, onPress) {
+export function launch(root, onCommit, onPress, onRendered) {
   const create = root.hasChildNodes() ? createSSRApp : createApp
-  create(Counter, {onCommit, onPress}).mount(root)
+  create(Counter, {onCommit, onPress, onRendered}).mount(root)
 }

@@ -9,6 +9,9 @@ pub mod abi {
 }
 pub mod accessibility;
 pub mod buffers;
+#[cfg(feature = "engine-probe")]
+#[path = "../../../tests/performance/engine/ffi.rs"]
+mod engine;
 pub mod extensions;
 pub mod forms;
 #[cfg(feature = "framework-fixtures")]

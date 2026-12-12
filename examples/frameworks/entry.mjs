@@ -6,6 +6,7 @@ const input = () => document.getElementById('note')
 const initialButton = button()
 const initialInput = input()
 const commits = []
+const frameworkCommits = []
 const frames = []
 const clicks = []
 const responses = []
@@ -39,6 +40,8 @@ function onPress(event, target, count) {
 globalThis.frameworkState = () => JSON.stringify({
   hydration: !!initialButton, preservedButton: !initialButton || initialButton === button(),
   preservedInput: !initialInput || initialInput === input(),
-  commits, frames, clicks, responses, errors,
+  frameworkCommits, commits, frames, clicks, responses, errors,
 })
-launch(root, onCommit, onPress)
+// A tooltip measurement can schedule another render before the settled
+// onCommit observation. Keep both framework commits distinct from rAF.
+launch(root, onCommit, onPress, count => frameworkCommits.push(count))

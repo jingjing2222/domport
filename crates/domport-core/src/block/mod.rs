@@ -114,6 +114,8 @@ impl BlockLayout {
         while let Some(task) = tasks.pop() {
             match task {
                 Task::Enter(id, available, inherited) => {
+                    #[cfg(feature = "engine-probe")]
+                    crate::counters::record(|c| c.layout_visits += 1);
                     let node = &tree.nodes[&id];
                     let locale = node
                         .attributes

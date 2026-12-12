@@ -9,6 +9,7 @@ publish.workspace = true
 [features]
 conformance = []
 framework-fixtures = ["dep:libc"]
+engine-probe = ["framework-fixtures", "domport-core/engine-probe"]
 
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 libc = { version = "0.2", optional = true }
@@ -97,3 +98,8 @@ required-features = ["conformance"]
 name = "wpt-probe"
 path = "../../tests/conformance/wpt/probe.rs"
 required-features = ["conformance"]
+
+[[example]]
+name = "engine-probe"
+path = "../../tests/performance/engine/main.rs"
+required-features = ["engine-probe"]

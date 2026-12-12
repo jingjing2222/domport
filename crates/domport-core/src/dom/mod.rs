@@ -552,6 +552,14 @@ impl Document {
     pub fn layout_stats(&self) -> LayoutStats {
         self.layout.stats()
     }
+    /// Discard both cache layers without altering the document, its mutations
+    /// or the last native scene. Only the differential probe has this API.
+    #[cfg(feature = "engine-probe")]
+    pub fn cold_layout_for_probe(&mut self) {
+        self.tree.computed.force_recompute();
+        self.layout = Default::default();
+        self.invalidate(self.body().unwrap_or(DOCUMENT_NODE));
+    }
     pub fn mutation_version(&self) -> u64 {
         self.sequence
     }
@@ -779,7 +787,10 @@ impl DocumentPort for Document {
     }
 
     fn node(&self, id: NodeId) -> PortResult<NodeSnapshot> {
-        self.node_ref(id).cloned()
+        let node = self.node_ref(id)?;
+        #[cfg(feature = "engine-probe")]
+        crate::counters::record(|c| c.node_copies += 1);
+        Ok(node.clone())
     }
 
     fn create_element(&mut self, name: &str) -> PortResult<NodeId> {
@@ -925,18 +936,24 @@ impl DocumentPort for Document {
 
     fn flush(&mut self) -> PortResult<Option<MountBatch>> {
         self.check()?;
+        #[cfg(feature = "engine-probe")]
+        crate::counters::record(|c| c.flushes += 1);
         if !self.render_dirty || self.mount.busy() {
             return Ok(None);
         }
         self.update_layout()?;
         let scene = self.composite_scene()?;
         let batch = self.mount.submit(self.id, scene)?;
+        #[cfg(feature = "engine-probe")]
+        crate::counters::record(|c| c.mounts += u64::from(batch.is_some()));
         self.render_dirty = false;
         Ok(batch)
     }
 
     fn ack(&mut self, generation: Generation, revision: Revision, applied: bool) -> PortResult<()> {
         self.check()?;
+        #[cfg(feature = "engine-probe")]
+        crate::counters::record(|c| c.acknowledgements += 1);
         if generation != self.id.generation {
             return Err(PortError::Stale);
         }

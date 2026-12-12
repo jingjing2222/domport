@@ -2,6 +2,9 @@ pub use domport_core::contract;
 pub mod accessibility;
 pub mod bindings;
 pub mod document;
+#[cfg(feature = "engine-probe")]
+#[path = "../../../tests/performance/engine/probe.rs"]
+pub mod engine;
 pub mod extensions;
 pub mod forms;
 pub mod lifecycle;

@@ -2,6 +2,9 @@ pub mod accessibility;
 pub mod block;
 #[path = "../../../contracts/rust/mod.rs"]
 pub mod contract;
+#[cfg(feature = "engine-probe")]
+#[path = "../../../tests/performance/engine/counters.rs"]
+pub mod counters;
 pub mod dom;
 pub mod events;
 pub mod forms;

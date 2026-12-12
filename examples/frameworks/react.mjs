@@ -2,12 +2,13 @@ import React, { useLayoutEffect, useRef, useState } from 'react'
 import { createRoot, hydrateRoot } from 'react-dom/client'
 
 const h = React.createElement
-export function Counter({ onCommit, onPress }) {
+export function Counter({ onCommit, onPress, onRendered }) {
   const [count, setCount] = useState(0)
   const [left, place] = useState(null)
   const action = useRef(null)
   const hint = useRef(null)
   useLayoutEffect(() => {
+    onRendered?.(count)
     const position = action.current.offsetWidth - hint.current.offsetWidth
     if (left !== position) place(position)
     else onCommit(count)
@@ -28,8 +29,8 @@ export function Counter({ onCommit, onPress }) {
     }, 'Step ' + count))
 }
 
-export function launch(root, onCommit, onPress) {
-  const counter = h(Counter, {onCommit, onPress})
+export function launch(root, onCommit, onPress, onRendered) {
+  const counter = h(Counter, {onCommit, onPress, onRendered})
   if (root.hasChildNodes()) hydrateRoot(root, counter)
   else createRoot(root).render(counter)
 }

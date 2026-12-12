@@ -27,6 +27,8 @@ pub(crate) fn install<'js, D: DocumentPort + 'static>(
     reads: Rc<Cell<Option<WidthRead>>>,
 ) -> JsResult<Function<'js>> {
     let port = Object::new(ctx.clone())?;
+    #[cfg(feature = "engine-probe")]
+    let port = crate::engine::observe_bindings(ctx, port)?;
     macro_rules! bind {
         ($name:literal, |$d:ident $(,$arg:ident:$ty:ty)*| $body:expr) => {{
             let handle=doc.clone();

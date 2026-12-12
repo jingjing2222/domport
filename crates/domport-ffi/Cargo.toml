@@ -10,6 +10,7 @@ name = "domport"
 crate-type = ["rlib", "staticlib", "cdylib"]
 
 [features]
+engine-probe = ["domport-runtime/engine-probe"]
 framework-fixtures = ["domport-runtime/framework-fixtures"]
 remote-test-ca = []
 
