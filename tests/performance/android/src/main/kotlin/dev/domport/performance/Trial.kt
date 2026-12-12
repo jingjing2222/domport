@@ -19,6 +19,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.URI
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.HttpsURLConnection
 
 internal class Trial(
@@ -34,6 +35,7 @@ internal class Trial(
     private val host = trial.getString("host")
     private val view = prepared.getJSONObject("view")
     private val web = trial.getString("source") == "web"
+    private val emptyIcons = AtomicInteger()
     private val scrolling = trial.getString("scene") == "scroll-200ms"
     private val scale = root.resources.displayMetrics.density
     private val display = Display(activity,root)
@@ -165,15 +167,21 @@ internal class Trial(
             loadWithOverviewMode = false
             allowFileAccess = false
             allowContentAccess = false
+            blockNetworkLoads = !web
             setSupportZoom(false)
         }
         val primary = if (web) URI(prepared.getString("origin")) else null
+        val authoredIcon = prepared.optBoolean("authoredIcon")
         browser.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse? {
-                val url = request.url
-                if (url.scheme in listOf("data","about","blob") ||
-                    primary != null && url.scheme == primary.scheme && url.host == primary.host && url.port == primary.port)
-                    return null
+                when (WebAccess.decide(primary,authoredIcon,request.url.toString(),request.method,request.isForMainFrame)) {
+                    WebAccess.Decision.LOAD -> return null
+                    WebAccess.Decision.EMPTY_ICON -> {
+                        emptyIcons.incrementAndGet()
+                        return WebResourceResponse("image/x-icon",null,204,"No Content",emptyMap(),byteArrayOf().inputStream())
+                    }
+                    else -> Unit
+                }
                 root.post { fail("Unexpected network destination") }
                 return WebResourceResponse("text/plain","UTF-8",403,"Forbidden",emptyMap(),byteArrayOf().inputStream())
             }
@@ -492,6 +500,7 @@ internal class Trial(
         environment.put("webview",WebView.getCurrentWebViewPackage()?.versionName ?: JSONObject.NULL)
         typography.report(environment)
         val counters = record("presentedFrames" to display.windowFrames.length(),"vsyncs" to display.frames)
+        if (host=="webview") counters.put("unrequestedIcons",emptyIcons.get())
         if (display.windowFrames.length()==0 || (0 until display.windowFrames.length()).any {
                 display.windowFrames.getJSONObject(it).getInt("dropped")>0
             }) unavailable.put("Missing completed window frames")

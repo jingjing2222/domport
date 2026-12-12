@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { mkdtempSync, writeFileSync, rmSync, appendFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -13,6 +15,16 @@ const key='dev.domport.performance.r'+('ab'.repeat(16))
 const sha='a'.repeat(40),hash='f'.repeat(64),archive='b'.repeat(64)
 const trial={index:914,cell:4,host:'native',scene:'render',source:'local',cache:'cold-reset',payloadSHA256:hash}
 const schedule={protocol:1,sha,platform:'android',physical:false,stage:'integration',cell:4,viewport,trials:[trial]}
+
+test('WebView blocks local network access and only suppresses the exact unauthored icon',()=>{
+  const out=mkdtempSync(join(tmpdir(),'dp-web-access-'))
+  try {
+    const type='dev.domport.performance.WebAccessTest'
+    const file=(src,name)=>fileURLToPath(new URL('src/'+src+'/java/dev/domport/performance/'+name+'.java',import.meta.url))
+    execFileSync('javac',['-d',out,file('main','WebAccess'),file('test','WebAccessTest')])
+    execFileSync('java',['-ea','-cp',out,type])
+  } finally { rmSync(out,{force:true,recursive:true}) }
+})
 
 test('viewport rounds only after subtracting both cutouts and insets',()=>{
   assert.deepEqual(viewportOf(observed),viewport)

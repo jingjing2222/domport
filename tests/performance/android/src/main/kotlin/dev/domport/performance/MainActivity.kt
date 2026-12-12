@@ -109,6 +109,11 @@ class MainActivity : Activity() {
                 check(init.getString("origin").startsWith("https://127.0.0.1:"))
                 check(init.getString("payloadSHA256") == hash && init.getString("key") == trial.getString("key"))
                 check(!init.getBoolean("waitsForAPI") && init.getInt("apiDelayMs") == 0)
+                val icon = digest("GET /favicon.ico".toByteArray())
+                val captured = descriptor.getJSONArray("resources")
+                init.put("authoredIcon",(0 until captured.length()).any {
+                    captured.getJSONObject(it).getString("routeSHA256") == icon
+                })
                 init
             } else {
                 val name = trial.getString("scene")
