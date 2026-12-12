@@ -30,6 +30,7 @@ impl ImageSize {
     }
 }
 type Inspect = dyn Fn(&[u8]) -> PortResult<ImageSize>;
+#[derive(Clone)]
 pub struct ImageBackend(Rc<Inspect>);
 impl ImageBackend {
     pub fn new(inspect: impl Fn(&[u8]) -> PortResult<ImageSize> + 'static) -> Self {
@@ -41,6 +42,9 @@ pub struct ImageRequest {
     pub document: DocumentId,
     pub node: NodeId,
     pub source: String,
+    // None identifies an ordinary src request. A responsive selection owns
+    // its slot independently of the fallback src attribute.
+    pub(crate) density: Option<u32>,
     serial: u64,
 }
 #[derive(Clone)]
@@ -110,14 +114,26 @@ impl Images {
         node: NodeId,
         source: &str,
     ) -> PortResult<ImageRequest> {
+        self.select(document, node, source, None)
+    }
+    pub fn select(
+        &mut self,
+        document: DocumentId,
+        node: NodeId,
+        source: &str,
+        density: Option<f32>,
+    ) -> PortResult<ImageRequest> {
+        if density.is_some_and(|v| !v.is_finite() || v <= 0.) {
+            return Err(PortError::Invalid);
+        }
         if source.is_empty() {
             return Err(PortError::Invalid);
         }
         if source.len() > MAX_IMAGE_BYTES * 2 {
             return Err(PortError::Quota);
         }
-        // JNI uses signed Long keys. Never issue a key the host must reject.
-        if self.next >= i64::MAX as u64 {
+        // Higher bits are reserved for embedded frame image keys.
+        if self.next >= (1u64 << 33) - 1 {
             return Err(PortError::Quota);
         }
         self.next += 1;
@@ -126,6 +142,7 @@ impl Images {
             document,
             node,
             source: source.into(),
+            density: density.map(f32::to_bits),
             serial: self.next,
         };
         self.slots.insert(
@@ -168,21 +185,27 @@ impl Images {
             .upgrade()
             .ok_or(PortError::Closed)?;
         let meta = inspect(data)?;
-        let size = ImageSize::checked(meta.width, meta.height)?;
+        let raw = ImageSize::checked(meta.width, meta.height)?;
+        let size = if let Some(density) = request.density {
+            let css_size = |n: u32| (n as f32 / f32::from_bits(density)).round().max(1.) as u32;
+            ImageSize::checked(css_size(raw.width), css_size(raw.height))?
+        } else {
+            raw
+        };
         self.slots.get_mut(&request.node).unwrap().state = State::Ready(Ready {
             size,
             data: Rc::from(data),
         });
         self.keys.insert(request.serial, request.node);
         self.used += data.len();
-        Ok(size)
+        Ok(raw)
     }
     pub fn local(&mut self, document: DocumentId, node: NodeId, source: &str) {
         if !self.enabled()
             || self
                 .slots
                 .get(&node)
-                .is_some_and(|s| s.request.source == source)
+                .is_some_and(|s| s.request.density.is_some() || s.request.source == source)
         {
             return;
         }

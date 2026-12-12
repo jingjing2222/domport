@@ -5,7 +5,9 @@ plugins {
 val bridgeProbe = providers.gradleProperty("domportBridgeProbe").isPresent
 val frameworks = providers.gradleProperty("domportFrameworkFixtures").orNull
 val layoutProbe = providers.gradleProperty("domportLayoutProbe").isPresent
+val lifecycleProbe = providers.gradleProperty("domportLifecycleProbe").orNull
 val urlProbe = providers.gradleProperty("domportURLProbe").orNull
+val sourceProbe = providers.gradleProperty("domportSourceProbe").orNull
 android {
     namespace = "dev.domport.example"
     compileSdk = 36
@@ -13,6 +15,8 @@ android {
     defaultConfig {
         applicationId = when {
             frameworks != null -> "dev.domport.frameworks"
+            sourceProbe != null -> "dev.domport.sourceprobe"
+            lifecycleProbe != null -> "dev.domport.lifecycleprobe"
             layoutProbe -> "dev.domport.layoutprobe"
             urlProbe != null -> "dev.domport.urlprobe"
             bridgeProbe -> "dev.domport.bridgeprobe"
@@ -37,8 +41,20 @@ android {
                 assets.srcDir(frameworks)
                 java.srcDir("../../tests/frameworks/android/app")
             }
+            sourceProbe != null -> {
+                require(!provisional && !layoutProbe && !bridgeProbe && urlProbe == null && lifecycleProbe == null)
+                require(project.hasProperty("domportRemoteTestCA") && file(sourceProbe).resolve("entry.json").isFile)
+                assets.srcDir(sourceProbe)
+                java.srcDir("../../tests/ota/source/hosts/android")
+            }
+            lifecycleProbe != null -> {
+                require(!provisional && !layoutProbe && !bridgeProbe && urlProbe == null && project.hasProperty("domportRemoteTestCA"))
+                require(file(lifecycleProbe).resolve("lifecycle.json").isFile)
+                assets.srcDir(lifecycleProbe)
+                java.srcDir("../../tests/lifecycle/android")
+            }
             layoutProbe -> {
-                require(!provisional && !bridgeProbe)
+                require(!provisional && !bridgeProbe && urlProbe == null)
                 assets.srcDir("../../tests/layout/assets")
                 java.srcDir("../../tests/layout/android")
             }
@@ -62,6 +78,9 @@ android {
     }
     if (layoutProbe) sourceSets.named("debug") {
         manifest.srcFile("../../tests/layout/android/AndroidManifest.xml")
+    }
+    if (lifecycleProbe != null) sourceSets.named("debug") {
+        manifest.srcFile("../../tests/lifecycle/android/AndroidManifest.xml")
     }
 }
 kotlin { jvmToolchain(17) }

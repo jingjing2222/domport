@@ -49,9 +49,10 @@
       return computed ? '' : port.cssText?.(handle) ?? node.getAttribute('style') ?? ''
     }
     set cssText(value) {
-      const { node, computed } = records.get(this)
+      const { node, handle, computed } = records.get(this)
       if (computed) failure('NoModificationAllowedError')
-      node.setAttribute('style', value)
+      if (port.setCssText) port.setCssText(handle, String(value ?? ''))
+      else node.setAttribute('style', value)
     }
     get length() { return this.properties().length }
     item(index) { return this.properties()[index >>> 0] ?? '' }

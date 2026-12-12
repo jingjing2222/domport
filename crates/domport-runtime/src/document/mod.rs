@@ -76,7 +76,7 @@ impl Surface {
         self.current
             .as_ref()
             .map(|d| d.vm.identity().generation)
-            .or_else(|| self.remote.borrow().page().map(|p| p.identity().generation))
+            .or_else(|| self.remote.borrow().page().map(Page::presentation))
     }
     pub fn policy(&self) -> PortResult<DocumentPolicy> {
         let policy = if let Some(doc) = &self.current {
@@ -107,6 +107,37 @@ impl Surface {
             self.remote.get_mut().on_dispose(callback)
         }
     }
+    pub fn register_app(&mut self, app: crate::sources::Application) -> PortResult<()> {
+        self.remote.get_mut().apps.register(app)
+    }
+    pub fn open_app(&mut self, id: &str) -> PortResult<RequestId> {
+        self.remote.get_mut().open_app(id)
+    }
+    pub fn app_extensions(&self) -> Option<Rc<crate::extensions::ExtensionSession>> {
+        self.remote.borrow().installed()?.extensions()
+    }
+    pub fn app_lease(&self) -> Option<ReleaseLease> {
+        self.remote
+            .borrow()
+            .installed()
+            .map(|b| b.package.lease.identity())
+    }
+    pub fn app_signal(
+        &self,
+        generation: Generation,
+        signal: LaunchSignal,
+        meaningful_body: bool,
+    ) -> PortResult<bool> {
+        if self.generation() != Some(generation) {
+            return Err(PortError::Stale);
+        }
+        let remote = self.remote.borrow();
+        let Some(binding) = remote.installed() else {
+            return Ok(false);
+        };
+        binding.signal(signal, meaningful_body)?;
+        Ok(true)
+    }
     pub fn configure_remote(&mut self, settings: Settings) -> PortResult<()> {
         self.remote.get_mut().configure(settings)
     }
@@ -132,18 +163,20 @@ impl Surface {
         self.remote.get_mut().page_mut()
     }
     pub fn remote_step(&mut self, now: u64) -> PortResult<Observation> {
+        self.remote_step_with_cache(now, false)
+    }
+    pub fn remote_step_with_cache(&mut self, now: u64, cache: bool) -> PortResult<Observation> {
+        let remote = self.remote.get_mut();
+        if remote.cache_enabled && !cache {
+            return Err(PortError::Incompatible);
+        }
+        remote.cache_enabled = cache;
         let event = self
             .remote
             .get_mut()
             .step(now, self.viewport, self.text.as_ref())?;
         if event.kind == Kind::Commit {
-            self.current = None;
-            if let Some(images) = &self.images {
-                self.remote
-                    .get_mut()
-                    .vm()?
-                    .with_document(|doc| doc.set_image_backend(Some(images)))?;
-            }
+            self.current = None
         }
         Ok(event)
     }
@@ -161,11 +194,21 @@ impl Surface {
         Ok(())
     }
     pub fn set_image_backend(&mut self, backend: ImageBackend) -> PortResult<()> {
-        if self.images.is_some() || self.current.is_some() || self.remote.get_mut().page().is_some()
-        {
+        if self.images.is_some() || self.generation().is_some() {
             return Err(PortError::Busy);
         }
+        self.remote.get_mut().images = Some(backend.clone());
         self.images = Some(backend);
+        Ok(())
+    }
+    pub fn set_asset_backend(
+        &mut self,
+        backend: crate::lifecycle::AssetHandlers,
+    ) -> PortResult<()> {
+        if self.generation().is_some() || self.remote.get_mut().assets.is_some() {
+            return Err(PortError::Busy);
+        }
+        self.remote.get_mut().assets = Some(backend);
         Ok(())
     }
     pub fn layout_enabled(&self) -> bool {
@@ -328,9 +371,15 @@ impl Surface {
         active.vm.with_document(DocumentPort::flush)
     }
     pub fn ack(&self, generation: Generation, revision: Revision, applied: bool) -> PortResult<()> {
-        if let Some(page) = self.remote.borrow_mut().page_mut() {
-            return page.ack(generation, revision, applied);
+        let mut remote = self.remote.borrow_mut();
+        if let Some(page) = remote.page_mut() {
+            page.ack(generation, revision, applied)?;
+            if applied && let Some(binding) = remote.installed() {
+                binding.signal(LaunchSignal::Mounted(revision), false)?
+            }
+            return Ok(());
         }
+        drop(remote);
         self.vm()?
             .with_document(|doc| doc.ack(generation, revision, applied))
     }

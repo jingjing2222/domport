@@ -1,18 +1,18 @@
-//! The URL controller delegates all document behavior to a single page.
-//! S05 supplies the full resource and lifecycle scheduler on this boundary.
+//! One URL navigation owns a single lifecycle engine. Navigation uses an
+//! increasing presentation generation while the document retains its private
+//! identity and event targets across back-forward cache restores.
 use super::*;
-use crate::{
-    loader::HtmlLoader,
-    web::{ReadyState, WebTarget},
-};
-use domport_core::dom::Document;
+use crate::lifecycle;
 
 pub struct Page {
-    policy: DocumentPolicy,
-    vm: Rc<Vm<Document>>,
-    client: Rc<Client>,
-    parser: HtmlLoader,
-    complete: bool,
+    inner: lifecycle::Page,
+    presentation: Generation,
+}
+impl std::ops::Deref for Page {
+    type Target = lifecycle::Page;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
 }
 impl Page {
     pub fn new(
@@ -20,128 +20,100 @@ impl Page {
         client: Rc<Client>,
         url: &str,
         headers: Headers,
-        _request: RequestId,
+        request: RequestId,
         host: Host<'_>,
     ) -> PortResult<Self> {
-        client.check_policy(&policy)?;
-        let mut doc = Document::empty(policy.id(), host.viewport)?;
-        doc.set_text_backend(host.text)?;
-        let vm = Rc::new(Vm::with_budget(
-            doc,
-            Default::default(),
-            policy.budget().clone(),
-        )?);
-        policy.attach(&vm)?;
-        client.install(&vm)?;
-        let encoding = header(&headers, "content-type").and_then(|v| {
-            v.split(';').skip(1).find_map(|v| {
-                let (k, raw) = v.split_once('=')?;
-                k.trim()
-                    .eq_ignore_ascii_case("charset")
-                    .then(|| raw.trim().trim_matches(['"', '\'']))
-            })
-        });
-        let parser = HtmlLoader::with_scripting(vm.clone(), url, encoding, host.scripting)?;
-        Ok(Self {
+        let native = lifecycle::Host {
+            viewport: host.viewport,
+            text: host.text,
+            images: host.images,
+            generations: host.generations,
+            native_scroll: host.native_scroll,
+        };
+        let mut inner = lifecycle::Page::new_with_scripting(
             policy,
-            vm,
             client,
-            parser,
-            complete: false,
+            url,
+            headers,
+            request,
+            native,
+            host.scripting,
+        )?;
+        if let Some(handlers) = host.assets {
+            inner.set_asset_handler(handlers.install, handlers.release)?;
+        }
+        Ok(Self {
+            presentation: inner.identity().generation,
+            inner,
         })
     }
-    pub fn identity(&self) -> DocumentId {
-        self.policy.id()
-    }
-    pub fn policy(&self) -> &DocumentPolicy {
-        &self.policy
-    }
-    pub fn vm(&self) -> PortResult<Rc<Vm<Document>>> {
-        self.policy.require_live()?;
-        Ok(self.vm.clone())
+    pub fn presentation(&self) -> Generation {
+        self.presentation
     }
     pub fn receive(&mut self, part: &ResponsePart) -> PortResult<usize> {
-        let (bytes, eof) = match part {
-            ResponsePart::Bytes(b) => (b.as_slice(), false),
-            ResponsePart::End => (&[][..], true),
-            _ => return Err(PortError::Invalid),
-        };
-        let mut state = self.parser.feed(self.identity(), bytes, eof)?;
-        while let ParserState::Suspended(point) = state {
-            let script = self.parser.script(point)?;
-            let nonce = script.attributes.get("nonce").map_or("", String::as_str);
-            let kind = script
-                .attributes
-                .get("type")
-                .map_or("", String::as_str)
-                .trim()
-                .to_ascii_lowercase();
-            if !script.attributes.contains_key("src")
-                && matches!(
-                    kind.as_str(),
-                    "" | "application/javascript"
-                        | "text/javascript"
-                        | "application/ecmascript"
-                        | "text/ecmascript"
-                )
-                && self
-                    .client
-                    .check_inline(
-                        "script",
-                        nonce,
-                        &script.source,
-                        script.had_duplicate_attributes,
-                        true,
-                    )
-                    .is_ok()
-            {
-                let filename = self.parser.url().to_string();
-                let _ = self
-                    .parser
-                    .evaluate_classic(point, &script.source, &filename);
-            }
-            state = self.parser.resume(point)?;
-        }
-        if state == ParserState::Complete {
-            self.vm.set_ready_state(ReadyState::Interactive)?;
-            self.vm
-                .dispatch_web_event(WebTarget::Document, "DOMContentLoaded")?;
-            self.vm.set_ready_state(ReadyState::Complete)?;
-            self.vm.dispatch_web_event(WebTarget::Window, "load")?;
-            self.complete = true
-        }
-        Ok(bytes.len())
-    }
-    pub fn complete(&self) -> bool {
-        self.complete
+        self.inner
+            .receive(self.inner.identity(), self.inner.request(), part)
     }
     pub fn pump(&mut self, now: u64) -> PortResult<bool> {
-        let network = self.client.pump_web(&self.vm)?;
-        let tasks = self.vm.run_tasks(now)?;
-        Ok(network || tasks != 0)
+        let original = self.inner.identity();
+        let progress = self.inner.pump(now)?;
+        if self.inner.identity() != original {
+            self.presentation = self.inner.identity().generation;
+        }
+        Ok(progress)
     }
-    pub fn hide(&mut self, _now: u64) {
-        let _ = self.vm.dispatch_web_event(WebTarget::Window, "pagehide");
+    pub fn hide(&mut self, now: u64) {
+        let _ = self.inner.hide(false, now);
+    }
+    pub(super) fn freeze(&mut self, now: u64) -> PortResult<()> {
+        self.inner.hide(true, now)
+    }
+    pub(super) fn restore(
+        &mut self,
+        now: u64,
+        generation: Generation,
+        viewport: Viewport,
+    ) -> PortResult<()> {
+        if generation <= self.presentation {
+            return Err(PortError::Stale);
+        }
+        self.inner.restore(now)?;
+        self.presentation = generation;
+        self.inner.resize(viewport)
     }
     pub fn resize(&mut self, viewport: Viewport) -> PortResult<()> {
-        self.vm.with_document(|d| d.resize(viewport))
+        self.inner.resize(viewport)
     }
-    pub fn click(&mut self, event: Tap) -> PortResult<bool> {
-        self.vm.click(event)
+    pub fn click(&mut self, mut event: Tap) -> PortResult<bool> {
+        if event.generation != self.presentation {
+            return Err(PortError::Stale);
+        }
+        event.generation = self.inner.identity().generation;
+        self.inner.click(event)
     }
     pub fn render(&mut self, now: u64) -> PortResult<Option<MountBatch>> {
-        self.vm.animation_frame(now)?;
-        self.vm.with_document(DocumentPort::flush)
+        let mut batch = self.inner.render(now)?;
+        if let Some(b) = batch.as_mut() {
+            b.generation = self.presentation
+        }
+        Ok(batch)
     }
-    pub fn ack(&mut self, generation: u64, rev: u64, applied: bool) -> PortResult<()> {
-        self.vm.with_document(|d| d.ack(generation, rev, applied))
+    pub fn ack(
+        &mut self,
+        generation: Generation,
+        revision: Revision,
+        applied: bool,
+    ) -> PortResult<()> {
+        if generation != self.presentation {
+            return Err(PortError::Stale);
+        }
+        self.inner
+            .ack(self.inner.identity().generation, revision, applied)
     }
-}
-impl Drop for Page {
-    fn drop(&mut self) {
-        self.client.cancel_all();
-        self.parser.cancel(self.identity());
-        self.policy.retire_with_owner();
-        self.vm.revoke();
+    pub fn take_trace(&mut self) -> Vec<lifecycle::Trace> {
+        self.inner.take_trace()
+    }
+    pub fn take_resource_trace(&mut self) -> Vec<crate::resources::Trace> {
+        self.inner.take_resource_trace()
     }
 }

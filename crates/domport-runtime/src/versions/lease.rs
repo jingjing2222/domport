@@ -60,7 +60,7 @@ impl Lease {
             token: self.0.token,
         }
     }
-    pub(super) fn belongs(&self, store: &Store) -> bool {
+    pub(crate) fn belongs(&self, store: &Store) -> bool {
         self.0.root == store.root
             && self.manifest().engine == store.config.engine
             && self.manifest().abi == store.config.abi

@@ -2,3 +2,6 @@
 -keep class dev.domport.RecoveryNative { *; }
 -keep class dev.domport.MarkerSink { *; }
 -keep class dev.domport.RemoteNative { *; }
+-keep class dev.domport.AppNative { *; }
+-keep class dev.domport.DomportText { *; }
+-keep class dev.domport.DomportWebFonts { *; }

@@ -24,6 +24,23 @@ typedef struct DpTextBackend {
  * owns context, which must stay valid until successful replacement of this
  * registration, unregistration or dp_close. Failure keeps the old backend. */
 DpStatus dp_set_text_backend(DpHandle handle, DpTextBackend backend);
+
+/* Same storage and ACK rules as dp_flush. This call additionally negotiates
+ * DPM1 bit 5 for font properties. Resolve the scoped face on the document
+ * thread before delivering immutable font handles to the native UI. */
+DpStatus dp_flush_with_fonts(DpHandle handle, DpBuffer *out);
+
+/* Register once before loading. The context remains owned by the host until
+ * dp_close returns. Both callbacks run on the registering document thread,
+ * synchronously, with borrowed data. Do not reenter the surface. Copy any
+ * retained SFNT data. A scope is local to a single document and stays alive
+ * while cached. release is called once per retired document scope. */
+typedef struct DpWebFonts {
+    void *context;
+    DpStatus (*install)(void *context, uint32_t scope, DpBytes utf8_family, DpBytes sfnt);
+    void (*release)(void *context, uint32_t scope);
+} DpWebFonts;
+DpStatus dp_set_web_fonts(DpHandle handle, DpWebFonts backend);
 #ifdef __cplusplus
 }
 #endif

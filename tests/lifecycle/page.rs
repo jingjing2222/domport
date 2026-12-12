@@ -1,0 +1,979 @@
+//! Real document thread, HTTP client, parser, JS runtime, CSS and native
+//! mount batches. The mobile harness validates actual native presentation.
+use super::*;
+use crate::resources::tests::server;
+use domport_core::layout::ImageSize;
+use server::Server;
+
+const DOC: DocumentId = DocumentId {
+    surface: 107,
+    generation: 11,
+};
+const URL: &str = "https://fixture.test/article";
+const REQUEST: RequestId = 73;
+const VIEW: Viewport = Viewport {
+    width: 360.,
+    height: 640.,
+    scale: 2.,
+};
+const OBSERVE: &str = r#"<!doctype html><script nonce=ok>
+  const log = globalThis.log = [document.readyState]
+  const mark = globalThis.mark = x=>log.push(x)
+  document.addEventListener('readystatechange',()=>mark(document.readyState))
+  document.addEventListener('DOMContentLoaded',()=>mark('DCL'))
+  addEventListener('load',e=>mark(e.target===document?'load':'wrong-target'))
+  addEventListener('pageshow',e=>mark('show:'+e.persisted))
+  addEventListener('pagehide',e=>mark('hide:'+e.persisted))
+</script>"#;
+const PIXEL: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x20\0\0\0\x10";
+
+struct Fixture {
+    page: Page,
+    time: u64,
+    _images: ImageBackend,
+}
+impl Fixture {
+    fn new(url: &str) -> PortResult<Self> {
+        Self::with_headers(url, vec![])
+    }
+    fn with_headers(url: &str, mut headers: Headers) -> PortResult<Self> {
+        headers.push(("Content-Type".into(), "text/html;charset=utf-8".into()));
+        let policy = DocumentPolicy::web(DOC, url, "shared")?;
+        let client = Rc::new(Client::new(policy.clone(), url, headers.clone())?);
+        let images = ImageBackend::new(|bytes| {
+            if bytes == PIXEL {
+                ImageSize::checked(32, 16)
+            } else {
+                Err(PortError::Invalid)
+            }
+        });
+        let host = Host {
+            viewport: VIEW,
+            generations: Rc::new(Cell::new(DOC.generation)),
+            text: None,
+            images: Some(&images),
+            native_scroll: false,
+        };
+        let page = Page::new(policy, client, url, headers, REQUEST, host)?;
+        Ok(Self {
+            page,
+            time: 40_000_000_000,
+            _images: images,
+        })
+    }
+    fn feed(&mut self, source: &str, eof: bool) -> PortResult<()> {
+        let input = ResponsePart::Bytes(source.as_bytes().to_vec());
+        assert_eq!(self.page.receive(DOC, REQUEST, &input)?, source.len());
+        if eof {
+            self.page.receive(DOC, REQUEST, &ResponsePart::End)?;
+        }
+        self.drain()
+    }
+    fn drain(&mut self) -> PortResult<()> {
+        for _ in 0..256 {
+            self.time += 1_000;
+            if !self.page.pump(self.time)? {
+                return Ok(());
+            }
+        }
+        panic!("non-quiescent task loop: {:?}", self.page.trace)
+    }
+    fn render(&mut self) -> PortResult<Option<MountBatch>> {
+        self.page.render(self.time)
+    }
+    fn commit(&mut self) -> PortResult<MountBatch> {
+        let batch = self.render()?.expect("presentation batch");
+        self.page.ack(batch.generation, batch.revision, true)?;
+        Ok(batch)
+    }
+    fn log(&self) -> PortResult<Vec<String>> {
+        self.page.vm()?.eval("log.slice()")
+    }
+}
+fn click(batch: &MountBatch, id: NodeId) -> Tap {
+    Tap {
+        surface_id: batch.surface_id,
+        generation: batch.generation,
+        revision: batch.revision,
+        view_id: id,
+        x: 3.,
+        y: 2.,
+        monotonic_ns: 77,
+    }
+}
+fn view(batch: &MountBatch, text: &str) -> NodeId {
+    batch
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            MountOp::Create { id, initial, .. } if initial.text.as_deref() == Some(text) => {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no view for {text:?} in {batch:?}"))
+}
+
+#[test]
+fn open_stream_commits_the_first_body_and_signals_before_async_and_eof() -> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/index.html"))?;
+    f.feed(OBSERVE, false)?;
+    assert!(f.render()?.is_none());
+    f.feed(r#"<script async src="/hold.js"></script><body><button id=early>early</button>
+        <script>
+        if(document.readyState==='loading' && document.getElementById('early') && !document.getElementById('late')) {
+            const ack=new Image(); ack.src='ack.png';document.body.appendChild(ack);mark('early')
+        }
+        </script>"#,false)?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/ack.png") && s.requested("/hold.js"))
+    })?;
+    let first = f.commit()?;
+    let early = view(&first, "early");
+    assert!(!f.page.stream.stats().source_ended);
+    assert_eq!(f.log()?, ["loading", "early"]);
+    server.send("/ack.png", 200, "Content-Type: image/png\r\n", PIXEL);
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.realm.client.pending() == 1)
+    })?;
+    let second = f.commit()?;
+    assert!(
+        second
+            .ops
+            .iter()
+            .all(|op| !matches!(op, MountOp::Create { .. }))
+    );
+    assert!(
+        second
+            .ops
+            .iter()
+            .any(|op| matches!(op,MountOp::Update{patch,..} if patch.image.is_some()))
+    );
+    assert!(!f.page.stream.stats().source_ended);
+    f.feed("<p id=late>late</p>", true)?;
+    assert_eq!(f.log()?, ["loading", "early", "interactive", "DCL"]);
+    let third = f.commit()?;
+    assert!(
+        !third
+            .ops
+            .iter()
+            .any(|op| matches!(op,MountOp::Create{id,..} if *id==early))
+    );
+    server.send(
+        "/hold.js",
+        200,
+        "Content-Type: text/javascript\r\n",
+        b"mark('async')",
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.complete())
+    })?;
+    assert_eq!(
+        f.log()?,
+        [
+            "loading",
+            "early",
+            "interactive",
+            "DCL",
+            "async",
+            "complete",
+            "load",
+            "show:false"
+        ]
+    );
+    assert!(f.page.vm()?.eval::<bool>(r#"
+      performance.getEntriesByType('resource').map(x=>x.name.split('/').pop()).join()==='ack.png,hold.js' &&
+      performance.getEntriesByType('resource')[0].responseEnd < performance.getEntriesByType('resource')[1].responseEnd
+    "#)?);
+    println!(
+        "Early native batch acknowledged before EOF and held async. Real image GET and incremental update observed."
+    );
+    Ok(())
+}
+
+#[test]
+fn stylesheet_blocks_first_commit_without_postponing_dom_content_loaded_directly() -> PortResult<()>
+{
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/index.html"))?;
+    f.feed(
+        &format!("{OBSERVE}<link rel=stylesheet href=delay.css><body><button>waiting</button>"),
+        true,
+    )?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/delay.css"))
+    })?;
+    assert_eq!(f.log()?, ["loading", "interactive", "DCL"]);
+    for _ in 0..4 {
+        assert!(f.render()?.is_none());
+    }
+    server.send(
+        "/delay.css",
+        200,
+        "Content-Type: text/css\r\n",
+        b"button{width:123px;background-color:#24714c}",
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.complete())
+    })?;
+    let batch = f.commit()?;
+    assert_eq!(batch.revision, 1);
+    let id = view(&batch, "waiting");
+    assert!(batch.ops.iter().any(|op|matches!(op,MountOp::Create{id:target,initial,..}
+      if *target==id && initial.frame.unwrap().width==123. && initial.background==Some(0x24714cff))));
+    assert!(f.page.vm()?.eval::<bool>(
+        "document.querySelector('link').sheet.ownerNode===document.querySelector('link')"
+    )?);
+    assert_eq!(
+        f.log()?,
+        [
+            "loading",
+            "interactive",
+            "DCL",
+            "complete",
+            "load",
+            "show:false"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn failed_images_release_load_and_lazy_images_do_not_block_it() -> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/index.html"))?;
+    f.feed(
+        &format!(
+            r#"{OBSERVE}<body><img id=bad src=missing.png><img id=lazy src=later.png loading=lazy>
+        <script>document.getElementById('bad').onerror=()=>mark('failed')</script>"#
+        ),
+        true,
+    )?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/missing.png"))
+    })?;
+    assert!(!f.page.complete());
+    assert_eq!(f.page.graph.borrow().pending().lazy, 1);
+    server.send(
+        "/missing.png",
+        404,
+        "Content-Type: text/plain\r\n",
+        b"missing",
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.complete())
+    })?;
+    assert_eq!(
+        f.log()?,
+        [
+            "loading",
+            "interactive",
+            "DCL",
+            "failed",
+            "complete",
+            "load",
+            "show:false"
+        ]
+    );
+    assert_eq!(server.requests.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn persisted_restore_reuses_vm_dom_ack_and_timer_without_reinitializing() -> PortResult<()> {
+    let mut f = Fixture::new(URL)?;
+    f.feed(
+        &format!(
+            r#"{OBSERVE}<body><button>same</button><script>
+        globalThis.saved=document.querySelector('button')
+        saved.onclick=()=>mark('tapped')
+        setTimeout(()=>mark('timer'),20)
+        mark('init')</script>"#
+        ),
+        true,
+    )?;
+    let first = f.render()?.unwrap();
+    assert_eq!(f.page.hide(true, f.time), Err(PortError::Busy));
+    f.page.ack(DOC.generation, first.revision, true)?;
+    let retained = f.page.vm()?;
+    f.page.hide(true, f.time)?;
+    f.time += 4_000_000_000;
+    assert_eq!(f.page.pump(f.time), Err(PortError::Stale));
+    assert_eq!(
+        f.page.click(click(&first, view(&first, "same"))),
+        Err(PortError::Stale)
+    );
+    assert!(matches!(f.page.render(f.time), Err(PortError::Stale)));
+    assert_eq!(
+        retained.eval::<bool>("document.hidden"),
+        Err(PortError::Stale)
+    );
+    f.page.restore(f.time)?;
+    assert_eq!(f.page.restore(f.time), Err(PortError::Stale));
+    assert!(Rc::ptr_eq(&retained, &f.page.vm()?));
+    assert!(retained.eval::<bool>("!document.hidden&&saved===document.querySelector('button')")?);
+    f.drain()?;
+    assert!(f.render()?.is_none());
+    f.page.click(click(&first, view(&first, "same")))?;
+    f.time += 21_000_000;
+    f.drain()?;
+    assert_eq!(
+        f.log()?,
+        [
+            "loading",
+            "init",
+            "interactive",
+            "DCL",
+            "complete",
+            "load",
+            "show:false",
+            "hide:true",
+            "show:true",
+            "tapped",
+            "timer"
+        ]
+    );
+    f.page.hide(false, f.time)?;
+    assert_eq!(
+        retained.execute("throw Error('stale')"),
+        Err(PortError::Closed)
+    );
+    Ok(())
+}
+
+#[test]
+fn replacement_from_a_timer_after_load_invalidates_old_input_and_ack() -> PortResult<()> {
+    let mut f = Fixture::new(URL)?;
+    f.feed(&format!("{OBSERVE}<body><button>before</button>"), true)?;
+    let old = f.page.vm()?;
+    let previous = f.render()?.unwrap();
+    old.execute("setTimeout(()=>{document.open();document.write('<body><button>after</button>');document.close()},0)")?;
+    f.drain()?;
+    assert_eq!(f.page.identity().generation, DOC.generation + 1);
+    assert_eq!(old.execute("globalThis.bad=true"), Err(PortError::Closed));
+    assert_eq!(
+        f.page.receive(DOC, REQUEST, &ResponsePart::End),
+        Err(PortError::Stale)
+    );
+    assert_eq!(
+        f.page.ack(DOC.generation, previous.revision, true),
+        Err(PortError::Stale)
+    );
+    assert_eq!(
+        f.page.click(click(&previous, view(&previous, "before"))),
+        Err(PortError::Stale)
+    );
+    let batch = f.commit()?;
+    view(&batch, "after");
+    assert!(f.page.complete());
+    Ok(())
+}
+
+#[test]
+fn child_document_origin_visibility_message_and_native_identity_are_scoped() -> PortResult<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let data=STANDARD.encode(r#"<!doctype html><button id=b>child</button><script>
+        const button=document.getElementById('b')
+        button.onclick=()=>parent.postMessage({label:'tap'},'*')
+        const payload={label:document.readyState,seen:!!button,later:!!document.getElementById('later')}
+        payload.self=payload; parent.postMessage(payload,'*');parent.postMessage('wrong','https://other.test')
+        </script><div id=later></div>"#);
+    let mut f = Fixture::new(URL)?;
+    f.feed(&format!(r#"{OBSERVE}<body><script>
+        addEventListener('message',e=>mark([e.origin,e.source===frames[0],e.data.label,e.data.seen,e.data.later,e.data.self===e.data].join('|')))
+        </script><button>parent</button><iframe id=frame style="display:block;width:220px;height:80px" src="data:text/html;base64,{data}"></iframe>"#),true)?;
+    assert!(f.page.complete());
+    let log = f.log()?;
+    assert!(
+        log.iter().any(|s| s == "null|true|loading|true|false|true"),
+        "{log:?}"
+    );
+    assert_eq!(log.iter().filter(|s| s.starts_with("null")).count(), 1);
+    let batch = f.commit()?;
+    let parent = view(&batch, "parent");
+    let child = view(&batch, "child");
+    assert_ne!(parent, child);
+    assert!(child > u32::MAX as u64);
+    let tap = click(&batch, child);
+    f.page.click(tap)?;
+    f.drain()?;
+    assert_eq!(f.log()?.last().unwrap(), "null|true|tap|||false");
+    let old = f.page.children.values().next().unwrap().page.vm()?;
+    f.page
+        .vm()?
+        .execute("document.getElementById('frame').srcdoc='<button>new child</button>'")?;
+    f.drain()?;
+    assert_eq!(old.execute("throw Error('stale')"), Err(PortError::Closed));
+    assert_eq!(f.page.click(tap), Err(PortError::Stale));
+    let changed = f.commit()?;
+    assert_ne!(view(&changed, "new child"), child);
+    assert!(
+        changed
+            .ops
+            .iter()
+            .any(|op| matches!(op,MountOp::Destroy{id} if *id==child))
+    );
+    assert!(
+        !changed
+            .ops
+            .iter()
+            .any(|op| matches!(op,MountOp::Create{id,..} if *id==parent))
+    );
+    assert_eq!(
+        f.page.ack(DOC.generation, batch.revision, true),
+        Err(PortError::Stale)
+    );
+    assert_eq!(f.page.click(tap), Err(PortError::Stale));
+    Ok(())
+}
+
+#[test]
+fn bounded_font_sources_validate_directories_before_native_registration() -> PortResult<()> {
+    let ttf = include_bytes!("fonts/square.ttf");
+    for bytes in [
+        ttf.as_slice(),
+        include_bytes!("fonts/square.woff").as_slice(),
+        include_bytes!("fonts/square.woff2").as_slice(),
+    ] {
+        let decoded = super::fonts::decode(bytes)?;
+        assert_eq!(&decoded[..4], &[0, 1, 0, 0]);
+        assert!(decoded.windows(4).any(|b| b == b"glyf"));
+        assert!(super::fonts::decode(&bytes[..bytes.len() / 2]).is_err());
+        let mut oversized = bytes.to_vec();
+        oversized[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
+        if bytes != ttf {
+            assert_eq!(super::fonts::decode(&oversized), Err(PortError::Quota))
+        }
+    }
+    let mut table = include_bytes!("fonts/square.woff").to_vec();
+    table[56..60].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert_eq!(super::fonts::decode(&table), Err(PortError::Quota));
+    let mut overlapping = ttf.to_vec();
+    let start = overlapping[20..24].to_vec();
+    overlapping[36..40].copy_from_slice(&start);
+    assert!(super::fonts::decode(&overlapping).is_err());
+    Ok(())
+}
+
+#[test]
+fn late_font_falls_back_to_valid_source_and_registry_survives_only_cached_lifetime()
+-> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/index.html"))?;
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let retired = Rc::new(RefCell::new(Vec::new()));
+    let (records, released) = (seen.clone(), retired.clone());
+    f.page.set_asset_handler(
+        Rc::new(move |id, scope, asset, bytes| {
+            let Asset::Font(face) = asset else {
+                return Err(PortError::Unsupported);
+            };
+            assert_eq!(id, DOC);
+            assert_ne!(scope, 0);
+            assert!(face.family.eq_ignore_ascii_case("Square"));
+            assert_eq!(&bytes[..4], &[0, 1, 0, 0]);
+            records.borrow_mut().push(scope);
+            Ok(())
+        }),
+        Rc::new(move |scope| released.borrow_mut().push(scope)),
+    )?;
+    f.feed(
+        r#"<!doctype html><style>
+       @font-face{font-family:Square;src:url(a.woff2),url(b.woff2)}
+       p{font-family:Square,serif;font-size:19px}
+       </style><body><p>IIII</p><span>unchanged</span>"#,
+        true,
+    )?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/a.woff2"))
+    })?;
+    let first = f.commit()?;
+    let affected = view(&first, "IIII");
+    let installed = view(&first, "unchanged");
+    let before = first
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            MountOp::Create { id, initial, .. } if *id == affected => initial.font.as_ref(),
+            _ => None,
+        })
+        .expect("initial font");
+    assert_eq!(before.size, 19.);
+    assert_eq!(before.revision as u32, 0);
+    assert_ne!(
+        first.encode_for_host(true, true)?,
+        first.encode_with_layout(true)?
+    );
+    let mut legacy = first.clone();
+    for op in &mut legacy.ops {
+        if let MountOp::Create { initial, .. } = op {
+            initial.font = None
+        }
+    }
+    assert_eq!(first.encode()?, legacy.encode()?);
+    assert_eq!(
+        first.encode_with_layout(true)?,
+        legacy.encode_with_layout(true)?
+    );
+    server.send("/a.woff2", 200, "Content-Type: font/woff2\r\n", b"invalid");
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/b.woff2"))
+    })?;
+    assert!(seen.borrow().is_empty());
+    server.send(
+        "/b.woff2",
+        200,
+        "Content-Type: font/woff2\r\n",
+        include_bytes!("fonts/square.woff2"),
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(!seen.borrow().is_empty() && f.page.complete())
+    })?;
+    assert_eq!(seen.borrow().len(), 1);
+    let mut late = f.commit()?;
+    assert!(
+        late.ops
+            .iter()
+            .all(|op| matches!(op,MountOp::Update{id,..} if *id!=installed))
+    );
+    let changed = late
+        .ops
+        .iter_mut()
+        .find_map(|op| match op {
+            MountOp::Update { id, patch } if *id == affected => patch.font.as_mut(),
+            _ => None,
+        })
+        .expect("registered font");
+    assert_eq!(changed.revision, before.revision + 1);
+    assert_eq!(changed.size, 19.);
+    assert!(changed.family.eq_ignore_ascii_case("square"));
+    changed.size = f32::NAN;
+    assert_eq!(late.encode_for_host(true, true), Err(PortError::Invalid));
+    assert!(late.encode_with_layout(true).is_ok());
+    f.page.hide(true, f.time)?;
+    assert!(retired.borrow().is_empty());
+    f.page.restore(f.time + 10000)?;
+    f.page.close();
+    f.page.close();
+    assert_eq!(*retired.borrow(), *seen.borrow());
+    Ok(())
+}
+
+#[test]
+fn navigation_requested_during_a_parser_turn_is_forwarded_only_once() -> PortResult<()> {
+    let mut f = Fixture::new(URL)?;
+    f.feed("<body><script>location.assign('/from-page')</script>", true)?;
+    let nav = f.page.take_navigation()?.unwrap();
+    assert_eq!(nav.url.as_str(), "https://fixture.test/from-page");
+    assert_eq!(nav.method, "GET");
+    assert!(f.page.take_navigation()?.is_none());
+    Ok(())
+}
+
+#[test]
+fn policy_filters_first_base_and_local_frames_before_script_execution() -> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::with_headers(
+        &server.url("/dir/index.html"),
+        vec![(
+            "Content-Security-Policy".into(),
+            "base-uri 'none'; frame-src 'none'; script-src 'nonce-ok'; style-src 'nonce-ok'".into(),
+        )],
+    )?;
+    f.feed(r#"<base href="/denied/"><link rel=stylesheet nonce="ok" title="a" title="b" href="dup.css">
+        <body><iframe src="data:text/html,&lt;button&gt;bad&lt;/button&gt;"></iframe>
+        <iframe srcdoc="&lt;script&gt;parent.postMessage('should not run','*')&lt;/script&gt;&lt;button&gt;child&lt;/button&gt;"></iframe>
+        <script nonce=ok>globalThis.messages=[];addEventListener('message',e=>messages.push(e.data))</script>
+        <img src="icon.png">"#,true)?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/dir/icon.png"))
+    })?;
+    assert_eq!(f.page.graph.borrow().base().path(), "/dir/index.html");
+    assert!(!server.requested("/dir/dup.css"));
+    server.send("/dir/icon.png", 200, "Content-Type: image/png\r\n", PIXEL);
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.complete())
+    })?;
+    assert_eq!(f.page.children.len(), 1);
+    assert!(f.page.vm()?.eval::<bool>("messages.length===0")?);
+    Ok(())
+}
+
+#[test]
+fn viewport_activates_only_intersecting_lazy_items_and_body_removal_clears_the_scene()
+-> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/doc"))?;
+    f.feed(
+        r#"<body><button>previous</button>
+        <img style="display:block;width:32px;height:16px" loading=lazy src="visible.png">
+        <div style="height:900px"></div>
+        <img style="display:block;width:32px;height:16px" loading=lazy src="below.png">"#,
+        true,
+    )?;
+    assert!(f.page.complete());
+    assert_eq!(f.page.graph.borrow().pending().lazy, 2);
+    let first = f.commit()?;
+    let previous = view(&first, "previous");
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/visible.png"))
+    })?;
+    assert!(!server.requested("/below.png"));
+    assert_eq!(f.page.graph.borrow().pending().lazy, 1);
+    server.send("/visible.png", 200, "Content-Type: image/png\r\n", PIXEL);
+    f.page.vm()?.eval::<()>("document.body.remove()")?;
+    f.drain()?;
+    let removal = f.commit()?;
+    assert!(
+        removal
+            .ops
+            .iter()
+            .any(|op| matches!(op,MountOp::Destroy{id} if *id==previous))
+    );
+    Ok(())
+}
+
+#[test]
+fn held_tls_fixture_advances_only_through_native_mount_and_trusted_clicks() {
+    with_held_fixture(drive_held)
+}
+#[test]
+fn url_surface_restores_parked_scene_then_document_open_replaces_owner() {
+    with_held_fixture(drive_restoration)
+}
+
+fn with_held_fixture(drive: fn(&str) -> PortResult<()>) {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let work = tempfile::tempdir().unwrap();
+    let log = work.path().join("http.jsonl");
+    let mut fixture = Command::new("node")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/lifecycle/fixture.mjs"
+        ))
+        .arg(&log)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut config = String::new();
+    BufReader::new(fixture.stdout.take().unwrap())
+        .read_line(&mut config)
+        .unwrap();
+    let outcome = std::panic::catch_unwind(|| drive(&config));
+    drop(fixture.stdin.take());
+    let child = fixture.wait().unwrap();
+    let trace = std::fs::read_to_string(log).unwrap_or_default();
+    eprintln!("S05 loopback trace {trace}");
+    outcome.unwrap().unwrap();
+    assert!(child.success());
+    assert!(!trace.contains("error"));
+    assert!(trace.contains("open async") && trace.contains("end /held.css"));
+}
+
+fn drive_held(config: &str) -> PortResult<()> {
+    use crate::{navigation::Navigation, network::Profile, storage::Database};
+    use std::time::{Duration, Instant};
+    let env: serde_json::Value = serde_json::from_str(config).unwrap();
+    let profile = Profile::new(Database::memory()?, "held")?
+        .with_root(env["ca"].as_str().unwrap().as_bytes())?;
+    let mut url = env["url"].as_str().unwrap().to_owned();
+    let images = ImageBackend::new(|bytes| {
+        if bytes.get(..4) == Some(b"\x89PNG") {
+            ImageSize::checked(24, 12)
+        } else {
+            Err(PortError::Invalid)
+        }
+    });
+    let generations = Rc::new(Cell::new(DOC.generation));
+    let start = Instant::now();
+    let mut phases = Vec::new();
+    for offset in 0..2 {
+        let id = DocumentId {
+            generation: DOC.generation + offset,
+            ..DOC
+        };
+        generations.set(id.generation);
+        let policy = DocumentPolicy::web(id, &url, "reader")?;
+        let network = profile.connect(policy.clone(), &url, vec![])?;
+        network.start(Navigation::get(&url)?.resource(id, REQUEST))?;
+        let mut active = None::<Page>;
+        let mut eof = false;
+        let mut target = None;
+        loop {
+            assert!(
+                start.elapsed() < Duration::from_secs(18),
+                "page stopped at {phases:?}"
+            );
+            let now = start.elapsed().as_nanos() as u64;
+            if let Some((_, part)) = network.poll()? {
+                match part {
+                    ResponsePart::Head {
+                        final_url, headers, ..
+                    } => {
+                        let client =
+                            profile.connect(policy.clone(), &final_url, headers.clone())?;
+                        let mut page = Page::new(
+                            policy.clone(),
+                            Rc::new(client),
+                            &final_url,
+                            headers,
+                            REQUEST,
+                            Host {
+                                viewport: VIEW,
+                                text: None,
+                                images: Some(&images),
+                                native_scroll: false,
+                                generations: generations.clone(),
+                            },
+                        )?;
+                        page.set_asset_handler(Rc::new(|_, _, _, _| Ok(())), Rc::new(|_| {}))?;
+                        active = Some(page);
+                    }
+                    ResponsePart::Bytes(ref bytes) => assert_eq!(
+                        active.as_mut().unwrap().receive(id, REQUEST, &part)?,
+                        bytes.len()
+                    ),
+                    ResponsePart::End => {
+                        active.as_mut().unwrap().receive(id, REQUEST, &part)?;
+                        eof = true
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            if let Some(page) = active.as_mut() {
+                for _ in 0..8 {
+                    if !page.pump(now)? {
+                        break;
+                    }
+                }
+                if let Some(batch) = page.render(now)? {
+                    page.ack(id.generation, batch.revision, true)?;
+                    for op in &batch.ops {
+                        let (node, props) = match op {
+                            MountOp::Create {
+                                id,
+                                view: ViewKind::Button,
+                                initial,
+                            } => (*id, initial),
+                            MountOp::Update { id, patch } if target == Some(*id) => (*id, patch),
+                            _ => continue,
+                        };
+                        let Some(label) = props.text.as_deref() else {
+                            continue;
+                        };
+                        target = Some(node);
+                        if label == "Waiting" {
+                            continue;
+                        }
+                        phases.push(label.to_string());
+                        match label {
+                            "Before EOF" => assert!(!eof),
+                            "Interactive" => assert!(eof && !page.complete()),
+                            "Ready" => assert!(eof && page.complete()),
+                            "Styled first" => {
+                                assert_eq!(props.frame.unwrap().width, 123.);
+                                continue;
+                            }
+                            other => panic!("unexpected button {other}"),
+                        }
+                        page.click(click(&batch, node))?;
+                    }
+                }
+                if let Some(nav) = page.take_navigation()? {
+                    assert_eq!(offset, 0);
+                    url = nav.url.to_string();
+                    break;
+                }
+                if offset == 1 && page.complete() && target.is_some() {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    assert_eq!(
+        phases,
+        ["Before EOF", "Interactive", "Ready", "Styled first"]
+    );
+    Ok(())
+}
+
+fn drive_restoration(config: &str) -> PortResult<()> {
+    use crate::{
+        document::Surface,
+        network::Profile,
+        remote::{Kind, Settings},
+        storage::Database,
+    };
+    use std::time::{Duration, Instant};
+    let env: serde_json::Value = serde_json::from_str(config).unwrap();
+    let profile = Profile::new(Database::memory()?, "held")?
+        .with_root(env["ca"].as_str().unwrap().as_bytes())?;
+    let mut surface = Surface::new(DOC.surface, VIEW)?;
+    surface.configure_remote(Settings {
+        profile,
+        account: "reader".into(),
+        scripting: true,
+    })?;
+    surface.set_image_backend(ImageBackend::new(|_| ImageSize::checked(24, 12)))?;
+    surface.set_asset_backend(AssetHandlers {
+        install: Rc::new(|_, _, _, _| Ok(())),
+        release: Rc::new(|_| {}),
+    })?;
+    surface.load_url(env["url"].as_str().unwrap())?;
+    let start = Instant::now();
+    let mut commits = Vec::new();
+    let mut labels = Vec::new();
+    let mut target = None;
+    let mut article = None;
+    let mut saved = None;
+    loop {
+        assert!(
+            start.elapsed() < Duration::from_secs(25),
+            "stopped at {labels:?} commits {commits:?}"
+        );
+        let event = surface.remote_step_with_cache(start.elapsed().as_nanos() as u64, true)?;
+        assert_ne!(event.kind, Kind::Failed);
+        if event.kind == Kind::Commit {
+            assert!(commits.last().is_none_or(|&old| old < event.generation));
+            match commits.len() {
+                0 => {
+                    assert_eq!((event.views.park, event.views.restore), (0, 0));
+                    article = Some(surface.vm()?);
+                }
+                1 => {
+                    assert_eq!((event.views.park, event.views.restore), (commits[0], 0));
+                    target = None;
+                    assert_eq!(
+                        article.as_ref().unwrap().eval::<bool>("true"),
+                        Err(PortError::Stale)
+                    );
+                }
+                2 => {
+                    assert_eq!(event.views.restore, commits[0]);
+                    assert!(Rc::ptr_eq(article.as_ref().unwrap(), &surface.vm()?));
+                    let tap: Tap = saved.unwrap();
+                    target = Some(tap.view_id);
+                    assert_eq!(
+                        surface.ack(tap.generation, tap.revision, true),
+                        Err(PortError::Stale)
+                    );
+                    assert_eq!(surface.click(tap), Err(PortError::Stale));
+                }
+                3 => {
+                    assert_eq!((event.views.park, event.views.restore), (0, 0));
+                    assert!(!Rc::ptr_eq(article.as_ref().unwrap(), &surface.vm()?));
+                    assert!(article.as_ref().unwrap().eval::<bool>("true").is_err());
+                    target = None;
+                }
+                _ => panic!("extra commit {event:?}"),
+            }
+            commits.push(event.generation);
+        }
+        if surface.generation().is_some()
+            && let Some(batch) = surface.flush()?
+        {
+            assert_eq!(Some(&batch.generation), commits.last());
+            surface.ack(batch.generation, batch.revision, true)?;
+            for op in &batch.ops {
+                let (node, props) = match op {
+                    MountOp::Create {
+                        id,
+                        view: ViewKind::Button,
+                        initial,
+                    } => (*id, initial),
+                    MountOp::Update { id, patch } if target == Some(*id) => (*id, patch),
+                    MountOp::Create { .. } if commits.len() == 3 => {
+                        panic!("restored page recreated views")
+                    }
+                    _ => continue,
+                };
+                target = Some(node);
+                let Some(label) = props.text.as_deref() else {
+                    continue;
+                };
+                if label == "Waiting" {
+                    continue;
+                }
+                labels.push(label.to_owned());
+                let tap = click(&batch, node);
+                match label {
+                    "Before EOF" | "Interactive" => {}
+                    "Ready" => saved = Some(tap),
+                    "Styled first" => assert_eq!(props.frame.unwrap().width, 123.),
+                    "Restored" => {
+                        assert_eq!(commits.len(), 3);
+                        surface.vm()?.eval::<()>("document.open();document.write('<body><button>Replaced</button>');document.close()")?;
+                        continue;
+                    }
+                    "Replaced" => {
+                        assert_eq!(commits.len(), 4);
+                        assert_eq!(
+                            labels,
+                            [
+                                "Before EOF",
+                                "Interactive",
+                                "Ready",
+                                "Styled first",
+                                "Restored",
+                                "Replaced"
+                            ]
+                        );
+                        return Ok(());
+                    }
+                    other => panic!("unexpected button {other}"),
+                }
+                surface.click(tap)?;
+            }
+        }
+        if !event.work {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+#[test]
+fn strict_dynamic_trust_does_not_authorize_a_new_inline_script_body() -> PortResult<()> {
+    let mut f = Fixture::with_headers(
+        URL,
+        vec![(
+            "Content-Security-Policy".into(),
+            "script-src 'nonce-ok' 'strict-dynamic' 'unsafe-inline'".into(),
+        )],
+    )?;
+    f.feed(
+        &format!(
+            r#"{OBSERVE}<body><script>mark("parser-blocked")</script>
+        <script nonce=ok>
+        for (const [name, nonce] of [["dynamic-blocked",""],["dynamic-allowed","ok"]]) {{
+            const script = document.createElement("script")
+            if (nonce) script.setAttribute("nonce", nonce)
+            script.textContent = "mark('" + name + "')"
+            document.body.appendChild(script)
+        }}
+        </script>"#
+        ),
+        true,
+    )?;
+    let log = f.log()?;
+    assert!(log.iter().any(|s| s == "dynamic-allowed"), "{log:?}");
+    assert!(!log.iter().any(|s| s.ends_with("-blocked")), "{log:?}");
+    assert!(f.page.complete());
+    Ok(())
+}

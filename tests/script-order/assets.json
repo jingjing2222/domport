@@ -1,0 +1,10 @@
+{
+  "a.js": "mark('A:'+document.readyState); Promise.resolve().then(()=>mark('A-microtask'))",
+  "between.mjs": "mark('module:'+(document.currentScript===null)); await new Promise(r=>globalThis.continueModule=r); mark('resumed')",
+  "b.js": "mark('B'); continueModule()",
+  "held.css": "#box{width:123px}",
+  "classic.js": "mark('classic:'+getComputedStyle(document.getElementById('box')).width+':'+!!document.getElementById('sentinel')+':'+document.currentScript.getAttribute('src'));Promise.resolve().then(()=>mark('classic-microtask'))",
+  "first.js": "mark('dynamic-A')",
+  "last.js": "mark('dynamic-B')",
+  "natural.js": "mark('natural')"
+}
