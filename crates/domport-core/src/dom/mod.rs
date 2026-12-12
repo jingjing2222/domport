@@ -92,6 +92,7 @@ impl Tree {
 
 pub struct Document {
     id: DocumentId,
+    presentation: Generation,
     viewport: Viewport,
     closed: bool,
     next_id: NodeId,
@@ -138,6 +139,7 @@ impl Document {
         }
         let mut result = Self {
             id,
+            presentation: id.generation,
             viewport,
             closed: false,
             next_id: 2,
@@ -380,6 +382,22 @@ impl Document {
     pub fn applied_node(&self, view: NodeId) -> PortResult<Option<NodeId>> {
         self.check()?;
         Ok(self.mount.applied_node(view))
+    }
+    /// Restoring the native hierarchy does not replace the JavaScript realm.
+    /// Only the active presentation may supply native input and plan replies.
+    pub fn presentation_id(&self) -> DocumentId {
+        DocumentId {
+            generation: self.presentation,
+            ..self.id
+        }
+    }
+    pub fn resume_presentation(&mut self, generation: Generation) -> PortResult<()> {
+        self.check()?;
+        if generation <= self.presentation {
+            return Err(PortError::Stale);
+        }
+        self.presentation = generation;
+        Ok(())
     }
     pub fn set_native_scroll(&mut self, enabled: bool) -> PortResult<()> {
         self.check()?;

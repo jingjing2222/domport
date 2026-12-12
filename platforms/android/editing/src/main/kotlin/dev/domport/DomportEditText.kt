@@ -45,6 +45,11 @@ internal class DomportEditText(context: Context) : EditText(context) {
         coordinator = null
         connection++
         clearFocus()
+        sequence = 0L
+        command = 0L
+        previous = null
+        isFocusable = false
+        isFocusableInTouchMode = false
     }
 
     fun install(row: EditorPlan.Row, owner: EditorCoordinator) {

@@ -131,7 +131,7 @@ impl Tree {
             return Ok(None);
         }
         let sequence = self.sequence.checked_add(1).ok_or(PortError::Quota)?;
-        let data = wire::encode(doc.identity(), version.revision, sequence, &rows)?;
+        let data = wire::encode(doc.presentation_id(), version.revision, sequence, &rows)?;
         let result = transfer(data)?;
         self.sequence = sequence;
         self.last = Some(version);
@@ -141,7 +141,7 @@ impl Tree {
     }
 
     pub fn validate(&self, doc: &Document, editors: &Editors, request: Request) -> PortResult<()> {
-        if request.document != doc.identity()
+        if request.document != doc.presentation_id()
             || request.revision != doc.applied_revision()
             || request.sequence != self.sequence
             || self.last != Some(Version::current(doc, editors))

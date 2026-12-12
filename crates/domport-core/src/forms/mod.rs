@@ -150,6 +150,21 @@ pub struct Editors {
 }
 
 impl Editors {
+    /// Keep DOM values and selections. Retire the unacknowledged native
+    /// connection and republish each mounted control under a new command.
+    pub fn resume_presentation(&mut self) {
+        self.sequence = 0;
+        self.scanned = None;
+        self.commands.clear();
+        self.queued_bytes = 0;
+        for field in self.controls.values_mut() {
+            field.mounted = None;
+            field.native = 0;
+            field.native_base = None;
+            field.state.marked = None;
+            field.pending_value = None;
+        }
+    }
     pub(crate) fn revision(&self) -> u64 {
         self.serial
     }
@@ -342,6 +357,10 @@ impl Editors {
     /// Validate against the acknowledged view revision before running any
     /// handlers. Never hold a borrow of the editor model across user code.
     pub fn prepare(&mut self, doc: &Document, mut event: Edit) -> PortResult<Pending> {
+        if event.source.generation != doc.presentation_id().generation {
+            return Err(PortError::Stale);
+        }
+        event.source.generation = doc.identity().generation;
         if event.sequence <= self.sequence || event.source.monotonic_ns == 0 {
             return Err(PortError::Stale);
         }
@@ -519,7 +538,7 @@ impl Editors {
             self.queued_bytes = 0;
             return Ok(None);
         }
-        let identity = doc.identity();
+        let identity = doc.presentation_id();
         let mut bytes = b"DPE1".to_vec();
         bytes.extend((self.commands.len() as u32).to_le_bytes());
         for id in [identity.surface, identity.generation, revision] {

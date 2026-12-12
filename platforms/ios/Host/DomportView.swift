@@ -117,6 +117,7 @@ import UIKit
         let incoming = restore == 0 ? nil : parked
         parked = nil
         if park != 0 {
+            for case let editor as EditorBox in views.values { editor.retirePresentation() }
             endEditing(true)
             let roots = subviews.filter { ids[ObjectIdentifier($0)] != nil }
             parked = Parked(generation: generation, tree: tree, views: views, ids: ids, roots: roots,

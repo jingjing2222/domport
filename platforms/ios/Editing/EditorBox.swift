@@ -70,6 +70,14 @@ import UIKit
     private var previous: EditorText?
     private var depth = 0
 
+    func retirePresentation() {
+        coordinator = nil
+        sequence = 0
+        command = 0
+        expectedFocus = false
+        previous = nil
+    }
+
     func apply(_ row: EditorPlan.Row, coordinator: EditorCoordinator) {
         self.coordinator = coordinator
         viewId = row.view

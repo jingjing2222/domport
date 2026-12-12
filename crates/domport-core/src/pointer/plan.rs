@@ -44,7 +44,7 @@ pub struct Plan {
 impl Plan {
     pub fn prepare(doc: &mut Document, sequence: u64) -> PortResult<Self> {
         let mut plan = Self::default();
-        let id = doc.identity();
+        let id = doc.presentation_id();
         plan.bytes.extend(*b"DPS1");
         plan.bytes.extend(0u32.to_le_bytes());
         for value in [id.surface, id.generation, doc.applied_revision(), sequence] {
