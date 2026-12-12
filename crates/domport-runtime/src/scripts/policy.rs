@@ -27,6 +27,9 @@ pub struct InlineScript<'a> {
 /// The embedding W11 policy decides whether inline source is authorized.
 /// Dynamic scripts and document.write use this exact same decision point.
 pub trait ScriptPolicy {
+    fn scripting(&self) -> bool {
+        true
+    }
     fn check_inline(&self, script: InlineScript<'_>) -> PortResult<()>;
     fn allow_replacement(&self) -> bool {
         false

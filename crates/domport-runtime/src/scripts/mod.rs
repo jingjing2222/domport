@@ -293,9 +293,6 @@ impl Scripts {
         self.note(node, Queue::Blocking, Stage::Skipped)
     }
     fn failed(&self, node: NodeId, queue: Queue, error: Failure, external: bool) {
-        if matches!(&error,Failure::Network(s) if s.starts_with("CSP:")) {
-            self.report(Report::Policy("external".into()))
-        }
         if external {
             self.report(Report::Element(node, false))
         } else if let Failure::Policy(PortError::Exception(ref message)) = error {
@@ -314,6 +311,10 @@ impl Scripts {
         forced: Option<bool>,
         duplicate: bool,
     ) -> PortResult<Prepared> {
+        if !self.scripting() {
+            self.skip(node);
+            return Ok(Prepared::Handled);
+        }
         let Some(kind) = policy::classify(&attrs) else {
             self.skip(node);
             return Ok(Prepared::Handled);
@@ -388,6 +389,11 @@ impl Scripts {
         } else {
             Input::Inline(source)
         };
+        match &input {
+            Input::Classic(ticket) => resources.associate(*ticket, node),
+            Input::Module(key) if external => q.modules.associate(&mut resources, key, node),
+            _ => {}
+        }
         let barrier = if matches!(queue, Queue::Blocking | Queue::Deferred) {
             resources.script_barrier()
         } else {
@@ -457,7 +463,7 @@ impl Scripts {
                 resources.complete(ticket, result.as_ref().map(|_| ()).map_err(Clone::clone));
                 result
             }
-            Input::Inline(text) => Ok((text, base.into())),
+            Input::Inline(text) => Ok((text, base.to_string())),
             Input::Module(key) => {
                 let ready = self
                     .queues
@@ -479,6 +485,19 @@ impl Scripts {
                 }
             }
         };
+        if matches!(&script, Err(Failure::Network(reason)) if reason.starts_with("CSP:")) {
+            let blocked = base.join(attr(&attrs, "src")).map_or_else(
+                |_| String::new(),
+                |url| {
+                    if url.origin() == base.origin() {
+                        url.to_string()
+                    } else {
+                        url.origin().ascii_serialization()
+                    }
+                },
+            );
+            self.report(Report::Policy(blocked))
+        }
         if queue == Queue::Blocking {
             let point = point.ok_or(PortError::Stale)?;
             let action = match script {
@@ -583,6 +602,14 @@ impl Scripts {
             return Err(PortError::Stale);
         }
         self.request.set(stream.request());
+        // A timer or a load handler can replace a completed document. Check
+        // before dispatching any work queued for its old generation.
+        if stream.replacement_pending() {
+            let Progress::Replaced { document, request } = stream.pump()? else {
+                return Err(PortError::Stale);
+            };
+            return Ok(Step::Replaced { document, request });
+        }
         self.refresh(Discovery::Dynamic)?;
         let advanced = self.advance_modules(&vm)?;
         self.deliver()?;
@@ -659,6 +686,9 @@ enum Prepared {
 }
 
 impl ScriptPort for Scripts {
+    fn scripting(&self) -> bool {
+        self.realm.borrow().policy.scripting()
+    }
     fn prepare(&self, script: &ParserScript, _url: &str) -> PortResult<Action> {
         if self.vm()?.identity() != script.point.document {
             return Err(PortError::Stale);

@@ -664,3 +664,47 @@ fn replacement_revokes_inflight_scripts_and_retained_module_tokens() -> PortResu
     assert!(resources.borrow_mut().next_command().is_none());
     Ok(())
 }
+
+#[test]
+fn disabled_scripting_preserves_noscript_content_without_starting_fetches() -> PortResult<()> {
+    struct Disabled;
+    impl ScriptPolicy for Disabled {
+        fn scripting(&self) -> bool {
+            false
+        }
+        fn check_inline(&self, _: InlineScript<'_>) -> PortResult<()> {
+            panic!("disabled script preparation")
+        }
+    }
+    let vm = Rc::new(Vm::new(Document::empty(DOC, VIEW)?)?);
+    let resources = Rc::new(RefCell::new(Resources::new(
+        DocumentPolicy::web(DOC, PAGE, "test")?,
+        PAGE,
+    )?));
+    let scripts = Scripts::new(&vm, resources.clone(), Rc::new(Disabled))?;
+    let mut stream = DocumentStream::with_scripts(
+        vm.clone(),
+        REQUEST,
+        PAGE,
+        &vec![],
+        Default::default(),
+        scripts.clone(),
+    )?;
+    let input =
+        br#"<!doctype html><body><script>globalThis.ran=1</script><script src="never.js"></script>
+        <noscript><p id=available>Readable</p></noscript>"#;
+    stream.offer(DOC, REQUEST, input)?;
+    stream.finish(DOC, REQUEST)?;
+    for _ in 0..8 {
+        match scripts.step(&mut stream)? {
+            Step::Parsed => break,
+            Step::Yield => {}
+            unexpected => panic!("{unexpected:?}"),
+        }
+    }
+    assert!(vm.eval::<bool>(
+        "typeof ran==='undefined' && document.getElementById('available').textContent==='Readable'"
+    )?);
+    assert!(resources.borrow_mut().next_command().is_none());
+    Ok(())
+}

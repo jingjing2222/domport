@@ -33,6 +33,13 @@ fn inherited(attrs: &Attributes) -> Attributes {
 }
 
 impl Modules {
+    pub fn associate(&self, resources: &mut Resources, key: &str, node: NodeId) {
+        if let Some(record) = self.records.get(key)
+            && let Stage::Loading(ticket) = record.stage
+        {
+            resources.associate(ticket, node)
+        }
+    }
     pub fn request(
         &mut self,
         vm: &Vm<Document>,

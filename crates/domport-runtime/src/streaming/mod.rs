@@ -82,6 +82,11 @@ pub struct Replacement {
 /// S04 policy and execution decisions remain separate from transport. The
 /// default is manual scheduling with no script execution or realm creation.
 pub trait ScriptPort {
+    /// Set at parser construction so noscript text and its descendants
+    /// have the correct tokenization even when the host disables scripting.
+    fn scripting(&self) -> bool {
+        true
+    }
     fn prepare(&self, _script: &ParserScript, _document_url: &str) -> PortResult<Action> {
         Ok(Action::Wait)
     }
@@ -160,7 +165,12 @@ impl DocumentStream {
             return Err(PortError::Invalid);
         }
         let body = Body::new(headers, limits.buffered, limits.decoded)?;
-        let loader = HtmlLoader::new(vm.clone(), final_url, body::charset(headers))?;
+        let loader = HtmlLoader::with_scripting(
+            vm.clone(),
+            final_url,
+            body::charset(headers),
+            scripts.scripting(),
+        )?;
         let weak = Rc::downgrade(&scripts);
         loader.written_policy(Rc::new(move |script| {
             weak.upgrade()
@@ -190,6 +200,9 @@ impl DocumentStream {
 
     pub fn document(&self) -> DocumentId {
         self.vm.identity()
+    }
+    pub fn replacement_pending(&self) -> bool {
+        self.markup.replacing()
     }
     pub fn request(&self) -> RequestId {
         self.request
