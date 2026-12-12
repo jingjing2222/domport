@@ -3,7 +3,7 @@
 use super::{Client, Options, exchange::Exchange};
 use crate::{
     contract::*,
-    navigation::{Action, History, Navigation},
+    navigation::{Action, EntryKey, History, Navigation},
     vm::Vm,
 };
 use domport_core::dom::Document;
@@ -18,9 +18,13 @@ use url::Url;
 
 #[derive(JsLifetime)]
 struct Hooks<'js>(Function<'js>);
+struct QueuedNavigation {
+    request: Navigation,
+    target: Option<EntryKey>,
+}
 pub(super) struct State {
     history: RefCell<History>,
-    navigations: RefCell<VecDeque<Navigation>>,
+    navigations: RefCell<VecDeque<QueuedNavigation>>,
     local_navigation: Cell<bool>,
     vm: RefCell<Weak<Vm<Document>>>,
     requests: RefCell<HashSet<RequestId>>,
@@ -138,15 +142,42 @@ impl Client {
         self.web.navigations.borrow_mut().clear();
     }
     pub fn take_navigation(&self) -> PortResult<Option<Navigation>> {
-        self.policy.require_live()?;
-        Ok(self.web.navigations.borrow_mut().pop_front())
+        Ok(self.take_pinned_navigation()?.map(|(request, _)| request))
     }
-    fn enqueue(&self, nav: Navigation) -> PortResult<()> {
+    pub(crate) fn take_pinned_navigation(
+        &self,
+    ) -> PortResult<Option<(Navigation, Option<EntryKey>)>> {
+        self.policy.require_live()?;
+        let mut queue = self.web.navigations.borrow_mut();
+        while let Some(QueuedNavigation {
+            mut request,
+            target,
+        }) = queue.pop_front()
+        {
+            if let Some(key) = &target {
+                // A synchronous pushState may have moved the cursor, evicted
+                // this entry, or truncated Forward before the next host tick.
+                let action = match self.web.history.borrow().resolve(key) {
+                    Ok(action) => action,
+                    Err(PortError::Stale) => continue,
+                    Err(error) => return Err(error),
+                };
+                // Reload never becomes a same-document traversal, even if
+                // the current entry moved. Commit uses the original key.
+                if request.action != Action::Reload {
+                    request.action = action;
+                }
+            }
+            return Ok(Some((request, target)));
+        }
+        Ok(None)
+    }
+    fn enqueue(&self, request: Navigation, target: Option<EntryKey>) -> PortResult<()> {
         let mut queue = self.web.navigations.borrow_mut();
         if queue.len() >= 16 {
             return Err(PortError::Quota);
         }
-        queue.push_back(nav);
+        queue.push_back(QueuedNavigation { request, target });
         Ok(())
     }
     fn history_info(&self) -> Value {
@@ -185,7 +216,8 @@ impl Client {
                     return Ok(Value::Null);
                 };
                 if !h.traverse_local(doc, d)? {
-                    self.enqueue(request)?;
+                    let target = h.pin(&request.action)?;
+                    self.enqueue(request, target)?;
                     return Ok(Value::Null);
                 }
                 drop(h);
@@ -227,7 +259,7 @@ impl Client {
                     self.navigated_locally();
                     return Ok(self.history_info());
                 }
-                self.enqueue(nav)?;
+                self.enqueue(nav, None)?;
                 Ok(Value::Null)
             }
             "online" => Ok(json!(!self.profile.offline.get())),
