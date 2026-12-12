@@ -149,6 +149,26 @@ async function privileges(page, kind) {
   return response
 }
 
+// WebKit can satisfy an import from memory in just one half of a pair.
+// Finish the page's module graph, then check the advertised preloads over
+// the network in the same browser and cookie jar. This gives the replay
+// a real response for each session, without reading or updating the cache.
+async function checkSessionModules(page) {
+  await page.waitForFunction(() => window.walkLog?.includes('counter'))
+  const checked = await page.evaluate(async () => {
+    const links = [...document.querySelectorAll('link[rel~="modulepreload"]')]
+    const urls = new Set(links.map(link => link.href))
+    for (const url of urls) {
+      const response = await fetch(url, { mode: 'same-origin', credentials: 'same-origin',
+        cache: 'no-store', redirect: 'error' })
+      if (response.status !== 200 || !/^(?:text|application)\/javascript\b/i.test(response.headers.get('content-type')) ||
+          !(await response.arrayBuffer()).byteLength) return false
+    }
+    return urls.size > 0
+  })
+  assert.equal(checked, true)
+}
+
 async function login(site, page, account, secrets) {
   const url = await page.locator('#sign-in').getAttribute('href')
   assert.equal(urlPath(site, url), new URL('wp-login.php', site.coreURL).pathname)
@@ -160,6 +180,7 @@ async function login(site, page, account, secrets) {
   await page.locator('#user_pass').fill(account.password)
   await visit(page, '#wp-submit')
   await text(page, '#reader', 'Subscriber')
+  await checkSessionModules(page)
   const cookies = await page.context().cookies()
   for (const cookie of cookies) if (cookie.value.length > 16) secrets.add(cookie.value)
   const loggedIn = cookies.filter(c => c.name.startsWith('wordpress_logged_in_'))
@@ -185,6 +206,7 @@ async function sessions(site, page, account, mode, secrets) {
   await visit(page, '#sign-out')
   await text(page, '#reader', 'Visitor')
   assert.ok(!(await page.context().cookies()).some(c => c.name.startsWith('wordpress_logged_in_')))
+  await checkSessionModules(page)
   const signedOut = await privileges(page, 'visitor')
   await login(site, page, account, secrets)
   const second = await nonces()
@@ -196,6 +218,25 @@ async function sessions(site, page, account, mode, secrets) {
   const afterExpiry = await privileges(page, 'visitor')
   return { denied, member, signedOut, expired, afterExpiry, paths,
     distinctNonces: true, rotatedNonces: true, logoutRemovedCookies: true }
+}
+
+// A thrown message can include cookie values, nonces or a complete URL.
+// Only emit closed categories and coordinates from recognised script names.
+export function scriptFailure(error, phase, lifecycle) {
+  const names = ['SyntaxError', 'AbortError', 'TypeError', 'RangeError', 'ReferenceError',
+    'NetworkError', 'SecurityError', 'InvalidStateError', 'NotAllowedError']
+  const categories = [
+    ['aborted', /abort|cancel/i], ['policy', /cors|cross.origin|content security|not allowed/i],
+    ['module', /import|module|specifier/i], ['network', /fetch|network|load failed/i],
+    ['missing', /not defined|can't find variable|undefined|null is not an object/i],
+    ['json', /JSON|unexpected token/i], ['worker', /worker/i], ['context', /context|document|frame/i]
+  ]
+  const file = /\/(counter\.mjs|(?:header|footer|deferred|async|index\.min|jquery\.min|zxcvbn(?:\.min)?|wp-emoji-loader\.min)\.js)(?:[?#][^\s:]*)?:(\d{1,6}):\d+(?=\s|$)/m
+    .exec(String(error.stack))
+  return { phase, lifecycle,
+    type: names.includes(error.name) ? error.name : 'Error',
+    category: categories.find(([, pattern]) => pattern.test(String(error.message)))?.[0] ?? 'other',
+    source: file?.[1] ?? 'unknown', line: file ? Number(file[2]) : null }
 }
 
 export async function exercise(site, browser, account, mode, javaScriptEnabled, secrets) {
@@ -213,9 +254,21 @@ export async function exercise(site, browser, account, mode, javaScriptEnabled, 
   })
   const page = await context.newPage()
   page.setDefaultTimeout(12_000)
-  page.on('pageerror', error => errors.push(error.name))
+  let phase = 'entry', lifecycle = 'new'
+  page.on('framenavigated', frame => {
+    if (frame === page.mainFrame()) lifecycle = 'navigated'
+  })
+  page.on('domcontentloaded', () => { lifecycle = 'interactive' })
+  page.on('load', () => { lifecycle = 'complete' })
+  page.on('pageerror', error => {
+    const detail = scriptFailure(error, phase, lifecycle)
+    errors.push(detail)
+    console.error('Browser script exception', JSON.stringify(detail))
+  })
   const assets = new Set()
   page.on('response', response => {
+    // Session probes must not count as the page's own asset loads.
+    if (response.request().resourceType() === 'fetch') return
     const path = new URL(response.url()).pathname
     if (response.status() === 200 && mainPaths.some(p => path.includes(p))) assets.add(path)
   })
@@ -225,8 +278,11 @@ export async function exercise(site, browser, account, mode, javaScriptEnabled, 
     await text(page, '#reader', 'Visitor')
     await text(page, '#steps', '0')
     const observation = {}
+    phase = 'interactions'
     if (javaScriptEnabled) observation.initial = await interactions(site, page)
+    phase = 'documents'
     observation.documents = await documents(site, page)
+    phase = 'sessions'
     if (javaScriptEnabled) observation.sessions = await sessions(site, page, account, mode, secrets)
     assert.deepEqual(errors, [], 'Unexpected script exceptions')
     assert.deepEqual(denied, [], 'Unexpected external requests')
