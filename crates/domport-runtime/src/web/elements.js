@@ -73,7 +73,8 @@
   }
 
   const names = new WeakMap()
-  const attributes = new WeakMap()
+  dom.attributes = node => port.attributeList ? port.attributeList(id(node))
+    : node.getAttributeNames().map(name => ['', name, name, node.getAttribute(name)])
   const template = new WeakMap()
   const nameInfo = (ns, raw) => {
     const parts = raw.split(':')
@@ -96,8 +97,8 @@
   class HTMLInputElement extends HTMLElement {
     get value() { return this._value ?? this.getAttribute('value') ?? '' }
     set value(v) { this._value = String(v ?? '') }
-    get checked() { return this._checked ?? this.hasAttribute('checked') }
-    set checked(v) { this._checked = !!v }
+    get checked() { return port.checked?.(id(this)) ?? this._checked ?? this.hasAttribute('checked') }
+    set checked(v) { if (port.setChecked) port.setChecked(id(this), !!v); else this._checked = !!v }
     get defaultValue() { return this.getAttribute('value') ?? '' }
     set defaultValue(v) { this.setAttribute('value', v) }
     get defaultChecked() { return this.hasAttribute('checked') }
@@ -121,15 +122,26 @@
     get elements() { return elements(() => descendants(this).filter(e => /^(input|button|textarea|select)$/.test(e.localName))) }
   }
   class HTMLSelectElement extends HTMLElement {
-    get options() { return this.getElementsByTagName('option') }
+    get options() {
+      return elements(() => Array.from(this.children).flatMap(n => n.localName === 'option' ? [n]
+        : n.localName === 'optgroup' ? Array.from(n.children).filter(o => o.localName === 'option') : []))
+    }
+    get selectedOptions() { return elements(() => [...this.options].filter(o => o.selected)) }
+    get size() { const size = parseInt(this.getAttribute('size'), 10); return size > 0 ? size : 0 }
+    set size(v) { this.setAttribute('size', Number(v) >>> 0) }
     get selectedIndex() { return [...this.options].findIndex(option => option.selected) }
-    set selectedIndex(i) { this.options.forEach((option, index) => { option.selected = index === +i }) }
+    set selectedIndex(i) {
+      if (port.selectIndex) port.selectIndex(id(this), Number(i) | 0)
+      else Array.from(this.options).forEach((option, index) => { option.selected = index === +i })
+    }
     get value() { return this.options[this.selectedIndex]?.value ?? '' }
     set value(v) { this.selectedIndex = [...this.options].findIndex(o => o.value === String(v)) }
   }
   class HTMLOptionElement extends HTMLElement {
-    get selected() { return this._selected ?? this.hasAttribute('selected') }
-    set selected(v) { this._selected = !!v }
+    get defaultSelected() { return this.hasAttribute('selected') }
+    set defaultSelected(v) { this.toggleAttribute('selected', !!v) }
+    get selected() { return port.checked?.(id(this)) ?? this._selected ?? this.defaultSelected }
+    set selected(v) { if (port.setChecked) port.setChecked(id(this), !!v); else this._selected = !!v }
     get value() { return this.getAttribute('value') ?? this.textContent }
     set value(v) { this.setAttribute('value', v) }
   }
@@ -165,9 +177,7 @@
     get activeElement() { return active?.isConnected ? active : document.body ?? document.documentElement },
     createElementNS(namespace, qualifiedName) {
       const info = nameInfo(namespace, qualifiedName)
-      const handle = port.create(info.name)
-      if (info.ns !== html) port.setNamespace?.(handle, info.ns ?? '')
-      if (info.ns === html) info.name = info.name.toLowerCase()
+      const handle = port.createNS ? port.createNS(info.ns ?? '', info.name) : port.create(info.name)
       explicit.set(handle, info)
       return wrap(handle)
     },
@@ -195,7 +205,13 @@
     if (n.nodeType === 8) return '<!--' + n.data + '-->'
     if (n.nodeType === 3) return rawText.has(n.parentNode?.localName) ? n.data : escape(n.data).replace(/</g, '&lt;').replace(/>/g, '&gt;')
     let result = '<' + n.localName
-    for (const key of n.getAttributeNames()) result += ' ' + key + '="' + escape(n.getAttribute(key)).replace(/"/g, '&quot;') + '"'
+    for (const [ns, local, qualified, value] of dom.attributes(n)) {
+      const key = ns === 'http://www.w3.org/1999/xlink' ? 'xlink:' + local
+        : ns === 'http://www.w3.org/XML/1998/namespace' ? 'xml:' + local
+        : ns === 'http://www.w3.org/2000/xmlns/' ? (local === 'xmlns' ? local : 'xmlns:' + local)
+        : qualified
+      result += ' ' + key + '="' + escape(value).replace(/"/g, '&quot;') + '"'
+    }
     result += '>'
     if (n.namespaceURI !== html || !voids.has(n.localName)) result += n.innerHTML + '</' + n.localName + '>'
     return result
@@ -205,7 +221,6 @@
     return wrap(port.parse(id(context), markup, ns ?? '', name))
   }
   const context = parent => parent.nodeType === 1 ? parent : document.createElement('body')
-  const attributeKey = (node, ns, local) => !ns ? local : attributes.get(node)?.get(ns + '\0' + local)
   define(Element.prototype, {
     get namespaceURI() { return names.get(this).ns },
     get localName() { return names.get(this).name },
@@ -240,21 +255,19 @@
       return !present
     },
     getAttributeNS(ns, name) {
-      const key = attributeKey(this, ns, name)
-      return key ? this.getAttribute(key) : null
+      if (!port.attributeNS) return ns ? null : this.getAttribute(name)
+      return port.attributeNS(id(this), ns ?? '', name) ?? null
     },
     hasAttributeNS(ns, name) { return this.getAttributeNS(ns, name) !== null },
     setAttributeNS(ns, name, value) {
       const info = nameInfo(ns, name)
-      if (ns) {
-        if (!attributes.has(this)) attributes.set(this, new Map())
-        attributes.get(this).set(ns + '\0' + info.name, name)
-      }
-      this.setAttribute(name, value)
+      if (port.setAttributeNS) port.setAttributeNS(id(this), info.ns ?? '', name, value)
+      else if (!ns) this.setAttribute(name, value)
+      else failure('NotSupportedError')
     },
     removeAttributeNS(ns, name) {
-      const key = attributeKey(this, ns, name)
-      if (key) this.removeAttribute(key)
+      if (port.setAttributeNS) port.setAttributeNS(id(this), ns ?? '', name, null)
+      else if (!ns) this.removeAttribute(name)
     },
     matches(selector) { return port.matches(id(this), selector) },
     closest(selector) { return wrap(port.closest(id(this), selector)) }

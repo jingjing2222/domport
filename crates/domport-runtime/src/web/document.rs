@@ -61,6 +61,32 @@ pub(super) fn install<'js>(
             })?)?;
         }}
     }
+    bind!("attribute", |d, id: u64, name: String| Ok(d
+        .attribute(id, &name)?
+        .map(str::to_owned)));
+    bind!("attributes", |d, id: u64| d.attribute_names(id));
+    bind!("attributeList", |d, id: u64| Ok(d
+        .attribute_list(id)?
+        .into_iter()
+        .map(Vec::from)
+        .collect::<Vec<_>>()));
+    bind!("attributeNS", |d, id: u64, ns: String, local: String| Ok(d
+        .attribute_ns(id, &ns, &local)?
+        .map(str::to_owned)));
+    bind!(
+        "setAttributeNS",
+        |d, id: u64, ns: String, name: String, value: Option<String>| d.set_attribute_ns(
+            id,
+            &ns,
+            &name,
+            value.as_deref()
+        )
+    );
+    bind!("checked", |d, id: u64| d.control_checked(id));
+    bind!("setChecked", |d, id: u64, value: bool| d
+        .set_control_checked(id, value));
+    bind!("selectIndex", |d, id: u64, index: i32| d
+        .select_index(id, index));
     bind!("comment", |d, value: String| d.create_comment(&value));
     bind!("fragment", |d| d.create_fragment());
     bind!("query", |d, id: u64, selector: String| d
@@ -129,10 +155,8 @@ pub(super) fn install<'js>(
         }
         Ok(())
     });
-    bind!("setNamespace", |d, id: u64, ns: String| {
-        d.styles_mut()?.set_namespace(id, &ns);
-        Ok(())
-    });
+    bind!("createNS", |d, ns: String, name: String| d
+        .create_element_ns(&ns, &name));
     let ns = info.clone();
     port.set(
         "namespace",
@@ -205,9 +229,13 @@ fn record<'js>(ctx: &Ctx<'js>, record: Mutation) -> JsResult<Object<'js>> {
     result.set("target", record.target)?;
     match record.kind {
         MutationKind::Attributes {
-            name, old_value, ..
+            name,
+            namespace,
+            old_value,
+            ..
         } => {
             result.set("type", "attributes")?;
+            result.set("namespace", namespace)?;
             result.set("name", name)?;
             result.set("oldValue", old_value)?;
         }

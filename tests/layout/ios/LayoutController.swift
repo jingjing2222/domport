@@ -87,7 +87,7 @@ final class RuntimePlaygroundController: UIViewController {
         for (i, pair) in values.enumerated() where abs(pair.0 - pair.1) > 0.51 {
             fail("geometry \(i) \(pair)"); return
         }
-        guard line.bounds.height >= 40, line.text == "one two three four five six" else {
+        guard abs(line.bounds.height - 60) < 0.51, line.text == "one two three four five six" else {
             fail("line fragments \(line.bounds)"); return
         }
         let mode = landscape ? "landscape" : "portrait"

@@ -1,6 +1,8 @@
 //! One document-thread owner for the DOM, synchronous layout and native diffs.
 //! Node handles are scoped by DocumentId. A detached subtree still has the same
 //! DOM identities, attributes and listeners, even if its views were destroyed.
+mod attributes;
+mod controls;
 mod tree;
 pub use tree::TextAppend;
 
@@ -35,6 +37,7 @@ pub struct Mutation {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MutationKind {
     Attributes {
+        namespace: Option<String>,
         name: String,
         old_value: Option<String>,
         value: Option<String>,
@@ -56,6 +59,8 @@ pub enum MutationKind {
 #[derive(Default)]
 pub(crate) struct Tree {
     pub nodes: HashMap<NodeId, NodeSnapshot>,
+    dirty_controls: std::collections::HashSet<NodeId>,
+    attribute_order: HashMap<NodeId, Vec<attributes::Entry>>,
     styles: HashMap<NodeId, Declarations>,
     computed: StyleEngine,
 }
@@ -201,6 +206,9 @@ impl Document {
     pub fn begin_image(&mut self, node: NodeId) -> PortResult<ImageRequest> {
         if !matches!(&self.node_ref(node)?.kind, NodeKind::Element(tag) if tag=="img") {
             return Err(PortError::Invalid);
+        }
+        if !self.is_connected(node)? {
+            return Err(PortError::Stale);
         }
         let source = self
             .attribute(node, "src")?
@@ -375,10 +383,12 @@ impl Document {
     }
 
     fn record(&mut self, target: NodeId, kind: MutationKind) {
-        if matches!(&kind,MutationKind::Attributes{name,..} if matches!(name.as_str(),"src"|"srcset"|"sizes"))
+        if matches!(&kind, MutationKind::Attributes { namespace: None, name, .. }
+            if matches!(name.as_str(), "src" | "srcset" | "sizes"))
         {
             self.images.invalidate(target)
         }
+        self.update_controls(target, &kind);
         self.sequence += 1;
         self.mutations.push(Mutation {
             sequence: self.sequence,
@@ -419,6 +429,26 @@ impl Document {
         self.tree.computed.set_base_url(url)?;
         self.render_dirty = true;
         Ok(())
+    }
+
+    /// The caller of createElementNS supplies a local name with its original case.
+    /// Only the HTML createElement path performs ASCII case folding.
+    pub fn create_element_ns(&mut self, namespace: &str, name: &str) -> PortResult<NodeId> {
+        self.check()?;
+        let mut chars = name.chars();
+        if !chars
+            .next()
+            .is_some_and(|c| c.is_alphabetic() || c == '_' || c == ':')
+            || !chars
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_' | ':') || !c.is_ascii())
+        {
+            return Err(PortError::Syntax);
+        }
+        let id = self.allocate(NodeKind::Element(name.into()))?;
+        if namespace != "http://www.w3.org/1999/xhtml" {
+            self.parser_namespace(id, namespace);
+        }
+        Ok(id)
     }
 
     pub(crate) fn parser_namespace(&mut self, id: NodeId, ns: &str) {
@@ -527,17 +557,7 @@ impl DocumentPort for Document {
     }
 
     fn create_element(&mut self, name: &str) -> PortResult<NodeId> {
-        self.check()?;
-        let mut chars = name.chars();
-        if !chars
-            .next()
-            .is_some_and(|c| c.is_alphabetic() || c == '_' || c == ':')
-            || !chars
-                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_' | ':') || !c.is_ascii())
-        {
-            return Err(PortError::Syntax);
-        }
-        self.allocate(NodeKind::Element(name.to_ascii_lowercase()))
+        self.create_element_ns("http://www.w3.org/1999/xhtml", &name.to_ascii_lowercase())
     }
 
     fn create_text(&mut self, data: &str) -> PortResult<NodeId> {
@@ -554,7 +574,9 @@ impl DocumentPort for Document {
     }
 
     fn remove_child(&mut self, parent: NodeId, child: NodeId) -> PortResult<()> {
-        self.detach(parent, child)
+        self.detach(parent, child)?;
+        self.images.discard_subtree(&self.tree, child);
+        Ok(())
     }
 
     fn set_attribute(&mut self, node: NodeId, name: &str, value: Option<&str>) -> PortResult<()> {

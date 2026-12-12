@@ -130,14 +130,6 @@ impl Document {
             .map(|n| n.id))
     }
 
-    pub fn attribute(&self, id: NodeId, name: &str) -> PortResult<Option<&str>> {
-        self.require_element(id)?;
-        Ok(self.tree.nodes[&id]
-            .attributes
-            .get(&name.to_ascii_lowercase())
-            .map(String::as_str))
-    }
-
     pub fn text_content(&self, id: NodeId) -> PortResult<String> {
         if let NodeKind::Comment(data) | NodeKind::Text(data) = &self.node_ref(id)?.kind {
             return Ok(data.clone());
@@ -194,32 +186,6 @@ impl Document {
         }
     }
 
-    pub(super) fn write_attribute(
-        &mut self,
-        id: NodeId,
-        name: &str,
-        value: Option<&str>,
-    ) -> PortResult<()> {
-        self.require_element(id)?;
-        if name.is_empty()
-            || name
-                .chars()
-                .any(|c| c.is_ascii_whitespace() || matches!(c, '\0' | '/' | '>' | '='))
-        {
-            return Err(PortError::Syntax);
-        }
-        let name = name.to_ascii_lowercase();
-        if name == "style" {
-            if let Some(css) = value {
-                self.tree.styles.insert(id, Declarations::parse(css));
-            } else {
-                self.tree.styles.remove(&id);
-            }
-        }
-        self.store_attribute(id, name, value.map(str::to_owned));
-        Ok(())
-    }
-
     pub(super) fn store_attribute(&mut self, id: NodeId, name: String, value: Option<String>) {
         let attrs = &mut self.tree.nodes.get_mut(&id).unwrap().attributes;
         let old_value = match &value {
@@ -231,30 +197,18 @@ impl Document {
                 Some(old)
             }
         };
+        if value.is_some() != old_value.is_some() {
+            self.plain_order(id, &name, value.is_some());
+        }
         self.record(
             id,
             MutationKind::Attributes {
+                namespace: None,
                 name,
                 old_value,
                 value,
             },
         );
-    }
-
-    /// Tokenized names need not be valid input to createElement/setAttribute.
-    /// Preserve foreign attribute case after the HTML tree builder adjusts it.
-    pub(crate) fn parsed_attribute(
-        &mut self,
-        id: NodeId,
-        name: String,
-        value: String,
-    ) -> PortResult<()> {
-        self.require_element(id)?;
-        if name == "style" {
-            self.tree.styles.insert(id, Declarations::parse(&value));
-        }
-        self.store_attribute(id, name, Some(value));
-        Ok(())
     }
 
     pub(crate) fn append_parser_text(&mut self, id: NodeId, value: &str) -> PortResult<()> {
@@ -315,6 +269,7 @@ impl Document {
                 );
                 for child in &removed {
                     self.tree.nodes.get_mut(child).unwrap().parent = None;
+                    self.images.discard_subtree(&self.tree, *child);
                 }
                 for child in &added {
                     self.tree.nodes.get_mut(child).unwrap().parent = Some(id);
@@ -398,6 +353,11 @@ impl Document {
             );
         } else if let Some(old) = source.parent {
             self.detach(old, child)?;
+            // A connected move preserves the image and outstanding fetch.
+            // Entering a detached fragment retires them like removeChild.
+            if self.images.enabled() && !self.is_connected(parent)? {
+                self.images.discard_subtree(&self.tree, child);
+            }
         }
         let children = &mut self.tree.nodes.get_mut(&parent).unwrap().children;
         let index = before.map_or(children.len(), |sibling| {
