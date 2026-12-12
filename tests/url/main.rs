@@ -91,6 +91,87 @@ impl Run {
     }
 }
 
+fn owners_and_traversal(site: &Site) -> PortResult<()> {
+    let url = |path: &str| format!("{}{}", site.base_url, path);
+    for scripting in [true, false] {
+        let profile = Profile::new(Database::memory()?, "owners")?.with_root(site.ca.as_bytes())?;
+        let mut run = Run {
+            surface: Surface::new(
+                19,
+                Viewport {
+                    width: 360.,
+                    height: 640.,
+                    scale: 2.,
+                },
+            )?,
+            epoch: Instant::now(),
+            trace: vec![],
+            commits: vec![],
+        };
+        run.surface.configure_remote(Settings {
+            profile,
+            account: "owners".into(),
+            scripting,
+        })?;
+        run.surface.load_url(&url("/owners"))?;
+        run.until(Kind::Complete)?;
+        let vm = run.surface.vm()?;
+        // Test code activates through the same default action as a native input.
+        vm.eval::<()>("document.getElementById('invalid').click()")?;
+        run.idle(Duration::from_millis(35))?;
+        assert!(vm.eval::<bool>(r#"(() => {
+            const form=document.getElementById('primary')
+            for(const [submitter, expected] of [[document.getElementById('foreign'),'NotFoundError'],[form,'TypeError']]){
+               try { form.requestSubmit(submitter); return false } catch (e) { if (e.name !== expected) return false }
+            }
+            return true
+        })()"#)?);
+        run.idle(Duration::from_millis(35))?;
+        vm.eval::<()>("document.getElementById('outside').click()")?;
+        let done = run.until(Kind::Complete)?;
+        assert_eq!((done.url, done.http_status), (url("/owned"), 200));
+    }
+    let mut run = Run {
+        surface: Surface::new(
+            20,
+            Viewport {
+                width: 360.,
+                height: 640.,
+                scale: 2.,
+            },
+        )?,
+        epoch: Instant::now(),
+        trace: vec![],
+        commits: vec![],
+    };
+    run.surface.configure_remote(Settings {
+        profile: Profile::new(Database::memory()?, "tail")?.with_root(site.ca.as_bytes())?,
+        account: "tail".into(),
+        scripting: true,
+    })?;
+    let first = run.surface.load_url(&url("/held"))?;
+    let document = run.until(Kind::Commit)?.generation;
+    let hash = run.surface.load_url(&url("/held#marker"))?;
+    let event = run.until(Kind::Fragment)?;
+    assert_eq!(
+        (event.request, event.generation, event.url),
+        (hash, document, url("/held#marker"))
+    );
+    let back = run.surface.traverse(-1)?;
+    let event = run.until(Kind::Fragment)?;
+    assert_eq!(
+        (event.request, event.generation, event.url),
+        (back, document, url("/held"))
+    );
+    let done = run.until(Kind::Complete)?;
+    assert_eq!(
+        (done.request, done.generation, done.url),
+        (first, document, url("/held"))
+    );
+    assert_eq!(run.commits.len(), 1);
+    run.idle(Duration::from_millis(35))
+}
+
 fn exercise(site: &Site) -> PortResult<()> {
     let profile =
         Profile::new(Database::memory()?, "profile-one")?.with_root(site.ca.as_bytes())?;
@@ -256,7 +337,11 @@ fn real_navigation_and_authority() {
     BufReader::new(server.stdout.take().unwrap())
         .read_line(&mut line)
         .unwrap();
-    let result = std::panic::catch_unwind(|| exercise(&serde_json::from_str(&line).unwrap()));
+    let result = std::panic::catch_unwind(|| {
+        let site = serde_json::from_str(&line).unwrap();
+        owners_and_traversal(&site)?;
+        exercise(&site)
+    });
     drop(server.stdin.take());
     assert!(server.wait().unwrap().success());
     result.unwrap().unwrap();
