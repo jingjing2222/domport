@@ -3,12 +3,17 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 val bridgeProbe = providers.gradleProperty("domportBridgeProbe").isPresent
+val urlProbe = providers.gradleProperty("domportURLProbe").orNull
 android {
     namespace = "dev.domport.example"
     compileSdk = 36
     buildToolsVersion = "36.0.0"
     defaultConfig {
-        applicationId = if (bridgeProbe) "dev.domport.bridgeprobe" else "dev.domport.playground"
+        applicationId = when {
+            urlProbe != null -> "dev.domport.urlprobe"
+            bridgeProbe -> "dev.domport.bridgeprobe"
+            else -> "dev.domport.playground"
+        }
         minSdk = 24
         targetSdk = 36
         versionCode = 1
@@ -23,6 +28,12 @@ android {
         val runtimeSample = file("../../platforms/android/runtime/sample")
         val provisional = project.providers.gradleProperty("domportProvisional").isPresent
         when {
+            urlProbe != null -> {
+                require(!provisional && !bridgeProbe && project.hasProperty("domportRemoteTestCA"))
+                require(file(urlProbe).resolve("navigation.json").isFile)
+                assets.srcDir(urlProbe)
+                java.srcDir("../../tests/url/hosts/android")
+            }
             bridgeProbe -> {
                 require(!provisional)
                 assets.srcDir("../web/assets/extensions")

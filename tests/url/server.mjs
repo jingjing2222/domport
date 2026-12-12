@@ -1,0 +1,73 @@
+// The same unmodified website drives the browser, Rust and both SDKs.
+import { createServer } from 'node:https'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { identity } from '../ota/pack/fixture.mjs'
+
+const html = (title,markup='')=>'<!doctype html><html><head><meta charset="utf-8"><title>'+title+
+  '</title></head><body style="margin:0;background-color:white">'+
+  (markup || '<div id="title" style="display:block;width:240px;height:48px;background-color:#ffaa00">'+title+'</div>')+
+  '</body></html>'
+const home = html('Home',
+  '<a id="link" href="next" style="display:block;width:240px;height:48px;background-color:#0066ff">Next page</a>'+
+  '<form id="form" method="post" action="/submit" style="margin:0;display:block">'+
+  '<input type="hidden" name="answer" value="42" style="display:none">'+
+  '<button id="submit" type="submit" style="display:block;width:240px;height:48px;background-color:#00aa55">Submit</button></form>'+
+  '<a href="#marker" id="fragment" style="display:block;width:240px;height:48px">Jump</a>'+
+  '<div id="marker">Home</div>'+
+  '<script>document.getElementById("marker").setAttribute("data-resolved",location.pathname);'+
+  'if(typeof __dp_domport_haptics_v1_m1==="function"){'+
+  'document.getElementById("marker").textContent="Unexpected grant";__dp_domport_haptics_v1_m1()}</script>')
+
+export async function withServer(run) {
+  const dir=await mkdtemp(join(tmpdir(),'domport-url-'))
+  let server
+  try{
+    const {ca,tls}=await identity(dir)
+    const logs=[]
+    let failed=false
+    server=createServer(tls,async (req,res)=>{
+      const chunks=[]
+      try{
+        for await(const chunk of req)chunks.push(chunk)
+        const row={url:req.url,method:req.method,cookie:req.headers.cookie??'',body:Buffer.concat(chunks).toString()}
+        logs.push(row)
+        const path=new URL(req.url,'https://example.invalid').pathname
+        const page=(text,status=200)=>{
+          res.writeHead(status,{'content-type':'text/html; charset=utf-8','cache-control':'no-store'})
+          res.end(text)
+        }
+        switch(path){
+          case '/start':
+            res.writeHead(302,{location:'/folder/home','set-cookie':'session=visit; Path=/; Secure; HttpOnly; SameSite=Lax'})
+            return res.end()
+          case '/folder/home':return page(home)
+          case '/folder/next':return page(html('Next page','<div id="title" style="display:block;width:200px;height:48px;background-color:#ff8800">Next page</div>'))
+          case '/submit':return row.method==='POST'&&row.body==='answer=42'&&row.cookie.includes('session=visit')
+            ?page(html('Submitted')):page(html('Invalid form'),403)
+          case '/slow':return setTimeout(()=>{if(!res.destroyed)page(html('Stale'))},900)
+          case '/no-content':res.writeHead(204);return res.end()
+          case '/download':res.writeHead(200,{'content-disposition':'attachment; filename="note.html"','content-type':'text/html'});return res.end(html('Download'))
+          case '/fail-once':if(!failed){failed=true;return res.destroy()}return page(html('Recovered'))
+          case '/blocked-script':res.setHeader('content-security-policy',"script-src 'none'");return page(home)
+          case '/missing':return page(html('Missing'),404)
+          default:return page(html('Unknown'),404)
+        }
+      }catch(error){res.destroy(error)}
+    })
+    await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve))
+    const port=server.address().port
+    return await run({port,baseUrl:'https://127.0.0.1:'+port,ca:ca.toString(),logs})
+  }finally{
+    if(server){server.close();server.closeAllConnections()}
+    await rm(dir,{recursive:true,force:true})
+  }
+}
+if(fileURLToPath(import.meta.url)===process.argv[1]){
+  await withServer(async({baseUrl,ca})=>{
+    process.stdout.write(JSON.stringify({baseUrl,ca})+'\n')
+    for await(const _ of process.stdin)break
+  })
+}
