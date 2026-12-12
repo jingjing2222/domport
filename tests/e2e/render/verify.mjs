@@ -145,7 +145,7 @@ function verifyCase(read,meta,packets,config) {
     assert.equal(data.totalCreations,1)
     assert.equal(data.children,1)
     assert.equal(data.attached,true)
-    assert.equal(data.class,ios?'UIView':'dev.domport.NativeBox')
+    assert.equal(data.class,ios?'OverflowBox':'dev.domport.NativeBox')
     assert.ok(typeof data.nativeObject==='string'&&data.nativeObject.length)
     assert.equal(data.width,w)
     assert.equal(data.height,48)
@@ -237,6 +237,7 @@ function negatives(read, expected) {
   }
   trace('mock runtime',(_,at)=>{at('execution-start').data.mock=true})
   trace('browser fallback',(_,at)=>{at('render-first').engine='webview'})
+  trace('wrong native box',(_,at)=>{at('render-update').data.class=expected.platform==='ios'?'UIView':'android.view.View'})
   trace('recreation',(_,at)=>{at('render-update').data.nativeObject='replacement'})
   trace('duplicate tap',(_,at)=>{at('render-tap').data.deliveries=2})
   trace('bad ack',(_,at)=>{at('ack').data.released=false})
