@@ -1,1 +1,149 @@
-//! Reserved for the document implementation. No service is available yet.
+//! Each replacement is staged in its own VM. Failure closes the candidate
+//! and leaves the current document and its outstanding ACK intact.
+use crate::{contract::*, loader::HtmlLoader, vm::Vm};
+use domport_core::dom::Document;
+use std::rc::Rc;
+
+struct Active {
+    vm: Rc<Vm<Document>>,
+    loader: Option<HtmlLoader>,
+    dispose: Vec<Box<dyn FnOnce()>>,
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        // Drop persistent extension JS values before their runtime.
+        for dispose in self.dispose.drain(..).rev() {
+            dispose();
+        }
+        if let Some(loader) = self.loader.as_mut() {
+            loader.cancel(self.vm.identity());
+        }
+        self.vm.revoke();
+    }
+}
+
+pub struct Surface {
+    id: SurfaceId,
+    viewport: Viewport,
+    last_generation: Generation,
+    next_request: RequestId,
+    current: Option<Active>,
+}
+
+impl Surface {
+    pub fn new(id: SurfaceId, viewport: Viewport) -> PortResult<Self> {
+        if id == 0 || !viewport.valid() {
+            return Err(PortError::Invalid);
+        }
+        Ok(Self {
+            id,
+            viewport,
+            last_generation: 0,
+            next_request: 1,
+            current: None,
+        })
+    }
+    pub fn id(&self) -> SurfaceId {
+        self.id
+    }
+    pub fn viewport(&self) -> Viewport {
+        self.viewport
+    }
+    /// Request IDs belong to the surface, independently of which navigation commits.
+    pub fn request_id(&mut self) -> PortResult<RequestId> {
+        let id = self.next_request;
+        self.next_request = id.checked_add(1).ok_or(PortError::Quota)?;
+        Ok(id)
+    }
+    pub fn generation(&self) -> Option<Generation> {
+        self.current.as_ref().map(|d| d.vm.identity().generation)
+    }
+    pub fn vm(&self) -> PortResult<Rc<Vm<Document>>> {
+        self.current
+            .as_ref()
+            .map(|d| d.vm.clone())
+            .ok_or(PortError::Closed)
+    }
+    pub fn on_dispose(&mut self, callback: impl FnOnce() + 'static) -> PortResult<()> {
+        self.current
+            .as_mut()
+            .ok_or(PortError::Closed)?
+            .dispose
+            .push(Box::new(callback));
+        Ok(())
+    }
+    pub fn resize(&mut self, viewport: Viewport) -> PortResult<()> {
+        if !viewport.valid() {
+            return Err(PortError::Invalid);
+        }
+        if let Some(active) = &self.current {
+            active.vm.with_document(|d| d.resize(viewport))?;
+        }
+        self.viewport = viewport;
+        Ok(())
+    }
+    fn stage(
+        &mut self,
+        create: fn(DocumentId, Viewport) -> PortResult<Document>,
+        prepare: impl FnOnce(&mut Active) -> PortResult<()>,
+    ) -> PortResult<Generation> {
+        // Never recycle the ID of an unsuccessful candidate. Pending tasks
+        // from its initial script may already refer to it.
+        let generation = self
+            .last_generation
+            .checked_add(1)
+            .ok_or(PortError::Quota)?;
+        self.last_generation = generation;
+        let document = create(
+            DocumentId {
+                surface: self.id,
+                generation,
+            },
+            self.viewport,
+        )?;
+        let mut candidate = Active {
+            vm: Rc::new(Vm::new(document)?),
+            loader: None,
+            dispose: Vec::new(),
+        };
+        prepare(&mut candidate)?;
+        self.current = Some(candidate);
+        Ok(generation)
+    }
+    /// Trusted host initializer. A script needs no extension or native grants.
+    pub fn replace_with(
+        &mut self,
+        source: impl FnOnce(&Rc<Vm<Document>>) -> PortResult<()>,
+    ) -> PortResult<Generation> {
+        self.stage(Document::new, |candidate| source(&candidate.vm))
+    }
+    pub fn load_script(&mut self, source: &str, url: &str) -> PortResult<Generation> {
+        let filename = if url.is_empty() { "document.js" } else { url };
+        if filename.contains('\0') {
+            return Err(PortError::Invalid);
+        }
+        self.replace_with(|vm| vm.eval_at(source, filename))
+    }
+    pub fn load_html(&mut self, bytes: &[u8], url: &str) -> PortResult<Generation> {
+        self.stage(Document::empty, |candidate| {
+            let mut loader = HtmlLoader::new(candidate.vm.clone(), url, None)?;
+            loader.load_local(bytes)?;
+            candidate.loader = Some(loader);
+            Ok(())
+        })
+    }
+    pub fn click(&self, tap: Tap) -> PortResult<bool> {
+        self.vm()?.click(tap)
+    }
+    pub fn flush(&self) -> PortResult<Option<MountBatch>> {
+        let Some(active) = &self.current else {
+            return Ok(None);
+        };
+        active.vm.with_document(DocumentPort::flush)
+    }
+    pub fn ack(&self, generation: Generation, revision: Revision, applied: bool) -> PortResult<()> {
+        self.vm()?
+            .with_document(|doc| doc.ack(generation, revision, applied))
+    }
+}

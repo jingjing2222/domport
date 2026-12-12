@@ -25,6 +25,7 @@ pub enum PortError {
     Hierarchy,
     Syntax,
     WrongDocument,
+    WrongThread,
     Quota,
 }
 impl std::fmt::Display for PortError {
