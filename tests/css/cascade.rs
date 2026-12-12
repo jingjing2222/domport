@@ -31,6 +31,90 @@ fn val(doc: &mut Document, id: NodeId, property: &str) -> String {
 }
 
 #[test]
+fn nested_layers_use_an_implicit_final_sublayer_and_keep_the_parent_order() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><style>
+        @layer first, second;
+        @layer first {
+            @layer left, right;
+            @layer left { div {width:11px; height:12px!important; margin-top:13px; padding-left:15px!important} }
+            div {width:21px; height:22px!important}
+        }
+        @layer second { div {left:31px;top:32px!important} }
+        @layer first.right { div {left:41px;top:42px!important; padding-left:45px!important; margin-top:43px} }
+        @layer first.left.reopened { div {margin-top:53px;padding-left:55px!important} }
+        @layer first.left { div {margin-top:63px; padding-left:65px!important} }
+    </style><div id=target></div>"#,
+    )?;
+    let id = find(&doc, "target");
+    assert_eq!(
+        [
+            "width",
+            "height",
+            "left",
+            "top",
+            "margin-top",
+            "padding-left"
+        ]
+        .map(|name| val(&mut doc, id, name)),
+        ["21px", "12px", "31px", "42px", "43px", "55px"]
+    );
+    Ok(())
+}
+
+#[test]
+fn nested_layers_keep_dotted_and_anonymous_siblings_in_order_across_sheets() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html>
+        <style>@layer base.nested, overrides;
+            @layer overrides { div {width:50px; height:20px!important} }
+        </style><style id=owner>
+            @layer base {
+               @layer { div {margin-top:1px; margin-left:1px!important} }
+               @layer { div {margin-top:2px; margin-left:2px!important} }
+               div {width:90px; height:40px!important; padding-left:revert-layer}
+               @layer nested { div {padding-left:33px} }
+            }
+        </style><div id=target></div>"#,
+    )?;
+    let id = find(&doc, "target");
+    assert_eq!(
+        [
+            "width",
+            "height",
+            "margin-top",
+            "margin-left",
+            "padding-left"
+        ]
+        .map(|name| val(&mut doc, id, name)),
+        ["50px", "40px", "2px", "1px", "33px"]
+    );
+    let owner = find(&doc, "owner");
+    doc.styles_mut()?
+        .edit_sheet(SheetId::Element(owner), |sheet| {
+            sheet.insert_rule(
+                "@layer base.late { div {width:88px; height:89px!important} }",
+                1,
+            )?;
+            Ok(())
+        })?;
+    assert_eq!(val(&mut doc, id, "width"), "50px");
+    assert_eq!(val(&mut doc, id, "height"), "89px");
+    let mut imported = StyleSheet::at_url(
+        "@import url(early.css) layer(base.nested);",
+        "https://example.test/styles/site.css",
+    )?;
+    imported.set_import(
+        0,
+        StyleSheet::parse("@layer source { div {width:98px; height:99px!important} }"),
+    )?;
+    doc.styles_mut()?.add_sheet(imported);
+    assert_eq!(val(&mut doc, id, "width"), "50px");
+    assert_eq!(val(&mut doc, id, "height"), "99px");
+    Ok(())
+}
+
+#[test]
 fn origins_revert_specificity_layers_and_inline_important() -> PortResult<()> {
     let mut doc = parse(
         r#"<!doctype html><style>
