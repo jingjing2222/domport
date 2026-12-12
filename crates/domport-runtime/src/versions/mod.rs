@@ -231,6 +231,39 @@ impl Store {
             Ok(())
         })
     }
+    /// A delayed report from a second surface cannot demote a version which
+    /// another launch has already promoted, or quarantine a replacement.
+    pub(crate) fn quarantine_staged(&self, release: &Release) -> Result<()> {
+        self.with_state(true, |state| {
+            if state.staged.as_ref() != Some(release) {
+                return Err(Error::Stale);
+            }
+            state.clear_staged();
+            state.quarantine.insert(release.digest.clone());
+            Ok(())
+        })
+    }
+
+    /// Journal names and locks are internal to this store's private scope.
+    pub(crate) fn launch_lock(&self) -> Result<std::fs::File> {
+        let file = catalog::open(&self.root.join("launch.lock"), true, false)?;
+        catalog::lock_file(&file, libc::LOCK_EX)?;
+        Ok(file)
+    }
+    pub(crate) fn launch_reader(&self) -> Result<std::fs::File> {
+        catalog::open(&self.root.join("launch"), false, false)
+    }
+    pub(crate) fn replace_launch(&self, bytes: &[u8]) -> Result<()> {
+        use std::io::Write;
+        let temp = self.root.join("launch.new");
+        catalog::discard(&temp)?;
+        let mut file = catalog::open(&temp, true, true)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temp, self.root.join("launch"))?;
+        self.sync_dir()
+    }
+
     /// Use only with positive startup-failure evidence or a failed integrity
     /// check. Exiting a document is not itself a failure.
     pub fn quarantine(&self, release: &Release) -> Result<()> {

@@ -79,3 +79,15 @@ path = "../../tests/ota/update/probe.rs"
 name = "framework-probe"
 required-features = ["framework-fixtures"]
 path = "../../tests/frameworks/probe.rs"
+
+[[test]]
+name = "activation"
+path = "../../tests/ota/activation/main.rs"
+
+[[example]]
+name = "activation-probe"
+path = "../../tests/ota/activation/probe.rs"
+
+[[example]]
+name = "recovery-controller"
+path = "../../tests/ota/activation/controller.rs"
