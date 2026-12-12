@@ -12,6 +12,7 @@ import { viewportIOS, runIOS, verifyIOS } from '../ios/scenes/index.mjs'
 import { viewportOf as iosBounds } from '../ios/scenes/verify.mjs'
 import { prepareWeb, renewWebIdentity, webKeys } from '../web/index.mjs'
 import { canonical } from '../web/visual.mjs'
+import { installCalibration, verifyCalibration, verifyCalibratedTrial } from '../web/calibration.mjs'
 import { prepareLocal, installLocal, localKeys, localInput } from './local.mjs'
 import { checkIdentity, schedules } from './schedule.mjs'
 import { analyzeCell } from './verify.mjs'
@@ -97,14 +98,89 @@ export function inputs(out, identity, record) {
   return { scenes, viewport, seen, plans: schedules(identity, viewport, scenes) }
 }
 
-function auditCell(out, schedule, scene, record, seen) {
+
+// Use a separate cold WebView pass to establish the actual device's layout.
+// Its rows, recipe hashes and peer identity never enter the measured series.
+export function calibrationPlan(plans) {
+  const first = plans[0]
+  const trials = webKeys.map((key, index) => {
+    const cell = plans.find(s => s.trials[0].key === key &&
+      s.trials[0].cache === 'cold-reset' && s.trials[0].hz === 60)
+    assert(cell)
+    const trial = cell.trials.find(t => t.host === 'webview' && t.round === 0)
+    assert(trial && trial.source === 'web')
+    return { ...trial, cell: 0, index, warmup: false }
+  })
+  return { ...first, cell: 0, calibration: true, warmups: 0, samples: 1, trials }
+}
+
+function calibrate(out, plans, scenes, record, seen, device) {
+  const dir = join(out, 'calibration')
+  const plan = calibrationPlan(plans)
+  const { sha, stage, platform, physical, viewport } = plan
+  assert.deepEqual(record.templates, templates(plan, scenes))
+  const rows = nativeRows(dir, plan, record, seen)
+  const recipes = read(dir, 'recipes.json', record.recipes)
+  const web = Object.fromEntries(webKeys.map(key => [key, scenes[key]]))
+  const verified = verifyCalibration({ sha, stage, platform, physical, viewport, scenes: web,
+    recipes, rows, identity: record.tls, device })
+  return { scenes: { ...scenes, ...verified.scenes }, provenance: verified.provenance }
+}
+
+function replayCalibration(out, { plans, scenes, seen }, record) {
+  const data = read(out, 'calibration/record.json', record.calibration)
+  const result = calibrate(out, plans, scenes, data, seen, record.device)
+  assert.deepEqual(read(out, 'calibration/provenance.json', data.provenance), result.provenance)
+  return result
+}
+
+async function collectCalibration({ out, web, plans, scenes, seen, device }) {
+  const dir = join(out, 'calibration')
+  mkdirSync(dir, { mode: 0o700 })
+  const plan = calibrationPlan(plans)
+  const peer = renewWebIdentity(web)
+  try {
+    const recipes = installCalibration({ assets: peer.assets, scenes: peer.scenes })
+    const data = await capture(dir, plan, peer.assets, peer.identity)
+    data.recipes = save(dir, 'recipes.json', recipes)
+    const result = calibrate(out, plans, scenes, data, seen, device)
+    data.provenance = save(out, 'calibration/provenance.json', result.provenance)
+    return { ...result, ref: save(out, 'calibration/record.json', data) }
+  } finally {
+    peer.dispose()
+  }
+}
+
+function calibratedPeer(web, scenes) {
+  const peer = renewWebIdentity(web)
+  try {
+    // Only the private copy of the view descriptors changes. The URL,
+    // payload, response graph and network schedule stay byte-identical.
+    const viewPath = join(peer.assets, 'views.json')
+    assert(lstatSync(viewPath).isFile())
+    assert.deepEqual(JSON.parse(readFileSync(viewPath)), web.scenes)
+    writeFileSync(viewPath, line(Object.fromEntries(webKeys.map(key => [key, scenes[key]]))),
+      { flag: 'w', mode: 0o600 })
+    return peer
+  } catch (error) {
+    peer.dispose()
+    throw error
+  }
+}
+
+function templates(plan, scenes) {
+  const keys = [...new Set(plan.trials.map(t => t.key))]
+  return Object.fromEntries(keys.map(key => [key, digest(canonical(scenes[key].view))]))
+}
+
+function nativeRows(out, schedule, record, seen) {
   const { cell, platform, trials } = schedule
   assert(lstatSync(out).isDirectory())
   assert.equal(record.cell, cell)
   assert.equal(record.count, trials.length)
   assert.match(record.binary, sha256)
   assert.match(record.archive, sha256)
-  assert.deepEqual(read(out, 'schedule.json', record.plan), schedule)
+  assert.deepEqual(read(out, 'schedule.json', record.plan), { ...schedule, templates: record.templates })
   if (trials[0].source === 'local') assert.equal(record.tls, null)
   else checkTLS(record.tls, seen)
   const source = bytes(out, 'trials.jsonl', record.trials)
@@ -114,6 +190,18 @@ function auditCell(out, schedule, scene, record, seen) {
   if (platform === 'ios') assert(lstatSync(join(out, 'ios')).isDirectory())
   const rows = drivers[platform].verify({ out, schedule, record, rows: raw })
   assert.equal(rows.length, raw.length)
+  return rows
+}
+
+export function auditCell(out, schedule, scene, record, seen, provenance, device) {
+  assert.deepEqual(record.templates, templates(schedule, { [scene.key]: scene }))
+  const rows = nativeRows(out, schedule, record, seen)
+  for (const row of rows) {
+    if (row.trial.source === 'web' && row.status === 'PASS') {
+      const view = verifyCalibratedTrial({ row, provenance, device })
+      assert.equal(view, digest(canonical(scene.view)), 'Uncalibrated measured view')
+    }
+  }
   return analyzeCell(rows, schedule, scene, record.tls)
 }
 
@@ -121,13 +209,15 @@ function auditCell(out, schedule, scene, record, seen) {
 // or a copied list of measurements is never used as the source of a trial.
 export function reviewScenes(out, identity) {
   const record = JSON.parse(artifact(out, 'record.json'))
-  const { scenes, viewport, plans, seen } = inputs(out, identity, record)
+  const source = inputs(out, identity, record)
+  const { viewport, plans, seen } = source
   assert.equal(record.cells.length, plans.length)
+  const { scenes, provenance } = replayCalibration(out, source, record)
   const results = plans.map(plan => {
     const name = location(plan.cell)
     const entry = read(out, name + '/record.json', record.cells[plan.cell])
     const dir = join(out, name)
-    const verdict = auditCell(dir, plan, scenes[plan.trials[0].key], entry, seen)
+    const verdict = auditCell(dir, plan, scenes[plan.trials[0].key], entry, seen, provenance, record.device)
     assert.deepEqual(read(dir, 'analysis.json', entry.analysis), verdict)
     return verdict
   })
@@ -173,23 +263,31 @@ function localAssets(scenes) {
   }
 }
 
-async function executeCell({ out, plan, scenes, assets, tls, seen }) {
+async function capture(dir, plan, assets, tls) {
   const { cell, viewport, platform, trials } = plan
-  const dir = join(out, location(cell))
-  mkdirSync(dir, { mode: 0o700 })
-  const pin = save(dir, 'schedule.json', plan)
-  const entry = trials[0]
+  const views = JSON.parse(readFileSync(join(assets, 'views.json')))
+  const selected = templates(plan, views)
+  const scheduled = { ...plan, templates: selected }
+  const pin = save(dir, 'schedule.json', scheduled)
   const journal = join(dir, 'trials.jsonl')
   let index = 0
   const native = await drivers[platform].run({ ...id(plan), out: dir, assets,
-    schedule: plan, viewport, onTrial: async row => {
+    schedule: scheduled, viewport, onTrial: async row => {
       appendFileSync(journal, line(row), { mode: 0o600, flush: true })
       assert.equal(row.sha, plan.sha)
       assert.deepEqual(row.trial, trials[index++])
     } })
   assert.equal(index, trials.length)
-  const record = { cell, plan: pin, tls, ...native, trials: reference(dir, 'trials.jsonl') }
-  const verdict = auditCell(dir, plan, scenes[entry.key], record, seen)
+  return { cell, plan: pin, tls, ...native, templates: selected, trials: reference(dir, 'trials.jsonl') }
+}
+
+async function executeCell({ out, plan, scenes, assets, tls, seen, provenance, device }) {
+  const { cell } = plan
+  const dir = join(out, location(cell))
+  mkdirSync(dir, { mode: 0o700 })
+  const record = await capture(dir, plan, assets, tls)
+  const scene = scenes[plan.trials[0].key]
+  const verdict = auditCell(dir, plan, scene, record, seen, provenance, device)
   record.analysis = save(dir, 'analysis.json', verdict)
   const ref = save(out, location(cell) + '/record.json', record)
   return { ref, verdict }
@@ -219,16 +317,22 @@ export async function runScenes({ out, sha, stage, platform, physical = stage !=
     local = localAssets(originals)
     web = await prepareWeb({ out, ...identity, viewport })
     record.web = reference(out, 'web-scenes.json')
-    const { plans, scenes, seen } = inputs(out, identity, record)
+    const source = inputs(out, identity, record)
+    const { plans, seen } = source
+    event('calibration-begin')
+    const { scenes, provenance, ref } = await collectCalibration({ out, web, ...source, device: record.device })
+    record.calibration = ref
+    event('calibration-end', { ref, count: webKeys.length })
     save(out, 'inputs.json', record)
     for (const plan of plans) {
       requireBuild(sha)
       assert.deepEqual(deviceFor(identity), record.device)
-      const peer = plan.trials[0].source === 'local' ? local : renewWebIdentity(web)
+      const peer = plan.trials[0].source === 'local' ? local : calibratedPeer(web, scenes)
       let completed
       try {
         event('begin', { cell: plan.cell, key: plan.trials[0].key })
-        completed = await executeCell({ out, plan, scenes, assets: peer.assets, tls: peer.identity, seen })
+        completed = await executeCell({ out, plan, scenes, assets: peer.assets, tls: peer.identity, seen,
+          provenance, device: record.device })
       } finally {
         if (peer !== local) peer.dispose()
       }
@@ -240,10 +344,10 @@ export async function runScenes({ out, sha, stage, platform, physical = stage !=
       await onProgress(progress)
     }
     requireBuild(sha)
-    const source = save(out, 'record.json', record)
+    const complete = save(out, 'record.json', record)
     const report = reviewScenes(out, identity)
     const receipt = { ...identity, status: report.status, report: save(out, 'analysis.json', report),
-      record: source, trials: report.total, acceptance: physical && report.status === 'PASS',
+      record: complete, trials: report.total, acceptance: physical && report.status === 'PASS',
       evidence: 'analysis.json' }
     save(out, 'result.json', receipt)
     event('finished', { status: report.status, trials: report.total })

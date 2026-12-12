@@ -6,8 +6,9 @@ import { tmpdir } from 'node:os'
 import { digest, runners } from '../../harness/evidence.mjs'
 import { protocol } from '../../bench-startup/plan.mjs'
 import { webKeys } from '../web/index.mjs'
+import { canonical } from '../web/visual.mjs'
 import { localKeys, localInput } from './local.mjs'
-import { checkDevice, inputs, reviewScenes, validateScenes } from './archive.mjs'
+import { auditCell, calibrationPlan, checkDevice, inputs, reviewScenes, validateScenes } from './archive.mjs'
 import { analyzeCell } from './verify.mjs'
 
 const identity = { sha: 'c'.repeat(40), stage: 'integration', platform: 'android', physical: false }
@@ -69,6 +70,13 @@ test('original discovery, hardware, origin, payload bytes and pins are required'
 test('a complete archive of failed launches stays failed and cannot be promoted', t => {
   const { dir, record } = fixture(t)
   const { plans, scenes } = inputs(dir, identity, record)
+  const cold = calibrationPlan(plans)
+  assert.equal(cold.calibration, true)
+  assert.equal(cold.trials.length, 10)
+  assert.deepEqual(cold.trials.map(t => t.key), webKeys)
+  assert(cold.trials.every((t, i) => t.cell === 0 && t.index === i && t.host === 'webview' &&
+    t.source === 'web' && t.cache === 'cold-reset' && !t.warmup))
+  const seen = new Set()
   for (const plan of plans) {
     const name = 'cell-'+String(plan.cell).padStart(2,'0')
     const base = join(dir,name)
@@ -79,29 +87,33 @@ test('a complete archive of failed launches stays failed and cannot be promoted'
     const captured = json(header)+rows.map(row => json({row,controls:{}})).join('')
     const key = trials[0].key, cert = localKeys.includes(key) ? null : tls(cell)
     const verdict = analyzeCell(rows, plan, scenes[key], cert)
-    const entry = { cell, count: rows.length, binary: header.binary, archive: header.archive, tls: cert,
-      plan: put(base,'schedule.json',plan), trials: put(base,'trials.jsonl',rows.map(json).join('')),
+    const templates = { [key]: digest(canonical(scenes[key].view)) }
+    const entry = { cell, count: rows.length, binary: header.binary, archive: header.archive, tls: cert, templates,
+      plan: put(base,'schedule.json',{ ...plan, templates }), trials: put(base,'trials.jsonl',rows.map(json).join('')),
       sources: put(base,'android-samples.jsonl',captured), analysis: put(base,'analysis.json',verdict) }
+    assert.deepEqual(auditCell(base, plan, scenes[key], entry, seen), verdict)
+    assert.equal(verdict.status, 'FAIL')
+    assert.throws(() => auditCell(base, plan, scenes[key], { ...entry, templates: {} }, new Set()))
+    if (cert) assert.throws(() => auditCell(base, plan, scenes[key], entry, seen), /reused/)
     record.cells.push(put(dir,name+'/record.json',entry))
   }
   const source = put(dir,'record.json',record)
-  const analysis = reviewScenes(dir,identity)
-  assert.equal(analysis.status,'FAIL')
-  assert.equal(analysis.failed.length,32)
-  assert.equal(analysis.total,96)
-  const receipt = { ...identity, status: 'FAIL', acceptance: false, record: source, trials: 96,
-    evidence: 'analysis.json', report: put(dir,'analysis.json',analysis) }
+  const receipt = { ...identity, status: 'PASS', acceptance: true, record: source, trials: 96,
+    evidence: 'analysis.json', report: put(dir,'analysis.json',{status:'PASS'}) }
   put(dir,'result.json',receipt)
-  assert.deepEqual(validateScenes(dir, identity),analysis)
-  put(dir,'result.json',{ ...receipt, status: 'PASS', acceptance: true })
+  // No calibrated WebView archive. Never substitute a desktop-only result.
   assert.throws(() => validateScenes(dir,identity))
-  put(dir,'result.json',receipt)
   put(dir,'record.json',{ ...record, cells: record.cells.slice(1) })
   assert.throws(() => reviewScenes(dir,identity))
   put(dir,'record.json',record)
+  function replay(plan) {
+    const base = join(dir,'cell-'+String(plan.cell).padStart(2,'0'))
+    return auditCell(base,plan,scenes[plan.trials[0].key],JSON.parse(readFileSync(join(base,'record.json'))),new Set())
+  }
+  assert.equal(replay(plans[31]).status,'FAIL')
   appendFileSync(join(dir,'cell-31','android-samples.jsonl'),'\n')
-  assert.throws(() => validateScenes(dir,identity))
+  assert.throws(() => replay(plans[31]))
   rmSync(join(dir,'cell-00','schedule.json'))
   symlinkSync(join(dir,'cell-01','schedule.json'),join(dir,'cell-00','schedule.json'))
-  assert.throws(() => reviewScenes(dir,identity))
+  assert.throws(() => replay(plans[0]))
 })

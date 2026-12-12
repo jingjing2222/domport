@@ -48,3 +48,9 @@ For a measured run select the corresponding physical platform, exact SHA, stage 
 Read the per-cell trial journals together with the original native sources. Each cell has a separate plan, host and runtime digests, and a computed analysis. The final receipt binds the source index and the report. Offline review rechecks the pinned workload order, device, observed viewport, reference engines, response graphs, private server identities, file digests, all native records, warmups, controls, and quantile intervals. It needs no connected device. Each TLS identity belongs to one web cell and its private key never enters the report.
 
 A failed cell remains in the report. An interrupted run keeps the completed records and all received rows in its output directory. Preserve that directory for diagnosis. Use a fresh directory and a complete new run if the build or measured series changes. Do not splice rows or repeat selected trials to obtain a pass.
+
+## Device reference pass
+
+Before measuring a web input, the runner opens it once in a fresh cold system WebView on the same device. An unmeasured calibration batch covers the ten keys in order. Each script reads the actual marker, visible text, font use, image identities, and measured boxes. The verifier binds these observations to the desktop content, requested resources, device identity, viewport and system WebView version before accepting a device-specific view template.
+
+The capture archive retains the native rows, script digests, peer identity and template hashes for independent review. Each measured cell has a new server identity. It reads those verified templates with the same payload and request schedule. No measured cell contains the calibration scripts. Reusing a peer, substituting a view, or changing the measured environment invalidates the comparison. The calibration observations remain outside both warmup and measured samples.
