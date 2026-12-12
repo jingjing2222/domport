@@ -23,6 +23,19 @@ fn failure_class(error: &Failure) -> &'static str {
     match error {
         Failure::Network(reason) => match reason.as_str() {
             "timeout" => "network-timeout",
+            "MIME" => "network-mime",
+            "cookie store" => "cookie-store",
+            "mixed content" => "mixed-content",
+            "request" => "request",
+            "integrity" | "integrity requires a readable response" => "integrity",
+            "CORS" | "CORS preflight" => "cors",
+            "quota" | "response quota" => "response-quota",
+            "cache miss" | "cache invalidation" => "cache",
+            "offline" => "offline",
+            "same origin required" | "cross-origin resource policy" => "origin-policy",
+            "script policy" => "script-policy",
+            "service worker" | "service worker installation" => "service-worker",
+            other if other.starts_with("CSP:") => "csp",
             "connection lost" => "connection-lost",
             "network or TLS failure" => "network-or-tls",
             "truncated or undecodable body" => "response-body",
@@ -201,6 +214,14 @@ fn remote_failure_labels_never_include_untrusted_text() {
     assert_eq!(
         failure_class(&Failure::Network("timeout".into())),
         "network-timeout"
+    );
+    assert_eq!(
+        failure_class(&Failure::Network("MIME".into())),
+        "network-mime"
+    );
+    assert_eq!(
+        failure_class(&Failure::Network(format!("CSP:{private}"))),
+        "csp"
     );
     assert_eq!(failure_class(&Failure::Policy(PortError::Quota)), "quota");
 }
