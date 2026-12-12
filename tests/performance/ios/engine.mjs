@@ -67,6 +67,7 @@ function project(work, appId) {
     buildConfigurationList: configuration({
       PRODUCT_BUNDLE_IDENTIFIER: appId, PRODUCT_NAME: 'EngineProbe', TARGETED_DEVICE_FAMILY: '1',
       SWIFT_OBJC_BRIDGING_HEADER: 'domport_engine.h', GENERATE_INFOPLIST_FILE: 'YES',
+      LIBRARY_SEARCH_PATHS: ['$(SRCROOT)', '$(inherited)'],
       INFOPLIST_KEY_UIApplicationSceneManifest_Generation: 'YES',
       INFOPLIST_KEY_UILaunchScreen_Generation: 'YES', MARKETING_VERSION: '1.0', CURRENT_PROJECT_VERSION: '1'
     }),
