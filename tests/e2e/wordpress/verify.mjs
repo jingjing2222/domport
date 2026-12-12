@@ -60,7 +60,10 @@ export function verifyHTTP(scope,site,scripting) {
     assert.deepEqual(calls.map(e => e.status),rest?[401,200,401,403,401]:[403,200,403,403,403])
     assert(calls.every(e => e.method === (rest?'GET':'POST') && e.path ===
       (rest?home+'wp-json/field-notes/v1/notebook':core+'wp-admin/admin-ajax.php')))
-    assert.deepEqual(calls.map(e => e.session.sent),[[],[cookies[0]],[],[cookies[1]],[cookies[1]]])
+    // In split installations /wp-admin is below both cookie paths. The
+    // browser must send both same-valued cookies there and just one to REST.
+    const matching = id => Array(!rest && home!==core ? 2 : 1).fill(id)
+    assert.deepEqual(calls.map(e => e.session.sent),[[],matching(cookies[0]),[],matching(cookies[1]),matching(cookies[1])])
     const nonces = calls.map(e => e.session[channel])
     assert.equal(nonces[0],nonces[2])
     assert.equal(new Set(nonces).size,4)

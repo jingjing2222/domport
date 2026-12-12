@@ -95,7 +95,7 @@ export async function open(device,site,scripting,record = () => {}) {
     assert.equal(png.readUInt32BE(),0x89504e47)
     return png
   }
-  return {read,tap,fill,target,events,frames,observed,screenshot,
+  return {platform,read,tap,fill,target,events,frames,observed,screenshot,
     get current() { return snapshot },
     open: url => command('open',{url}), back: () => command('back'),
     forward: () => command('forward'), close: () => command('dispose')}

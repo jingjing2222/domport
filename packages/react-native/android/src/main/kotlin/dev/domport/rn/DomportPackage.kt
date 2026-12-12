@@ -70,21 +70,42 @@ internal class Container(
     private val document = DomportView(react)
     private var closed = false
     private var sequence = 0L
+    private var pending = false
+    private val layoutChildren = Runnable {
+        pending = false
+        if (!closed && isAttachedToWindow && document.isLayoutRequested) layOutDocument()
+    }
+
+    // Fabric sizes this container with Yoga, so a descendant requestLayout
+    // may stop at the fixed root. Scroll and input plans can reparent views
+    // after the last mount. Coalesce those requests at the next frame.
+    override fun requestLayout() {
+        super.requestLayout()
+        if (!isAttachedToWindow || closed || pending) return
+        pending = true
+        postOnAnimation(layoutChildren)
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(layoutChildren)
+        pending = false
+        super.onDetachedFromWindow()
+    }
+
+    private fun layOutDocument() {
+        if (width <= 0 || height <= 0) return
+        document.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+        document.layout(0, 0, width, height)
+        document.invalidate()
+    }
 
     init {
         addView(document, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         document.attach(services.runtime(document))
         val observe = document.onApplied
         document.onApplied = { event ->
-            // Fabric sizes the outer view with Yoga. Descendant requestLayout
-            // can stop at that fixed root. Lay out just the native document
-            // after a successful transaction using its existing viewport.
-            if (width > 0 && height > 0) {
-                document.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
-                document.layout(0, 0, width, height)
-                document.invalidate()
-            }
+            layOutDocument()
             observe?.invoke(event)
         }
         document.onFirstMount = { emit("mount", it) }
