@@ -4,6 +4,20 @@ use domport_core::dom::{DocumentBackends, InlineKind};
 use domport_core::style::{Origin, StyleSheet};
 use messages::Endpoint;
 
+pub(super) fn platform_defaults(doc: &mut Document, os: &str) -> PortResult<()> {
+    // Keep platform defaults in the UA cascade so author rules, including
+    // zero-specificity selectors and explicit inheritance, take precedence.
+    let css = match os {
+        "android" => "html { font-family: sans-serif }",
+        "ios" => "button { color: #0088ff }",
+        _ => return Ok(()),
+    };
+    let mut sheet = StyleSheet::parse(css);
+    sheet.origin = Origin::UserAgent;
+    doc.styles_mut()?.add_sheet(sheet);
+    Ok(())
+}
+
 pub type AssetHandler = dyn Fn(DocumentId, u32, &Asset, &[u8]) -> PortResult<()>;
 #[derive(Clone)]
 pub struct AssetHandlers {
@@ -78,15 +92,7 @@ impl Realm {
         );
         defaults.origin = Origin::UserAgent;
         doc.styles_mut()?.add_sheet(defaults);
-        // The Android system browser uses the platform sans family for
-        // unspecified HTML text. A declaration on html or any descendant
-        // overrides this default through the ordinary cascade.
-        #[cfg(target_os = "android")]
-        {
-            let mut generic = StyleSheet::parse("html { font-family: sans-serif }");
-            generic.origin = Origin::UserAgent;
-            doc.styles_mut()?.add_sheet(generic);
-        }
+        platform_defaults(&mut doc, std::env::consts::OS)?;
         let owner = Rc::downgrade(self);
         doc.set_reference_policy(move |destination, url| {
             owner

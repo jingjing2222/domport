@@ -160,7 +160,25 @@ fn browser_heading_paragraph_and_link_defaults_preserve_authored_styles() -> Por
 
 #[test]
 fn browser_form_foregrounds_follow_cascade_and_enabled_state() -> PortResult<()> {
+    if cfg!(target_os = "ios") {
+        form_foregrounds(None, "rgb(0, 136, 255)", 0x0088_ffff)
+    } else {
+        form_foregrounds(None, "rgb(0, 0, 0)", 0x0000_00ff)
+    }
+}
+
+#[test]
+fn ios_button_foreground_yields_to_author_styles_and_disabled_state() -> PortResult<()> {
+    form_foregrounds(Some("ios"), "rgb(0, 136, 255)", 0x0088_ffff)
+}
+
+fn form_foregrounds(os: Option<&str>, enabled: &str, rgba: u32) -> PortResult<()> {
     let mut f = Fixture::new(URL)?;
+    if let Some(os) = os {
+        f.page
+            .vm()?
+            .with_document(|doc| realm::platform_defaults(doc, os))?;
+    }
     f.feed(
         r#"<!doctype html><style>body{color:#213335}:where(.override){color:#123456}</style>
         <button>Default</button><button id=disabled disabled>Disabled</button>
@@ -169,7 +187,8 @@ fn browser_form_foregrounds_follow_cascade_and_enabled_state() -> PortResult<()>
         <input type=SUBMIT disabled value=post><input type=reset disabled value=restore>
         <textarea disabled>text</textarea><select disabled><option>disabled</option></select>
         <fieldset disabled><button>Field</button><input type=text></fieldset>
-        <button style="color:inherit">Inherited</button>"#,
+        <button style="color:inherit">Inherited</button>
+        <button class=override>Author</button>"#,
         true,
     )?;
     let black = "rgb(0, 0, 0)";
@@ -181,7 +200,7 @@ fn browser_form_foregrounds_follow_cascade_and_enabled_state() -> PortResult<()>
     assert_eq!(
         colors,
         [
-            black,
+            enabled,
             button,
             "rgb(18, 52, 86)",
             black,
@@ -194,11 +213,13 @@ fn browser_form_foregrounds_follow_cascade_and_enabled_state() -> PortResult<()>
             button,
             editor,
             "rgb(33, 51, 53)",
+            "rgb(18, 52, 86)",
         ]
     );
     let batch = f.commit()?;
     for (label, color) in [
-        ("Default", 0x0000_00ff),
+        ("Default", rgba),
+        ("Author", 0x1234_56ff),
         ("Disabled", 0x1010_104d),
         ("Custom", 0x1234_56ff),
         ("Inherited", 0x2133_35ff),
@@ -215,13 +236,13 @@ fn browser_form_foregrounds_follow_cascade_and_enabled_state() -> PortResult<()>
         f.page.vm()?.eval::<String>(
             "const control=document.querySelector('#disabled'); control.removeAttribute('disabled'); getComputedStyle(control).color"
         )?,
-        black
+        enabled
     );
     let actual = f.commit()?.ops.iter().find_map(|op| match op {
         MountOp::Update { id, patch } if *id == disabled => patch.foreground,
         _ => None,
     });
-    assert_eq!(actual, Some(0x0000_00ff));
+    assert_eq!(actual, Some(rgba));
     Ok(())
 }
 
