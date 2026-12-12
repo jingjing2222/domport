@@ -80,6 +80,42 @@ fn capture_retargets_then_cancels_once_without_a_default_click() -> PortResult<(
 }
 
 #[test]
+fn removing_the_pressed_view_cancels_the_contact_and_releases_its_pointer_id() -> PortResult<()> {
+    let (vm, mut sample) = fixture(
+        r#"
+        const trace = [], a = document.createElement('div'), b = document.createElement('div')
+        a.style.height = b.style.height = '40px'
+        document.body.append(a, b)
+        a.onpointerdown = e => { trace.push(e.isPrimary); a.remove() }
+        a.onpointerup = a.onclick = () => trace.push('UNEXPECTED')
+        a.onpointercancel = e => trace.push(e.type, e.buttons, e.pressure)
+        a.ontouchcancel = e => trace.push(e.type, e.touches.length)
+        b.onpointerdown = e => trace.push(e.type, e.isPrimary)
+        b.onpointerup = e => trace.push(e.type)
+        "#,
+    )?;
+    vm.pointer(sample)?;
+    sample.phase = Phase::Up;
+    sample.hit.monotonic_ns += 100;
+    vm.pointer(sample)?;
+    assert_eq!(vm.pointer(sample), Err(PortError::Stale));
+    sample.hit.view_id = 3;
+    sample.phase = Phase::Down;
+    sample.hit.monotonic_ns += 100;
+    vm.pointer(sample)?;
+    sample.phase = Phase::Up;
+    sample.buttons = 0;
+    sample.pressure = 0.;
+    vm.pointer(sample)?;
+    assert_eq!(
+        vm.eval::<String>("trace.join('|')")?,
+        "true|pointercancel|0|0|touchcancel|0|pointerdown|true|pointerup"
+    );
+    assert!(vm.take_diagnostics().is_empty());
+    Ok(())
+}
+
+#[test]
 fn tap_activation_and_prevent_default_have_one_owner() -> PortResult<()> {
     let (vm, mut sample) = fixture(
         r#"
