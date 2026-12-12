@@ -3,6 +3,7 @@ package dev.domport
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.view.Choreographer
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -34,6 +35,7 @@ class NativeRuntime(
     // Remaining state belongs exclusively to the document Looper.
     private var handle = 0L
     private var widthSequence = 0L
+    private var batchEpoch = 0L
     private val deferred = ArrayDeque<() -> Unit>()
 
     private fun checkMain() = check(Looper.myLooper() == Looper.getMainLooper())
@@ -84,7 +86,7 @@ class NativeRuntime(
             while (deferred.isNotEmpty() && !stopped.get()) deferred.removeFirst()()
         } else {
             val status = SurfaceNative.resize(handle, viewport.width, viewport.height, viewport.scale)
-            if (status != OK) error(status, "resize") else if (active.get() > 0) flush("resize")
+            if (status != OK) error(status, "resize") else if (active.get() > 0) flush()
         }
     }
 
@@ -112,21 +114,21 @@ class NativeRuntime(
             if (!stopped.get() && active.get() == generation) view.get()?.commitGeneration(id, generation)
         }
         report("loaded", generation, "kind" to kind, "documentThread" to android.os.Process.myTid())
-        afterTurn("load")
+        afterTurn()
     }
 
     override fun click(tap: NativeTap) = whenReady {
         val status = SurfaceNative.click(handle, tap.surfaceId, tap.generation, tap.revision,
             tap.viewId, tap.x, tap.y, tap.monotonicNs)
         when (status) {
-            OK -> afterTurn("click")
+            OK -> afterTurn()
             STALE -> report("stale-input", active.get(), "oldGeneration" to tap.generation,
                 "oldRevision" to tap.revision, "status" to status)
             else -> error(status, "click")
         }
     }
 
-    private fun afterTurn(reason: String) {
+    private fun afterTurn() {
         val generation = active.get()
         if (observe != null) {
             val read = LongArray(3)
@@ -140,23 +142,45 @@ class NativeRuntime(
                 else -> error(status, "observation")
             }
         }
-        flush(reason)
+        flush()
     }
 
-    private fun flush(reason: String) {
-        if (stopped.get()) return
+    // Choreographer runs before traversal. The posted message runs after it.
+    // A newer batch, navigation or disposal invalidates the observation.
+    private fun confirmIdle(generation: Long, revision: Long, epoch: Long) {
+        if (observe == null) return
+        main.post {
+            if (stopped.get() || active.get() != generation) return@post
+            Choreographer.getInstance().postFrameCallback { frame ->
+                main.post afterTraversal@{
+                    val host = view.get() ?: return@afterTraversal
+                    if (host.generation != generation || host.revision != revision ||
+                        !host.isAttachedToWindow || stopped.get()) return@afterTraversal
+                    schedule {
+                        if (active.get() == generation && epoch == batchEpoch) {
+                            if (!flush()) report("idle", generation, "batches" to 0,
+                                "revision" to revision, "frameNs" to frame.toString())
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Returns false only for an observed DP_EMPTY result. */
+    private fun flush(): Boolean {
+        if (stopped.get()) return true
         val generation = active.get()
         val output = longArrayOf(FAILED.toLong(), 0)
         val bytes = SurfaceNative.flush(handle, output)
         when (val status = output[0].toInt()) {
-            EMPTY -> {
-                if (reason == "ack") report("idle", generation, "batches" to 0)
-                return
-            }
+            EMPTY -> return false
             OK -> check(bytes != null && bytes.isDirect && output[1] != 0L)
-            else -> { error(status, "flush"); return }
+            else -> { error(status, "flush"); return true }
         }
         val token = output[1]
+        val epoch = ++batchEpoch
+        val length = bytes.capacity()
         val posted = main.post {
             val host = view.get()
             var applied: HostEvent? = null
@@ -168,8 +192,13 @@ class NativeRuntime(
                     applied = host.applyBatch(bytes.asReadOnlyBuffer())
                 }
             } catch (_: RuntimeException) {
-                // A failed adapter is never considered an acknowledged frame.
-                error(FAILED, "mount", generation)
+                // Observers run after MountTree.commit(). A listener failure
+                // cannot roll back the native revision already on screen.
+                if (host != null && host.surfaceId == id && host.generation == generation &&
+                    host.revision > revision) {
+                    applied = HostEvent(id, generation, host.revision, System.nanoTime())
+                    error(FAILED, "observer", generation)
+                } else error(FAILED, "mount", generation)
             } finally {
                 val released = SurfaceNative.release(token)
                 if (released != OK) error(released, "release", generation)
@@ -180,8 +209,8 @@ class NativeRuntime(
                     if (status != OK) error(status, "ack", generation)
                     else if (mounted != null) {
                         report("ack", generation, "revision" to mounted.revision,
-                            "bytes" to bytes.capacity(), "released" to (released == OK))
-                        flush("ack")
+                            "bytes" to length, "released" to (released == OK))
+                        if (!flush()) confirmIdle(generation, mounted.revision, epoch)
                     }
                 }
             }
@@ -191,6 +220,7 @@ class NativeRuntime(
             SurfaceNative.ack(handle, generation, 0, false)
             error(FAILED, "ui", generation)
         }
+        return true
     }
 
     override fun dispose() {

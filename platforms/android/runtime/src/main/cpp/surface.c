@@ -1,5 +1,9 @@
 #include "domport.h"
 #include <jni.h>
+#include "domport_extensions.h"
+#if __has_include("domport_text_android.h")
+#include "domport_text_android.h"
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
@@ -19,6 +23,10 @@ JNIEXPORT jlong JNICALL JNI_METHOD(create)(JNIEnv *env, jclass cls, jlong surfac
     DpStatus status = dp_create((uint64_t)surface, (DpViewport){width,height,scale}, &handle);
     if (status != DP_OK) return status;
     if (handle > INT64_MAX) { dp_close(handle); return DP_INTERNAL; }
+#if __has_include("domport_text_android.h")
+    status = dp_register_android_text(env, handle);
+    if (status != DP_OK) { dp_close(handle); return status; }
+#endif
     return (jlong)handle;
 }
 JNIEXPORT jint JNICALL JNI_METHOD(resize)(JNIEnv *env, jclass cls, jlong h,

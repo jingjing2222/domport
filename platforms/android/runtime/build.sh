@@ -33,6 +33,8 @@ mkdir -p "$out"
 "$cc" -std=c17 -O2 -Wall -Wextra -Werror -fPIC -shared -fvisibility=hidden \
     -Wl,--exclude-libs,ALL -Wl,--gc-sections -Wl,-z,defs -Wl,-z,max-page-size=16384 \
     -Wl,-soname,libdomport_android.so -Icontracts/include \
+    -Icrates/domport-ffi/src/extensions -Icrates/domport-ffi/src/text \
+    -Iplatforms/android/text/src/main/cpp \
     platforms/android/runtime/src/main/cpp/*.c \
     "${CARGO_TARGET_DIR:-target}/$target/$profile/libdomport.a" -ldl -llog -lm \
     -o "$out/libdomport_android.so"

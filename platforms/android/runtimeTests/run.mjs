@@ -72,8 +72,8 @@ function one(events, type) {
   return rows[0]
 }
 
-async function run(variant) {
-  const name = variant ? 'variant' : 'standard'
+async function run(variant, throwObserver = false) {
+  const name = throwObserver ? 'observer' : variant ? 'variant' : 'standard'
   const filename = variant ? 'variant.js' : 'render.js'
   const source = readFileSync(variant ? 'platforms/android/runtime/assets/variant.js' : 'contracts/fixtures/render.js')
   const embedded = exec('unzip', ['-p', apk, 'assets/' + filename])
@@ -86,7 +86,7 @@ async function run(variant) {
   }
   assert.match(net('install', '-t', apk), /Success/)
   save(key + 'launch.txt', shell('am', 'start', '-W', '-n', pkg + '/dev.domport.example.MainActivity',
-    '--ez', 'capture', 'true', '--ez', 'variant', String(variant),
+    '--ez', 'capture', 'true', '--ez', 'variant', String(variant), '--ez', 'throwObserver', String(throwObserver),
     '--es', 'runner', runner.replace(/[^A-Za-z0-9_.-]/g, '_'),
     '--es', 'avdProfile', "'" + device.replace(/[^a-zA-Z0-9_. -]/g, '') + "'"))
   async function until(type) {
@@ -193,6 +193,13 @@ async function run(variant) {
   const acks=events.filter(e=>e.type==='ack')
   assert.deepEqual(acks.map(e=>[e.generation,e.data.revision]),[[read.generation,1],[read.generation,2],[next.generation,1]])
   assert(acks.every(e=>e.data.released && e.data.bytes>40))
+  assert.equal(events.filter(e => e.type === 'observer-failed-after-commit').length, Number(throwObserver))
+  for (const [i,type] of ['initial-idle','render-idle','reload-idle'].entries()) {
+    const idle = one(events, type)
+    assert(idle.sequence > acks[i].sequence && idle.data.batches === 0)
+    assert.equal(idle.data.revision, acks[i].data.revision)
+    assert(BigInt(idle.data.frameNs) > 0n && BigInt(idle.data.frameNs) <= BigInt(idle.monotonicNs))
+  }
   return {name,sha256:hash, before:width, after:changed, trace:key+'trace.json'}
 }
 
@@ -203,7 +210,7 @@ try {
   save('gradle.log',gradle)
   const lib = exec('unzip',['-p',apk,'lib/'+abi+'/libdomport_android.so'])
   assert.equal(lib.readUInt32BE(),0x7f454c46)
-  const cases = [await run(false),await run(true)]
+  const cases = [await run(false),await run(true),await run(false,true)]
   json('observations.json',{sha,stage,platform,device,osBuild,abi,apk:digest(readFileSync(apk)),runtime:digest(lib),cases})
   json('result.json',{sha,status:'PASS',evidence:'observations.json'})
   console.log('Native Android JNI',sha,cases)

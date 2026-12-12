@@ -51,13 +51,18 @@ private class RuntimeSample(
     private var last: View? = null
     private var layoutRevision = 0L
     private var acknowledged = 0L
-    private var idle = false
+    private var idleFrame: String? = null
+    private val throwObserver = capture && activity.intent.getBooleanExtra("throwObserver", false)
     private var finished = false
     private var failed = false
 
     override fun start() {
         status.text = "Loading local script"
-        host.onError = {
+        host.onError = onFailure@{
+            if (throwObserver && it.code == "domport.observer.-9") {
+                record("observer-failed-after-commit", mapOf("revision" to host.revision))
+                return@onFailure
+            }
             failed = true
             status.text = "Load error · " + it.code
             record("error", mapOf("code" to it.code))
@@ -69,7 +74,11 @@ private class RuntimeSample(
                 "revision" to tap.revision, "x" to tap.x, "y" to tap.y, "target" to tap.viewId,
                 "time" to tap.monotonicNs.toString()), tap.viewId)
         }
-        host.onApplied = ::applied
+        host.onApplied = {
+            applied(it)
+            if (throwObserver && it.revision == 1L && it.generation == 1L)
+                throw IllegalStateException("Injected observer failure")
+        }
         host.attach(runtime)
         val controls = host.parent as LinearLayout
         val reload = Button(activity).apply {
@@ -107,7 +116,7 @@ private class RuntimeSample(
                 creations = 0
                 layoutRevision = 0
                 acknowledged = 0
-                idle = false
+                idleFrame = null
                 record(if (g == 1L) "execution-start" else "reload-start",
                     event.values + mapOf("uiThread" to Process.myTid(), "asset" to file))
                 // Inject only an obsolete, previously captured native tap. It
@@ -127,7 +136,8 @@ private class RuntimeSample(
                 record("ack", event.values)
             }
             "idle" -> {
-                idle = true
+                if (event.values["revision"] != host.revision) return
+                idleFrame = event.values["frameNs"] as String
                 emitIdle()
             }
             "closed" -> {
@@ -147,7 +157,7 @@ private class RuntimeSample(
 
     private fun applied(event: HostEvent) {
         batches++
-        idle = false
+        idleFrame = null
         val child = checkNotNull(host.nativeView(2))
         child.contentDescription = "Domport native panel"
         val increment = host.creationCount - creations
@@ -180,14 +190,14 @@ private class RuntimeSample(
     }
 
     private fun emitIdle() {
-        if (idle && layoutRevision > 0 && layoutRevision == acknowledged) {
+        if (idleFrame != null && layoutRevision > 0 && layoutRevision == acknowledged) {
             val name = when {
                 generation > 1L -> "reload-idle"
                 layoutRevision == 1L -> "initial-idle"
                 else -> "render-idle"
             }
-            record(name, mapOf("batches" to 0, "revision" to layoutRevision))
-            idle = false
+            record(name, mapOf("batches" to 0, "revision" to layoutRevision, "frameNs" to checkNotNull(idleFrame)))
+            idleFrame = null
         }
     }
 

@@ -9,6 +9,7 @@ def link = tasks.register('buildDomportNative', Exec) {
         exclude '**/target/**', '**/build/**'
     }, new File(repo, 'Cargo.toml'), new File(repo, 'Cargo.lock'),
         new File(repo, 'generated/extensions/rust'), new File(repo, 'contracts'),
+        fileTree(new File(repo, 'platforms/android/text/src/main/cpp')),
         new File(source, 'build.sh'), new File(source, 'src/main/cpp'))
     inputs.property('abi', abi)
     inputs.property('profile', findProperty('domportProfile') ?: 'debug')
