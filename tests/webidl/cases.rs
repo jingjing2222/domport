@@ -218,6 +218,39 @@ pub fn mutations() -> PortResult<()> {
       observer.disconnect()
       check(!observer.takeRecords().length, 'disconnect clears records')
     "#)?;
+    vm.execute(
+        r#"
+      const source = document.createElement('article'), dest = document.createElement('section')
+      document.body.append(source, dest)
+      source.id = 'source'
+      dest.id = 'dest'
+      source.innerHTML = '<div id=branch><span id=leaf></span></div>'
+      const seen = [[],[]]
+      for (const [index, root] of [source,dest].entries()) {
+        new MutationObserver(rs => seen[index].push(...rs.map(r => r.attributeName ?? r.type)))
+          .observe(root, {childList:true, attributes:true, subtree:true})
+      }
+    "#,
+    )?;
+    vm.with_document(|doc| {
+        let get = |name| doc.get_element_by_id(name)?.ok_or(PortError::NotFound);
+        let (source, dest, branch, leaf) =
+            (get("source")?, get("dest")?, get("branch")?, get("leaf")?);
+        doc.set_attribute(leaf, "before", Some("1"))?;
+        doc.remove_child(source, branch)?;
+        doc.set_attribute(leaf, "detached", Some("2"))?;
+        doc.append_child(dest, branch)?;
+        doc.set_attribute(leaf, "after", Some("3"))
+    })?;
+    vm.microtask_checkpoint()?;
+    vm.execute(
+        r#"
+      check(seen[0].join() === 'before,childList,detached,after', 'source and transient records')
+      check(seen[1].join() === 'childList,after', 'no records from before insertion')
+      document.getElementById('leaf').title = 'moved'
+    "#,
+    )?;
+    vm.execute("check(seen[0].length === 4 && seen[1].at(-1) === 'title', 'transient expiry')")?;
     expect(&vm, "sync|promise|records:5|queued|records:1|observer job")
 }
 
@@ -261,6 +294,22 @@ pub fn streaming() -> PortResult<()> {
     "#
     )?);
     assert!(vm.with_document(|d| Ok(!d.mutations().is_empty()))?);
+    vm.execute(
+        r#"
+        const ns = 'http://www.w3.org/2000/svg'
+        for (const root of [document.querySelector('svg'), document.createElementNS(ns, 'svg')]) {
+          root.innerHTML = '<circle></circle>'
+          if (!(root.firstChild instanceof SVGElement)) throw Error('SVG innerHTML')
+          root.firstChild.outerHTML = '<g></g>'
+          if (!(root.firstChild instanceof SVGElement)) throw Error('SVG outerHTML')
+          root.insertAdjacentHTML('beforeend', '<rect/>')
+          if (!(root.lastChild instanceof SVGElement)) throw Error('SVG adjacent fragment')
+        }
+        const foreign = document.createElementNS(ns,'foreignObject')
+        foreign.innerHTML = '<p>html</p>'
+        if (!(foreign.firstChild instanceof HTMLElement)) throw Error('HTML integration point')
+    "#,
+    )?;
     let nested = Rc::new(Vm::new(Document::empty(NEXT, VP)?)?);
     let mut nested_loader = HtmlLoader::new(nested.clone(), BASE, Some("utf-8"))?;
     nested_loader.load_local(

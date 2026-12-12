@@ -200,7 +200,10 @@
     if (n.namespaceURI !== html || !voids.has(n.localName)) result += n.innerHTML + '</' + n.localName + '>'
     return result
   }
-  const parse = (context, markup) => wrap(port.parse(id(context), markup))
+  const parse = (context, markup) => {
+    const { ns, name } = names.get(context)
+    return wrap(port.parse(id(context), markup, ns ?? '', name))
+  }
   const context = parent => parent.nodeType === 1 ? parent : document.createElement('body')
   const attributeKey = (node, ns, local) => !ns ? local : attributes.get(node)?.get(ns + '\0' + local)
   define(Element.prototype, {
