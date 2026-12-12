@@ -90,6 +90,9 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     var onApplied: ((HostEvent) -> Unit)? = null
     var onScrollObservation: ((ScrollObservation) -> Unit)? = null
     private var scroll: ScrollCoordinator? = null
+    private var editors: EditorCoordinator? = null
+    var onEditorObservation: ((EditorObservation) -> Unit)? = null
+    internal fun installEditors(plan: EditorPlan) = editors?.apply(plan)
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean =
         scroll?.dispatch(event) { super.dispatchTouchEvent(it) } ?: super.dispatchTouchEvent(event)
@@ -110,7 +113,10 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         mainThread()
         check(!disposed && runtime == null)
         runtime = port
-        if (port is NativeRuntime) scroll = ScrollCoordinator(this, port, views)
+        if (port is NativeRuntime) {
+            scroll = ScrollCoordinator(this, port, views)
+            editors = EditorCoordinator(this, port, views)
+        }
         extensions = providers
         port.attach(this, providers)
         viewport?.let(port::resize)
@@ -129,6 +135,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         presented = false
     }
     private fun clearViews() {
+        editors?.clear()
         scroll?.clear()
         tree?.let { extensions?.close(it.generation) }
         views.values.forEach { view ->
@@ -150,7 +157,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             ViewKind.BOX -> NativeBox(context)
             ViewKind.TEXT -> TextView(context).apply { includeFontPadding = false }
             ViewKind.IMAGE -> ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_XY }
-            ViewKind.EDITOR -> EditText(context)
+            ViewKind.EDITOR -> if (editors == null) EditText(context) else DomportEditText(context)
             ViewKind.BUTTON -> Button(context)
             ViewKind.SCROLL -> ScrollView(context)
         }
@@ -220,7 +227,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             view.requestLayout()
         }
         props.rgba?.let { view.setBackgroundColor(Integer.rotateRight(it, 8)) }
-        props.text?.let { (view as TextView).text = it }
+        if (view !is DomportEditText) props.text?.let { (view as TextView).text = it }
         props.image?.let { (view as ImageView).setImageBitmap(images[it]) }
         props.transform?.let { applyCssMatrix(view, it, resources.displayMetrics.density) }
     }
@@ -328,6 +335,8 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         onTap = null
         onScrollObservation = null
         scroll = null
+        editors = null
+        onEditorObservation = null
         onApplied = null
         onFirstMount = null
         onFirstContentPresented = null

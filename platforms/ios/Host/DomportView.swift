@@ -15,6 +15,13 @@ import UIKit
     public var onTap: ((NativeTap) -> Void)?
     public var onScrollObservation: ((ScrollObservation) -> Void)?
     private var scroll: ScrollCoordinator?
+    private var editors: EditorCoordinator?
+    public var onEditorObservation: ((EditorObservation) -> Void)?
+
+    public func nativeEditor(id: UInt64) -> UIView? {
+        (mountedView(id: id) as? EditorBox)?.input
+    }
+    func installEditors(_ plan: EditorPlan) throws { try editors?.apply(plan) }
 
     func inputId(_ starting: UIView?) -> UInt64? {
         var current = starting
@@ -47,6 +54,7 @@ import UIKit
         self.extensions = extensions
         super.init(frame: .zero)
         if let port = runtime as? any NativeInputPort { scroll = ScrollCoordinator(host: self, port: port) }
+        if let port = runtime as? any NativeEditorPort { editors = EditorCoordinator(host: self, port: port) }
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         tap.delegate = self
         tap.cancelsTouchesInView = false
@@ -86,6 +94,7 @@ import UIKit
 
     private func clearDocument() {
         touchTarget = nil
+        editors?.clear()
         scroll?.clear()
         for view in views.values { view.removeFromSuperview() }
         views.removeAll()
@@ -107,6 +116,8 @@ import UIKit
         onTap = nil
         onScrollObservation = nil
         scroll = nil
+        onEditorObservation = nil
+        editors = nil
         onFirstMount = nil
         onFirstContentPresented = nil
         onError = nil
@@ -190,7 +201,7 @@ import UIKit
             label.numberOfLines = 0
             view = label
         case .image: view = UIImageView()
-        case .editor: view = UITextField()
+        case .editor: view = editors == nil ? UITextField() : EditorBox()
         case .button: view = UIButton(type: .custom)
         case .scroll: view = UIScrollView()
         }
@@ -215,6 +226,7 @@ import UIKit
             case let label as UILabel: label.text = text
             case let button as UIButton: button.setTitle(text, for: .normal)
             case let editor as UITextField: editor.text = text
+            case is EditorBox: break // Only acknowledged editor commands may set live text.
             default: view.accessibilityLabel = text
             }
         }

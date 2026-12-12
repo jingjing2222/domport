@@ -244,6 +244,32 @@ class NativeRuntime(
         } catch (_: RuntimeException) { complete(ExtensionResponse.Failed("domport.native_call")) }
     }
 
+    internal fun edit(sample: NativeEdit) {
+        positionSlot = null
+        moveSlot = null
+        whenReady {
+            val hit = sample.hit
+            val text = sample.text
+            val status = EditorNative.edit(handle, hit.surfaceId, hit.generation, hit.revision, hit.viewId,
+                hit.monotonicNs, sample.sequence, sample.basedOn, sample.intent.code, text.start,
+                text.end, text.backward, text.markedStart, text.markedEnd, text.value.encodeToByteArray())
+            if (status == OK) afterTurn() else if (status != STALE) error(status, "edit")
+        }
+    }
+
+    private fun editorPlan(generation: Long) {
+        val status = intArrayOf(FAILED)
+        val bytes = EditorNative.plan(handle, generation, status)
+        if (status[0] == EMPTY) return
+        if (status[0] != OK || bytes == null) { error(status[0], "editorPlan"); return }
+        val plan = EditorPlan.decode(bytes)
+        main.post {
+            if (stopped.get() || generation != active.get()) return@post
+            try { view.get()?.installEditors(plan) }
+            catch (_: RuntimeException) { error(FAILED, "editors", generation) }
+        }
+    }
+
     internal fun pointer(sample: NativePointer) {
         positionSlot = null
         val prior = moveSlot
@@ -363,7 +389,13 @@ class NativeRuntime(
         val output = longArrayOf(FAILED.toLong(), 0)
         val bytes = SurfaceNative.flush(handle, output)
         when (val status = output[0].toInt()) {
-            EMPTY -> { if (!pendingMount && generation > 0) inputPlan(generation); return false }
+            EMPTY -> {
+                if (!pendingMount && generation > 0) {
+                    inputPlan(generation)
+                    editorPlan(generation)
+                }
+                return false
+            }
             OK -> check(bytes != null && bytes.isDirect && output[1] != 0L)
             else -> { error(status, "flush"); return true }
         }

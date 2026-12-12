@@ -1,2 +1,3 @@
 -keep class dev.domport.SurfaceNative { *; }
 -keep class dev.domport.ScrollNative { *; }
+-keep class dev.domport.EditorNative { *; }
