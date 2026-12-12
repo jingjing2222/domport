@@ -1,0 +1,209 @@
+package dev.domport.performance
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.graphics.fonts.Font
+import android.os.Handler
+import android.os.Looper
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.util.UUID
+
+// Only used after the measured view has closed and all timing, input and
+// memory samples have been taken. This WebView has no bridge or network.
+// It independently tests the actual native bytes against the original
+// browser alpha mask. Changing each face's size must change that mask.
+internal class FontBinding {
+    private val files = mutableMapOf<String,Font>()
+    private val requests = JSONArray()
+    private val masks = mutableListOf<JSONObject>()
+    private val faces = linkedMapOf<Pair<String,Int>,Int>()
+
+    fun register(digest: String, font: Font) { files.putIfAbsent(digest,font) }
+
+    fun include(item: JSONObject, run: JSONObject) {
+        val mask = run.getJSONObject("raster")
+        if (mask.getBoolean("matched")) return
+        val fontIds = run.getJSONArray("instances")
+        val indices = (0 until fontIds.length()).map {
+            val face = fontIds.getJSONObject(it)
+            val key = face.getString("decodedSHA256") to face.getInt("ttcIndex")
+            faces.getOrPut(key) { faces.size }
+        }.distinct()
+        requests.put(record("ids" to JSONArray(indices),"text" to item.getString("text"),
+            "size" to item.getDouble("fontSize"),"weight" to run.getInt("cssWeight"),
+            "italic" to run.getBoolean("cssItalic"),"direction" to item.getString("direction"),
+            "w" to mask.getInt("width"),"h" to mask.getInt("height"),"y" to mask.getInt("baseline")))
+        masks.add(run)
+    }
+
+    private fun observe(rows: JSONArray): Boolean {
+        if (rows.length()!=masks.size) return false
+        var ok = true
+        for ((index,run) in masks.withIndex()) {
+            val sample = rows.optJSONObject(index)
+            if (sample==null) { ok=false;continue }
+            val mask = run.getJSONObject("raster")
+            val proof = sample.getJSONArray("files")
+            val ids = requests.getJSONObject(index).getJSONArray("ids")
+            val valid = proof.length()==ids.length() && proof.length()>0 && (0 until ids.length()).all {
+                val expected = faces.keys.elementAt(ids.getInt(it))
+                val file = proof.getJSONObject(it)
+                file.getString("decodedSHA256")==expected.first && file.getInt("ttcIndex")==expected.second &&
+                    file.getString("resizedSHA256")!=sample.getString("pixelSHA256")
+            }
+            val matched = valid && mask.getBoolean("ink") && run.getBoolean("faceAvailable") &&
+                sample.getString("textSHA256")==run.getString("textSHA256") &&
+                sample.getString("pixelSHA256")==mask.getString("pixelSHA256") &&
+                sample.getInt("weight")==run.getInt("weight") && sample.getBoolean("italic")==run.getBoolean("italic") &&
+                kotlin.math.abs(sample.getDouble("size")-run.getDouble("fontSize"))<=0.0001 &&
+                kotlin.math.abs(sample.getDouble("size")-mask.getDouble("size"))<=0.0001 &&
+                kotlin.math.abs(sample.getDouble("advance")-run.getDouble("browserAdvance"))<=1.0/64
+            mask.put("binding",sample.put("matched",matched))
+            if (!matched) ok=false
+        }
+        return ok
+    }
+
+    private fun serve(sha: String): WebResourceResponse {
+        val bytes = runCatching {
+            val font = files[sha] ?: return@runCatching null
+            val buffer = font.buffer.duplicate().apply { rewind() }
+            check(buffer.remaining() in 1..(48 shl 20))
+            ByteArray(buffer.remaining()).also { buffer.get(it);check(digest(it)==sha) }
+        }.getOrNull()
+        return if(bytes!=null) WebResourceResponse("application/octet-stream",null,200,"OK",
+            mapOf("Cache-Control" to "no-store"),ByteArrayInputStream(bytes))
+        else WebResourceResponse("text/plain",null,403,"Forbidden",emptyMap(),ByteArrayInputStream(byteArrayOf()))
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun run(activity: Activity, done: (Boolean) -> Unit) {
+        if (masks.isEmpty()) { done(true);return }
+        val handler = Handler(Looper.getMainLooper())
+        val web = WebView(activity)
+        val base = "https://"+UUID.randomUUID()+".invalid/"
+        var ended = false
+        var started = false
+        fun finish(valid: Boolean) {
+            if (ended) return
+            ended=true
+            handler.removeCallbacksAndMessages(null)
+            web.stopLoading()
+            web.destroy()
+            done(valid)
+        }
+        fun read() {
+            if (ended) return
+            web.evaluateJavascript("globalThis.proof || null") { raw ->
+                if (!ended) {
+                    if (raw=="null") handler.postDelayed(::read,25)
+                    else finish(runCatching { observe(JSONArray(raw)) }.getOrDefault(false))
+                }
+            }
+        }
+        val inputs = JSONArray(faces.keys.map { record("sha" to it.first,"index" to it.second) })
+        web.settings.apply {
+            javaScriptEnabled=true
+            allowFileAccess=false
+            allowContentAccess=false
+            domStorageEnabled=false
+        }
+        web.webViewClient = object: WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
+                val url=request.url.toString()
+                return serve(if(request.method=="GET" && url.startsWith(base)) url.removePrefix(base) else "")
+            }
+            override fun onPageFinished(view: WebView, url: String?) {
+                if (ended || started) return
+                started=true
+                val data=record("input" to inputs,"runs" to requests)
+                web.evaluateJavascript("("+bindingScript+")("+data+").then(v=>globalThis.proof=v,()=>globalThis.proof=[]);void 0",null)
+                handler.postDelayed(::read,25)
+            }
+        }
+        handler.postDelayed({finish(false)},15000)
+        web.loadDataWithBaseURL(base,"<!doctype html><meta http-equiv=Content-Security-Policy content=\"default-src 'none'; connect-src 'self';font-src 'self'\">",
+            "text/html","UTF-8",null)
+    }
+}
+
+private val bindingScript = """
+async ({input,runs})=>{
+  const hash=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),
+    v=>v.toString(16).padStart(2,'0')).join('')
+  // A browser FontFace consumes one SFNT. Preserve every SFNT table from
+  // the selected TTC face and retain both the original and extracted hashes.
+  function sfnt(buffer,index){
+    const src=new DataView(buffer)
+    if(src.getUint32(0)!==0x74746366){if(index!==0)throw Error();return buffer}
+    if(index>=src.getUint32(8))throw Error()
+    const start=src.getUint32(12+index*4),n=src.getUint16(start+4)
+    if(!n||n>256)throw Error()
+    let size=12+n*16
+    const tables=[]
+    for(let i=0;i<n;i++){
+      const p=12+i*16,at=src.getUint32(start+p+8),len=src.getUint32(start+p+12)
+      if(at+len>buffer.byteLength)throw Error()
+      tables.push({p,at,len,offset:size})
+      size+=Math.ceil(len/4)*4
+    }
+    if(size>48*1024*1024)throw Error()
+    const out=new Uint8Array(size),view=new DataView(out.buffer)
+    out.set(new Uint8Array(buffer,start,12+n*16))
+    let head=0
+    for(const {p,at,len,offset} of tables){
+      out.set(new Uint8Array(buffer,at,len),offset);view.setUint32(p+8,offset)
+      if(view.getUint32(p)===0x68656164)head=offset
+    }
+    if(!head)throw Error()
+    view.setUint32(head+8,0)
+    let sum=0
+    for(let i=0;i<size;i+=4)sum=(sum+view.getUint32(i))>>>0
+    view.setUint32(head+8,(0xb1b0afba-sum)>>>0)
+    return out.buffer
+  }
+  const loaded=await Promise.all(input.map(async ({sha,index},i)=>{
+    try {
+      const body=await (await fetch(sha,{credentials:'omit',cache:'no-store'})).arrayBuffer()
+      const decodedSHA256=await hash(body)
+      if(sha!==decodedSHA256)throw Error()
+      const bytes=sfnt(body,index),sfntSHA256=await hash(bytes)
+      const faceNames=[]
+      for(const factor of ['100%','137%']){
+        const name='dp'+i+'x'+faceNames.length
+        const face=new FontFace(name,bytes,{weight:'1 1000',sizeAdjust:factor})
+        await face.load();document.fonts.add(face);faceNames.push(name)
+      }
+      return {decodedSHA256,sfntSHA256,ttcIndex:index,faceNames}
+    }catch{return null}
+  }))
+  const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true})
+  const results=[]
+  for(const run of runs){
+    const {ids,text,size,weight,italic,direction,w,h,y}=run
+    if(ids.some(i=>!loaded[i])){results.push(null);continue}
+    async function draw(changed){
+      canvas.width=w;canvas.height=h
+      const families=ids.map(i=>loaded[i].faceNames[Number(i===changed)]).join(',')
+      ctx.font=(italic?'italic ':'normal ')+weight+' '+size+'px '+families
+      ctx.direction=direction;ctx.textAlign='left';ctx.fillText(text,2,y)
+      const pixels=ctx.getImageData(0,0,w,h).data,alpha=new Uint8Array(w*h)
+      for(let i=0;i<alpha.length;i++)alpha[i]=pixels[i*4+3]
+      return {pixelSHA256:await hash(alpha),advance:ctx.measureText(text).width}
+    }
+    const normal=await draw(-1),files=[]
+    for(const id of ids){
+      const {decodedSHA256,sfntSHA256,ttcIndex}=loaded[id]
+      files.push({decodedSHA256,sfntSHA256,ttcIndex,resizedSHA256:(await draw(id)).pixelSHA256})
+    }
+    results.push({...normal,files,textSHA256:await hash(new TextEncoder().encode(text)),size,weight,italic})
+  }
+  return results
+}
+""".trimIndent()

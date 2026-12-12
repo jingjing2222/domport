@@ -124,13 +124,13 @@ test('offline verification binds global indices, input, image change, bounds and
     web.row.environment.fonts=[hash]
     web.row.environment.faces=[{sourceSHA256:hash,decodedSHA256:archive}]
     web.row.environment.glyphs=[{source:'webview-css-and-os-shape',fonts:[hash],count:3,
-      weight:625,italic:true,cssWeight:625,cssItalic:true,skewX:0,fakeBold:false,
+      weight:625,italic:true,cssWeight:625,cssItalic:true,fontSize:16,skewX:0,fakeBold:false,
       glyphSHA256:hash,textSHA256:archive,variationSettings:"'wght' 625, 'ital' 1",
       instances:[{sourceSHA256:hash,decodedSHA256:archive,weight:625,slant:1,ttcIndex:0,
         axes:[{tag:'wght',value:625}]}],browserAdvance:19,advance:19,faceAvailable:true,
       raster:{width:55,height:68,baseline:32,size:16,ink:true,matched:true,pixelSHA256:archive,
-        candidates:[{files:[hash],advance:19,hinting:1,variation:false,pixelSHA256:archive},
-          {files:[hash],advance:19,hinting:0,variation:false,pixelSHA256:hash}]}}]
+        candidates:[{files:[hash],advance:19,hinting:1,variation:false,linear:true,pixelSHA256:archive},
+          {files:[hash],advance:19,hinting:0,variation:false,linear:false,pixelSHA256:hash}]}}]
     web.row.memory.settled=web.controls.settled=processSample({self:2048,first:[hash],last:[hash],
       children:[212],host:'webview',key:'settled'})
     web.row.display.control={...web.row.display.before}
@@ -145,6 +145,21 @@ test('offline verification binds global indices, input, image change, bounds and
     assert.throws(prepare(unmatched,webPlan))
     unmatched.row.unavailable.push('WebView glyph raster could not be bound to one native font file set')
     assert.deepEqual(prepare(unmatched,webPlan)(),[unmatched.row])
+    const bound=structuredClone(unmatched)
+    bound.row.unavailable.pop()
+    bound.row.environment.glyphs[0].raster.binding={pixelSHA256:archive,textSHA256:archive,
+      size:16,weight:625,italic:true,advance:19,matched:true,
+      files:[{decodedSHA256:archive,ttcIndex:0,sfntSHA256:archive,resizedSHA256:hash}]}
+    assert.deepEqual(prepare(bound,webPlan)(),[bound.row])
+    for(const mutate of [
+      b=>{b.pixelSHA256=hash},b=>{b.textSHA256=hash},b=>{b.size=15},b=>{b.weight=600},
+      b=>{b.italic=false},b=>{b.advance=21},b=>{b.files[0].decodedSHA256=hash},
+      b=>{b.files[0].ttcIndex=1},b=>{b.files=[]},b=>{b.files[0].resizedSHA256=archive},
+    ]){
+      const changed=structuredClone(bound)
+      mutate(changed.row.environment.glyphs[0].raster.binding)
+      assert.throws(prepare(changed,webPlan))
+    }
     for(const mutate of [
       r=>{r.instances=[]},
       r=>{r.italic=2},

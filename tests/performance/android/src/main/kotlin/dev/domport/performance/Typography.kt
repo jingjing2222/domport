@@ -52,7 +52,7 @@ internal class Typography(private val directory: File, private val scale: Float)
     private val readings = mutableSetOf<String>()
     private val snapshots = mutableListOf<() -> Unit>()
     private var missingRaster = false
-    private var unmatchedRaster = false
+    private val binding = FontBinding()
 
     fun prepare(view: JSONObject) {
         val list = view.optJSONArray("fonts") ?: return
@@ -115,11 +115,12 @@ internal class Typography(private val directory: File, private val scale: Float)
         val count = runs.glyphCount()
         if (count == 0) return
         val fonts = sortedSetOf<String>()
-        val instances = sortedMapOf<String,JSONObject>()
+        val instances = linkedMapOf<String,JSONObject>()
         val data = ByteBuffer.allocate(16*count)
         for (i in 0 until count) {
             val font = runs.getFont(i)
             val sha = identify(font)
+            if (source=="webview-css-and-os-shape") binding.register(sha,font)
             val file = compressed[sha] ?: sha
             used.add(file)
             fonts.add(file)
@@ -138,6 +139,7 @@ internal class Typography(private val directory: File, private val scale: Float)
             data.putInt(font.ttcIndex).putInt(runs.getGlyphId(i)).putFloat(runs.getGlyphX(i)).putFloat(runs.getGlyphY(i))
         }
         glyphs.put(record("source" to source,"count" to count,"advance" to runs.advance/scale,
+            "fontSize" to paint.textSize/scale,
             "instances" to JSONArray(instances.values),"weight" to face.weight,"italic" to face.isItalic,
             "variationSettings" to (paint.fontVariationSettings ?: ""),
             "fakeBold" to paint.isFakeBoldText,"skewX" to paint.textSkewX,
@@ -197,8 +199,9 @@ internal class Typography(private val directory: File, private val scale: Float)
                 textSize = size
             }
             if (variation && !paint.setFontVariationSettings(variations(item))) continue
-            for (mode in listOf(Paint.HINTING_ON,Paint.HINTING_OFF)) {
+            for (mode in listOf(Paint.HINTING_ON,Paint.HINTING_OFF)) for (linear in listOf(false,true)) {
                 paint.hinting = mode
+                paint.isLinearText = linear
                 val run = TextRunShaper.shapeTextRun(text,0,text.length,0,text.length,0f,0f,rtl,paint)
                 val files = (0 until run.glyphCount()).map {
                     val id = identify(run.getFont(it))
@@ -210,13 +213,12 @@ internal class Typography(private val directory: File, private val scale: Float)
                 if (available && ink && files.isNotEmpty() && abs(run.advance-advance)<=1.0/64 &&
                     pixels.contentEquals(mask)) matches.add(files)
                 candidates.put(record("files" to JSONArray(files),"advance" to run.advance,
-                    "hinting" to mode,"variation" to variation,"pixelSHA256" to digest(pixels)))
+                    "hinting" to mode,"linear" to linear,"variation" to variation,"pixelSHA256" to digest(pixels)))
             }
         }
         bitmap.recycle()
         val matched = matches.singleOrNull() == (0 until expected.length()).map { expected.getString(it) }
-        if (!matched) unmatchedRaster = true
-        return record("width" to w,"height" to h,"baseline" to baseline,"size" to size,
+        return record("width" to w,"height" to h,"baseline" to baseline,"size" to item.getDouble("fontSize"),
             "ink" to ink,"pixelSHA256" to digest(mask),"candidates" to candidates,"matched" to matched)
     }
 
@@ -237,6 +239,7 @@ internal class Typography(private val directory: File, private val scale: Float)
                     .put("cssWeight",weight(item)).put("cssItalic",item.optBoolean("italic"))
                     .put("faceAvailable",item.getBoolean("faceAvailable"))
                     .put("raster",attribution(item,run.getJSONArray("fonts")))
+                binding.include(item,run)
             }
         }
     }
@@ -247,7 +250,13 @@ internal class Typography(private val directory: File, private val scale: Float)
         snapshots.forEach { it() }
         snapshots.clear()
         if (missingRaster) unavailable.put("Incomplete WebView glyph raster capture")
-        if (unmatchedRaster) unavailable.put("WebView glyph raster could not be bound to one native font file set")
         environment.put("faces", decoded).put("glyphs", glyphs).put("fonts", JSONArray(used))
+    }
+
+    fun confirm(activity: android.app.Activity, unavailable: JSONArray, done: () -> Unit) {
+        binding.run(activity) { ok ->
+            if (!ok) unavailable.put("WebView glyph raster could not be bound to one native font file set")
+            done()
+        }
     }
 }

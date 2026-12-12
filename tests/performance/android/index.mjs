@@ -292,6 +292,7 @@ function corroborate(row,controls,viewport) {
     assert(validWeight(run.weight)&&typeof run.italic==='boolean')
     assert(typeof run.fakeBold==='boolean'&&Number.isFinite(run.skewX))
     assert(typeof run.variationSettings==='string'&&Number.isFinite(run.advance))
+    assert(Number.isFinite(run.fontSize)&&run.fontSize>0)
     const instances=new Set()
     assert(run.instances.length<=run.count)
     for(const face of run.instances){
@@ -324,7 +325,7 @@ function corroborate(row,controls,viewport) {
       assert.equal(mask.width,Math.ceil(run.browserAdvance+2*mask.size+4))
       assert.equal(mask.height,Math.ceil(4*mask.size+4))
       assert.equal(mask.baseline,Math.ceil(2*mask.size))
-      assert(mask.candidates.length>=2&&mask.candidates.length<=16)
+      assert(mask.candidates.length>=2&&mask.candidates.length<=32)
       const matches=new Set(),modes=new Set()
       for(const candidate of mask.candidates){
         assert.match(candidate.pixelSHA256,hash)
@@ -332,6 +333,7 @@ function corroborate(row,controls,viewport) {
         for(const file of candidate.files)assert.match(file,hash)
         assert(Number.isFinite(candidate.advance)&&[0,1].includes(candidate.hinting))
         assert.equal(typeof candidate.variation,'boolean')
+        assert.equal(typeof candidate.linear,'boolean')
         modes.add(candidate.hinting)
         if(mask.ink&&run.faceAvailable&&candidate.files.length&&
           Math.abs(run.browserAdvance-candidate.advance)<=1/64&&candidate.pixelSHA256===mask.pixelSHA256)
@@ -339,7 +341,34 @@ function corroborate(row,controls,viewport) {
       }
       assert.equal(modes.size,2)
       assert.equal(mask.matched,matches.size===1&&matches.has(run.fonts.join(',')))
-      unmatched||=!mask.matched
+      // A second, isolated renderer may reproduce the original mask using
+      // the exact measured files even when platform Canvas hinting differs.
+      // Recompute that evidence independently from the native comparison.
+      const binding=mask.binding
+      if(binding!==undefined){
+        assert.equal(mask.matched,false)
+        for(const item of [binding.pixelSHA256,binding.textSHA256])assert.match(item,hash)
+        assert(Number.isFinite(binding.advance)&&Number.isFinite(binding.size))
+        assert(validWeight(binding.weight)&&typeof binding.italic==='boolean')
+        const faces=new Set(run.instances.map(i=>i.decodedSHA256+'/'+i.ttcIndex))
+        const challenged=new Set()
+        for(const f of binding.files){
+          for(const item of [f.decodedSHA256,f.sfntSHA256,f.resizedSHA256])assert.match(item,hash)
+          assert(Number.isSafeInteger(f.ttcIndex)&&f.ttcIndex>=0)
+          const key=f.decodedSHA256+'/'+f.ttcIndex
+          assert(faces.has(key)&&!challenged.has(key))
+          challenged.add(key)
+        }
+        assert.deepEqual(challenged,faces)
+        const exact=mask.ink&&run.faceAvailable&&binding.textSHA256===run.textSHA256&&
+          binding.pixelSHA256===mask.pixelSHA256&&binding.files.every(f=>f.resizedSHA256!==mask.pixelSHA256)&&
+          binding.weight===run.cssWeight&&binding.weight===run.weight&&
+          binding.italic===run.cssItalic&&binding.italic===run.italic&&
+          Math.abs(binding.size-mask.size)<=0.0001&&Math.abs(binding.size-run.fontSize)<=0.0001&&
+          Math.abs(binding.advance-run.browserAdvance)<=1/64
+        assert.equal(binding.matched,exact)
+      }
+      unmatched||=!(mask.matched||binding?.matched)
     }else{
       assert.equal(run.raster,undefined)
     }

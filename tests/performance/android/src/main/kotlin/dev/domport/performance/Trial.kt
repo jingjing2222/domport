@@ -570,6 +570,7 @@ internal class Trial(
         if (api.length()>0) row.put("api",api)
         if (scrolling) row.put("scroll",scroll.put("observations",events))
         close()
-        finish(row)
+        if (reason==null && host=="webview") typography.confirm(activity,unavailable) { finish(row) }
+        else finish(row)
     }
 }
