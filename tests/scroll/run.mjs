@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { stickyPixels } from './pixel.mjs'
+import { overflowPixels, stickyPixels } from './pixel.mjs'
 import { withSimulator } from '../../platforms/ios/RuntimeTests/simulator.mjs'
 
 process.chdir(fileURLToPath(new URL('../../', import.meta.url)))
@@ -28,6 +28,7 @@ const host = execFileSync('cargo', ['test', '--locked', '-p', 'domport-core', '-
 for (const test of ['mobile_fixture_uses_inverse_coordinates_and_reports_native_inertia',
   'scroll_lease_replay_and_programmatic_reply_are_guarded_by_revision',
   'cancelable_touch_and_radio_activation_defer_focus_and_restore_the_previous_group',
+  'input_plan_tracks_transformed_fixed_boxes_and_per_axis_clips',
   'touch_action_intersects_parent_and_target_constraints']) assert(host.includes(test + ' ... ok'), test)
 
 function verify(trace) {
@@ -54,6 +55,8 @@ function verify(trace) {
   assert(Math.abs(script.afterScript - 37) < 1)
   assert(script.innerMax > 40 && script.stickyError < 1)
   assert.equal(script.hit.length, 4)
+  assert.equal(script.clickPoint.length, 2)
+  assert(Math.abs(script.clickPoint[0] - 120) < 2 && Math.abs(script.clickPoint[1] - 264) < 2)
   for (const [index, expected] of [120, 264, 40, 16].entries()) {
     assert(Math.abs(script.hit[index] - expected) < 2, 'Incorrect transformed pointer coordinate ' + index)
   }
@@ -102,7 +105,8 @@ if (platform === 'ios') {
         assert(!/WKWebView|UIWebView/.test(readFileSync(join(path, row.exportedFileName), 'utf8')))
       }
       const colors = stickyPixels(image('first'), image('final'), 3 * (16 + 120), 3 * (125 + 20))
-      return { names, device, stickyPixels: colors, ...verify(JSON.parse(readFileSync(trace))) }
+      const overflow = overflowPixels(image('first'), 3 * 16, 3 * 125, 3)
+      return { names, device, stickyPixels: colors, overflow, ...verify(JSON.parse(readFileSync(trace))) }
     } catch (error) {
       try {
         const trace = join(sim('get_app_container', application, 'data'), 'Documents/scroll.json')

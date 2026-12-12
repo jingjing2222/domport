@@ -252,6 +252,7 @@ fn mobile_fixture_uses_inverse_coordinates_and_reports_native_inertia() -> PortR
         ..hit
     })?;
     assert_eq!(vm.eval::<String>("stats.hit.join(',')")?, "120,264,40,16");
+    assert_eq!(vm.eval::<String>("stats.clickPoint.join(',')")?, "120,264");
     assert!(vm.input_plan(Ok)?.is_some());
     scroll(5, 37., false)?;
     scroll(5, 37., true)?;
