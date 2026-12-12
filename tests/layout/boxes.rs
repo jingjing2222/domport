@@ -581,6 +581,30 @@ fn four_glyphs(input: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn iframe_is_an_atomic_inline_box_with_intrinsic_dimensions_and_css_priority() -> PortResult<()> {
+    let backend = crate::text::NativeTextBackend::new(|packet| Ok(four_glyphs(packet)));
+    let mut doc = parse(
+        "<!doctype html><div id=host style='width:306px'><span id=label>walk</span><iframe width='180' height='52' id=f></iframe><iframe id=default></iframe></div>",
+    )?;
+    doc.set_text_backend(Some(&backend))?;
+    let [host, label, frame, default] =
+        ["host", "label", "f", "default"].map(|key| find(&doc, key));
+    approx(doc.frame(frame)?, [40., 0., 180., 52.]);
+    approx(doc.frame(default)?, [0., 52., 300., 150.]);
+    assert_eq!(doc.frame(host)?.height, 202.);
+    doc.set_style(frame, "width", "90px")?;
+    doc.set_style(frame, "height", "30px")?;
+    doc.set_attribute(frame, "width", Some("50"))?;
+    approx(doc.frame(label)?, [0., 6., 40., 18.]);
+    approx(doc.frame(frame)?, [40., 0., 90., 30.]);
+    doc.set_style(frame, "width", "")?;
+    doc.set_attribute(frame, "height", Some("-10"))?;
+    doc.set_style(frame, "height", "")?;
+    approx(doc.frame(frame)?, [40., 0., 50., 150.]);
+    Ok(())
+}
+
+#[test]
 fn inline_flow_uses_native_advances_when_wrapping_and_returns_to_block_or_grid() -> PortResult<()> {
     let backend = crate::text::NativeTextBackend::new(|packet| Ok(four_glyphs(packet)));
     let mut doc = parse(

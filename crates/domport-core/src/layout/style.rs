@@ -39,7 +39,34 @@ pub(crate) fn control_size(node: &NodeSnapshot, css: &ComputedStyle) -> Option<(
         .or_else(|| used_length(css.get("line-height"), em))
         .filter(|n| n.is_finite() && *n > 0.)
         .unwrap_or(1.25 * em);
-    let row_height = |rows: f32| line * rows + 1.25 * em;
+    // Styled controls already specify their own chrome. Applying the host
+    // fallback a second time makes a content-box input grow by two paddings.
+    let inset: f32 = [
+        "padding-top",
+        "padding-bottom",
+        "border-top-width",
+        "border-bottom-width",
+    ]
+    .into_iter()
+    .filter_map(|name| used_length(css.get(name), em))
+    .sum();
+    let row_height = |rows: f32| {
+        if inset == 0. {
+            line * rows + 1.25 * em
+        } else {
+            let content = if css.get("line-height") == "normal" {
+                1.15 * em
+            } else {
+                line
+            };
+            content * rows
+                + if css.get("box-sizing") == "border-box" {
+                    inset
+                } else {
+                    0.
+                }
+        }
+    };
     let columns = |n: f32| (0.5 * n + 1.) * em;
     match tag.as_str() {
         "input" => {
@@ -269,7 +296,8 @@ pub(super) fn resolve(
             }
         }
     }
-    if matches!(&node.kind,NodeKind::Element(tag) if tag=="img" || tag=="svg") {
+    if matches!(&node.kind,NodeKind::Element(tag) if matches!(tag.as_str(),"img" | "svg" | "iframe"))
+    {
         style.item_is_replaced = true;
         style.item_is_compressible_replaced = true;
         for (name, value) in [
@@ -287,7 +315,7 @@ pub(super) fn resolve(
             }
         }
     }
-    if matches!(&node.kind,NodeKind::Element(tag) if tag=="svg") {
+    if matches!(&node.kind,NodeKind::Element(tag) if tag=="svg" || tag=="iframe") {
         if style.size.width.is_auto() {
             style.size.width = Dimension::length(300.);
         }

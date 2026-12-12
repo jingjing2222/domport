@@ -159,6 +159,37 @@ fn browser_heading_paragraph_and_link_defaults_preserve_authored_styles() -> Por
 }
 
 #[test]
+fn browser_controls_use_platform_metrics_and_yield_to_ordinary_author_selectors() -> PortResult<()>
+{
+    for (os, font, button_border) in [("android", "13.3333px", "2px"), ("ios", "11px", "1px")] {
+        let mut f = Fixture::new(URL)?;
+        let vm = f.page.vm()?;
+        vm.with_document(|doc| realm::platform_defaults(doc, os))?;
+        f.feed(r#"<!doctype html><style>
+           body{font: 21px/34px monospace}
+           :where(.override) {font-size:18px;line-height:27px;border:0;padding:5px;box-sizing:content-box}
+           </style><body><button id=b>Save</button><input id=field><input id=search type=search>
+           <button id=own class=override>Own</button><button id=inherited style="font:inherit">Inherited</button>"#,true)?;
+        let out = vm.eval::<Vec<String>>(
+            r#"
+          ['b','field','search','own','inherited'].map(id=>{
+             let c=getComputedStyle(document.getElementById(id));
+             return [c.fontSize,c.lineHeight,c.boxSizing,c.borderTopWidth,c.paddingLeft].join('/')
+          })"#,
+        )?;
+        assert_eq!(
+            out[0],
+            format!("{font}/normal/border-box/{button_border}/6px")
+        );
+        assert!(out[1].starts_with(&format!("{font}/normal/content-box/")));
+        assert!(out[2].starts_with(&format!("{font}/normal/border-box/")));
+        assert_eq!(out[3], "18px/27px/content-box/0px/5px");
+        assert!(out[4].starts_with("21px/34px/"));
+    }
+    Ok(())
+}
+
+#[test]
 fn browser_form_foregrounds_follow_cascade_and_enabled_state() -> PortResult<()> {
     form_foregrounds(std::env::consts::OS)
 }

@@ -8,9 +8,25 @@ pub(super) fn platform_defaults(doc: &mut Document, os: &str) -> PortResult<()> 
     // Keep platform defaults in the UA cascade so author rules, including
     // zero-specificity selectors and explicit inheritance, take precedence.
     let css = match os {
-        "android" => "html { font-family: sans-serif }",
+        "android" => {
+            "html { font-family: sans-serif }
+             button, input, select, textarea { font: 13.3333px Arial; }
+             input { padding: 1px 2px; border: 2px inset }
+             button, input[type=button i], input[type=reset i], input[type=submit i] {
+                box-sizing: border-box; padding: 1px 6px; border: 2px outset
+             }
+             textarea { font-family: monospace; padding: 2px; border: 1px solid }
+             select { border: 1px solid }
+             select, input[type=search i] { box-sizing: border-box }"
+        }
         "ios" => {
-            "button, input[type=button i], input[type=reset i], select {
+            "button, input, select, textarea { font: 11px system-ui }
+             input, textarea { padding: 2px 5px; border: 1px inset }
+             button, input[type=button i], input[type=reset i], input[type=submit i] {
+                box-sizing: border-box; padding: 0 6px 1px; border: 1px outset
+             }
+             select, input[type=search i] { box-sizing: border-box }
+             button, input[type=button i], input[type=reset i], select {
                      appearance: auto; color: #000
                   }
                   input[type=submit i] { color: #fff }

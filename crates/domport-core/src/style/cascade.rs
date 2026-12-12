@@ -156,6 +156,7 @@ impl<'a> Candidate<'a> {
 struct Winners {
     values: BTreeMap<String, String>,
     ua_foreground: bool,
+    custom_surface: bool,
     reverted: HashSet<(String, Origin)>,
     reverted_layers: HashSet<(String, Origin, Option<u32>, bool)>,
 }
@@ -186,6 +187,9 @@ impl Winners {
             if name == "color" {
                 self.ua_foreground = source.origin == Origin::UserAgent;
             }
+            self.custom_surface |= source.origin != Origin::UserAgent
+                && (name.starts_with("background-")
+                    || (name.starts_with("border-") && !name.ends_with("-radius")));
             self.values.insert(name.into(), value.into());
         }
     }
@@ -358,11 +362,8 @@ pub(super) fn compute<'a>(
                 .get(*p)
                 .is_some_and(|value| value.eq_ignore_ascii_case("none"))
         });
-        let styled = matches!(&node.kind,NodeKind::Element(tag) if tag!="select")
-            && winners.values.keys().any(|name| {
-                name.starts_with("background-")
-                    || (name.starts_with("border-") && !name.ends_with("-radius"))
-            });
+        let styled =
+            matches!(&node.kind,NodeKind::Element(tag) if tag!="select") && winners.custom_surface;
         if plain || styled {
             winners.values.insert("color".into(), "#0088ff".into());
         }
