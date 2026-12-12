@@ -17,15 +17,22 @@ The WordPress gateway can enable equality labels for login cookies and dynamical
 - A late script regression compares its own execution timestamp to the recorded end of its resource. Both now use the same document clock, including inside a long host turn. Timers remain controlled by the scheduler.
 - Broken checksum and truncated-image controls use real HTTP responses. They check each native image failure, the completed zero-sized state of the broken resources, one good image and an adjacent clickable button. The checksum case retains the damaged bytes originally used by the ordering probe.
 
+On a failure, the observer reports a closed category such as network timeout,
+denied, decode or script exception alongside the numeric ticket and HTTP status
+when one was observed. It never forwards browser exception text to a log.
+
 ## Running the suite
 
 Use a clean checkout with the pinned toolchains, Metro dependencies, Docker services and the matrix runner. Reserve the simulator or emulator for the entirety of each command. The RN and SDK applications are disposable and share the same server URL on each target.
 
 ```sh
-node tests/e2e/remote/run.mjs --stage integration --paired --platform ios --sha "$(git rev-parse HEAD)" --out "$PWD/ios-result"
-node tests/e2e/remote/run.mjs --stage integration --paired --platform android --sha "$(git rev-parse HEAD)" --out "$PWD/android-result"
-node tests/e2e/remote/pair.mjs --stage integration --sha "$(git rev-parse HEAD)" --ios "$PWD/ios-result" --android "$PWD/android-result" --out "$PWD/paired-result"
+OUT=$(mktemp -d)
+node packages/cli/bin.mjs sites --stage integration --paired --target ios --sha "$(git rev-parse HEAD)" --output "$OUT/ios-result"
+node packages/cli/bin.mjs sites --stage integration --paired --target android --sha "$(git rev-parse HEAD)" --output "$OUT/android-result"
+node tests/e2e/remote/pair.mjs --stage integration --sha "$(git rev-parse HEAD)" --ios "$OUT/ios-result" --android "$OUT/android-result" --out "$OUT/paired-result"
 ```
+
+The sites command runs the full S08 driver and writes a private receipt that links the CLI and driver sources to the result and observations by SHA-256.
 
 Run the two platforms in sequence when using the same machine. Acceptance stages and paired integration runs bind eight distinct loopback ports derived from the stage and commit. A collision fails before navigation. Neither host can fall back to a different URL. The pairing check reopens the effective addresses and proof artifacts, checks both installation and public paths, and compares all twelve starting URLs across the four actual hosts. Ordinary unpaired development runs keep ephemeral ports.
 

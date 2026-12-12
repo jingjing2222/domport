@@ -59,9 +59,12 @@ export async function open(device,site,scripting,record = () => {}) {
     // Fixed categories and numeric IDs are safe to retain on a failure. Do
     // not include text content, submitted values, URLs or script exceptions.
     const failures = (page?.traces?.scripts ?? []).filter(r=>['Exception','Failed'].includes(r.event))
-      .map(r=>r.queue+'#'+r.element+'='+r.event)
-    const failedResources = (page?.traces?.resources ?? []).filter(r=>r.event==='Failed')
-      .map(r=>r.destination+'#'+r.element)
+      .map(r=>r.queue+'#'+r.element+'='+r.event+'/'+r.failure)
+    const resources = page?.traces?.resources ?? []
+    const failedResources = resources.filter(r=>r.event==='Failed').map(row=>{
+      const response = resources.find(r=>r.ticket===row.ticket && r.event==='Received')
+      return row.destination+'#'+row.ticket+'='+row.failure+'/'+(response?.status ?? 'no-response')
+    })
     const states = events.slice(-4).map(e => e.type+(e.kind ?? '')+'@'+e.generation)
     throw new Error('Timed out on '+label+' at '+(page?.address.path ?? 'no active document')+' '+
       [page?.ready,page?.revision,found.join(','),states.join(','),...failures,...failedResources].join(' '))
