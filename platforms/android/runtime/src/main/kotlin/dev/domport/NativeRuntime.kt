@@ -429,12 +429,15 @@ class NativeRuntime(
             prior.compareAndSet(previous, sample)) return
         val slot = AtomicReference<NativePointer?>(sample)
         moveSlot = if (sample.phase == 2) slot else null
+        // Read the host's opt-in on the UI thread. General runtime traces
+        // have no additional event and pay no per-input clock overhead.
+        val timeDown = sample.phase == 1 && observe != null && view.get()?.onScrollObservation != null
         whenReady {
             val next = slot.getAndSet(null) ?: return@whenReady
             val tap = next.hit
             // A measurement host can correlate a synchronous down handler
             // with native scroll frames. Production surfaces read no clocks.
-            val begin = if (observe != null && next.phase == 1) System.nanoTime() else null
+            val begin = if (timeDown) System.nanoTime() else null
             val status = ScrollNative.pointer(handle, tap.surfaceId, tap.generation, tap.revision, tap.viewId,
                 tap.x, tap.y, tap.monotonicNs, next.pointer, next.phase, next.device, next.buttons,
                 next.pressure, next.width, next.height)
