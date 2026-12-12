@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { parseArgs } from 'node:util'
+import { imageControls } from './images.mjs'
 import { orderControls } from './order.mjs'
 import { withHosts } from './devices.mjs'
 import { frameworks,plainControls,scrollControl } from './independent.mjs'
@@ -37,6 +38,7 @@ const observations = await withHosts(settings,async devices=>{
   assert.equal(new Set(plain.map(r=>r.url)).size,1)
   assert.equal(counters.length,8)
   assert.equal(new Set(counters.map(r=>r.url)).size,4)
+  const images = await imageControls(settings,devices[0])
   const order = await orderControls(settings,devices[0])
   const wordpress = []
   for (const key of cases) {
@@ -56,7 +58,7 @@ const observations = await withHosts(settings,async devices=>{
   assert.equal(wordpress.length,24)
   assert.equal(wordpress.reduce((n,row)=>n+row.frames,0),696)
   return {sha,stage,platform,smoke,device:devices[0].device,osBuild:devices[0].osBuild,
-    reactNative:JSON.parse(readFileSync(join(out,platform+'-rn.json'))),plain,scroll,counters,order,wordpress}
+    reactNative:JSON.parse(readFileSync(join(out,platform+'-rn.json'))),plain,scroll,counters,images,order,wordpress}
 })
 checkHead()
 save(evidence,observations)

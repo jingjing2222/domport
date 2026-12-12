@@ -31,8 +31,10 @@ enum DomportImages {
     }
 
     static func size(_ data: Data) -> (Int, Int)? {
-        guard let (_, w, h) = metadata(data) else { return nil }
-        return (w, h)
+        // Metadata can describe a valid header followed by corrupt pixels.
+        // Validate while the image request can still fail independently.
+        guard let image = decode(data) else { return nil }
+        return (image.pixels.width, image.pixels.height)
     }
 
     static func decode(_ data: Data) -> DomportImage? {
@@ -44,6 +46,7 @@ enum DomportImages {
             kCGImageSourceShouldCacheImmediately: true
         ] as CFDictionary
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options),
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
               image.width == w, image.height == h else { return nil }
         return DomportImage(pixels: image)
     }
