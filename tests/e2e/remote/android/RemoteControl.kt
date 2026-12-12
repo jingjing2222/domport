@@ -1,0 +1,198 @@
+package dev.domport.example
+
+import android.content.Context
+import android.graphics.Rect
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.TextView
+import dev.domport.*
+import java.io.File
+import java.net.URI
+import org.json.JSONArray
+import org.json.JSONObject
+
+// Runs only in the disposable acceptance build. Commands never enter a web
+// realm. All information about the document comes from the read-only C call.
+class RemoteControl(private val host: DomportView, private val runtime: NativeRuntime,
+                    private val kind: String) {
+    private val dir = host.context.filesDir
+    private val input = File(dir,"command")
+    private val output = File(dir,"response")
+    private val rows = JSONArray()
+    private var stopped = false
+    private var configured = false
+    private var sequence = 0L
+
+    private fun event(type: String, vararg fields: Pair<String,Any>) {
+        val row = JSONObject().put("type",type).put("generation",host.generation)
+            .put("revision",host.revision).put("timeNs",System.nanoTime().toString())
+        fields.forEach { (key,value) -> row.put(key,value) }
+        rows.put(row)
+    }
+
+    fun listen() {
+        val oldMount = host.onFirstMount
+        val oldFrame = host.onFirstContentPresented
+        val oldTap = host.onTap
+        val oldError = host.onError
+        val oldNavigation = runtime.onNavigation
+        host.onFirstMount = { event("mount","clock" to it.monotonicNs.toString()); oldMount?.invoke(it) }
+        host.onFirstContentPresented = {
+            event("present","clock" to it.monotonicNs.toString(),"views" to host.creationCount)
+            oldFrame?.invoke(it)
+        }
+        host.onTap = { event("tap","id" to it.viewId); oldTap?.invoke(it) }
+        host.onError = { event("error","code" to it.code); oldError?.invoke(it) }
+        runtime.onNavigation = {
+            event("navigation","kind" to it.kind.wire,"request" to it.request,
+                "document" to it.generation,"http" to it.httpStatus)
+            oldNavigation?.invoke(it)
+        }
+        event("attached","kind" to kind)
+        poll()
+    }
+
+    fun stop() { stopped = true }
+
+    private fun poll() {
+        if (stopped) return
+        if (!input.isFile) {
+            host.postDelayed({ poll() },20)
+            return
+        }
+        try {
+            val request = JSONObject(input.readText())
+            check(input.delete())
+            sequence = request.getLong("id")
+            command(request)
+        } catch (e: Exception) { failure(e) }
+    }
+
+    private fun failure(e: Exception) {
+        // No exception messages or input values. Form content can be private.
+        respond(JSONObject().put("error",e.javaClass.simpleName)
+            .put("line",e.stackTrace.firstOrNull { it.className.contains("RemoteControl") }?.lineNumber))
+    }
+
+    private fun respond(reply: JSONObject = JSONObject()) {
+        reply.put("id",sequence).put("generation",host.generation).put("revision",host.revision)
+            .put("kind",kind).put("events",rows).put("created",host.creationCount)
+            .put("nativeClass",host.javaClass.name).put("width",host.width).put("height",host.height)
+            .put("timestamp",System.nanoTime().toString())
+        val tmp = File(dir,"response.tmp")
+        tmp.writeText(reply.toString())
+        check(tmp.renameTo(output))
+        host.post { poll() }
+    }
+
+    fun configure(request: JSONObject) {
+        check(!configured)
+        val account = request.getString("profile")
+        require(account.matches(Regex("[a-z0-9]{1,64}")))
+        val profile = File(dir,"profiles/" + account)
+        val root = request.optString("ca").takeIf { it.isNotEmpty() }?.encodeToByteArray()
+        runtime.configureRemote(profile.absolutePath,account,root,request.getBoolean("scripting"))
+        configured = true
+    }
+
+    private fun command(request: JSONObject) {
+        val op = request.getString("op")
+        when (op) {
+            "hello" -> Unit
+            "open" -> {
+                if (!configured) configure(request)
+                host.loadURL(URI(request.getString("url")))
+            }
+            "back" -> host.back()
+            "forward" -> host.forward()
+            "retry" -> host.retry()
+            "cancel" -> host.cancel()
+            "inspect" -> {
+                runtime.inspectRemote(request.getJSONObject("query").toString().encodeToByteArray()) { data ->
+                    try {
+                        val reply = JSONObject()
+                        if (data != null) {
+                            val snapshot = JSONObject(data.decodeToString())
+                            if (snapshot.getLong("generation") == host.generation &&
+                                snapshot.getLong("revision") == host.revision) {
+                                reply.put("page",snapshot)
+                                decorate(snapshot)
+                            }
+                        }
+                        respond(reply)
+                    } catch (e: Exception) { failure(e) }
+                }
+                return
+            }
+            "reveal" -> {
+                val view = target(request)
+                val rect = Rect(0,0,view.width,view.height)
+                view.requestRectangleOnScreen(rect,true)
+                host.postOnAnimation { respond() }
+                return
+            }
+            "edit" -> {
+                val editor = target(request) as EditText
+                check(editor.requestFocus())
+                val connection = checkNotNull(editor.onCreateInputConnection(EditorInfo()))
+                check(connection.setSelection(0,editor.length()))
+                check(connection.commitText(request.getString("value"),1))
+                check(editor.text.toString() == request.getString("value"))
+                (host.context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
+                    .hideSoftInputFromWindow(editor.windowToken,0)
+                event("edit","id" to request.getLong("node"))
+            }
+            "dispose" -> { host.dispose(); stopped = true }
+            else -> error("Unknown command")
+        }
+        respond()
+    }
+
+    private fun target(request: JSONObject): View {
+        check(host.generation == request.getLong("generation"))
+        return checkNotNull(host.nativeView(request.getLong("node")))
+    }
+
+    private fun decorate(page: JSONObject) {
+        val nodes = page.getJSONObject("nodes")
+        for (selector in nodes.keys()) {
+            val node = nodes.optJSONObject(selector) ?: continue
+            val view = host.nativeView(node.getLong("id")) ?: continue
+            val box = Rect()
+            val visible = view.getGlobalVisibleRect(box)
+            val position = IntArray(2)
+            view.getLocationOnScreen(position)
+            val native = JSONObject().put("class",view.javaClass.name).put("handle",System.identityHashCode(view))
+                .put("attached",view.isAttachedToWindow).put("focused",view.isFocused)
+                .put("x",position[0]).put("y",position[1]).put("w",view.width).put("h",view.height)
+                .put("visible",visible && view.isShown).put("cx",box.centerX()).put("cy",box.centerY())
+            // Only expose editable contents when an explicitly public control was requested.
+            if (view is EditText) {
+                if (selector == "#editor") native.put("text",view.text.toString())
+            } else if (view is TextView) native.put("text",view.text.toString().take(384))
+            node.put("native",native)
+        }
+        val provider = host.accessibilityNodeProvider
+        val traversal = host.accessibilityTraversal()
+        val roles = JSONArray()
+        for (id in traversal.take(256)) {
+            val info = provider?.createAccessibilityNodeInfo(id) ?: continue
+            roles.put(JSONObject().put("role",info.className).put("clickable",info.isClickable)
+                .put("editable",info.isEditable).put("enabled",info.isEnabled)
+                .put("named",!info.text.isNullOrBlank() || !info.contentDescription.isNullOrBlank()))
+        }
+        page.put("accessibility",roles)
+        var webViews = 0
+        var views = 0
+        fun visit(view: View) {
+            views++
+            if (view is android.webkit.WebView) webViews++
+            if (view is ViewGroup) for (i in 0 until view.childCount) visit(view.getChildAt(i))
+        }
+        visit(host)
+        page.put("viewCount",views).put("webViews",webViews)
+    }
+}
