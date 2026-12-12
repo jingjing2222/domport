@@ -355,10 +355,18 @@
       this.url=url.href
       this.method=methodName(init.method??old?.method??'GET')
       this.headers=new Headers(init.headers??old?.headers)
-      this.mode=init.mode??old?.mode??'cors'
+      // A FetchEvent exposes 'navigate', but a script-created network
+      // request must stay in the worker's origin and cannot navigate.
+      this.mode=init.mode??(old?.mode==='navigate'?'same-origin':old?.mode)??'cors'
+      if(!['same-origin','cors','no-cors'].includes(this.mode))throw new TypeError('Invalid request mode')
+      if(this.mode==='no-cors'&&!['GET','HEAD','POST'].includes(this.method))throw new TypeError('Invalid no-cors method')
       this.credentials=init.credentials??old?.credentials??'same-origin'
       this.redirect=init.redirect??old?.redirect??'follow'
       this.cache=init.cache??old?.cache??'default'
+      if(!['include','omit','same-origin'].includes(this.credentials)||
+         !['follow','error','manual'].includes(this.redirect)||
+         !['default','no-store','reload','no-cache','force-cache','only-if-cached'].includes(this.cache)||
+         (this.cache==='only-if-cached'&&this.mode!=='same-origin'))throw new TypeError('Invalid request options')
       this.integrity=String(init.integrity??old?.integrity??'')
       this.referrerPolicy=init.referrerPolicy??old?.referrerPolicy??''
       this.signal=init.signal??old?.signal??new AbortController().signal
@@ -370,7 +378,12 @@
         bodies.set(this,old.body)
       }
     }
-    clone(){return cloneBody(this,new Request(this))}
+    clone(){
+      const other=new Request(this)
+      other.mode=this.mode
+      other.destination=this.destination
+      return cloneBody(this,other)
+    }
   }
   const reason=status=>({200:'OK',201:'Created',202:'Accepted',204:'No Content',301:'Moved Permanently',302:'Found',
     304:'Not Modified',400:'Bad Request',401:'Unauthorized',403:'Forbidden',404:'Not Found',500:'Internal Server Error'})[status]??''
@@ -538,5 +551,5 @@
   for(const k of ['loadstart','load','loadend','progress','error','abort','timeout','readystatechange'])
     XMLHttpRequest.prototype['on'+k]=null
   Object.assign(globalThis,{btoa,atob,TextEncoder,TextDecoder,Headers,Blob,FormData,Request,Response,ReadableStream,fetch,XMLHttpRequest,ProgressEvent})
-  return {encoded,decoded,concat,utf8,asText}
+  return {encoded,decoded,concat,utf8,asText,Blob,blobBytes:value=>blobs.get(value)?.slice()}
 })

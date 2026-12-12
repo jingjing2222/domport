@@ -517,6 +517,10 @@ fn web_fetch(s: &Site) -> PortResult<()> {
         }
     }
     assert_eq!(client.pending(), 0);
+    let mut pass = get(&format!("{}/pass", s.first));
+    pass.mode = "navigate".into();
+    pass.destination = "document".into();
+    assert_eq!(send(&client, pass)?.text(), "worker:network");
     vm.eval::<()>(
         "globalThis.retired=false;fetch('/slow-cookie').then(()=>retired=true,()=>retired=true)",
     )?;

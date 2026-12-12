@@ -322,7 +322,9 @@ impl Client {
         vm.turn(|ctx| {
             let port = self.make_port(ctx)?;
             let init: Function = ctx.eval(concat!(
-                "(function(){const installFetch=",
+                "(function(){const installURL=",
+                include_str!("url.js"),
+                ";const installFetch=",
                 include_str!("fetch.js"),
                 ";const installStorage=",
                 include_str!("../storage/web.js"),
