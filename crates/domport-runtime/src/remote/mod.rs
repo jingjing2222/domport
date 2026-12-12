@@ -300,6 +300,14 @@ impl Controller {
         };
         self.start(input, true)
     }
+    /// A fragment supersedes a queued traversal or a provisional response.
+    /// It must not stop the visible document's committed HTML stream.
+    fn cancel_provisional(&mut self) -> PortResult<()> {
+        if self.restoring.is_some() || self.pending.as_ref().is_some_and(|p| !p.committed) {
+            self.cancel(0)?;
+        }
+        Ok(())
+    }
     fn observe_local_navigation(&mut self) -> PortResult<bool> {
         if !self
             .current
@@ -308,13 +316,7 @@ impl Controller {
         {
             return Ok(false);
         }
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|request| !request.committed)
-        {
-            self.cancel(0)?;
-        }
+        self.cancel_provisional()?;
         let request = self.request_id()?;
         let current = self.current.as_mut().ok_or(PortError::Closed)?;
         let href = current
@@ -351,9 +353,7 @@ impl Controller {
             }
         }
         if local {
-            if self.pending.as_ref().is_some_and(|p| !p.committed) {
-                self.cancel(0)?
-            }
+            self.cancel_provisional()?;
             let current = self.current.as_mut().ok_or(PortError::Closed)?;
             let old = current.url.clone();
             current.client.restore_history(history)?;

@@ -80,9 +80,9 @@ impl Page {
         if generation <= self.presentation {
             return Err(PortError::Stale);
         }
-        self.inner.restore(now)?;
+        self.inner.restore_into(now, viewport)?;
         self.presentation = generation;
-        self.inner.resize(viewport)
+        Ok(())
     }
     pub fn resize(&mut self, viewport: Viewport) -> PortResult<()> {
         self.inner.resize(viewport)

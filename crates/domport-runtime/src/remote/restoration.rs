@@ -125,8 +125,12 @@ impl Controller {
         previous.request = request;
         previous.url = resume.url.clone();
         self.current = Some(previous);
-        self.notify(request, Kind::Commit, resume.url, status);
+        self.notify(request, Kind::Commit, resume.url.clone(), status);
         self.events.back_mut().unwrap().views = CachedViews { park, restore };
+        // Complete the new host navigation exactly once. The retained realm
+        // stays complete: replaying DOMContentLoaded or load would run page
+        // initialization again after its persisted pageshow.
+        self.notify(request, Kind::Complete, resume.url, status);
         Ok(())
     }
 }

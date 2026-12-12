@@ -30,7 +30,9 @@ const mark=(step,title)=>{phase=step;button.textContent=title}
 addEventListener("pagehide",event=>{if(event.persisted)hides++})
 addEventListener("pageshow",event=>{
     if(!event.persisted)return
-    if(phase===3&&hides===1&&log.join(",")==="loading,interactive,async,complete")mark(4,"Restored")
+    const once=log.join(",")==="loading,interactive,async,complete"
+    if(phase===3&&hides===1&&once)mark(4,"Restored")
+    else if(phase===4&&hides===2&&once)mark(5,"Returned")
     else mark(0,"Incorrect restore")
 })
 document.addEventListener("DOMContentLoaded",()=>{
@@ -47,6 +49,7 @@ button.addEventListener("click",event=>{
     if(phase===1)fetch("/continue")
     if(phase===2)fetch("/finish")
     if(phase===3)location.assign("/blocked")
+    if(phase===4)location.assign("/bounce")
 })
 if(document.readyState==="loading"&&button&&!document.getElementById("tail")){
     const ack=new Image()
@@ -128,6 +131,9 @@ const server = createServer(tls, (req, res) => {
   } else if (path === '/blocked' && phase === 3) {
     phase = 4
     end(path, next, 'text/html; charset=utf-8')
+  } else if (path === '/bounce' && phase === 6) {
+    // Return before the native UI can process the intermediate commit.
+    end(path, '<!doctype html><script>history.back()</script>', 'text/html; charset=utf-8')
   } else if (path === '/early.png' || path === '/parsed.png') {
     end(path, image, 'image/png')
   } else if (!['/continue', '/finish', '/hero.png', '/square.woff2', '/delayed.js', '/held.css'].includes(path)) {
