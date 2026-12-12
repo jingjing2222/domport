@@ -26,3 +26,13 @@ The shared runner checks generated Web IDL and native extensions, regenerates bo
 * Worker entry points require explicit `register_worker` approval for the active HTTP(S) origin. Each thread creates a fresh limited QuickJS runtime, with no document, UI handles or extension grants. Only object graphs copied by this process's QuickJS object writer cross channels. The reader never accepts external bytes. Bytecode, shared buffers and transferable ownership are excluded. A document may run eight worker threads, with 32 queued messages per bounded channel and a 1 MiB per-message limit. Closing the VM drops senders and interrupts running workers without waiting on a document-to-UI round trip.
 
 This targeted suite does not claim the expanded WPT or Test262 counts, actual device UI execution, remote fetch authorization, native scrolling or full framework conformance. Those have their own integration checks.
+
+Document and worker realms share a single structured-data encoder. Capture
+copies enumerable own data, invokes an enumerable getter once, and rejects
+proxies, symbols, functions, DOM handles and shared buffers. Dense transport
+records preserve cycles, sparse keys, boxed primitives, Map/Set membership,
+typed views and Error causes. The same captured packet is used for a local
+clone, a message port and both directions of a worker boundary. Transfer of
+ownership is outside this interface. In the reference run, Chromium preserves
+the Error alias and its cause and WebKit does not. Keep both observations and
+check the stronger identity invariant in the runtime.

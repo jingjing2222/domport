@@ -119,7 +119,11 @@
   class HTMLButtonElement extends HTMLElement {}
   class HTMLIFrameElement extends HTMLElement {}
   class HTMLFormElement extends HTMLElement {
-    get elements() { return elements(() => descendants(this).filter(e => /^(input|button|textarea|select)$/.test(e.localName))) }
+    get elements() {
+      return elements(() => descendants(this.getRootNode()).filter(e =>
+        /^(input|button|textarea|select)$/.test(e.localName) && e.form === this &&
+        !(e.localName === 'input' && e.type.toLowerCase() === 'image')))
+    }
   }
   class HTMLSelectElement extends HTMLElement {
     get options() {
@@ -144,6 +148,12 @@
     set selected(v) { if (port.setChecked) port.setChecked(id(this), !!v); else this._selected = !!v }
     get value() { return this.getAttribute('value') ?? this.textContent }
     set value(v) { this.setAttribute('value', v) }
+  }
+  for (const C of [HTMLInputElement, HTMLSelectElement, HTMLButtonElement]) {
+    define(C.prototype, {get form() {
+      const owner = port.formOwner(id(this))
+      return owner == null ? null : wrap(owner)
+    }})
   }
   const specialized = new Map([
     ['template', HTMLTemplateElement], ['input', HTMLInputElement], ['textarea', HTMLTextAreaElement],
