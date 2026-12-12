@@ -240,86 +240,70 @@ impl Engine {
         let topology: Vec<_> = plan.iter().map(|p| (p.id, p.parent, p.order)).collect();
         let rebuild = topology != self.topology;
         let mut visits = 0;
-        if rebuild {
-            self.layout.clear();
-            self.layout.disable_rounding();
-            self.keys.clear();
-            for p in &plan {
-                let key = self.layout.new_leaf(p.style.clone()).map_err(internal)?;
-                if let Some(content) = p.content.clone() {
-                    self.layout
-                        .set_node_context(key, Some(content))
-                        .map_err(internal)?
+        // Updating a leaf also walks Taffy's parent cache chain.
+        stacker::maybe_grow(stack, stack, || -> PortResult<()> {
+            if rebuild {
+                self.layout.clear();
+                self.layout.disable_rounding();
+                self.keys.clear();
+                for p in &plan {
+                    let key = self.layout.new_leaf(p.style.clone()).map_err(internal)?;
+                    if let Some(content) = p.content.clone() {
+                        self.layout
+                            .set_node_context(key, Some(content))
+                            .map_err(internal)?
+                    }
+                    self.keys.insert(p.id, key);
                 }
-                self.keys.insert(p.id, key);
-            }
-            for p in plan.iter().rev().filter(|p| !p.children.is_empty()) {
-                let mut children = p.children.clone();
-                if matches!(p.style.display, Display::Flex | Display::Grid) {
-                    children.sort_by_key(|idx| plan[*idx].order);
-                }
-                let keys: Vec<_> = children
-                    .iter()
-                    .map(|idx| self.keys[&plan[*idx].id])
-                    .collect();
-                self.layout
-                    .set_children(self.keys[&p.id], &keys)
-                    .map_err(internal)?;
-            }
-            visits = plan.len() - 1;
-            self.topology = topology;
-        } else {
-            for p in &plan {
-                let key = self.keys[&p.id];
-                let mut changed = false;
-                if self.layout.style(key).map_err(internal)? != &p.style {
+                for p in plan.iter().rev().filter(|p| !p.children.is_empty()) {
+                    let mut children = p.children.clone();
+                    if matches!(p.style.display, Display::Flex | Display::Grid) {
+                        children.sort_by_key(|idx| plan[*idx].order);
+                    }
+                    let keys: Vec<_> = children
+                        .iter()
+                        .map(|idx| self.keys[&plan[*idx].id])
+                        .collect();
                     self.layout
-                        .set_style(key, p.style.clone())
+                        .set_children(self.keys[&p.id], &keys)
                         .map_err(internal)?;
-                    changed = true;
                 }
-                if self.layout.get_node_context(key) != p.content.as_ref() {
-                    self.layout
-                        .set_node_context(key, p.content.clone())
-                        .map_err(internal)?;
-                    changed = true;
+                visits = plan.len() - 1;
+                self.topology = topology;
+            } else {
+                for p in &plan {
+                    let key = self.keys[&p.id];
+                    let mut changed = false;
+                    if self.layout.style(key).map_err(internal)? != &p.style {
+                        self.layout
+                            .set_style(key, p.style.clone())
+                            .map_err(internal)?;
+                        changed = true;
+                    }
+                    if self.layout.get_node_context(key) != p.content.as_ref() {
+                        self.layout
+                            .set_node_context(key, p.content.clone())
+                            .map_err(internal)?;
+                        changed = true;
+                    }
+                    visits += usize::from(changed);
                 }
-                visits += usize::from(changed);
             }
-        }
+            Ok(())
+        })?;
         let dimensions = Size {
             width: AvailableSpace::Definite(viewport.width),
             height: AvailableSpace::Definite(viewport.height),
         };
+        let mut measurements = measure::Measurements::default();
         for pass in 0..=adjustable.len().min(8) {
-            let mut failed = None;
-            let key = self.keys[&0];
-            stacker::maybe_grow(stack, stack, || {
-                self.layout.compute_layout_with_measure(
-                    key,
-                    dimensions,
-                    |params, _, content, style| {
-                        taffy::compute_leaf_layout(
-                            params,
-                            style,
-                            |_, _| 0.,
-                            |known, available| {
-                                if let Some(data) = content
-                                    && failed.is_none()
-                                {
-                                    match data.measure(known, available, inputs.text) {
-                                        Ok(value) => return value,
-                                        Err(error) => failed = Some(error),
-                                    }
-                                }
-                                Size::ZERO
-                            },
-                        )
-                    },
-                )
-            })
-            .map_err(internal)?;
-            if let Some(error) = failed {
+            if let Err(error) = measurements.solve(
+                &mut self.layout,
+                self.keys[&0],
+                dimensions,
+                stack,
+                inputs.text,
+            ) {
                 self.topology.clear();
                 return Err(error);
             }
@@ -338,7 +322,8 @@ impl Engine {
                 let css = tree.css(id).ok_or(PortError::NotFound)?;
                 let resolved = style::resolve(&tree.nodes[&id], css, basis)?;
                 if *self.layout.style(key).map_err(internal)? != resolved {
-                    self.layout.set_style(key, resolved).map_err(internal)?;
+                    stacker::maybe_grow(stack, stack, || self.layout.set_style(key, resolved))
+                        .map_err(internal)?;
                     changed = true;
                 }
             }

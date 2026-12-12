@@ -239,3 +239,86 @@ fn deep_native_grid_tree_preserves_every_descendant() -> PortResult<()> {
     assert_eq!(doc.flush()?.unwrap().ops.len(), 160);
     Ok(())
 }
+
+/// Deterministic DPL1 advances isolate line placement from platform fonts.
+/// The two app probes independently use the actual native text engines.
+fn four_glyphs(input: &[u8]) -> Vec<u8> {
+    let width = f32::from_le_bytes(input[16..20].try_into().unwrap());
+    let per_line = if width < 40. { 2 } else { 4 };
+    let mut bytes = b"DPL1".to_vec();
+    bytes.extend(&input[4..12]);
+    let mut put = |n: u32| bytes.extend(n.to_le_bytes());
+    put(4 / per_line);
+    for line in 0..4 / per_line {
+        let y = (line * 18) as f32;
+        for value in [0., y, (10 * per_line) as f32, 18., y + 14.] {
+            put(value.to_bits());
+        }
+        put(per_line);
+        for glyph in 0..per_line {
+            put(((glyph * 10) as f32).to_bits());
+            put(((glyph * 10 + 10) as f32).to_bits());
+            put(0);
+            put(1);
+            put(10 + glyph);
+            put(0);
+        }
+    }
+    put(1);
+    put(4);
+    bytes.extend(b"face");
+    bytes
+}
+
+#[test]
+fn native_text_stays_on_the_document_stack_and_line_fragments_follow_grid_reflow() -> PortResult<()>
+{
+    let marker = 0u8;
+    let original = std::ptr::addr_of!(marker) as usize;
+    let backend = crate::text::NativeTextBackend::new(move |request| {
+        let here = 0u8;
+        let address = std::ptr::addr_of!(here) as usize;
+        assert!(
+            address.abs_diff(original) < 512 * 1024,
+            "foreign callback on a switched stack"
+        );
+        Ok(four_glyphs(request))
+    });
+    let mut doc = Document::new(ID, VP)?;
+    doc.set_text_backend(Some(&backend))?;
+    let mut parent = doc.body()?;
+    // Well beyond the test runner's stack, even with optimized native code.
+    for _ in 0..80 {
+        let grid = doc.create_element("div")?;
+        doc.set_attribute(
+            grid,
+            "style",
+            Some("display:grid;grid-template-columns:minmax(0,1fr);grid-auto-rows:80px"),
+        )?;
+        doc.append_child(parent, grid)?;
+        parent = grid;
+    }
+    let block = doc.create_element("div")?;
+    doc.set_attribute(
+        block,
+        "style",
+        Some("width:25px;line-height:24px;align-self:start"),
+    )?;
+    doc.append_child(parent, block)?;
+    let text = doc.create_text("abcd")?;
+    doc.append_child(block, text)?;
+    let narrow = doc.text_layout(text)?;
+    assert_eq!(narrow.lines.len(), 2);
+    assert_eq!(narrow.lines[0].utf16, 0..2);
+    assert_eq!(narrow.lines[1].utf16, 2..4);
+    approx(narrow.lines[0].frame, [0., 0., 20., 24.]);
+    approx(narrow.lines[1].frame, [0., 24., 20., 24.]);
+    assert_eq!(narrow.lines[1].baseline, 41.);
+    assert_eq!(doc.frame(block)?.height, 48.);
+    doc.set_style(block, "width", "60px")?;
+    let wide = doc.text_layout(text)?;
+    assert_eq!(wide.lines.len(), 1);
+    approx(wide.lines[0].frame, [0., 0., 40., 24.]);
+    assert_eq!(doc.frame(block)?.height, 24.);
+    Ok(())
+}

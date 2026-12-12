@@ -4,8 +4,131 @@ use crate::{
     style::ComputedStyle,
     text::{NativeTextPort, ParagraphLayout},
 };
-use std::rc::Rc;
-use taffy::{geometry::Size, style::AvailableSpace};
+use std::{collections::HashMap, rc::Rc};
+use taffy::{NodeId, TaffyTree, geometry::Size, style::AvailableSpace};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Constraint {
+    Min,
+    Max,
+    Pixels(u32),
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Request {
+    node: NodeId,
+    width: Option<u32>,
+    height: Option<u32>,
+    available: Constraint,
+}
+
+/// Foreign frames must stay on the original document thread stack. In
+/// particular, ART validates every JNI transition against that stack. Ask
+/// Taffy for the missing constraints, measure them back on the caller stack,
+/// then invalidate only the leaves for which an answer has arrived. These
+/// intermediate layouts never reach geometry readers or the mount queue.
+#[derive(Default)]
+pub(super) struct Measurements {
+    values: HashMap<Request, Option<Size<f32>>>,
+    pending: Vec<Request>,
+}
+impl Measurements {
+    pub fn solve(
+        &mut self,
+        tree: &mut TaffyTree<Content>,
+        root: NodeId,
+        dimensions: Size<AvailableSpace>,
+        stack: usize,
+        text: &mut NativeTextPort,
+    ) -> PortResult<()> {
+        use crate::contract::PortError;
+        for _ in 0..32 {
+            stacker::maybe_grow(stack, stack, || {
+                for request in self.pending.drain(..) {
+                    tree.mark_dirty(request.node)?;
+                }
+                tree.compute_layout_with_measure(
+                    root,
+                    dimensions,
+                    |params, node, content, style| {
+                        taffy::compute_leaf_layout(
+                            params,
+                            style,
+                            |_, _| 0.,
+                            |known, available| match content {
+                                None => Size::ZERO,
+                                Some(Content::Image(size)) => intrinsic(*size, known),
+                                Some(Content::Text { .. }) => {
+                                    self.lookup(node, known, available.width)
+                                }
+                            },
+                        )
+                    },
+                )
+            })
+            .map_err(super::internal)?;
+            if self.pending.is_empty() {
+                return Ok(());
+            }
+            if self.values.len() > 1 << 18 {
+                return Err(PortError::Quota);
+            }
+            // A later pass may reveal a new width after intrinsic sizing.
+            for request in &self.pending {
+                let known = Size {
+                    width: request.width.map(f32::from_bits),
+                    height: request.height.map(f32::from_bits),
+                };
+                let available = match request.available {
+                    Constraint::Min => AvailableSpace::MinContent,
+                    Constraint::Max => AvailableSpace::MaxContent,
+                    Constraint::Pixels(bits) => AvailableSpace::Definite(f32::from_bits(bits)),
+                };
+                let data = tree
+                    .get_node_context_mut(request.node)
+                    .ok_or(PortError::Invalid)?;
+                let measured = data.measure(known, available, text)?;
+                self.values.insert(*request, Some(measured));
+            }
+        }
+        Err(PortError::Quota)
+    }
+    fn lookup(
+        &mut self,
+        node: NodeId,
+        known: Size<Option<f32>>,
+        width: AvailableSpace,
+    ) -> Size<f32> {
+        let request = Request {
+            node,
+            width: known.width.map(f32::to_bits),
+            height: known.height.map(f32::to_bits),
+            available: match width {
+                AvailableSpace::MinContent => Constraint::Min,
+                AvailableSpace::MaxContent => Constraint::Max,
+                AvailableSpace::Definite(px) => Constraint::Pixels(px.to_bits()),
+            },
+        };
+        self.values
+            .entry(request)
+            .or_insert_with(|| {
+                self.pending.push(request);
+                None
+            })
+            .unwrap_or(Size::ZERO)
+    }
+}
+
+fn intrinsic(size: ImageSize, known: Size<Option<f32>>) -> Size<f32> {
+    let ratio = size.width as f32 / size.height as f32;
+    Size {
+        width: known
+            .width
+            .unwrap_or_else(|| known.height.map_or(size.width as f32, |h| h * ratio)),
+        height: known
+            .height
+            .unwrap_or_else(|| known.width.map_or(size.height as f32, |w| w / ratio)),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Content {
@@ -79,30 +202,19 @@ impl Content {
         }
         Ok(Some(result))
     }
-    pub fn measure(
+    fn measure(
         &mut self,
         known: Size<Option<f32>>,
-        available: Size<AvailableSpace>,
+        available: AvailableSpace,
         text: &mut NativeTextPort,
     ) -> PortResult<Size<f32>> {
-        if let Self::Image(size) = self {
-            let ratio = size.width as f32 / size.height as f32;
-            return Ok(Size {
-                width: known
-                    .width
-                    .unwrap_or_else(|| known.height.map_or(size.width as f32, |h| h * ratio)),
-                height: known
-                    .height
-                    .unwrap_or_else(|| known.width.map_or(size.height as f32, |w| w / ratio)),
-            });
-        }
-        let width = known.width.unwrap_or(match available.width {
+        let width = known.width.unwrap_or(match available {
             AvailableSpace::Definite(width) => width,
             _ => 1_000_000.,
         });
         let measured = self.shape(width, text)?.unwrap();
         if known.width.is_none()
-            && available.width == AvailableSpace::MinContent
+            && available == AvailableSpace::MinContent
             && let Self::Text {
                 paragraph,
                 nowrap: false,
