@@ -28,9 +28,12 @@ const CHANNEL_SIZE: usize = 32;
 
 // The only constructor calls QuickJS's own object writer. Never deserialize
 // bytes from JS, a file, a cache or the network. No SAB or bytecode flags.
-struct Packet(Vec<u8>);
+pub(crate) struct Packet(Vec<u8>);
 impl Packet {
-    fn encode(value: Value<'_>) -> JsResult<Self> {
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub(crate) fn encode(value: Value<'_>) -> JsResult<Self> {
         let ctx = value.ctx();
         let mut len = 0;
         let raw = ctx.as_raw().as_ptr();
@@ -58,7 +61,7 @@ impl Packet {
             .map(Self)
             .ok_or_else(|| Exception::throw_range(ctx, "Message exceeds limit"))
     }
-    fn decode<'js>(self, ctx: &Ctx<'js>) -> JsResult<Value<'js>> {
+    pub(crate) fn decode<'js>(self, ctx: &Ctx<'js>) -> JsResult<Value<'js>> {
         // SAFETY: this private, immutable packet was written by the same
         // QuickJS build, in this process, with references only. JS_ReadObject
         // copies the bytes and transfers one owned value to the new context.

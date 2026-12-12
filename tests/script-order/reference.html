@@ -1,0 +1,42 @@
+<!doctype html><html><head><meta charset="utf-8">
+<script>
+window.log=[]
+window.mark=(name)=>log.push(name)
+document.addEventListener('readystatechange',()=>mark(document.readyState))
+document.addEventListener('DOMContentLoaded',()=>mark('DCL'))
+addEventListener('load',()=>mark('load'))
+addEventListener('error',e=>mark('error:'+e.target.id),true)
+mark(document.readyState)
+</script>
+<script defer src="a.js"></script>
+<script type="module" src="between.mjs"></script>
+<script defer src="b.js"></script>
+<script defer>mark('config')</script>
+<link rel="stylesheet" href="held.css">
+</head><body>
+<div id="box">sample</div>
+<script src="classic.js"></script>
+<div id="sentinel">tail</div>
+<script src="missing.js" id="missing"></script>
+<script>
+mark('recovered')
+const host=document.createElement('div')
+document.body.appendChild(host)
+host.innerHTML='<script>mark("forbidden-inner")<\/script>'
+mark('write-start')
+document.write('<script>mark("written")<\/script>')
+mark('write-end')
+const inline=document.createElement('script')
+inline.text='mark("dynamic-inline:"+document.currentScript.id)'
+inline.id='sync'
+host.appendChild(inline)
+mark('after-dynamic-inline')
+for (const src of ['first.js','last.js','natural.js']) {
+  const el=document.createElement('script')
+  if(src!=='natural.js') el.async=false
+  mark('insert:'+src+':'+el.async)
+  el.src=src
+  host.appendChild(el)
+}
+</script>
+</body></html>

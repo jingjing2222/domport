@@ -81,6 +81,12 @@ pub fn bindings() -> PortResult<()> {
       check(el.className === 'one two' && el.classList.toggle('one', false) === false, 'tokens')
       check(body.children.length === 1 && el.isSameNode(body.children[0]), 'alias')
       check(el.cloneNode().isEqualNode(el), 'clone')
+      el.scrollTo(42, 42)
+      check(el.scrollLeft === 0 && el.scrollTop === 0, 'empty box cannot scroll')
+      el.style.cssText = 'width:40px;height:40px;overflow:auto'
+      const overflow = document.createElement('div')
+      overflow.style.cssText = 'width:120px;height:120px'
+      el.appendChild(overflow)
       el.scrollTo({top: 20, left: 33})
       el.scrollTo({top: 21})
       check(el.scrollLeft === 33 && el.scrollTop === 21, 'dictionary overload')

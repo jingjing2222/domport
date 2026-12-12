@@ -8,7 +8,7 @@ use crate::{
     remote::{Controller, Kind, Observation, Page, Settings},
     vm::Vm,
 };
-use domport_core::{dom::Document, text::NativeTextBackend};
+use domport_core::{dom::Document, layout::ImageBackend, text::NativeTextBackend};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
@@ -43,6 +43,7 @@ pub struct Surface {
     remote: std::cell::RefCell<Controller>,
     current: Option<Active>,
     text: Option<NativeTextBackend>,
+    images: Option<ImageBackend>,
 }
 
 impl Surface {
@@ -56,6 +57,7 @@ impl Surface {
             remote: std::cell::RefCell::new(Controller::new(id)),
             current: None,
             text: None,
+            images: None,
         })
     }
     pub fn id(&self) -> SurfaceId {
@@ -72,7 +74,7 @@ impl Surface {
         self.current
             .as_ref()
             .map(|d| d.vm.identity().generation)
-            .or_else(|| self.remote.borrow().page().map(|p| p.identity().generation))
+            .or_else(|| self.remote.borrow().page().map(Page::presentation))
     }
     pub fn policy(&self) -> PortResult<DocumentPolicy> {
         let policy = if let Some(doc) = &self.current {
@@ -128,6 +130,14 @@ impl Surface {
         self.remote.get_mut().page_mut()
     }
     pub fn remote_step(&mut self, now: u64) -> PortResult<Observation> {
+        self.remote_step_with_cache(now, false)
+    }
+    pub fn remote_step_with_cache(&mut self, now: u64, cache: bool) -> PortResult<Observation> {
+        let remote = self.remote.get_mut();
+        if remote.cache_enabled && !cache {
+            return Err(PortError::Incompatible);
+        }
+        remote.cache_enabled = cache;
         let event = self
             .remote
             .get_mut()
@@ -149,6 +159,27 @@ impl Surface {
         }
         self.text = backend;
         Ok(())
+    }
+    pub fn set_image_backend(&mut self, backend: ImageBackend) -> PortResult<()> {
+        if self.images.is_some() || self.generation().is_some() {
+            return Err(PortError::Busy);
+        }
+        self.remote.get_mut().images = Some(backend.clone());
+        self.images = Some(backend);
+        Ok(())
+    }
+    pub fn set_asset_backend(
+        &mut self,
+        backend: crate::lifecycle::AssetHandlers,
+    ) -> PortResult<()> {
+        if self.generation().is_some() || self.remote.get_mut().assets.is_some() {
+            return Err(PortError::Busy);
+        }
+        self.remote.get_mut().assets = Some(backend);
+        Ok(())
+    }
+    pub fn layout_enabled(&self) -> bool {
+        self.images.is_some()
     }
     pub fn resize(&mut self, viewport: Viewport) -> PortResult<()> {
         if !viewport.valid() {
@@ -181,6 +212,9 @@ impl Surface {
         )?;
         if let Some(text) = &self.text {
             document.set_text_backend(Some(text))?;
+        }
+        if let Some(images) = &self.images {
+            document.set_image_backend(Some(images))?;
         }
         let policy = admit(document.identity())?;
         let vm = Rc::new(Vm::with_budget(

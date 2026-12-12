@@ -79,6 +79,61 @@ private func third() -> Data { packet([op(5, 2), op(6, 2)], base: 2) }
     for bad in invalid { #expect(throws: MountError.self) { try MountBatch.decode(bad) } }
 }
 
+@Test func fontNegotiationRejectsStaleOrMalformedFaces() throws {
+    func font(_ kind: UInt8 = 2, revision: UInt64 = 7 << 32, size: Float = 19,
+              family: Data = Data("serif".utf8)) -> Data {
+        var bytes = op(1, 2) + Data([kind, 32])
+        bytes += le(revision) + le(size.bitPattern)
+        bytes += le(UInt32(family.count)) + family
+        return packet([bytes])
+    }
+    let valid = font()
+    #expect(throws: MountError.self) { try MountBatch.decode(valid, layout: true) }
+    let batch = try MountBatch.decode(valid, layout: true, fonts: true)
+    guard case let .create(_, _, props) = batch.operations.first else {
+        Issue.record("expected a text creation")
+        return
+    }
+    #expect(props.font?.family == "serif")
+    #expect(props.font?.size == 19)
+    for length in 0..<valid.count {
+        #expect(throws: MountError.self) { try MountBatch.decode(valid.prefix(length), fonts: true) }
+    }
+    for bad in [font(1), font(revision: 0), font(revision: (7 << 32) + 1),
+                font(size: .nan), font(size: -1), font(size: .infinity),
+                font(family: Data([255])), font(family: Data(count: 4097)), font(family: Data([0]))] {
+        #expect(throws: MountError.self) { try MountBatch.decode(bad, fonts: true) }
+    }
+}
+
+@Test func layoutFieldsRequireNegotiationAndValidateEveryComponent() throws {
+    func image(_ key: UInt64, kind: UInt8 = 3) -> Data {
+        op(1, 2) + Data([kind, 8]) + le(key)
+    }
+    func matrix(_ value: Float) -> Data {
+        let values: [Float] = [1, 0, 0, 1, 12, value]
+        return op(3, 2) + Data([16]) + values.reduce(into: Data()) { $0 += le($1.bitPattern) }
+    }
+    let packetBytes = packet([image(7), matrix(17)])
+    #expect(throws: MountError.self) { try MountBatch.decode(packetBytes) }
+    let batch = try MountBatch.decode(packetBytes, layout: true)
+    #expect(batch.imageKeys == [7])
+    guard case let .update(_, properties) = batch.operations.last else {
+        Issue.record("missing transform")
+        return
+    }
+    #expect(properties.transform == CGAffineTransform(translationX: 12, y: 17))
+    for length in 0..<packetBytes.count {
+        #expect(throws: MountError.self) { try MountBatch.decode(packetBytes.prefix(length), layout: true) }
+    }
+    for bad in [image(0), image(UInt64.max), image(1, kind: 1), matrix(.infinity),
+                matrix(.nan), op(3, 2) + Data([32])] {
+        #expect(throws: MountError.self) { try MountBatch.decode(packet([bad]), layout: true) }
+    }
+    let clear = try MountBatch.decode(packet([op(3, 2) + Data([8]) + le(UInt64(0))]), layout: true)
+    #expect(clear.imageKeys.isEmpty)
+}
+
 @Test func decodesUnalignedSlicesAndUnicode() throws {
     let id = UInt64.max
     let value = "한글 · 🫧\0"

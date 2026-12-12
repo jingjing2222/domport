@@ -144,6 +144,7 @@
           if (this instanceof HTMLInputElement && Object.hasOwn(this, '_value')) clone.value = this.value
           if (port.copyControl) port.copyControl(id(this), id(clone))
           else if (this instanceof HTMLInputElement) clone.checked = this.checked
+          dom.copyScript?.(this,clone)
           break
         case 3: return document.createTextNode(this.data)
         case 8: return document.createComment(this.data)

@@ -58,6 +58,12 @@ impl MockMount {
                 if patch.text.is_some() {
                     p.text.clone_from(&patch.text)
                 }
+                if let Some(key) = patch.image {
+                    p.image = (key != 0).then_some(key)
+                }
+                if patch.transform.is_some() {
+                    p.transform = patch.transform
+                }
             }
             Insert { parent, id, index } | Move { parent, id, index } if *id != 1 => {
                 if matches!(op, Move { .. }) {

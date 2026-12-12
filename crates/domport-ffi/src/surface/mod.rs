@@ -199,6 +199,19 @@ pub unsafe extern "C" fn dp_load(
 /// releasing thread. Never read the data after dp_release_buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dp_flush(handle: DpHandle, out: *mut DpBuffer) -> DpStatus {
+    unsafe { flush(handle, out, false) }
+}
+
+/// # Safety
+/// Apply the same buffer ownership and thread rules as dp_flush. The caller
+/// must understand the additional font bit and resolve faces before delivery.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dp_flush_with_fonts(handle: DpHandle, out: *mut DpBuffer) -> DpStatus {
+    unsafe { flush(handle, out, true) }
+}
+const _: unsafe extern "C" fn(DpHandle, *mut DpBuffer) -> DpStatus =
+    crate::abi::dp_flush_with_fonts;
+unsafe fn flush(handle: DpHandle, out: *mut DpBuffer, fonts: bool) -> DpStatus {
     guarded_status(|| {
         check_out(out)?;
         with_surface(handle, |surface| {
@@ -208,7 +221,10 @@ pub unsafe extern "C" fn dp_flush(handle: DpHandle, out: *mut DpBuffer) -> DpSta
                 }
                 return Ok(DP_EMPTY as DpStatus);
             };
-            let buffer = match batch.encode().and_then(buffers::retain) {
+            let buffer = match batch
+                .encode_for_host(surface.layout_enabled(), fonts)
+                .and_then(buffers::retain)
+            {
                 Ok(buffer) => buffer,
                 Err(error) => {
                     // No lease reached the adapter. Keep the changes eligible

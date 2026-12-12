@@ -7,6 +7,7 @@ import org.json.JSONObject
 data class DomportNavigation(
     val request: Long, val generation: Long, val kind: Kind,
     val httpStatus: Int, val url: String,
+    internal val park: Long = 0, internal val restore: Long = 0,
 ) {
     enum class Kind(val wire: Int) {
         START(1), COMMIT(2), FRAGMENT(3), COMPLETE(4), NO_CONTENT(5),
@@ -74,7 +75,7 @@ internal class RemoteNavigation(
     private fun step() {
         worker.removeCallbacks(continuation)
         if (stopped()) return
-        val fields = LongArray(7)
+        val fields = LongArray(9)
         var steps = 0
         do {
             fields[0] = -9
@@ -86,7 +87,7 @@ internal class RemoteNavigation(
                 if (kind == DomportNavigation.Kind.START) activeRequest = fields[1]
                 if (activeRequest == null || activeRequest == fields[1]) {
                     receive(DomportNavigation(fields[1], fields[2], kind, fields[4].toInt(),
-                        bytes?.decodeToString(throwOnInvalidSequence = true).orEmpty()))
+                        bytes?.decodeToString(throwOnInvalidSequence = true).orEmpty(), fields[7], fields[8]))
                     if (kind != DomportNavigation.Kind.START && kind != DomportNavigation.Kind.COMMIT) {
                         activeRequest = null
                     }

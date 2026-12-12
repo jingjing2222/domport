@@ -119,7 +119,7 @@ class NativeRuntime(
     private fun acceptNavigation(event: DomportNavigation) {
         if (event.kind == DomportNavigation.Kind.COMMIT) {
             if (event.generation <= active.get()) return
-            committed(event.generation, HTML, null, fromRemote = true)
+            committed(event.generation, HTML, null, fromRemote = true, park = event.park, restore = event.restore)
         }
         main.post {
             if (!stopped.get() && (event.kind == DomportNavigation.Kind.START ||
@@ -148,7 +148,8 @@ class NativeRuntime(
         committed(generation, kind, null)
     }
 
-    private fun committed(generation: Long, kind: Int, host: TrustedExtensionHost?, fromRemote: Boolean = false) {
+    private fun committed(generation: Long, kind: Int, host: TrustedExtensionHost?, fromRemote: Boolean = false,
+                          park: Long = 0, restore: Long = 0) {
         if (generation <= 0) {
             // Failed candidates preserve the current document and provider.
             error(generation.toInt(), "load")
@@ -165,7 +166,17 @@ class NativeRuntime(
             revoked.clear()
             accessByOperation.clear()
             host?.registrations?.forEach { accessByOperation[it.operation] = it.access }
-            view.get()?.commitGeneration(id, generation)
+            view.get()?.let { document ->
+                document.commitGeneration(id, generation, park, restore)
+                if (restore != 0L) {
+                    presentation.schedule(document, HostEvent(id, generation, document.revision, System.nanoTime())) { frame ->
+                        if (!stopped.get() && active.get() == frame.generation) {
+                            try { document.contentPresented(frame) }
+                            catch (_: RuntimeException) { error(FAILED, "observer", frame.generation) }
+                        }
+                    }
+                }
+            }
         }
         report("loaded", generation, "kind" to kind, "documentThread" to android.os.Process.myTid())
         if (!fromRemote) afterTurn()
@@ -335,6 +346,28 @@ class NativeRuntime(
         val token = output[1]
         val epoch = ++batchEpoch
         val length = bytes.capacity()
+        var base = 0L
+        val released: Int
+        val prepared = try {
+            val batch = Dpm1.decode(bytes, layout = true, fonts = true)
+            base = batch.base
+            require(batch.generation == generation && batch.surface == id)
+            val images = batch.prepareImages { key -> SurfaceNative.image(handle, generation, key) }
+            batch to images
+        } catch (_: RuntimeException) {
+            SurfaceNative.ack(handle, generation, base, false)
+            error(FAILED, "layout", generation)
+            return true
+        } catch (_: OutOfMemoryError) {
+            SurfaceNative.ack(handle, generation, base, false)
+            error(FAILED, "image-memory", generation)
+            return true
+        } finally {
+            // The batch and bitmaps own all data. A dropped UI callback
+            // or a failed image decode must never retain the native lease.
+            released = SurfaceNative.release(token)
+            if (released != OK) error(released, "release", generation)
+        }
         val posted = main.post {
             val host = view.get()
             var applied: HostEvent? = null
@@ -343,7 +376,7 @@ class NativeRuntime(
                 if (!stopped.get() && host != null && active.get() == generation &&
                     host.generation == generation && host.surfaceId == id) {
                     revision = host.revision
-                    applied = host.applyBatch(bytes.asReadOnlyBuffer())
+                    applied = host.applyBatch(prepared.first, prepared.second)
                 }
             } catch (_: RuntimeException) {
                 // Observers run after MountTree.commit(). A listener failure
@@ -354,8 +387,6 @@ class NativeRuntime(
                     error(FAILED, "observer", generation)
                 } else error(FAILED, "mount", generation)
             } finally {
-                val released = SurfaceNative.release(token)
-                if (released != OK) error(released, "release", generation)
                 val mounted = applied
                 if (mounted != null && host != null && !stopped.get()) {
                     presentation.schedule(host, mounted) { frame ->
@@ -378,8 +409,7 @@ class NativeRuntime(
             }
         }
         if (!posted) {
-            SurfaceNative.release(token)
-            SurfaceNative.ack(handle, generation, 0, false)
+            SurfaceNative.ack(handle, generation, base, false)
             error(FAILED, "ui", generation)
         }
         return true
