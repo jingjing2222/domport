@@ -1,8 +1,8 @@
 pub use domport_core::contract;
+pub mod accessibility;
 pub mod bindings;
 pub mod document;
 pub mod extensions;
-pub mod accessibility;
 pub mod forms;
 pub mod lifecycle;
 pub mod loader;

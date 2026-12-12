@@ -7,9 +7,9 @@
 pub mod abi {
     include!(concat!(env!("OUT_DIR"), "/abi.rs"));
 }
+pub mod accessibility;
 pub mod buffers;
 pub mod extensions;
-pub mod accessibility;
 pub mod forms;
 pub mod images;
 pub mod pointer;
