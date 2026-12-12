@@ -10,6 +10,9 @@ await withBuild(sha,async ({project}) => {
 name = "remote-controls"
 path = "../../tests/e2e/remote/controls.rs"
 `)
-  execFileSync('cargo',['test','--locked','-p','domport-runtime','--test','remote-controls'],
+  const common = ['test','--locked','-p','domport-runtime','--features','remote-observation']
+  execFileSync('cargo',[...common,'--lib','remote_failure_labels_never_include_untrusted_text'],
+    {cwd:project,stdio:'inherit',timeout:600000})
+  execFileSync('cargo',[...common,'--test','remote-controls'],
     {cwd:project,stdio:'inherit',timeout:600000})
 })

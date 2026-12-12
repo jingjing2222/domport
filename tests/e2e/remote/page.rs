@@ -17,6 +17,44 @@ struct Inspection {
     class: bool,
 }
 
+// Failure messages may include arbitrary exception text, private request
+// data or server-supplied content. Keep only these closed categories.
+fn failure_class(error: &Failure) -> &'static str {
+    match error {
+        Failure::Network(reason) => match reason.as_str() {
+            "timeout" => "network-timeout",
+            "MIME" => "network-mime",
+            "cookie store" => "cookie-store",
+            "mixed content" => "mixed-content",
+            "request" => "request",
+            "integrity" | "integrity requires a readable response" => "integrity",
+            "CORS" | "CORS preflight" => "cors",
+            "quota" | "response quota" => "response-quota",
+            "cache miss" | "cache invalidation" => "cache",
+            "offline" => "offline",
+            "same origin required" | "cross-origin resource policy" => "origin-policy",
+            "script policy" => "script-policy",
+            "service worker" | "service worker installation" => "service-worker",
+            other if other.starts_with("CSP:") => "csp",
+            "connection lost" => "connection-lost",
+            "network or TLS failure" => "network-or-tls",
+            "truncated or undecodable body" => "response-body",
+            _ => "network",
+        },
+        Failure::Policy(PortError::Exception(_)) => "script-exception",
+        Failure::Policy(PortError::Quota) => "quota",
+        Failure::Policy(PortError::Stale) => "stale",
+        Failure::Policy(PortError::Denied) => "denied",
+        Failure::Policy(PortError::Syntax) => "syntax",
+        Failure::Policy(_) => "policy",
+        Failure::Cancelled => "cancelled",
+        Failure::Status(_) => "http-status",
+        Failure::Mime => "mime",
+        Failure::Decode => "decode",
+        Failure::Cycle => "cycle",
+    }
+}
+
 fn address(url: &Url) -> Value {
     // Never return credentials, query values, header values or raw HTML. The
     // fixture verifies the actual body and form data at the receiving server.
@@ -109,6 +147,10 @@ impl Page {
                     "grants":self.policy().remote_grants(), "dispatched":dispatched}
             }))
         })?;
+        let hits = self.requests.local.iter().map(|(id, url)| {
+            json!({"request":id, "origin":url.origin().ascii_serialization(), "path":url.path()})
+        });
+        data["localResponses"] = Value::Array(hits.collect());
         if read.traces {
             let mut activity = Vec::new();
             for row in &self.trace {
@@ -135,7 +177,10 @@ impl Page {
                         "Received"
                     }
                     Phase::Applied => "Applied",
-                    Phase::Failed(_) => "Failed",
+                    Phase::Failed(ref error) => {
+                        item["failure"] = json!(failure_class(error));
+                        "Failed"
+                    }
                     Phase::Cancelled => "Cancelled",
                 };
                 item["event"] = json!(event);
@@ -143,17 +188,44 @@ impl Page {
             }
             let mut scripts = Vec::new();
             for row in self.scripts.remote_events() {
-                let event = match row.stage {
-                    Stage::Exception(_) => "Exception".into(),
-                    Stage::Failed(_) => "Failed".into(),
-                    _ => format!("{:?}", row.stage),
+                let (event, failure) = match &row.stage {
+                    Stage::Exception(_) => ("Exception".into(), Some("execution")),
+                    Stage::Failed(error) => ("Failed".into(), Some(failure_class(error))),
+                    stage => (format!("{stage:?}"), None),
                 };
-                scripts.push(json!({"sequence":row.sequence, "element":row.node, "request":self.request(),
+                let mut item = json!({"sequence":row.sequence, "element":row.node, "request":self.request(),
                     "generation":row.document.generation, "monotonicNs":row.monotonic_ns.to_string(),
-                    "queue":format!("{:?}",row.queue), "event":event}));
+                    "queue":format!("{:?}",row.queue), "event":event});
+                if let Some(reason) = failure {
+                    item["failure"] = json!(reason);
+                }
+                scripts.push(item);
             }
             data["traces"] = json!({"lifecycle":activity,"resources":resources,"scripts":scripts});
         }
         serde_json::to_vec(&data).map_err(|_| PortError::Invalid)
     }
+}
+
+#[test]
+fn remote_failure_labels_never_include_untrusted_text() {
+    let private = "https://private.invalid/?nonce=opaque";
+    assert_eq!(failure_class(&Failure::Network(private.into())), "network");
+    assert_eq!(
+        failure_class(&Failure::Policy(PortError::Exception(private.into()))),
+        "script-exception"
+    );
+    assert_eq!(
+        failure_class(&Failure::Network("timeout".into())),
+        "network-timeout"
+    );
+    assert_eq!(
+        failure_class(&Failure::Network("MIME".into())),
+        "network-mime"
+    );
+    assert_eq!(
+        failure_class(&Failure::Network(format!("CSP:{private}"))),
+        "csp"
+    );
+    assert_eq!(failure_class(&Failure::Policy(PortError::Quota)), "quota");
 }

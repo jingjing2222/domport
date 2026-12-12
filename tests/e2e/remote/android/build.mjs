@@ -1,3 +1,4 @@
+import { runtimeDigest } from '../../../harness/android-runtime.mjs'
 import { appendFileSync, closeSync, copyFileSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
@@ -19,7 +20,7 @@ function instrument(project) {
 ` + ready)
 }
 
-export function buildAndroid({project,sha},out,abi) {
+export async function buildAndroid({project,sha},out,abi) {
   instrument(project)
   const assets = join(project,'test-config')
   mkdirSync(assets)
@@ -36,9 +37,7 @@ export function buildAndroid({project,sha},out,abi) {
       ':playground:assembleDebug'],{cwd:join(project,'platforms/android'),stdio:['ignore',fd,fd],timeout:900000})
   } finally { closeSync(fd) }
   const apk = join(project,'examples/android/build/outputs/apk/debug/playground-debug.apk')
-  const binary = execFileSync('unzip',['-p',apk,'lib/'+abi+'/libdomport_android.so'],{maxBuffer:96<<20})
-  if (binary.readUInt32BE() !== 0x7f454c46 || !binary.includes('Java_dev_domport_RemoteNative_observe')) {
-    throw new Error('Expected the linked observation build')
-  }
+  const hash = await runtimeDigest(apk,abi,['Java_dev_domport_RemoteNative_observe'])
+  writeFileSync(join(out,'android-runtime.sha256'),hash+'\n')
   return apk
 }

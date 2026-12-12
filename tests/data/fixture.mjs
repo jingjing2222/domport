@@ -145,6 +145,11 @@ try {
         return res.end(String(count))
       case '/related':
       case '/max':res.setHeader('cache-control','private,max-age=600');return res.end(String(count))
+      case '/fresh':
+      case '/by-source':
+        res.setHeader('cache-control','public,max-age=600')
+        if (pathname==='/by-source') res.setHeader('vary','Accept, ReFeReR')
+        return res.end(String(count))
       case '/vary':res.setHeader('cache-control','max-age=600');res.setHeader('vary','*');return res.end(String(count))
       case '/revalidate':
         res.setHeader('etag','"abc"')

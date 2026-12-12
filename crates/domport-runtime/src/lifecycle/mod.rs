@@ -150,6 +150,7 @@ impl Page {
             assets: Default::default(),
         });
         let realm = Rc::new(Realm {
+            time_origin: std::time::Instant::now(),
             fonts: fonts::Fonts::new()?,
             retired: Default::default(),
             endpoint: Endpoint::new(policy.clone(), None),

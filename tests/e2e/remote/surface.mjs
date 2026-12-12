@@ -56,9 +56,18 @@ export async function open(device,site,scripting,record = () => {}) {
     } while (performance.now() < deadline)
     const page = last?.page
     const found = Object.keys(page?.nodes ?? {}).filter(k => page.nodes[k])
+    // Fixed categories and numeric IDs are safe to retain on a failure. Do
+    // not include text content, submitted values, URLs or script exceptions.
+    const failures = (page?.traces?.scripts ?? []).filter(r=>['Exception','Failed'].includes(r.event))
+      .map(r=>r.queue+'#'+r.element+'='+r.event+'/'+r.failure)
+    const resources = page?.traces?.resources ?? []
+    const failedResources = resources.filter(r=>r.event==='Failed').map(row=>{
+      const response = resources.find(r=>r.ticket===row.ticket && r.event==='Received')
+      return row.destination+'#'+row.ticket+'='+row.failure+'/'+(response?.status ?? 'no-response')
+    })
     const states = events.slice(-4).map(e => e.type+(e.kind ?? '')+'@'+e.generation)
     throw new Error('Timed out on '+label+' at '+(page?.address.path ?? 'no active document')+' '+
-      [page?.ready,page?.revision,found.join(','),states.join(',')].join(' '))
+      [page?.ready,page?.revision,found.join(','),states.join(','),...failures,...failedResources].join(' '))
   }
   async function target(selector) {
     const present = page => !!page.nodes[selector]?.native?.attached
@@ -87,7 +96,12 @@ export async function open(device,site,scripting,record = () => {}) {
       await read('focus '+selector,[selector],p => p.generation === item.generation &&
         p.nodes[selector]?.native?.focused,{timeout:6500,present:false,quiet:true})
     }
-    await command('edit',{generation:item.generation,node:item.node,value})
+    const edited = await command('edit',{generation:item.generation,node:item.node,value})
+    if (platform === 'android') {
+      const settled = edited.events.at(-1)
+      assert.equal(settled.type,'ime-hidden')
+      assert(settled.frames>=3 && settled.height>0)
+    }
     return item
   }
   async function screenshot() {
@@ -95,7 +109,7 @@ export async function open(device,site,scripting,record = () => {}) {
     assert.equal(png.readUInt32BE(),0x89504e47)
     return png
   }
-  return {read,tap,fill,target,events,frames,observed,screenshot,
+  return {platform,read,tap,fill,target,events,frames,observed,screenshot,
     get current() { return snapshot },
     open: url => command('open',{url}), back: () => command('back'),
     forward: () => command('forward'), close: () => command('dispose')}

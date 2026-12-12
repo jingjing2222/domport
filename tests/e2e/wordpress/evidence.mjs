@@ -27,6 +27,7 @@ export function writeProof({sha,stage,out},site,device,tapes,mode,tags,screensho
     device:device.device,osBuild:device.osBuild,adapter}
   const proof = {...identity,...shared,executed:true,host:'runtime',exit:0,fallback:false,physical:false,
     failed:0,skipped:0,flaky:0,timedOut:0,smoke:device.smoke,command:process.argv.slice(1).join(' '),
+    recording:file('recording.json',tapes.map(t=>t.recording)),
     url:site.url,input,versions:file('versions.json',site.manifest),responses:file('responses.json',responses),
     emitted:file('emitted.json',tags),log:file('native.json',visits.map(v=>v.events)),
     hierarchy:file('views.json',frames),screenshot:file('initial.png',screenshots[0][mode].initial),

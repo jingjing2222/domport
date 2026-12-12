@@ -133,9 +133,66 @@ function sessionReader() {
   }
 }
 
+// A conditional GET may finish in a different navigation from the same
+// resource's preload. Identify the exact packet and the requesting session
+// separately. Keys never leave this particular run. The public labels encode
+// equality only, never the credential, query, body, or validator itself.
+function captureReader(origin) {
+  const routes = new Map(), variants = new Map(), requests = new Map()
+  const sources = new WeakMap(), files = new Map()
+  return (scope, req, payload, key, response, conditional, entry) => {
+    const label = (set, value) => {
+      if (scope.mode === 'live' && !set.has(value)) set.set(value,set.size+1)
+      assert(set.has(value), 'Unobserved replay request context')
+      return set.get(value)
+    }
+    const route = label(routes,JSON.stringify([req.method,req.url,sha256(payload)]))
+    const cookies = (req.headers.cookie ?? '').split(/;\s*/).sort()
+    const request = label(requests,JSON.stringify([route,cookies,req.headers['x-wp-nonce'],req.headers.authorization]))
+    if (scope.mode === 'live') {
+      sources.set(response,{index:scope.log.length,request})
+      if (!files.has(route)) files.set(route,{eligible:true,rows:[]})
+      const file = files.get(route)
+      file.rows.push(entry)
+      const {headers,status,body} = response
+      const varies = (headers.vary ?? '').split(',').map(v=>v.trim().toLowerCase())
+      file.eligible &&= req.method === 'GET' && !req.headers.authorization &&
+        /^\/(?:wp\/|blog\/)?wp-(content|includes)\/.*\.(?:m?js|css|woff2?|png|svg|jpe?g|html)$/.test(entry.path.split('?')[0]) &&
+        !headers['set-cookie'] && !headers.location &&
+        !/\b(private|no-store)\b/i.test(headers['cache-control'] ?? '') &&
+        varies.every(v => !v || v === 'accept-encoding') &&
+        ((status === 304 && conditional && !body.length) || status === 200)
+      if (status === 200) {
+        file.body ??= body
+        file.eligible &&= file.body.equals(body)
+      }
+      for (const name of ['etag','last-modified']) if (headers[name]) {
+        file[name] ??= headers[name]
+        file.eligible &&= file[name] === headers[name]
+      }
+    }
+    const source = sources.get(response)
+    assert(source)
+    const file = files.get(route)
+    const shareable = !!(file.eligible && file.body)
+    if (scope.mode === 'replay') {
+      // Refuse before delivering any response whose cookie context differs
+      // unless every original for this route is the same public asset.
+      assert(shareable || source.request === request, 'Private replay crossed request contexts')
+      assert(shareable || !entry.reused, 'Private replay cannot repeat a response')
+    }
+    entry.capture = { source:source.index, route, request, variant:label(variants,key),
+      conditional, shareable, originSHA256:sha256(origin) }
+    if (scope.mode === 'live') {
+      for (const row of file.rows) row.capture.shareable = shareable
+    }
+  }
+}
+
 // One private endpoint stays at the same origin for live and replay. The raw tape,
 // including authentication state, exists only inside pair() and is never serialized.
-export async function withGateway(upstream, use) {
+export async function withGateway(upstream, use, port = 0) {
+  assert(Number.isInteger(port) && (port===0 || (port>=1024 && port<=65535)))
   const options = certificates()
   let origin
   let active
@@ -151,7 +208,12 @@ export async function withGateway(upstream, use) {
       assert.equal(target.origin, new URL(upstream.url).origin)
       const dynamic = req.method === 'POST' || /\/(?:wp-json|wp-admin)\/|\/wp-login\.php/.test(target.pathname)
       const auth = dynamic ? [req.headers['x-wp-nonce'], (req.headers.cookie ?? '').split(/;\s*/).sort()] : []
-      const key = JSON.stringify([req.method, req.url, sha256(payload), auth])
+      // Preload and import can complete in either order. Conditional requests
+      // must never consume the body's slot, nor a cold request receive a 304.
+      // Keep the original validators in memory only, beside the private tape.
+      const validators = [req.headers['if-none-match'], req.headers['if-modified-since']]
+      const conditional = validators.some(value => value !== undefined)
+      const key = JSON.stringify([req.method, req.url, sha256(payload), auth, validators])
       let response
       let reused = false
       if (scope?.mode === 'replay') {
@@ -160,9 +222,13 @@ export async function withGateway(upstream, use) {
         response = records?.[index]
         // A preload can race the module loader. Permit a second read of a
         // previously captured immutable resource, never a dynamic or POST reply.
-        if (!response && records && req.method === 'GET' &&
+        if (!response && records && !dynamic && req.method === 'GET' &&
             /\/wp-(content|includes)\/.*\.(m?js|css|woff2?|png|svg|jpe?g)$/.test(target.pathname) &&
-            records.every(r => r.status === 200 && !r.headers['set-cookie'] && r.body.equals(records[0].body))) {
+            records.every(r => r.status === records[0].status &&
+              (r.status === 200 || (conditional && r.status === 304 && !r.body.length)) &&
+              !r.headers['set-cookie'] && r.headers.etag === records[0].headers.etag &&
+              r.headers['last-modified'] === records[0].headers['last-modified'] &&
+              r.body.equals(records[0].body))) {
           response = records[0]
           reused = true
         }
@@ -180,7 +246,10 @@ export async function withGateway(upstream, use) {
       }
       if (scope) {
         const entry = { ...record(origin, req, response), reused }
-        if (scope.session) entry.session = scope.session(req, target.pathname, payload, response.headers)
+        if (scope.session) {
+          entry.session = scope.session(req, target.pathname, payload, response.headers)
+          scope.capture(scope, req, payload, key, response, conditional, entry)
+        }
         scope.log.push(entry)
       }
       await deliver(res, response)
@@ -190,7 +259,7 @@ export async function withGateway(upstream, use) {
     }).finally(() => pending.delete(task))
     pending.add(task)
   })
-  server.listen(0, '127.0.0.1')
+  server.listen({port, host:'127.0.0.1', exclusive:true})
   await once(server, 'listening')
   origin = 'https://127.0.0.1:' + server.address().port
   const ca = options.ca
@@ -198,9 +267,10 @@ export async function withGateway(upstream, use) {
     assert.ok(!active, 'Fixture recordings cannot overlap')
     const tape = new Map()
     const summaries = {}
+    const capture = sessions && captureReader(origin)
     try {
       for (const mode of ['live', 'replay']) {
-        const scope = active = { mode, tape, cursors: new Map(), log: [] }
+        const scope = active = { mode, tape, capture, cursors: new Map(), log: [] }
         if (sessions) scope.session = sessionReader()
         try {
           const observation = await run(mode)
@@ -218,6 +288,7 @@ export async function withGateway(upstream, use) {
     }
   }
   try {
+    if (port) assert.equal(server.address().port,port)
     // Prove strict certificate and hostname checks before opening browser contexts.
     await assert.rejects(exchange(origin, upstream.ca), {
       code: /^(UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT_LOCALLY|SELF_SIGNED_CERT_IN_CHAIN)$/

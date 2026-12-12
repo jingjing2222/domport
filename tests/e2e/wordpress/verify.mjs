@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict'
-import { digest } from '../../harness/evidence.mjs'
+import { verifyRecording } from './recordings.mjs'
 import { checkSecrets } from '../../sites/wordpress/verify.mjs'
 
-const required = row => row.method === 'POST' || row.redirect ||
-  /^(?:text\/html|application\/json)/.test(row.type)
-const fingerprint = ({reused,...row}) => digest(JSON.stringify(row))
 export const labels = [
   ['home','post','fragment','back-fragment','back-home','forward-post','forward-fragment','search','post-redirect'],
   ['home','step-1','step-2','step-3','visitor-rest','visitor-ajax','first-login','first-subscriber',
@@ -60,7 +57,10 @@ export function verifyHTTP(scope,site,scripting) {
     assert.deepEqual(calls.map(e => e.status),rest?[401,200,401,403,401]:[403,200,403,403,403])
     assert(calls.every(e => e.method === (rest?'GET':'POST') && e.path ===
       (rest?home+'wp-json/field-notes/v1/notebook':core+'wp-admin/admin-ajax.php')))
-    assert.deepEqual(calls.map(e => e.session.sent),[[],[cookies[0]],[],[cookies[1]],[cookies[1]]])
+    // In split installations /wp-admin is below both cookie paths. The
+    // browser must send both same-valued cookies there and just one to REST.
+    const matching = id => Array(!rest && home!==core ? 2 : 1).fill(id)
+    assert.deepEqual(calls.map(e => e.session.sent),[[],matching(cookies[0]),[],matching(cookies[1]),matching(cookies[1])])
     const nonces = calls.map(e => e.session[channel])
     assert.equal(nonces[0],nonces[2])
     assert.equal(new Set(nonces).size,4)
@@ -117,8 +117,5 @@ export function verifyPair(pair,site,scripting,secrets) {
     verifyHTTP(scope,site,scripting)
     verifyWalk(scope.observation,site,scripting)
   }
-  const mandatory = scope => scope.responses.filter(required).map(fingerprint).sort()
-  assert.deepEqual(mandatory(live),mandatory(replay),'Replay response mismatch')
-  const known = new Set(live.responses.map(fingerprint))
-  assert(replay.responses.every(row => known.has(fingerprint(row))))
+  return verifyRecording(live,replay,site.origin)
 }

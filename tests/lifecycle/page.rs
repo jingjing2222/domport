@@ -233,7 +233,7 @@ fn open_stream_commits_the_first_body_and_signals_before_async_and_eof() -> Port
         "/hold.js",
         200,
         "Content-Type: text/javascript\r\n",
-        b"mark('async')",
+        b"globalThis.asyncTime=performance.now(); mark('async')",
     );
     server.until(|_| {
         f.drain()?;
@@ -254,7 +254,9 @@ fn open_stream_commits_the_first_body_and_signals_before_async_and_eof() -> Port
     );
     assert!(f.page.vm()?.eval::<bool>(r#"
       performance.getEntriesByType('resource').map(x=>x.name.split('/').pop()).join()==='ack.png,hold.js' &&
-      performance.getEntriesByType('resource')[0].responseEnd < performance.getEntriesByType('resource')[1].responseEnd
+      performance.getEntriesByType('resource')[0].responseEnd < performance.getEntriesByType('resource')[1].responseEnd &&
+      performance.getEntriesByType('resource')[1].responseEnd <= asyncTime &&
+      asyncTime <= performance.now()
     "#)?);
     println!(
         "Early native batch acknowledged before EOF and held async. Real image GET and incremental update observed."

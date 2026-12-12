@@ -10,11 +10,13 @@ import { withWordPress } from './wordpress.mjs'
 export { withWordPress }
 const pins = JSON.parse(readFileSync(new URL('../../contracts/matrix/browsers.json', import.meta.url)))
 
-export async function withHttpServer(handler, use) {
+export async function withHttpServer(handler, use, port = 0) {
+  assert(Number.isInteger(port) && (port===0 || (port>=1024 && port<=65535)))
   const server = createServer(handler)
-  server.listen(0, '127.0.0.1')
+  server.listen({port, host:'127.0.0.1', exclusive:true})
   await once(server, 'listening')
   try {
+    if (port) assert.equal(server.address().port, port)
     return await use('http://127.0.0.1:' + server.address().port + '/')
   } finally {
     const closed = once(server, 'close')

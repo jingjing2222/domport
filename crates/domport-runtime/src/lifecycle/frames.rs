@@ -139,6 +139,7 @@ impl Page {
             Some((node, Rc::downgrade(&self.realm.endpoint))),
         );
         let page = Self::open(Rc::new(Realm {
+            time_origin: std::time::Instant::now(),
             fonts: fonts::Fonts::new()?,
             retired: Default::default(),
             policy,

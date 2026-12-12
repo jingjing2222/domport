@@ -10,8 +10,8 @@ export async function withHosts({sha,stage,out,platform},use) {
   assert(['ios','android'].includes(platform))
   return withBuild(sha,async options => {
     const android = platform === 'android' && emulator(stage)
-    const app = android ? buildAndroid(options,out,android.abi) : buildIOS(options,out)
-    const rn = buildRN(options,out,platform,android?.abi)
+    const app = android ? await buildAndroid(options,out,android.abi) : buildIOS(options,out)
+    const rn = await buildRN(options,out,platform,android?.abi)
     const both = controller => controller.withInstall(app,native =>
       controller.withInstall(rn,react => use([native,react]),rnOptions))
     return android ? both(android) : withSimulator(both)

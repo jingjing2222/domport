@@ -30,7 +30,7 @@ export async function deployment(settings,site,devices) {
           console.log('Verified',name,scripting?'scripts':'document',mode,result.frames.length)
           return result
         },{sessions:true})
-        verifyPair(tape,site,scripting,secrets)
+        tape.recording = verifyPair(tape,site,scripting,secrets)
         tapes.push(tape)
         screenshots.push(images)
       }
@@ -44,4 +44,4 @@ export async function deployment(settings,site,devices) {
   return results
 }
 
-export const runSite = (settings,key,devices) => withSite(key,site=>deployment(settings,site,devices))
+export const runSite = (settings,key,devices) => withSite(key,site=>deployment(settings,site,devices),settings.origins?.wordpress[key])

@@ -117,3 +117,48 @@ test('session observation keeps equality and cookie attributes without exporting
     await new Promise(resolve => server.close(resolve))
   }
 })
+
+test('preload and module fetch replay use the original conditional representation', async () => {
+  const crypto = certificates()
+  const tag = '"opaque-module-v1"'
+  const modified = 'Sun, 06 Nov 1994 08:49:37 GMT'
+  const script = 'export const moduleValue = 42'
+  let hits = 0
+  const server = createServer(crypto, (req, res) => {
+    hits++
+    const unchanged = req.headers['if-none-match'] === tag || req.headers['if-modified-since'] === modified
+    res.writeHead(unchanged ? 304 : 200, {
+      ETag: tag, 'Last-Modified': modified, 'X-Capture': String(hits),
+      ...(unchanged ? {} : { 'Content-Type': 'application/javascript' })
+    })
+    res.end(unchanged ? undefined : script)
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  try {
+    const url = 'https://127.0.0.1:' + server.address().port
+    await withGateway({ url, ca: crypto.ca }, async ({origin,ca,pair}) => {
+      const get = headers => exchange(origin + '/wp-includes/shared/index.min.js?ver=1', ca, {headers})
+      const bare = {}, byTag = { 'If-None-Match': tag }, byDate = { 'If-Modified-Since': modified }
+      const tape = await pair(async mode => {
+        const order = mode === 'live' ? [bare,byTag,byDate] : [byDate,bare,byTag,bare,byDate,byTag]
+        for (const options of order) {
+          const response = await get(options)
+          assert.equal(response.status, options === bare ? 200 : 304)
+          assert.equal(response.headers['x-capture'], options === bare ? '1' : options === byTag ? '2' : '3')
+          assert.equal(response.body.toString(), options === bare ? script : '')
+        }
+      })
+      assert.equal(hits, 3)
+      assert.deepEqual(tape.replay.responses.map(r => r.reused),[false,false,false,true,true,true])
+      checkSecrets(tape, [tag,modified])
+      for (const bad of [bare, { 'If-None-Match':'"unknown"' }, { ...byDate, ...byTag }]) {
+        await assert.rejects(pair(mode => get(mode === 'live' ? byTag : bad)), /Unrecorded replay/)
+      }
+      assert.equal(hits, 6)
+    })
+  } finally {
+    server.closeAllConnections()
+    await new Promise(resolve => server.close(resolve))
+  }
+})

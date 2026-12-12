@@ -1,6 +1,6 @@
 use super::*;
 use crate::resources::Dispatch;
-use std::{collections::HashMap, time::Instant};
+use std::collections::HashMap;
 use url::Url;
 
 struct Record {
@@ -8,25 +8,15 @@ struct Record {
     initiator: &'static str,
     start: f64,
     head: f64,
-    transferred: u64,
+    decoded: u64,
+    local: bool,
     details: bool,
 }
+#[derive(Default)]
 pub(super) struct Requests {
-    born: Instant,
     pending: HashMap<RequestId, Record>,
 }
-impl Default for Requests {
-    fn default() -> Self {
-        Self {
-            born: Instant::now(),
-            pending: HashMap::new(),
-        }
-    }
-}
 impl Requests {
-    fn now(&self) -> f64 {
-        self.born.elapsed().as_secs_f64() * 1000.
-    }
     pub fn submit(&mut self, realm: &Realm, graph: &mut Resources) -> PortResult<bool> {
         graph.submit_to(&realm.client, |event| match event {
             Dispatch::Started {
@@ -46,9 +36,10 @@ impl Requests {
                         "image" => "img",
                         _ => "other",
                     },
-                    start: self.now(),
+                    start: realm.time_origin.elapsed().as_secs_f64() * 1000.,
                     head: 0.,
-                    transferred: 0,
+                    decoded: 0,
+                    local: false,
                     details: false,
                 };
                 self.pending.insert(id, timing);
@@ -74,7 +65,8 @@ impl Requests {
                 ResponsePart::Head {
                     headers, final_url, ..
                 } => {
-                    record.head = self.born.elapsed().as_secs_f64() * 1000.;
+                    record.head = realm.time_origin.elapsed().as_secs_f64() * 1000.;
+                    record.local = realm.client.locally_served(id);
                     let origin = realm.policy.principal().origin.as_str();
                     record.details = (origin != "null"
                         && [&record.url, final_url].iter().all(|raw| {
@@ -87,14 +79,14 @@ impl Requests {
                                     .any(|v| matches!(v.trim(), "*") || v.trim() == origin)
                         });
                 }
-                ResponsePart::Bytes(data) => record.transferred += data.len() as u64,
+                ResponsePart::Bytes(data) => record.decoded += data.len() as u64,
                 ResponsePart::End | ResponsePart::Failed(_) => publish = self.pending.remove(&id),
                 ResponsePart::Cancelled => {
                     self.pending.remove(&id);
                 }
             }
             if let Some(record) = publish {
-                finished.push((record, self.now()))
+                finished.push((record, realm.time_origin.elapsed().as_secs_f64() * 1000.))
             }
         })?;
         for (r, end) in finished {
@@ -108,8 +100,8 @@ impl Requests {
                         r.start,
                         r.head,
                         end,
-                        r.transferred,
-                        r.details,
+                        r.decoded,
+                        r.details.then_some(r.local),
                     ),
                 )
             })?;
