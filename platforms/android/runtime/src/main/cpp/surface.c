@@ -119,3 +119,76 @@ JNIEXPORT jint JNICALL JNI_METHOD(close)(JNIEnv *env, jclass cls, jlong h) {
     (void)env; NO_CLASS;
     return dp_close(h);
 }
+
+// Caller-owned trusted configuration. Never interpret the source or its
+// manifest as authority to add a native method or elevate a permission.
+JNIEXPORT jlong JNICALL JNI_METHOD(loadTrusted)(JNIEnv *env, jclass cls, jlong handle,
+        jbyteArray source, jbyteArray requirements, jbyteArray app, jbyteArray origin,
+        jbyteArray account, jboolean probes, jintArray methods) {
+    NO_CLASS;
+    if (!methods) return DP_INVALID;
+    jsize n = (*env)->GetArrayLength(env, methods);
+    if (n % 4 || n > 8) return DP_INVALID;
+    jint fields[8] = {0};
+    DpExtensionRegistration registrations[2] = {0};
+    if (n) (*env)->GetIntArrayRegion(env, methods, 0, n, fields);
+    if ((*env)->ExceptionCheck(env)) return DP_INTERNAL;
+    for (jsize i = 0; i < n; i += 4) {
+        if (fields[i] != DP_EXT_HAPTICS_SELECTION_CHANGED && fields[i] != DP_EXT_ANDROID_PROBE_PING)
+            return DP_DENIED;
+        if (fields[i+1] <= 0 || fields[i+2] < 0) return DP_INVALID;
+        registrations[i/4] = (DpExtensionRegistration){
+            (uint32_t)fields[i], (uint32_t)fields[i+1], (uint32_t)fields[i+2], (uint32_t)fields[i+3]
+        };
+    }
+    jbyteArray input[] = {source, requirements, app, origin, account};
+    DpBytes parts[5] = {0};
+    uint64_t generation = 0;
+    DpStatus status = DP_OK;
+    for (int i = 0; i < 5 && status == DP_OK; ++i) status = copy_bytes(env, input[i], &parts[i]);
+    if (status == DP_OK) {
+        DpExtensionHost host = {parts[2], parts[3], parts[4], DP_EXT_ANDROID, probes ? 1u : 0u,
+                                registrations, (size_t)n/4};
+        status = dp_load_extension_script(handle, parts[0], parts[1], host, &generation);
+    }
+    for (int i = 0; i < 5; ++i) free((void *)parts[i].data);
+    return status == DP_OK ? (jlong)generation : status;
+}
+JNIEXPORT jint JNICALL JNI_METHOD(next)(JNIEnv *env, jclass cls, jlong handle,
+                                        jlong generation, jlongArray out) {
+    NO_CLASS;
+    if (!out || (*env)->GetArrayLength(env, out) != 5) return DP_INVALID;
+    DpExtensionCall call = {0};
+    DpStatus status = dp_extension_next(handle, generation, &call);
+    if (status == DP_OK) {
+        jlong fields[] = {(jlong)call.surface_id, (jlong)call.generation, (jlong)call.request_id,
+                          (jlong)call.grant, call.operation};
+        (*env)->SetLongArrayRegion(env, out, 0, 5, fields);
+        if ((*env)->ExceptionCheck(env)) {
+            dp_extension_cancel(handle, call);
+            return DP_INTERNAL;
+        }
+    }
+    return status;
+}
+JNIEXPORT jint JNICALL JNI_METHOD(complete)(JNIEnv *env, jclass cls, jlong handle,
+                                           jlongArray ticket, jint result, jbyteArray data) {
+    NO_CLASS;
+    if (!ticket || (*env)->GetArrayLength(env, ticket) != 5) return DP_INVALID;
+    jlong fields[5];
+    (*env)->GetLongArrayRegion(env, ticket, 0, 5, fields);
+    if ((*env)->ExceptionCheck(env)) return DP_INTERNAL;
+    DpExtensionCall call = {(uint64_t)fields[0], (uint64_t)fields[1], (uint64_t)fields[2],
+                            (uint64_t)fields[3], (uint32_t)fields[4]};
+    if (result == DP_EXT_RESULT_CANCELLED) return dp_extension_cancel(handle, call);
+    DpBytes body = {0};
+    DpStatus status = copy_bytes(env, data, &body);
+    if (status == DP_OK) status = dp_extension_complete(handle, call, result, body);
+    free((void *)body.data);
+    return status;
+}
+JNIEXPORT jint JNICALL JNI_METHOD(access)(JNIEnv *env, jclass cls, jlong handle, jlong generation,
+                                         jint op, jint access) {
+    (void)env; NO_CLASS;
+    return dp_extension_access(handle, generation, op, access);
+}

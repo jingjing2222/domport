@@ -32,7 +32,14 @@ class NativeRuntime(
     private var view = WeakReference<DomportView>(null)
     private val stopped = AtomicBoolean(false)
     private val active = AtomicLong(0)
+    // Main thread, including completions delivered by arbitrary provider threads.
+    private var extensions: DomportExtensions? = null
+    private val pending = mutableMapOf<Long, ExtensionTicket>()
+    private val accessByOperation = mutableMapOf<ExtensionOperation, ExtensionAccess>()
+    private val revoked = mutableMapOf<ExtensionOperation, Long>()
     // Remaining state belongs exclusively to the document Looper.
+    private var trusted = false
+    private val retired = mutableMapOf<ExtensionOperation, Long>()
     private var handle = 0L
     private var widthSequence = 0L
     private var batchEpoch = 0L
@@ -43,6 +50,7 @@ class NativeRuntime(
         checkMain()
         check(!stopped.get() && !::document.isInitialized && id > 0)
         view = WeakReference(host)
+        this.extensions = extensions
         thread.start()
         document = Handler(thread.looper)
     }
@@ -103,18 +111,128 @@ class NativeRuntime(
 
     private fun load(kind: Int, bytes: ByteArray, url: String) = whenReady {
         val generation = SurfaceNative.load(handle, kind, bytes, url.toByteArray(Charsets.UTF_8))
+        committed(generation, kind, null)
+    }
+
+    private fun committed(generation: Long, kind: Int, host: TrustedExtensionHost?) {
         if (generation <= 0) {
+            // Failed candidates preserve the current document and provider.
             error(generation.toInt(), "load")
-            return@whenReady
+            return
         }
-        // A failed navigation left the old native generation current.
         active.set(generation)
+        trusted = host != null
+        retired.clear()
         widthSequence = 0
         main.post {
-            if (!stopped.get() && active.get() == generation) view.get()?.commitGeneration(id, generation)
+            if (stopped.get() || active.get() != generation) return@post
+            pending.clear()
+            revoked.clear()
+            accessByOperation.clear()
+            host?.registrations?.forEach { accessByOperation[it.operation] = it.access }
+            view.get()?.commitGeneration(id, generation)
         }
         report("loaded", generation, "kind" to kind, "documentThread" to android.os.Process.myTid())
         afterTurn()
+    }
+
+    /**
+     * Only for an isolated, locally bundled application. Never call this
+     * method with a response body, an intent payload or values from a page.
+     */
+    fun loadTrustedExtensionScript(bytes: ByteArray, manifest: ByteArray, host: TrustedExtensionHost) {
+        checkMain()
+        require(host.registrations.isEmpty() || extensions != null)
+        val source = bytes.copyOf()
+        val requirements = manifest.copyOf()
+        val methods = host.encode()
+        whenReady {
+            val generation = SurfaceNative.loadTrusted(handle, source, requirements, host.app.toByteArray(),
+                host.origin.toByteArray(), host.account.toByteArray(), host.allowTestProbes, methods)
+            committed(generation, SCRIPT, host)
+        }
+    }
+
+    /** Deny at the UI boundary immediately, including work that was enqueued
+     * before revocation but has not reached its provider yet. */
+    fun changeAccess(generation: Long, operation: ExtensionOperation, access: ExtensionAccess) {
+        checkMain()
+        if (stopped.get() || active.get() != generation || view.get()?.generation != generation ||
+            !accessByOperation.containsKey(operation)) return
+        accessByOperation[operation] = access
+        if (access != ExtensionAccess.ALLOWED) {
+            revoked[operation] = (revoked[operation] ?: 0L) + 1
+        }
+        val epoch = revoked[operation] ?: 0L
+        schedule {
+            if (active.get() != generation || !trusted) return@schedule
+            val status = SurfaceNative.access(handle, generation, operation.wire, access.wire)
+            if (status == OK) {
+                retired[operation] = epoch
+                afterTurn()
+            } else error(status, "extensionAccess", generation)
+        }
+        // Enqueue revocation before calling potentially reentrant providers.
+        if (access != ExtensionAccess.ALLOWED) {
+            pending.values.filter { it.operation == operation }.forEach { ticket ->
+                pending.remove(ticket.request)
+                try { extensions?.cancel(generation, ticket.request) }
+                catch (_: RuntimeException) { error(FAILED, "extensionCancel", generation) }
+            }
+        }
+    }
+
+    private fun drainExtensions(generation: Long) {
+        while (!stopped.get() && trusted) {
+            val fields = LongArray(5)
+            when (val status = SurfaceNative.next(handle, generation, fields)) {
+                EMPTY -> return
+                OK -> {
+                    check(fields[0] == id && fields[1] == generation)
+                    val ticket = ExtensionTicket(fields)
+                    report("extension-request", generation, "request" to ticket.request,
+                        "operation" to ticket.operation.wire)
+                    val epoch = retired[ticket.operation] ?: 0L
+                    main.post {
+                        if (epoch == (revoked[ticket.operation] ?: 0L)) dispatch(ticket)
+                    }
+                }
+                else -> { error(status, "extensionNext", generation); return }
+            }
+        }
+    }
+
+    private fun dispatch(ticket: ExtensionTicket) {
+        val generation = ticket.generation
+        if (stopped.get() || generation != active.get() || view.get()?.generation != generation) return
+        val provider = extensions
+        pending[ticket.request] = ticket
+        fun complete(result: ExtensionResponse) {
+            val (code, payload) = result.encode()
+            main.post {
+                if (stopped.get() || active.get() != generation || pending[ticket.request] !== ticket) return@post
+                pending.remove(ticket.request)
+                schedule {
+                    if (active.get() != generation || !trusted) return@schedule
+                    val status = SurfaceNative.complete(handle, ticket.fields, code, payload)
+                    // A revocation can settle the promise before a provider replies.
+                    if (status == STALE) return@schedule
+                    if (status != OK) { error(status, "extensionComplete", generation); return@schedule }
+                    report("extension-complete", generation, "request" to ticket.request,
+                        "operation" to ticket.operation.wire, "result" to code)
+                    afterTurn()
+                }
+            }
+        }
+        try {
+            when (accessByOperation[ticket.operation]) {
+                null -> complete(ExtensionResponse.Unsupported)
+                ExtensionAccess.POLICY_DENIED -> complete(ExtensionResponse.PolicyDenied)
+                ExtensionAccess.PERMISSION_DENIED -> complete(ExtensionResponse.PermissionDenied)
+                ExtensionAccess.ALLOWED -> if (provider == null) complete(ExtensionResponse.Unsupported)
+                    else provider.submit(ticket.external(), ::complete)
+            }
+        } catch (_: RuntimeException) { complete(ExtensionResponse.Failed("domport.native_call")) }
     }
 
     override fun click(tap: NativeTap) = whenReady {
@@ -130,6 +248,7 @@ class NativeRuntime(
 
     private fun afterTurn() {
         val generation = active.get()
+        if (trusted) drainExtensions(generation)
         if (observe != null) {
             val read = LongArray(3)
             when (val status = SurfaceNative.width(handle, generation, read)) {
@@ -227,6 +346,10 @@ class NativeRuntime(
         checkMain()
         if (!stopped.compareAndSet(false, true)) return
         view.clear()
+        pending.clear()
+        revoked.clear()
+        accessByOperation.clear()
+        extensions = null
         if (!::document.isInitialized) return
         document.post {
             deferred.clear()

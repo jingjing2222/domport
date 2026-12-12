@@ -13,6 +13,11 @@ internal object SurfaceNative {
     @JvmStatic external fun create(surface: Long, width: Float, height: Float, scale: Float): Long
     @JvmStatic external fun resize(handle: Long, width: Float, height: Float, scale: Float): Int
     @JvmStatic external fun load(handle: Long, kind: Int, bytes: ByteArray, url: ByteArray): Long
+    @JvmStatic external fun loadTrusted(handle: Long, source: ByteArray, manifest: ByteArray,
+        app: ByteArray, origin: ByteArray, account: ByteArray, probes: Boolean, methods: IntArray): Long
+    @JvmStatic external fun next(handle: Long, generation: Long, ticket: LongArray): Int
+    @JvmStatic external fun complete(handle: Long, ticket: LongArray, result: Int, body: ByteArray): Int
+    @JvmStatic external fun access(handle: Long, generation: Long, operation: Int, access: Int): Int
     @JvmStatic external fun width(handle: Long, generation: Long, result: LongArray): Int
     @JvmStatic external fun flush(handle: Long, statusAndToken: LongArray): ByteBuffer?
     @JvmStatic external fun release(token: Long): Int
