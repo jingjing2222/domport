@@ -32,6 +32,9 @@ if [[ "${4:-default}" == "framework-fixtures" ]]; then
     args+=(--features framework-fixtures)
     sources+=(-Icrates/domport-ffi/src/frameworks tests/frameworks/android/fixture.c)
 fi
+if [[ "${DOMPORT_REMOTE_TEST_CA:-0}" == "1" ]]; then
+    args+=(--features remote-test-ca)
+fi
 cargo build "${args[@]}"
 out="$destination/$abi"
 mkdir -p "$out"
@@ -40,6 +43,7 @@ mkdir -p "$out"
     -Wl,-soname,libdomport_android.so -Icontracts/include \
     -Icrates/domport-ffi/src/extensions -Icrates/domport-ffi/src/text \
     -Iplatforms/android/text/src/main/cpp \
+    -Icrates/domport-ffi/src/remote platforms/android/remote/src/main/cpp/*.c \
     -Icrates/domport-ffi/src/images -Iplatforms/android/images/src/main/cpp \
     "${sources[@]}" \
     "${CARGO_TARGET_DIR:-target}/$target/$profile/libdomport.a" -ldl -llog -lm \
