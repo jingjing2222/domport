@@ -188,8 +188,9 @@
     get nodeType() { return this === document ? 9 : port.kind(id(this)) }
     get nodeName() {
       if (this === document) return '#document'
-      const name = port.name(id(this))
-      return this.nodeType === 1 && this.namespaceURI === 'http://www.w3.org/1999/xhtml' ? name.toUpperCase() : name
+      if (this.nodeType !== 1) return port.name(id(this))
+      const name = this.prefix ? this.prefix + ':' + this.localName : this.localName
+      return this.namespaceURI === 'http://www.w3.org/1999/xhtml' ? name.replace(/[a-z]/g, c => c.toUpperCase()) : name
     }
     get ownerDocument() { return this === document ? null : document }
     get parentNode() { return this === document ? null : wrap(port.parent(id(this))) }
@@ -243,6 +244,8 @@
     set data(value) { this.nodeValue = value }
     get length() { return this.data.length }
   }
+  const attributeName = (element, name) => element.namespaceURI === 'http://www.w3.org/1999/xhtml'
+    ? String(name).replace(/[A-Z]/g, c => c.toLowerCase()) : String(name)
   class Element extends Node {
     get localName() { return port.name(id(this)) }
     get tagName() { return this.nodeName }
@@ -251,11 +254,11 @@
     set id(value) { this.setAttribute('id', value) }
     get className() { return this.getAttribute('class') ?? '' }
     set className(value) { this.setAttribute('class', value) }
-    getAttribute(name) { return port.attribute(id(this), String(name).toLowerCase()) ?? null }
+    getAttribute(name) { return port.attribute(id(this), attributeName(this, name)) ?? null }
     hasAttribute(name) { return this.getAttribute(name) !== null }
     getAttributeNames() { return port.attributes(id(this)) }
-    setAttribute(name, value) { port.setAttribute(id(this), String(name).toLowerCase(), String(value)) }
-    removeAttribute(name) { port.setAttribute(id(this), String(name).toLowerCase(), null) }
+    setAttribute(name, value) { port.setAttribute(id(this), attributeName(this, name), String(value)) }
+    removeAttribute(name) { port.setAttribute(id(this), attributeName(this, name), null) }
   }
   class HTMLElement extends Element {
     get offsetWidth() { return port.width(id(this)) }

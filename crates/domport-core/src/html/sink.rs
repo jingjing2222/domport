@@ -100,8 +100,12 @@ fn attribute_name(attr: &Attribute) -> String {
 fn add_attrs(doc: &mut Document, id: NodeId, attrs: Vec<Attribute>) -> PortResult<()> {
     for attr in attrs {
         let name = attribute_name(&attr);
-        if !doc.node_ref(id)?.attributes.contains_key(&name) {
-            doc.parsed_attribute(id, name, attr.value.to_string())?;
+        let ns = attr.name.ns.as_ref();
+        if doc
+            .attribute_ns(id, ns, attr.name.local.as_ref())?
+            .is_none()
+        {
+            doc.set_attribute_ns(id, ns, &name, Some(&attr.value))?;
         }
     }
     Ok(())
