@@ -1,0 +1,137 @@
+//! A single hop never follows redirects, executes script or sees a policy,
+//! cookie store, JS value or callback. Dropping the receiver cancels the hop.
+use crate::contract::{Headers, PortError, PortResult};
+use reqwest::{
+    Client, Method,
+    header::{HeaderName, HeaderValue},
+};
+use std::{sync::OnceLock, time::Duration};
+use tokio::{
+    runtime::{Builder, Runtime},
+    sync::mpsc,
+    task::JoinHandle,
+};
+use url::Url;
+
+pub(super) enum Event {
+    Head(u16, Headers),
+    Bytes(Vec<u8>),
+    End,
+    Failure(&'static str),
+}
+pub(super) struct Connection {
+    receiver: mpsc::Receiver<Event>,
+    task: JoinHandle<()>,
+}
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.task.abort()
+    }
+}
+impl Connection {
+    pub fn take(&mut self) -> Option<Event> {
+        match self.receiver.try_recv() {
+            Ok(e) => Some(e),
+            Err(mpsc::error::TryRecvError::Empty) => None,
+            Err(mpsc::error::TryRecvError::Disconnected) => Some(Event::Failure("connection lost")),
+        }
+    }
+}
+fn runtime() -> PortResult<&'static Runtime> {
+    static EXECUTOR: OnceLock<std::io::Result<Runtime>> = OnceLock::new();
+    EXECUTOR
+        .get_or_init(|| {
+            Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("domport-http")
+                .enable_all()
+                .build()
+        })
+        .as_ref()
+        .map_err(|_| PortError::Io)
+}
+pub(super) fn client(certificate: Option<&[u8]>) -> PortResult<Client> {
+    let mut builder = Client::builder()
+        .no_proxy()
+        .referer(false)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(45))
+        .pool_idle_timeout(Duration::from_secs(30))
+        .user_agent("Domport/1.0");
+    if let Some(pem) = certificate {
+        let cert = reqwest::Certificate::from_pem(pem).map_err(|_| PortError::Invalid)?;
+        builder = builder.add_root_certificate(cert);
+    }
+    builder.build().map_err(|_| PortError::Io)
+}
+pub(super) fn start(
+    client: &Client,
+    method: &str,
+    url: &Url,
+    headers: &Headers,
+    body: &[u8],
+) -> PortResult<Connection> {
+    let method = Method::from_bytes(method.as_bytes()).map_err(|_| PortError::Invalid)?;
+    let mut request = client.request(method, url.clone());
+    for (name, value) in headers {
+        request = request.header(
+            HeaderName::from_bytes(name.as_bytes()).map_err(|_| PortError::Invalid)?,
+            HeaderValue::from_str(value).map_err(|_| PortError::Invalid)?,
+        );
+    }
+    if !body.is_empty() {
+        request = request.body(body.to_vec())
+    }
+    let (sender, receiver) = mpsc::channel(3);
+    let task = runtime()?.spawn(async move {
+        let mut response = match request.send().await {
+            Ok(v) => v,
+            Err(err) => {
+                let reason = if err.is_timeout() {
+                    "timeout"
+                } else {
+                    "network or TLS failure"
+                };
+                let _ = sender.send(Event::Failure(reason)).await;
+                return;
+            }
+        };
+        let headers = response
+            .headers()
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.to_string(),
+                    v.as_bytes().iter().copied().map(char::from).collect(),
+                )
+            })
+            .collect();
+        let head = Event::Head(response.status().as_u16(), headers);
+        if sender.send(head).await.is_err() {
+            return;
+        }
+        loop {
+            match response.chunk().await {
+                Err(_) => {
+                    let _ = sender
+                        .send(Event::Failure("truncated or undecodable body"))
+                        .await;
+                    break;
+                }
+                Ok(None) => {
+                    let _ = sender.send(Event::End).await;
+                    break;
+                }
+                Ok(Some(bytes)) => {
+                    for piece in bytes.chunks(32768) {
+                        if sender.send(Event::Bytes(piece.to_vec())).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    });
+    Ok(Connection { task, receiver })
+}
