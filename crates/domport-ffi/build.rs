@@ -3,8 +3,12 @@ use std::{env, path::PathBuf};
 fn main() {
     let header = "../../contracts/include/domport.h";
     println!("cargo:rerun-if-changed={header}");
+    let extensions = "src/extensions/domport_extensions.h";
+    println!("cargo:rerun-if-changed={extensions}");
     bindgen::Builder::default()
         .header(header)
+        .header(extensions)
+        .clang_arg("-I../../contracts/include")
         .allowlist_type("Dp.*")
         .allowlist_var("DP_.*")
         .allowlist_function("dp_.*")
