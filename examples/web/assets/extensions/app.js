@@ -1,3 +1,4 @@
+"use strict";
 (() => {
   // packages/client/index.js
   var unavailable = (reason) => ({ status: "unavailable", reason });
