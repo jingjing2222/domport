@@ -21,14 +21,21 @@ pub(super) enum Event {
 }
 pub(super) struct Connection {
     receiver: mpsc::Receiver<Event>,
-    task: JoinHandle<()>,
+    task: Option<JoinHandle<()>>,
 }
 impl Drop for Connection {
     fn drop(&mut self) {
-        self.task.abort()
+        if let Some(task) = self.task.take() {
+            task.abort()
+        }
     }
 }
 impl Connection {
+    // sendBeacon has no observable response and may outlive a navigation.
+    // Detaching the join handle keeps only the original one-hop HTTP send.
+    pub fn detach(mut self) {
+        self.task.take();
+    }
     pub fn take(&mut self) -> Option<Event> {
         match self.receiver.try_recv() {
             Ok(e) => Some(e),
@@ -133,5 +140,8 @@ pub(super) fn start(
             }
         }
     });
-    Ok(Connection { task, receiver })
+    Ok(Connection {
+        task: Some(task),
+        receiver,
+    })
 }

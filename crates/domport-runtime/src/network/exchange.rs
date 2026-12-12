@@ -109,6 +109,17 @@ pub(super) struct Exchange {
     _body: Reservation,
 }
 impl Exchange {
+    pub fn beacon(mut self) -> bool {
+        if self.preflight.is_some() {
+            return false;
+        }
+        if let Some(connection) = self.connection.take() {
+            connection.detach();
+            true
+        } else {
+            false
+        }
+    }
     pub fn id(&self) -> RequestId {
         self.r.request.id
     }

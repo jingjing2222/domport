@@ -1,6 +1,7 @@
 //! Fetch is driven by the document thread. Only owned HTTP messages cross
 //! the I/O boundary. Dropping a request, replacing the page or retiring the
 //! policy invalidates all queued response parts before they reach the VM.
+mod bindings;
 mod cache;
 mod cookies;
 mod exchange;
@@ -102,7 +103,9 @@ impl Profile {
             ]);
             (Some(areas), namespace)
         };
+        let web = bindings::State::new(policy.id(), source.clone());
         Ok(Client {
+            web,
             policy,
             profile: self.clone(),
             source,
@@ -117,6 +120,7 @@ impl Profile {
 }
 
 pub struct Client {
+    web: bindings::State,
     profile: Profile,
     policy: DocumentPolicy,
     source: Url,
@@ -147,6 +151,9 @@ impl Client {
             client.ancestors.push(self.source.clone());
         }
         Ok(client)
+    }
+    pub fn check_policy(&self, policy: &DocumentPolicy) -> PortResult<()> {
+        self.policy.callback().check(policy)
     }
     pub fn storage(&self) -> PortResult<&Areas> {
         self.policy.require_live()?;
@@ -226,7 +233,7 @@ impl Client {
         self.pending.borrow().len()
     }
     pub fn poll(&self) -> PortResult<Option<(RequestId, ResponsePart)>> {
-        self.poll_matching(|_| true)
+        self.poll_matching(|id| !self.web.owns(id))
     }
     fn poll_matching(
         &self,
