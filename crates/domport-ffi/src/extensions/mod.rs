@@ -1,1 +1,3 @@
-//! Reserved for the extensions implementation. No service is available yet.
+//! Document-scoped generated methods and asynchronous UI completions.
+mod entry;
+pub use entry::*;
