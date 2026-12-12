@@ -91,6 +91,32 @@ fn validates_view_time_and_identity_without_consuming_a_live_finger() -> PortRes
 }
 
 #[test]
+fn terminal_contact_rejects_invalid_identity_time_and_unissued_revisions() -> PortResult<()> {
+    let (mut doc, mut sample) = mounted()?;
+    let mut router = Router::default();
+    let target = router.route(&doc, sample)?.target;
+    doc.remove_child(doc.body()?, target)?;
+    sample.phase = Phase::Up;
+    let mut invalid = [sample; 6];
+    invalid[0].hit.surface_id += 1;
+    invalid[1].hit.generation += 1;
+    invalid[2].device = Device::Pen;
+    invalid[3].hit.monotonic_ns -= 1;
+    invalid[4].hit.revision = 0;
+    invalid[5].hit.revision += 1;
+    for input in invalid {
+        assert_eq!(router.route(&doc, input).unwrap_err(), PortError::Stale);
+    }
+    let cancelled = router.route(&doc, sample)?;
+    assert_eq!(cancelled.target, target);
+    assert_eq!(cancelled.sample.phase, Phase::Cancel);
+    assert_eq!(cancelled.sample.buttons, 0);
+    assert_eq!(cancelled.sample.pressure, 0.);
+    assert_eq!(router.route(&doc, sample).unwrap_err(), PortError::Stale);
+    Ok(())
+}
+
+#[test]
 fn touch_action_intersects_parent_and_target_constraints() {
     assert_eq!(touch_action("none"), 0);
     assert_eq!(touch_action("manipulation"), AUTO);

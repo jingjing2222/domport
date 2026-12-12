@@ -147,6 +147,7 @@ impl Vm<Document> {
                 .router
                 .route(doc, sample)
         })?;
+        let sample = route.sample;
         let hit = sample.hit;
         let device = match sample.device {
             Device::Mouse => "mouse",
