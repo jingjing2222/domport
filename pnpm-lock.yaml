@@ -33,17 +33,33 @@ importers:
         specifier: 24.5.0
         version: 24.5.0
 
-  scaffolds/npm/android: {}
+  packages/android:
+    dependencies:
+      '@domport/client':
+        specifier: workspace:*
+        version: link:../client
+
+  packages/client: {}
+
+  packages/codegen:
+    dependencies:
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
+  packages/haptics:
+    dependencies:
+      '@domport/client':
+        specifier: workspace:*
+        version: link:../client
+
+  packages/ios:
+    dependencies:
+      '@domport/client':
+        specifier: workspace:*
+        version: link:../client
 
   scaffolds/npm/cli: {}
-
-  scaffolds/npm/client: {}
-
-  scaffolds/npm/codegen: {}
-
-  scaffolds/npm/haptics: {}
-
-  scaffolds/npm/ios: {}
 
   scaffolds/npm/ota: {}
 
