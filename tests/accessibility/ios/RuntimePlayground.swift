@@ -34,7 +34,7 @@ final class RuntimePlaygroundController: UIViewController {
             advance.frame = CGRect(x: 260, y: 64, width: 110, height: 48)
             advance.setTitle("Continue", for: .normal)
             advance.accessibilityIdentifier = "access.advance"
-            advance.addTarget(self, action: #selector(next), for: .touchUpInside)
+            advance.addTarget(self, action: #selector(advanceProbe), for: .touchUpInside)
             view.addSubview(advance)
         }
         host.frame = CGRect(x: 16, y: 125, width: 320, height: 455)
@@ -63,7 +63,7 @@ final class RuntimePlaygroundController: UIViewController {
         DispatchQueue.main.async { [weak self] in self?.progress() }
     }
 
-    @objc private func next() {
+    @objc private func advanceProbe() {
         switch phase {
         case "Ready":
             guard let field = named("Your name") as? UITextField,
