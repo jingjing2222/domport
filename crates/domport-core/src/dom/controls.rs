@@ -109,20 +109,36 @@ impl Document {
             .skip(1)
             .find(|&p| self.tag_is(p, "form")))
     }
-    fn update_form_links(&mut self) {
+    fn update_form_links(&mut self, removed: &[NodeId]) {
         // An ID change, insertion or removal can reset an external control's
         // owner without changing its attributes. Only re-group controls whose
         // owner actually changed. Most documents have no such radios.
-        let changes = self
+        let mut changes = self
             .tree
             .explicit_radios
             .iter()
             .filter_map(|(&id, &prev)| {
                 let owner = self.form_owner(id).ok()?;
-                (owner != prev).then_some(id)
+                (owner != prev).then_some((id, prev))
             })
             .collect::<Vec<_>>();
-        for id in changes {
+        if changes.len() > 1 {
+            // Several forms may leave the tree in one removal. A checked
+            // control reset by the last removed owner wins the new group.
+            // Never let the randomized hash iteration order choose the peer.
+            let mut rank = HashMap::new();
+            for &root in removed {
+                if let Ok(nodes) = self.subtree(root) {
+                    for node in nodes {
+                        rank.insert(node.id, rank.len());
+                    }
+                }
+            }
+            changes.sort_unstable_by_key(|&(id, old)| {
+                std::cmp::Reverse((old.and_then(|owner| rank.get(&owner).copied()), id))
+            });
+        }
+        for (id, _) in changes {
             if self.checked(id) {
                 self.clear_radios(id);
             } else {
@@ -271,10 +287,10 @@ impl Document {
                 name,
                 ..
             } if name == "id" => {
-                self.update_form_links();
+                self.update_form_links(&[]);
             }
             MutationKind::ChildList { added, removed, .. } => {
-                self.update_form_links();
+                self.update_form_links(removed);
                 if added
                     .iter()
                     .chain(removed)
@@ -310,7 +326,14 @@ impl Document {
                 }
                 for id in inputs {
                     self.assign_checked(id, true);
-                    self.clear_radios(id);
+                    // Ownerless controls parsed into a detached fragment
+                    // acquire their group on connection. Do not discard a
+                    // checked attribute before explicit owners can resolve.
+                    if self.is_connected(id) == Ok(true)
+                        || self.form_owner(id).ok().flatten().is_some()
+                    {
+                        self.clear_radios(id);
+                    }
                 }
             }
             _ => {}

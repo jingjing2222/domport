@@ -11,7 +11,7 @@ use std::{
     collections::HashMap,
     rc::Rc,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
@@ -85,9 +85,34 @@ enum Notice {
 }
 type Response = (u32, Notice);
 
+type Terminal = Arc<OnceLock<Result<(), String>>>;
 struct Worker {
+    terminal: Terminal,
     stop: Arc<AtomicBool>,
     input: SyncSender<Packet>,
+}
+
+/// A worker always has room to report completion, even if it fills the data
+/// queue before the first poll. Snapshot the terminal slot *before* draining
+/// to avoid overtaking a last postMessage racing with an empty receive.
+fn next_notice(workers: &HashMap<u32, Worker>, replies: &Receiver<Response>) -> Option<Response> {
+    let ended = workers
+        .iter()
+        .find_map(|(&id, w)| w.terminal.get().map(|result| (id, result)));
+    while let Ok((id, notice)) = replies.try_recv() {
+        if workers.contains_key(&id) {
+            return Some((id, notice));
+        }
+    }
+    ended.map(|(id, result)| {
+        (
+            id,
+            match result {
+                Ok(()) => Notice::Closed,
+                Err(error) => Notice::Fatal(error.clone()),
+            },
+        )
+    })
 }
 
 impl Drop for Worker {
@@ -198,7 +223,9 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, port: &Object<'js>, sources: Sources)
             move |cx: Ctx<'js>, path: String, module: bool, name: String| {
                 let (url, code) = bridge(&cx, sources.0.borrow().worker(&path))?;
                 let id = bridge(&cx, serial.get().checked_add(1).ok_or(PortError::Quota))?;
-                if count.load(Ordering::Acquire) >= MAX_THREADS {
+                if count.load(Ordering::Acquire) >= MAX_THREADS
+                    || spawn.borrow().len() >= MAX_THREADS
+                {
                     return bridge(&cx, Err(PortError::Quota));
                 }
                 serial.set(id);
@@ -217,19 +244,26 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, port: &Object<'js>, sources: Sources)
                     output: output.clone(),
                     stop: stop.clone(),
                 };
-                let errors = output.clone();
+                let terminal = Terminal::default();
+                let final_state = terminal.clone();
                 let thread = thread::Builder::new()
                     .name(format!("domport-worker-{id}"))
                     .spawn(move || {
                         let _permit = permit;
-                        let final_notice = match job.run() {
-                            Err(error) => Notice::Fatal(error),
-                            Ok(()) => Notice::Closed,
-                        };
-                        let _ = errors.try_send((id, final_notice));
+                        let result = job
+                            .run()
+                            .map_err(|error| error.chars().take(8192).collect());
+                        let _ = final_state.set(result);
                     });
                 bridge(&cx, thread.map_err(|_| PortError::Io))?;
-                spawn.borrow_mut().insert(id, Worker { input, stop });
+                spawn.borrow_mut().insert(
+                    id,
+                    Worker {
+                        input,
+                        stop,
+                        terminal,
+                    },
+                );
                 Ok(id)
             },
         )?,
@@ -255,9 +289,10 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, port: &Object<'js>, sources: Sources)
     port.set(
         "workerPoll",
         Function::new(ctx.clone(), move |cx: Ctx<'js>| {
-            while let Ok((id, outcome)) = replies.try_recv() {
-                if !poll.borrow().contains_key(&id) {
-                    continue;
+            let next = next_notice(&poll.borrow(), &replies);
+            if let Some((id, outcome)) = next {
+                if matches!(outcome, Notice::Fatal(_) | Notice::Closed) {
+                    poll.borrow_mut().remove(&id);
                 }
                 let response = Object::new_proto(cx.clone(), None)?;
                 response.set("id", id)?;
@@ -288,4 +323,57 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, port: &Object<'js>, sources: Sources)
         })?,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_follows_every_packet_even_if_no_poll_occurs_until_exit() {
+        for fail in [false, true] {
+            let (input, inbox) = mpsc::sync_channel(1);
+            let (output, replies) = mpsc::sync_channel(CHANNEL_SIZE);
+            let terminal = Terminal::default();
+            let stop = Arc::new(AtomicBool::new(false));
+            let workers = HashMap::from([(
+                1,
+                Worker {
+                    input,
+                    stop: stop.clone(),
+                    terminal: terminal.clone(),
+                },
+            )]);
+            let finish = if fail {
+                "throw Error('failed after last post')"
+            } else {
+                "close()"
+            };
+            let job = Job {
+                id: 1,
+                name: String::new(),
+                url: "https://fixture.test/terminal.js".into(),
+                code: format!("for(let i=0;i<{CHANNEL_SIZE};i++) postMessage(i); {finish}").into(),
+                module: false,
+                graph: Graph::default(),
+                input: inbox,
+                output,
+                stop,
+            };
+            terminal.set(job.run()).unwrap();
+            for _ in 0..CHANNEL_SIZE {
+                assert!(matches!(
+                    next_notice(&workers, &replies),
+                    Some((1, Notice::Message(_)))
+                ));
+            }
+            match next_notice(&workers, &replies) {
+                Some((1, Notice::Fatal(error))) if fail => {
+                    assert!(error.contains("failed after last post"))
+                }
+                Some((1, Notice::Closed)) if !fail => (),
+                _ => panic!("lost terminal notification"),
+            }
+        }
+    }
 }
