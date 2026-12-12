@@ -19,94 +19,118 @@ const roles = {
 // Inspection only on the reference engine. No probe, style or script is added
 // to a measured response. Include visible siblings, nested frame content and
 // individual text lines so a native control cannot benchmark an isolated tap.
+export function captureFrame({ marker, control }) {
+  const items = []
+  const color = css => {
+    if (css === 'transparent') return '#00000000'
+    const channels = css.match(/[\d.]+/g)?.map(Number)
+    if (!/^rgba?\(/.test(css) || ![3, 4].includes(channels?.length)) throw Error('Unsupported reference colour')
+    const [r, g, b, alpha = 1] = channels
+    return '#' + [r, g, b, 255 * alpha].map(c => Math.round(c).toString(16).padStart(2, '0')).join('')
+  }
+  const round = n => Math.round(n * 1000) / 1000
+  const rect = (r, x = 0, y = 0) => [round(r.x + x), round(r.y + y), round(r.width), round(r.height)]
+  const visible = ([x, y, w, h]) => w > 0 && h > 0 && x < innerWidth && y < innerHeight && x + w > 0 && y + h > 0
+  function visual(el, x = 0, y = 0) {
+    const cs = el.ownerDocument.defaultView.getComputedStyle(el)
+    const borders = ['Top','Right','Bottom','Left'].map(edge => ({
+      width: parseFloat(cs['border' + edge + 'Width']), color: color(cs['border' + edge + 'Color']),
+      style: cs['border' + edge + 'Style'],
+    }))
+    return { tag: el.localName, id: el.id, rect: rect(el.getBoundingClientRect(), x, y),
+      color: color(cs.color), background: color(cs.backgroundColor), borders, radius: parseFloat(cs.borderTopLeftRadius) || 0,
+      fontFamily: cs.fontFamily, fontSize: parseFloat(cs.fontSize), fontWeight: Number(cs.fontWeight) || 400,
+      lineHeight: parseFloat(cs.lineHeight) || null, italic: cs.fontStyle === 'italic', align: cs.textAlign,
+      direction: cs.direction, underline: cs.textDecorationLine.includes('underline'), opacity: Number(cs.opacity) }
+  }
+  function lineNodes(text, parent, x, y) {
+    const range = text.ownerDocument.createRange()
+    let previous
+    for (let i = 0; i < text.length;) {
+      const next = i + (text.data.codePointAt(i) > 65535 ? 2 : 1)
+      range.setStart(text, i)
+      range.setEnd(text, next)
+      const r = rect(range.getBoundingClientRect(), x, y)
+      const part = text.data.slice(i, next)
+      if (visible(r)) {
+        if (previous && previous.rect[1] === r[1]) {
+          const left = Math.min(previous.rect[0], r[0])
+          previous.rect[2] = round(Math.max(previous.rect[0] + previous.rect[2], r[0] + r[2]) - left)
+          previous.rect[0] = left
+          previous.text += part
+        } else {
+          previous = { ...parent, kind: 'text', text: part, rect: r }
+          items.push(previous)
+        }
+      }
+      i = next
+    }
+  }
+  function visit(el, x, y) {
+    const cs = el.ownerDocument.defaultView.getComputedStyle(el)
+    if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return
+    const item = visual(el, x, y)
+    const [ex, ey, ew] = item.rect
+    if (visible(item.rect)) {
+      items.push({ ...item, kind: 'box' })
+      if (el.localName === 'img') items.push({ ...item, kind: 'image', source: el.currentSrc || el.src })
+      if (el.localName === 'iframe' && el.contentDocument?.documentElement) {
+        visit(el.contentDocument.documentElement, ex + el.clientLeft, ey + el.clientTop)
+      }
+      if (el.localName === 'li' && cs.listStyleType === 'decimal') {
+        const index = Array.from(el.parentElement.children).indexOf(el)
+        const label = (index + 1) + '. '
+        const marker = el.ownerDocument.defaultView.getComputedStyle(el, '::marker')
+        const canvas = el.ownerDocument.createElement('canvas').getContext('2d')
+        canvas.font = marker.font || cs.font
+        const width = Math.min(ew, canvas.measureText(label).width)
+        items.push({ ...item, kind: 'text', marker: true, align: 'right', text: label,
+          fontFamily: marker.fontFamily, color: color(marker.color),
+          rect: [round(ex - width), ey, round(width), item.rect[3]] })
+      }
+    }
+    for (const child of el.childNodes) {
+      if (child.nodeType === 1) visit(child, x, y)
+      else if (child.nodeType === 3 && child.data.trim() && visible(item.rect)) lineNodes(child, item, x, y)
+    }
+  }
+  function read(selector) {
+    const el = document.querySelector(selector)
+    const info = visual(el)
+    const text = el.innerText.trim().replace(/\s+/g, ' ')
+    if (!visible(info.rect)) throw Error('Reference marker outside viewport ' + selector)
+    return { ...info, selector, text }
+  }
+  visit(document.documentElement, 0, 0)
+  return { items, marker: read(marker), ...(control ? { tap: read(control) } : {}),
+    viewport: { width: innerWidth, height: innerHeight, scale: devicePixelRatio },
+    background: color(getComputedStyle(document.body).backgroundColor) }
+}
+
 export async function describe(page, marker, control) {
-  return page.evaluate(({ marker, control }) => {
-    const items = []
-    const color = css => {
-      if (css === 'transparent') return '#00000000'
-      const channels = css.match(/[\d.]+/g)?.map(Number)
-      if (!/^rgba?\(/.test(css) || ![3, 4].includes(channels?.length)) throw Error('Unsupported reference colour')
-      const [r, g, b, alpha = 1] = channels
-      return '#' + [r, g, b, 255 * alpha].map(c => Math.round(c).toString(16).padStart(2, '0')).join('')
-    }
-    const round = n => Math.round(n * 1000) / 1000
-    const rect = (r, x = 0, y = 0) => [round(r.x + x), round(r.y + y), round(r.width), round(r.height)]
-    const visible = ([x, y, w, h]) => w > 0 && h > 0 && x < innerWidth && y < innerHeight && x + w > 0 && y + h > 0
-    function visual(el, x = 0, y = 0) {
-      const cs = el.ownerDocument.defaultView.getComputedStyle(el)
-      const borders = ['Top','Right','Bottom','Left'].map(edge => ({
-        width: parseFloat(cs['border' + edge + 'Width']), color: color(cs['border' + edge + 'Color']),
-        style: cs['border' + edge + 'Style'],
-      }))
-      return { tag: el.localName, id: el.id, rect: rect(el.getBoundingClientRect(), x, y),
-        color: color(cs.color), background: color(cs.backgroundColor), borders, radius: parseFloat(cs.borderTopLeftRadius) || 0,
-        fontFamily: cs.fontFamily, fontSize: parseFloat(cs.fontSize), fontWeight: Number(cs.fontWeight) || 400,
-        lineHeight: parseFloat(cs.lineHeight) || null, italic: cs.fontStyle === 'italic', align: cs.textAlign,
-        direction: cs.direction, underline: cs.textDecorationLine.includes('underline'), opacity: Number(cs.opacity) }
-    }
-    function lineNodes(text, parent, x, y) {
-      const range = text.ownerDocument.createRange()
-      let previous
-      for (let i = 0; i < text.length;) {
-        const next = i + (text.data.codePointAt(i) > 65535 ? 2 : 1)
-        range.setStart(text, i)
-        range.setEnd(text, next)
-        const r = rect(range.getBoundingClientRect(), x, y)
-        const part = text.data.slice(i, next)
-        if (visible(r)) {
-          if (previous && previous.rect[1] === r[1]) {
-            const left = Math.min(previous.rect[0], r[0])
-            previous.rect[2] = round(Math.max(previous.rect[0] + previous.rect[2], r[0] + r[2]) - left)
-            previous.rect[0] = left
-            previous.text += part
-          } else {
-            previous = { ...parent, kind: 'text', text: part, rect: r }
-            items.push(previous)
-          }
-        }
-        i = next
+  return page.evaluate(captureFrame, { marker, control })
+}
+
+export function captureFonts() {
+  const family = name => name.trim().replace(/^['"]|['"]$/g, '')
+  const loaded = new Set([...document.fonts].filter(f => f.status === 'loaded').map(f => family(f.family)))
+  const sources = []
+  function visit(rules) {
+    for (const rule of rules) {
+      if (rule.cssRules) visit(rule.cssRules)
+      if (rule.type !== CSSRule.FONT_FACE_RULE) continue
+      const name = family(rule.style.getPropertyValue('font-family'))
+      if (!loaded.has(name)) continue
+      const src = rule.style.getPropertyValue('src')
+      const base = rule.parentStyleSheet.href || document.baseURI
+      for (const match of src.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/g)) {
+        const url = new URL(match[2], base)
+        if (url.origin === location.origin) sources.push({ family: name, url: url.href })
       }
     }
-    function visit(el, x, y) {
-      const cs = el.ownerDocument.defaultView.getComputedStyle(el)
-      if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return
-      const item = visual(el, x, y)
-      const [ex, ey, ew] = item.rect
-      if (visible(item.rect)) {
-        items.push({ ...item, kind: 'box' })
-        if (el.localName === 'img') items.push({ ...item, kind: 'image', source: el.currentSrc || el.src })
-        if (el.localName === 'iframe' && el.contentDocument?.documentElement) {
-          visit(el.contentDocument.documentElement, ex + el.clientLeft, ey + el.clientTop)
-        }
-        if (el.localName === 'li' && cs.listStyleType === 'decimal') {
-          const index = Array.from(el.parentElement.children).indexOf(el)
-          const label = (index + 1) + '. '
-          const marker = el.ownerDocument.defaultView.getComputedStyle(el, '::marker')
-          const canvas = el.ownerDocument.createElement('canvas').getContext('2d')
-          canvas.font = marker.font || cs.font
-          const width = Math.min(ew, canvas.measureText(label).width)
-          items.push({ ...item, kind: 'text', marker: true, align: 'right', text: label,
-            fontFamily: marker.fontFamily, color: color(marker.color),
-            rect: [round(ex - width), ey, round(width), item.rect[3]] })
-        }
-      }
-      for (const child of el.childNodes) {
-        if (child.nodeType === 1) visit(child, x, y)
-        else if (child.nodeType === 3 && child.data.trim() && visible(item.rect)) lineNodes(child, item, x, y)
-      }
-    }
-    function read(selector) {
-      const el = document.querySelector(selector)
-      const info = visual(el)
-      const text = el.innerText.trim().replace(/\s+/g, ' ')
-      if (!visible(info.rect)) throw Error('Reference marker outside viewport ' + selector)
-      return { ...info, selector, text }
-    }
-    visit(document.documentElement, 0, 0)
-    return { items, marker: read(marker), ...(control ? { tap: read(control) } : {}),
-      viewport: { width: innerWidth, height: innerHeight, scale: devicePixelRatio },
-      background: color(getComputedStyle(document.body).backgroundColor) }
-  }, { marker, control })
+  }
+  for (const sheet of document.styleSheets) visit(sheet.cssRules)
+  return sources
 }
 
 export async function inspect(browser, viewport, scene, url, intercept, release, onReady) {
@@ -151,28 +175,8 @@ export async function inspect(browser, viewport, scene, url, intercept, release,
             ?.querySelector('p')?.textContent === 'Clear skies'
       }))
     }
-    const fontSources = await page.evaluate(async () => {
-      await document.fonts.ready
-      const family = name => name.trim().replace(/^['"]|['"]$/g, '')
-      const loaded = new Set([...document.fonts].filter(f => f.status === 'loaded').map(f => family(f.family)))
-      const sources = []
-      function visit(rules) {
-        for (const rule of rules) {
-          if (rule.cssRules) visit(rule.cssRules)
-          if (rule.type !== CSSRule.FONT_FACE_RULE) continue
-          const name = family(rule.style.getPropertyValue('font-family'))
-          if (!loaded.has(name)) continue
-          const src = rule.style.getPropertyValue('src')
-          const base = rule.parentStyleSheet.href || document.baseURI
-          for (const match of src.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/g)) {
-            const url = new URL(match[2], base)
-            if (url.origin === location.origin) sources.push({ family: name, url: url.href })
-          }
-        }
-      }
-      for (const sheet of document.styleSheets) visit(sheet.cssRules)
-      return sources
-    })
+    await page.evaluate(() => document.fonts.ready.then(() => undefined))
+    const fontSources = await page.evaluate(captureFonts)
     const before = await describe(page, role.body, role.tap)
     assert.deepEqual(before.viewport, viewport, 'Reference CSS viewport did not match the host')
     if (!release) await onReady?.()
