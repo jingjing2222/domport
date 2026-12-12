@@ -10,8 +10,8 @@ import { cases, input, layouts, probe, replaceOnce } from './files.mjs'
 const app = 'dev.domport.playground'
 withSimulator('P14', ({out,project,sim,test,sha,runner})=>{
   // Copy the released buffer in the staged test app, immediately before handing
-  // those same bytes to its real main-thread decoder. No artificial mount API.
-  const deliver = 'deliver(.batch(generation: generation, data: bytes))'
+  // those same bytes to its real document-thread decoder.
+  const deliver = 'emit(.released(generation: generation, byteCount: bytes.count))'
   replaceOnce(join(project,'platforms/ios/Runtime/DocumentThread.swift'),deliver,String.raw`
         let output = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let revision = bytes.withUnsafeBytes { UInt64(littleEndian: $0.loadUnaligned(fromByteOffset: 32, as: UInt64.self)) }

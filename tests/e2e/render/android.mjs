@@ -55,10 +55,14 @@ function build() {
     copyFileSync(path,join(work,path))
   }
   const file = join(work,'platforms/android/runtime/src/main/kotlin/dev/domport/NativeRuntime.kt')
-  const apply = 'applied = host.applyBatch(bytes.asReadOnlyBuffer())'
+  // Snapshot the direct bytes while the document thread still owns the JNI
+  // lease. The UI callback writes the owned copy after a successful commit.
+  const length = 'val length = bytes.capacity()'
+  replaceOnce(file,length, length + `
+        val bytesObserved = ByteArray(length)
+        bytes.asReadOnlyBuffer().get(bytesObserved)`)
+  const apply = 'applied = host.applyBatch(prepared.first, prepared.second)'
   replaceOnce(file,apply, apply + `
-                    val bytesObserved = ByteArray(bytes.capacity())
-                    bytes.asReadOnlyBuffer().get(bytesObserved)
                     val packet = java.io.File(host.context.filesDir, "mount-" + generation + "-" + host.revision + ".bin")
                     check(packet.createNewFile())
                     packet.writeBytes(bytesObserved)`)
