@@ -2,7 +2,11 @@
 //! Node handles are scoped by DocumentId. A detached subtree still has the same
 //! DOM identities, attributes and listeners, even if its views were destroyed.
 mod attributes;
+mod controls;
+mod limits;
 mod tree;
+pub use limits::DomLimits;
+use limits::Usage;
 pub use tree::TextAppend;
 
 use crate::block::{BlockLayout, LayoutStats};
@@ -57,6 +61,8 @@ pub enum MutationKind {
 #[derive(Default)]
 pub(crate) struct Tree {
     pub nodes: HashMap<NodeId, NodeSnapshot>,
+    explicit_radios: HashMap<NodeId, Option<NodeId>>,
+    dirty_controls: std::collections::HashSet<NodeId>,
     attribute_order: HashMap<NodeId, Vec<attributes::Entry>>,
     styles: HashMap<NodeId, Declarations>,
     computed: StyleEngine,
@@ -79,6 +85,8 @@ pub struct Document {
     next_id: NodeId,
     tree: Tree,
     listeners: Listeners,
+    limits: DomLimits,
+    usage: Usage,
     mutations: Vec<Mutation>,
     sequence: u64,
     layout: BlockLayout,
@@ -116,6 +124,8 @@ impl Document {
             next_id: 2,
             tree: Tree::default(),
             listeners: Listeners::default(),
+            limits: DomLimits::default(),
+            usage: Usage::default(),
             mutations: Vec::new(),
             sequence: 0,
             layout: BlockLayout::default(),
@@ -202,6 +212,7 @@ impl Document {
     /// Deliver to observers and style invalidation consumers at the document
     /// checkpoint. A native flush/ACK must never consume DOM observations.
     pub fn take_mutations(&mut self) -> Vec<Mutation> {
+        self.usage.journal = 0;
         std::mem::take(&mut self.mutations)
     }
 
@@ -219,6 +230,10 @@ impl Document {
     }
 
     fn record(&mut self, target: NodeId, kind: MutationKind) {
+        self.usage.journal += self.change_size(target, &kind);
+        debug_assert!(self.usage.journal <= self.limits.journal);
+        debug_assert!(self.mutations.len() < self.limits.records);
+        self.update_controls(target, &kind);
         self.sequence += 1;
         self.mutations.push(Mutation {
             sequence: self.sequence,
@@ -246,9 +261,11 @@ impl Document {
         priority: &str,
     ) -> PortResult<()> {
         self.require_element(node)?;
-        let styles = self.tree.styles.entry(node).or_default();
+        let mut styles = self.tree.styles.get(&node).cloned().unwrap_or_default();
         if styles.set_property(name, value, priority) {
             let serialized = styles.serialize();
+            self.attribute_room(node, "style", Some(&serialized))?;
+            self.tree.styles.insert(node, styles);
             self.store_attribute(node, "style".into(), Some(serialized));
         }
         Ok(())
@@ -274,15 +291,32 @@ impl Document {
         {
             return Err(PortError::Syntax);
         }
-        let id = self.allocate(NodeKind::Element(name.into()))?;
-        if namespace != "http://www.w3.org/1999/xhtml" {
-            self.parser_namespace(id, namespace);
-        }
-        Ok(id)
+        self.allocate_element(name, namespace, false)
     }
 
-    pub(crate) fn parser_namespace(&mut self, id: NodeId, ns: &str) {
-        self.tree.computed.set_namespace(id, ns)
+    /// Charge the name and every retained foreign namespace together. The
+    /// parser keeps its own metadata copy in addition to the style map.
+    /// Reject before publishing an ID, even for detached JS-created nodes.
+    pub(crate) fn allocate_element(
+        &mut self,
+        name: &str,
+        namespace: &str,
+        parser: bool,
+    ) -> PortResult<NodeId> {
+        let foreign = namespace != "http://www.w3.org/1999/xhtml";
+        let extra = if foreign {
+            namespace
+                .len()
+                .checked_mul(1 + usize::from(parser))
+                .ok_or(PortError::Quota)?
+        } else {
+            0
+        };
+        let id = self.allocate_with_extra(NodeKind::Element(name.into()), extra)?;
+        if foreign {
+            self.tree.computed.set_namespace(id, namespace)
+        }
+        Ok(id)
     }
 
     pub(crate) fn parser_quirks(&mut self, mode: selectors::context::QuirksMode) {

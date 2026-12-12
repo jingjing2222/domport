@@ -54,7 +54,11 @@ fn expect(vm: &Vm<Document>, expected: &str) -> PortResult<()> {
 #[cfg_attr(test, test)]
 pub fn bindings() -> PortResult<()> {
     let vm = page()?;
+    vm.execute(include_str!("control-cases.js"))?;
     vm.execute(r#"
+      const detail = new Number(7), error = new TypeError('oops', {cause:detail})
+      const copyError = structuredClone([error,detail,error])
+      check(copyError[0] === copyError[2] && copyError[0].cause === copyError[1], 'Error identity and cause')
       const body = document.body
       const live = body.childNodes
       check(window instanceof Window && window instanceof EventTarget, 'global inheritance')
@@ -374,8 +378,12 @@ pub fn scheduling() -> PortResult<()> {
     vm.execute(r#"
       function log(value) {trace.push(value);Promise.resolve().then(() => trace.push(value+' job'))}
       const channel = new MessageChannel()
-      channel.port1.onmessage = e => log(e.data.msg)
+      channel.port1.onmessage = e => {
+        check(e.data.box instanceof Number && e.data.box.valueOf()===7 && e.data.alias===e.data.box,'boxed port')
+        log(e.data.msg)
+      }
       const payload = {msg:'posted'}
+      payload.box = payload.alias = new Number(7)
       channel.port2.postMessage(payload)
       payload.msg = 'changed'
       const canceled = setTimeout(() => trace.push('wrong'), 0)
@@ -551,8 +559,9 @@ pub fn workers() -> PortResult<()> {
           typeof port !== 'undefined' || typeof __dp_domport_haptics_v1_m1 !== 'undefined') throw Error('grant leak')
       self.onmessage = event => {
         if (event.data.self !== event.data) throw Error('lost reference')
+        if (!(event.data.box instanceof Boolean) || !event.data.box.valueOf()) throw Error('boxed input')
         event.data.bytes[0] += 1
-        queueMicrotask(() => postMessage([event.data.bytes, event.data.map.get('hello'), name]))
+        queueMicrotask(() => postMessage([event.data.bytes, event.data.map.get('hello'), name, event.data.box]))
       }
     "#)?;
     vm.register_module("https://fixture.test/app/value.js", "export const n = 6")?;
@@ -564,6 +573,16 @@ pub fn workers() -> PortResult<()> {
         "https://fixture.test/app/throw.js",
         "throw Error('worker exception')",
     )?;
+    vm.register_worker(
+        "https://fixture.test/app/listeners.js",
+        r#"
+      self.onmessage = e => { if (e.data === 1) { Object.freeze(e); throw Error('first exception') } }
+      addEventListener('message', () => { throw Error('second exception') }, {once:true})
+      addEventListener('message', e => { if (e.data === 2) throw Error('handled inside') })
+      self.onerror = message => message.includes('handled inside')
+      addEventListener('message', e => postMessage(e.data + 40))
+    "#,
+    )?;
     vm.register_worker("https://fixture.test/app/spin.js", "for(;;){}")?;
     vm.execute(r#"
       throws('SecurityError', () => new Worker('https://other.test/process.js'))
@@ -574,12 +593,17 @@ pub fn workers() -> PortResult<()> {
       const worker = new Worker('./process.js', {name:'copy'})
       const input = { bytes:new Uint8Array([41]), map:new Map([['hello','world']]) }
       input.self = input
+      input.box = new Boolean(true)
       worker.onmessage = e => {
         check(e.data[0] instanceof Uint8Array && e.data[0][0] === 42 && input.bytes[0] === 3, 'copy')
+        check(e.data[3] instanceof Boolean && e.data[3].valueOf()===true,'boxed worker round trip')
         trace.push(e.data[1]+' '+e.data[2])
         worker.terminate()
       }
+      let getterReads=0
+      Object.defineProperty(input,'extra',{enumerable:true,get(){return ++getterReads}})
       worker.postMessage(input)
+      check(getterReads===1,'worker accesses a property once')
       input.bytes[0] = 3
       const moduleWorker = new Worker('./module.js', {type:'module'})
       moduleWorker.addEventListener('message', e => { trace.push('module '+e.data); moduleWorker.terminate() })
@@ -591,19 +615,34 @@ pub fn workers() -> PortResult<()> {
       stale.postMessage(10)
       stale.terminate()
       stale.terminate()
+      const resilient = new Worker('./listeners.js')
+      const replies = []
+      resilient.onerror = e => {
+        e.preventDefault()
+        replies.push(e.message.includes('first exception') ? 1 : e.message.includes('second exception') ? 2 : -1)
+      }
+      resilient.onmessage = e => {
+        replies.push(e.data)
+        if (e.data === 42) {
+          trace.push('survived ' + replies.join(','))
+          resilient.terminate()
+        }
+      }
+      resilient.postMessage(1)
+      resilient.postMessage(2)
       const busy = new Worker('./spin.js')
       check(trace.length === 0, 'asynchronous boundary')
     "#)?;
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(10) {
         vm.run_tasks(start.elapsed().as_nanos() as u64)?;
-        if vm.eval::<bool>("trace.length >= 3")? {
+        if vm.eval::<bool>("trace.length >= 4")? {
             break;
         }
         std::thread::yield_now();
     }
     vm.execute("trace.sort()")?;
-    expect(&vm, "error|module 42|world copy")?;
+    expect(&vm, "error|module 42|survived 1,2,41,42|world copy")?;
     vm.close();
     assert_eq!(vm.run_tasks(u64::MAX), Err(PortError::Closed));
     Ok(())

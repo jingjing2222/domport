@@ -82,6 +82,14 @@ pub(super) fn install<'js>(
             value.as_deref()
         )
     );
+    bind!("copyControl", |d, original: u64, clone: u64| d
+        .copy_control_state(original, clone));
+    bind!("formOwner", |d, id: u64| d.form_owner(id));
+    bind!("checked", |d, id: u64| d.control_checked(id));
+    bind!("setChecked", |d, id: u64, value: bool| d
+        .set_control_checked(id, value));
+    bind!("selectIndex", |d, id: u64, index: i32| d
+        .select_index(id, index));
     bind!("comment", |d, value: String| d.create_comment(&value));
     bind!("fragment", |d| d.create_fragment());
     bind!("query", |d, id: u64, selector: String| d
@@ -180,6 +188,10 @@ pub(super) fn install<'js>(
     // not drain it just because a script started or stopped observing.
     let cursor = Rc::new(Cell::new(0));
     let reset = cursor.clone();
+    bind!("retireChanges", |d| {
+        d.retire_observations();
+        Ok(())
+    });
     bind!("resetChanges", |d| {
         reset.set(d.mutation_version());
         Ok(())

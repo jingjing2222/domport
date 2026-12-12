@@ -161,7 +161,7 @@ impl<A: DomAccess> TreeSink for Sink<A> {
 
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> Handle {
         let id = self.apply(|doc| {
-            let id = doc.allocate(NodeKind::Element(name.local.to_string()))?;
+            let id = doc.allocate_element(&name.local, &name.ns, true)?;
             add_attrs(doc, id, attrs)?;
             let mut metadata = self.metadata.borrow_mut();
             if flags.template {
@@ -171,7 +171,6 @@ impl<A: DomAccess> TreeSink for Sink<A> {
                 metadata.duplicates.insert(id);
             }
             if name.ns != ns!(html) {
-                doc.parser_namespace(id, &name.ns);
                 metadata.namespaces.insert(id, name.ns.to_string());
             }
             Ok(id)
