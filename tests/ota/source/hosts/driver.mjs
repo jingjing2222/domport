@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { foreground, wakeEmulator } from '../../../../examples/android/window.mjs'
 import { withSimulator, xc, json } from '../../../../platforms/ios/RuntimeTests/simulator.mjs'
+import { runtimeDigest } from '../../../harness/android-runtime.mjs'
 import * as evidence from '../../../harness/evidence.mjs'
 const { digest, runners } = evidence
 
@@ -77,8 +78,7 @@ async function android() {
     '-PdomportBuildSha=' + sha, '-PdomportRemoteTestCA', '-PdomportSourceProbe=' + assets,
     ':playground:assembleDebug'], { cwd: 'platforms/android', timeout: 900000, maxBuffer: 16 << 20 })
   save('gradle.log', build)
-  const lib = run('unzip', ['-p', apk, 'lib/' + abi + '/libdomport_android.so'])
-  assert.equal(lib.readUInt32BE(), 0x7f454c46)
+  const runtime = await runtimeDigest(apk, abi)
   assert(input.equals(run('unzip', ['-p', apk, 'assets/entry.json'])))
   assert(readFileSync(join(assets,'bundled.dpk')).equals(run('unzip', ['-p', apk, 'assets/bundled.dpk'])))
   assert(!shell('pm', 'list', 'packages', pkg).split(/\r?\n/).includes('package:' + pkg),
@@ -130,7 +130,7 @@ async function android() {
     }
     await wait('closed')
     json(file('observations.json'), { sha, stage, platform, runner: process.env.RUNNER ?? 'local-arm64',
-      device: machine.model, osBuild, abi, apk: digest(readFileSync(apk)), runtime: digest(lib), trace: 'trace.json' })
+      device: machine.model, osBuild, abi, apk: digest(readFileSync(apk)), runtime, trace: 'trace.json' })
   } catch (error) {
     if (installed) {
       const processes = shell('pidof ' + pkg + ' || true')

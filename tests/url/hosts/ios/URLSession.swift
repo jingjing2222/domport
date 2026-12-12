@@ -169,9 +169,16 @@ final class RuntimePlaygroundController: UIViewController, DomportTrustedExtensi
                 replies.forEach { $0(.ok(Data())) }
                 event("late", ["count": replies.count])
             }
-            if pages == 1, let tap = initialTap { runtime.click(tap) }
+            if pages == 1, let tap = initialTap {
+                runtime.click(tap)
+                do { try start("/folder/next#held") } catch { fail(error) }
+            }
         case .complete: complete = value.generation; gate()
-        case .fragment: ready("fragment")
+        case .fragment:
+            if pages != 1 { ready("fragment") }
+            else if value.url.hasSuffix("#held") {
+                do { try host.back() } catch { fail(error) }
+            } else if !value.url.hasSuffix("/folder/next") { fail(CocoaError(.fileReadCorruptFile)) }
         case .cancelled: if pages == 6 { preserved("cancelled") }
         case .noContent: preserved("empty")
         case .download: preserved("download")

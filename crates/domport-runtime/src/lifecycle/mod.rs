@@ -352,6 +352,7 @@ impl Page {
         let vm = self.vm()?;
         let mut progress = false;
         if !self.stream.replacement_pending() {
+            vm.set_task_clock(monotonic_ns, time)?;
             progress |= self.requests.receive(&self.realm, &self.graph, &vm)?;
             if !self.stream.replacement_pending() {
                 progress |= self.realm.client.pump_web(&vm)?;
@@ -495,7 +496,8 @@ impl Page {
         if persisted && !self.cacheable() {
             return Err(PortError::Busy);
         }
-        self.clock.advance(monotonic_ns)?;
+        let time = self.clock.advance(monotonic_ns)?;
+        self.stream.vm().set_task_clock(monotonic_ns, time)?;
         self.transition(false, persisted)?;
         for child in self.children.values_mut() {
             child.page.hide(persisted, monotonic_ns)?;
@@ -517,25 +519,44 @@ impl Page {
             && self.children.values().all(|child| child.page.cacheable())
     }
     pub fn restore(&mut self, monotonic_ns: u64) -> PortResult<()> {
+        self.restore_into(monotonic_ns, self.realm.viewport.get())
+    }
+    pub(crate) fn restore_into(&mut self, monotonic_ns: u64, viewport: Viewport) -> PortResult<()> {
         self.check()?;
+        if !viewport.valid() {
+            return Err(PortError::Invalid);
+        }
         if !self.clock.frozen {
             return Err(PortError::Stale);
         }
-        self.clock.advance(monotonic_ns)?;
+        let time = self.clock.advance(monotonic_ns)?;
         self.stream.vm().suspend(false)?;
         self.clock.frozen = false;
+        self.stream.vm().set_task_clock(monotonic_ns, time)?;
+        // A cached page may have missed a rotation. Make the new viewport
+        // visible to synchronous reads in visibilitychange and pageshow.
+        let resized = self.set_viewport(viewport)?;
         self.transition(true, true)?;
         for child in self.children.values_mut() {
             child.page.restore(monotonic_ns)?;
         }
+        if resized && !self.stream.replacement_pending() {
+            self.vm()?.dispatch_web_event(WebTarget::Window, "resize")?;
+        }
         Ok(())
     }
-    pub fn resize(&mut self, viewport: Viewport) -> PortResult<()> {
+    fn set_viewport(&mut self, viewport: Viewport) -> PortResult<bool> {
         let vm = self.vm()?;
-        if self.realm.viewport.get() != viewport {
-            vm.with_document(|doc| doc.resize(viewport))?;
-            self.realm.viewport.set(viewport);
-            vm.dispatch_web_event(WebTarget::Window, "resize")?;
+        if self.realm.viewport.get() == viewport {
+            return Ok(false);
+        }
+        vm.with_document(|doc| doc.resize(viewport))?;
+        self.realm.viewport.set(viewport);
+        Ok(true)
+    }
+    pub fn resize(&mut self, viewport: Viewport) -> PortResult<()> {
+        if self.set_viewport(viewport)? {
+            self.vm()?.dispatch_web_event(WebTarget::Window, "resize")?;
         }
         Ok(())
     }
@@ -560,8 +581,9 @@ impl Page {
         if self.stream.replacement_pending() {
             return Ok(false);
         }
-        self.refresh()?;
         let vm = self.vm()?;
+        vm.set_task_clock(monotonic_ns, time)?;
+        self.refresh()?;
         let has_body = vm.with_document(|doc| match doc.body() {
             Ok(_) => Ok(true),
             Err(PortError::NotFound) => Ok(false),

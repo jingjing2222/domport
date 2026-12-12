@@ -20,7 +20,7 @@ const evidence='run.log', path=join(out,evidence)
 const log=openSync(path,'wx')
 let status='FAIL'
 try {
-  const args=['test','--locked','-p','domport-runtime','--test','update-client','--','--nocapture','--test-threads=2']
+  const args=['test','--locked','-p','domport-runtime','--test','update-client','--','--show-output','--test-threads=2']
   writeSync(log,[stage,platform,sha].join(' ')+'\n$ cargo '+args.join(' ')+'\n')
   const test=spawnSync('cargo',args,{cwd,stdio:['ignore',log,log]})
   if (test.error) throw test.error

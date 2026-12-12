@@ -8,7 +8,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { foreground, wakeEmulator } from '../../../examples/android/window.mjs'
 import { withSimulator, xc, json } from '../../../platforms/ios/RuntimeTests/simulator.mjs'
-import { digest } from '../../harness/evidence.mjs'
+import { runtimeDigest } from '../../harness/android-runtime.mjs'
+import { androidImage, digest } from '../../harness/evidence.mjs'
 
 const { values: options } = parseArgs({ options: Object.fromEntries(
   ['out', 'sha', 'platform', 'stage', 'head', 'base'].map(k => [k, { type: 'string' }])) })
@@ -63,17 +64,14 @@ async function android() {
   assert.equal(prop('sys.boot_completed'), '1')
   const abi = prop('ro.product.cpu.abi')
   const osBuild = prop('ro.build.fingerprint')
-  const pins = JSON.parse(readFileSync('contracts/matrix/runners.json')).android.avdImages
-  const machine = pins.find(pin => pin.fingerprint === osBuild && shell('wm', 'size').endsWith(pin.screen) &&
-    shell('wm', 'density').endsWith(' ' + pin.dpi))
-  assert(machine && ['arm64-v8a', 'x86_64'].includes(abi))
+  const machine = androidImage({ stage, abi, osBuild,
+    screen: shell('wm','size'), density: shell('wm','density') })
   const save = (name, data) => writeFileSync(file(name), data)
   const build = execFileSync('./gradlew', ['--max-workers', '2', '-PdomportAbi=' + abi,
     '-PdomportBuildSha=' + sha, '-PdomportRemoteTestCA', '-PdomportURLProbe=' + assets,
     ':playground:assembleDebug'], { cwd: 'platforms/android', timeout: 900000, maxBuffer: 16 << 20 })
   save('gradle.log', build)
-  const lib = run('unzip', ['-p', apk, 'lib/' + abi + '/libdomport_android.so'])
-  assert.equal(lib.readUInt32BE(), 0x7f454c46)
+  const runtime = await runtimeDigest(apk, abi)
   assert(input.equals(run('unzip', ['-p', apk, 'assets/navigation.json'])))
   assert(!shell('pm', 'list', 'packages', pkg).split(/\r?\n/).includes('package:' + pkg),
     'Use a clean emulator. Refusing to replace an existing application.')
@@ -121,7 +119,7 @@ async function android() {
     }
     await wait('closed')
     json(file('observations.json'), { sha, stage, platform, runner: process.env.RUNNER ?? 'local-arm64',
-      device: machine.model, osBuild, abi, apk: digest(readFileSync(apk)), runtime: digest(lib), trace: 'trace.json' })
+      device: machine.model, osBuild, abi, apk: digest(readFileSync(apk)), runtime, trace: 'trace.json' })
   } catch (error) {
     if (installed) {
       const processes = shell('pidof ' + pkg + ' || true')

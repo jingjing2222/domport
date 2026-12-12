@@ -13,6 +13,12 @@ Run commands from the checkout under test. Keep output in new absolute directori
 
 The hosted jobs run with read-only repository access. They never run PR code on a personal runner. Fast and integration jobs upload per-attempt logs on failure too. Each collected result has its own host label. A missing future entry is `NOT RUN` in discovery. An unavailable simulator or emulator is `BLOCKED` for that step. The integration build can still pass the available build and test checks. Inspect the unexecuted list in `run.json`. Requested individual tasks and full gates fail closed. Exit codes are 0 for a completed scope, 1 for failure and 2 for unavailable required execution. The paired gate exits nonzero on any missing or invalid record.
 
+### Hosted development checks
+
+The P06 integration dispatcher runs the development entries for W06, S06, S07, S08 and O06 only on GitHub-hosted disposable runners during the integration stage. Each implemented suite must provide its entry and an evidence file. Its result must identify the same commit, platform and stage and declare `smoke: true` and `acceptance: false`. These checks cover the dependencies and execution available to that host. They cannot supply a matrix cell. The fast lane, direct task runs, local integration, W13, candidate and main keep their normal entries.
+
+The hosted bootstrap installs pinned browser binaries after the frozen restore. When the RN sample is present it also prepares NDK 29 on Linux or the pinned xcodeproj gem in a temporary gem directory on macOS. The ordering and remote checks share a disposable iOS simulator which the job removes on exit. Per-run output stays under the runner's temporary directory.
+
 ## Local checks
 
 Use Node 24.18.0, pnpm 11.17.0, Rust 1.96.1 with clippy and rustfmt, and libclang. The CLI installs the frozen pnpm lock and uses locked Cargo commands. The [hosted setup](hosted.sh) shows the per-target SDK and bindgen flags. For local development set the corresponding variables in the caller's environment. Do not run the hosted bootstrap on a personal machine.

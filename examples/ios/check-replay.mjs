@@ -49,7 +49,7 @@ for (const [index, entry] of trace.entries()) {
   assert.equal(data.provisional, true)
   assert.equal(data.created, 1)
   assert.equal(data.tapCount, index === 0 ? 0 : 1)
-  assert.equal(data.class, index === 3 ? 'none' : 'UIView')
+  assert.equal(data.class, index === 3 ? 'none' : 'OverflowBox')
   assert.equal(data.attached, index === 3 ? 0 : 1)
   assert.equal(data.registered, index !== 3)
   assert.equal(data.sameObject, index !== 3)
