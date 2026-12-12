@@ -54,10 +54,12 @@ static void check_mount(DpBuffer batch) {
 }
 
 int dp_test_text_surface(DpHandle handle) {
-    const char html[] = "<!doctype html><html lang=ko><body>"
-        "<div id=p style='width:80px;font-size:18px;font-family:monospace'>"
+    const char html[] = "<!doctype html><html lang=ko>"
+        "<style>body{font-size:18px;font-family:monospace;--measure:80px}#p{width:var(--measure)}</style>"
+        "<body><div id=p>"
         SAMPLE "</div>"
         "<script>let p = document.getElementById('p');"
+        "if(p.offsetWidth!==80) throw Error('computed style');"
         "let narrow = p.offsetHeight; p.style.width='320px'; let wide=p.offsetHeight;"
         "if (!(narrow > wide && wide > 0)) throw Error('native wrapping');"
         "p.style.fontSize='31px'; if (!(p.offsetHeight>wide)) throw Error('font change');"

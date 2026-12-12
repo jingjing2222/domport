@@ -25,12 +25,12 @@ Both request and reply are borrowed only during the callback. The sink copies th
 
 Portable tests validate bounds, malformed and truncated packets, UTF-16 ranges, cache invalidation, lifecycle and callback ownership. Run them with `cargo test --locked -p domport-core -p domport-ffi text::`.
 
-Use a booted arm64 iOS simulator and an arm64 Android 31+ emulator selected by `DOMPORT_SIMULATOR` and `ANDROID_SERIAL`. Set the Rust and native SDK cross-build environments, including `CC_aarch64_linux_android` for the API 24 NDK driver. Each command needs a fresh absolute output directory.
+Use a booted arm64 iOS simulator and an arm64 or x86_64 Android 31+ emulator selected by `DOMPORT_SIMULATOR` and `ANDROID_SERIAL`. If no simulator UDID is set, the runner creates and retires its own iPhone 17 Pro on iOS 26.5. Set the Rust and native SDK cross-build environments, including `CC_aarch64_linux_android` or `CC_x86_64_linux_android` for the matching API 24 NDK driver. Each command needs a fresh absolute output directory.
 
 ```sh
 out=$(mktemp -d)
-node tests/text/run.mjs --stage integration --platform ios --sha "$(git rev-parse HEAD)" --out "$out/ios"
-node tests/text/run.mjs --stage integration --platform android --sha "$(git rev-parse HEAD)" --out "$out/android"
+node scripts/ci/run.mjs task --id W03 --platform ios --sha "$(git rev-parse HEAD)" --out "$out/ios"
+node scripts/ci/run.mjs task --id W03 --platform android --sha "$(git rev-parse HEAD)" --out "$out/android"
 ```
 
 The runner links the actual Rust library into both probes. The Android instrumentation APK uses a disposable key and a unique package and is removed on exit. The iOS probe also builds the device slice. Each probe loads HTML twice, reads layout synchronously after width and font changes, verifies text and its frame in the mount packet, acknowledges the generation and exercises a failed provisional script. The paragraph suite compares selection edges and hit positions against independent Core Text or Android `Layout` queries in two fonts. It checks all cluster edges, fallback faces, mixed scripts, narrow overflow, hard breaks, empty content and reflow. Native font metrics can differ across operating systems. Both must preserve the logical offsets and match their own platform geometry.
