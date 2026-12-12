@@ -60,6 +60,9 @@ public enum DomportText {
     }
 
     private static func baseFont(family: String, size: CGFloat, locale: String, scope: UInt32, css: Bool) throws -> CTFont {
+        // DPM carries no language. An explicitly empty language adds a
+        // descriptor that UILabel cannot round-trip for system font axes.
+        let language: CFString? = locale.isEmpty ? nil : locale as CFString
         for candidate in family.split(separator: ",") {
             let name = candidate.trimmingCharacters(in: CharacterSet(charactersIn: " \"'\t"))
             if let web = DomportWebFonts.font(scope: scope, family: name, size: size) { return web }
@@ -68,13 +71,13 @@ public enum DomportText {
                 case "sans-serif": return CTFontCreateWithName("Helvetica" as CFString, size, nil)
                 case "-webkit-standard": return CTFontCreateWithName("Times New Roman" as CFString, size, nil)
                 case "-apple-system", "blinkmacsystemfont":
-                    if let font = CTFontCreateUIFontForLanguage(.system, size, locale as CFString) { return font }
+                    if let font = CTFontCreateUIFontForLanguage(.system, size, language) { return font }
                 default: break
                 }
             }
             switch name.lowercased() {
             case "system-ui", "sans-serif":
-                if let font = CTFontCreateUIFontForLanguage(.system, size, locale as CFString) { return font }
+                if let font = CTFontCreateUIFontForLanguage(.system, size, language) { return font }
             case "serif": return CTFontCreateWithName("Times New Roman" as CFString, size, nil)
             case "monospace": return CTFontCreateWithName("Courier" as CFString, size, nil)
             default:
@@ -83,7 +86,7 @@ public enum DomportText {
                     .contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) { return font }
             }
         }
-        guard let result = CTFontCreateUIFontForLanguage(.system, size, locale as CFString) else {
+        guard let result = CTFontCreateUIFontForLanguage(.system, size, language) else {
             throw Failure.unavailable
         }
         return result
