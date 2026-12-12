@@ -42,7 +42,7 @@
       if (!arguments.length) throw new TypeError('Event type required')
       events.set(this, {
         type: String(type), bubbles: !!init?.bubbles, cancelable: !!init?.cancelable,
-        composed: !!init?.composed, timeStamp: Date.now(), target: null, currentTarget: null,
+        composed: !!init?.composed, timeStamp: api.eventNow?.() ?? Date.now(), target: null, currentTarget: null,
         phase: 0, dispatching: false, trusted: false, path: [], canceled: false,
         passive: false, stop: false, immediate: false
       })

@@ -30,7 +30,7 @@ impl HostState {
     }
 }
 pub(super) struct Realm {
-    pub time_origin: std::time::Instant,
+    pub time_origin: Rc<web::Timeline>,
     pub fonts: fonts::Fonts,
     pub retired: Cell<bool>,
     pub policy: DocumentPolicy,
@@ -95,10 +95,13 @@ impl Realm {
         self.client.install(&vm)?;
         // Navigation creates a fresh high-resolution time origin. Resource
         // receipts and JS share that origin even within a long host turn.
-        let born = self.time_origin;
+        vm.web
+            .timeline
+            .set(self.time_origin.clone())
+            .map_err(|_| PortError::Invalid)?;
+        let born = self.time_origin.clone();
         vm.turn(|ctx| {
-            let clock =
-                rquickjs::Function::new(ctx.clone(), move || born.elapsed().as_secs_f64() * 1000.)?;
+            let clock = rquickjs::Function::new(ctx.clone(), move || born.now_ms())?;
             web::call::<()>(ctx, "resourceClock", (clock,))
         })?;
         self.endpoint.install(&vm)?;
@@ -164,7 +167,7 @@ impl ScriptPolicy for Realm {
         history.replace_document(old, id)?;
         client.restore_history(history)?;
         let realm = Rc::new(Realm {
-            time_origin: std::time::Instant::now(),
+            time_origin: Default::default(),
             fonts: fonts::Fonts::new()?,
             retired: Default::default(),
             endpoint: Endpoint::new(policy.clone(), None),
