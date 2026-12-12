@@ -39,6 +39,7 @@ pub(super) struct Realm {
 }
 impl Realm {
     pub fn prepare(self: &Rc<Self>) -> PortResult<NewRealm> {
+        self.client.check_policy(&self.policy)?;
         let mut doc = self
             .host
             .backends
@@ -76,6 +77,7 @@ impl Realm {
             self.policy.budget().clone(),
         )?);
         self.policy.attach(&vm)?;
+        self.client.install(&vm)?;
         self.endpoint.install(&vm)?;
 
         let resources = Rc::new(RefCell::new(Resources::new(

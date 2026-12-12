@@ -309,7 +309,9 @@ impl Page {
         let mut progress = false;
         if !self.stream.replacement_pending() {
             progress |= self.requests.receive(&self.realm, &self.graph, &vm)?;
-
+            if !self.stream.replacement_pending() {
+                progress |= self.realm.client.pump_web(&vm)?;
+            }
             if !self.stream.replacement_pending() {
                 progress |= vm.run_one_task(time)?;
             }
