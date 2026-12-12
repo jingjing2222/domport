@@ -243,6 +243,14 @@ impl DocumentPolicy {
         Self::ordinary(id, final_url, account, true)
     }
     pub fn child(&self, id: DocumentId, final_url: &str) -> PortResult<Self> {
+        self.new_child(id, Some(final_url))
+    }
+    /// A data URL or sandboxed frame is an opaque origin. "null" is only
+    /// its serialized origin and must never become a shared storage key.
+    pub fn opaque_child(&self, id: DocumentId) -> PortResult<Self> {
+        self.new_child(id, None)
+    }
+    fn new_child(&self, id: DocumentId, source: Option<&str>) -> PortResult<Self> {
         self.require_live()?;
         if self.id() == id {
             return Err(PortError::Invalid);
@@ -252,7 +260,22 @@ impl DocumentPolicy {
         if self.0.depth.get() >= 32 || children.len() >= 128 {
             return Err(PortError::Quota);
         }
-        let mut child = Self::ordinary(id, final_url, &self.0.principal.account, false)?;
+        let mut child = match source {
+            Some(url) => Self::ordinary(id, url, &self.0.principal.account, false)?,
+            None => Self::new(
+                id,
+                Realm::Child,
+                Principal {
+                    origin: "null".into(),
+                    account: self.0.principal.account.clone(),
+                    app: None,
+                    top_level: false,
+                },
+                None,
+                HashSet::new(),
+                HashMap::new(),
+            )?,
+        };
         let child_state = Rc::get_mut(&mut child.0).ok_or(PortError::Busy)?;
         child_state.budget = self.0.budget.child()?;
         child_state.depth.set(self.0.depth.get() + 1);
@@ -353,7 +376,9 @@ impl DocumentPolicy {
     }
     pub fn storage(&self) -> PortResult<Partition> {
         self.require_live()?;
-        if matches!(self.realm(), Realm::Local | Realm::TrustedFixture) {
+        if self.principal().origin == "null"
+            || matches!(self.realm(), Realm::Local | Realm::TrustedFixture)
+        {
             return Err(PortError::Denied);
         }
         let p = self.principal();
@@ -381,7 +406,9 @@ impl DocumentPolicy {
     pub fn check_script(&self, final_url: &str, bytes: &[u8]) -> PortResult<()> {
         self.require_live()?;
         let mut url = network_url(final_url)?;
-        if self.principal().origin.starts_with("https://") && url.scheme() != "https" {
+        if (self.principal().origin == "null" || self.principal().origin.starts_with("https://"))
+            && url.scheme() != "https"
+        {
             return Err(PortError::Denied);
         }
         if matches!(self.realm(), Realm::Web | Realm::Child) {
