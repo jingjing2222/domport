@@ -17,6 +17,10 @@ use url::Url;
 #[path = "../../../../tests/html/loader.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "../../../../tests/css/runtime.rs"]
+mod style_tests;
+
 impl DomAccess for Vm<Document> {
     fn with_dom<T>(&self, f: impl FnOnce(&mut Document) -> PortResult<T>) -> PortResult<T> {
         self.with_document(f)
@@ -56,6 +60,7 @@ impl HtmlLoader {
         })
         .map_err(|_| PortError::Invalid)?;
         let parser = HtmlParser::with_scripting(vm.clone(), charset, scripting)?;
+        vm.with_document(|doc| doc.set_style_base_url(base.as_str()))?;
         let stream = Rc::new(Stream {
             parser: RefCell::new(parser),
             active: Cell::new(None),
