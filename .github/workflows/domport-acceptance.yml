@@ -52,8 +52,7 @@ jobs:
           echo "sha=$proof" >> "$GITHUB_OUTPUT"
           echo "Capture commit $proof" >> "$GITHUB_STEP_SUMMARY"
           if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
-            head="$(git ls-remote --refs "$remote" refs/heads/integration/domport | cut -f1)"
-            [[ "$head" =~ ^[0-9a-f]{40}$ ]]
+            head="$(scripts/ci/queued-head.sh "$SHA" "$BASE")"
             echo "HEAD_SHA=$head" >> "$GITHUB_ENV"
           fi
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0

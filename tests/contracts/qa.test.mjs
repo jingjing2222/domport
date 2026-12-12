@@ -255,3 +255,34 @@ test('a wrong checkout blocks the full command before any suite or installation'
   const checks = JSON.parse(artifact(out, 'matrix.json')).checks
   for (const name of matrix.checks) assert.equal(checks[name].status, 'NOT RUN')
 })
+
+test('a merge group keeps its immutable PR head even after integration advances', t => {
+  const cwd = scratch(t)
+  const run = (...args) => {
+    const result = spawnSync('git', ['-c', 'user.name=QA', '-c', 'user.email=qa@example.invalid',
+      ...args], { cwd, encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trim()
+  }
+  run('init', '-q')
+  const tree = run('write-tree')
+  const commit = (title, ...parents) =>
+    run('commit-tree', tree, '-m', title, ...parents.flatMap(id => ['-p', id]))
+  const main = commit('main')
+  const initial = commit('integration', main)
+  const queued = commit('queued', main, initial)
+  const later = commit('later', initial)
+  const resolve = (sha, base) => spawnSync(join(process.cwd(), 'scripts/ci/queued-head.sh'),
+    [sha, base], { cwd, encoding: 'utf8' })
+  run('update-ref', 'refs/heads/integration/domport', later)
+  const result = resolve(queued, main)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stdout.trim(), initial)
+  for (const [sha, base] of [[queued, initial], [initial, main],
+    [commit('ambiguous', main, initial, later), main], ['HEAD', main]]) {
+    assert.notEqual(resolve(sha, base).status, 0)
+  }
+  const workflow = readFileSync('.github/workflows/domport-acceptance.yml', 'utf8')
+  assert.match(workflow, /scripts\/ci\/queued-head\.sh "\$SHA" "\$BASE"/)
+  assert.doesNotMatch(workflow, /ls-remote.*refs\/heads\/integration\/domport/)
+})

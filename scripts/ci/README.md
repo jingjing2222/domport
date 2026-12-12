@@ -108,3 +108,8 @@ Each of the 12 ordinary checks and 12 WordPress leaves has a unique JSON proof. 
 - Performance attaches `samples`, `webview`, `native` and `counters`. Startup attaches `samples`, `webview` and `presentation`. Loading order attaches `http` and `reference`. OTA attaches `installation` and `recovery`. W13 owns the measured comparisons against the frozen protocol.
 
 The [evidence verifier](../../tests/harness/evidence.mjs) and [contract tests](../../tests/contracts/qa.test.mjs) define the precise field checks. Shape tests run only in temporary directories. They supply no product result.
+
+For a merge queue into main, queue the single integration PR with the merge
+commit strategy. The first parent must match the event base and the second
+parent identifies the integration commit used to produce the capture.
+The check rejects ambiguous history and never follows a moving branch tip.
