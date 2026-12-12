@@ -385,3 +385,72 @@ fn named_grid_areas_and_incremental_style_changes_match_full_layout() -> PortRes
     assert_eq!(doc.layout_stats(), before);
     Ok(())
 }
+
+#[test]
+fn intrinsic_controls_keep_labels_editable_without_author_dimensions() -> PortResult<()> {
+    for container in ["", "main{position:relative}"] {
+        let mut doc = parse(&format!(
+            r#"<!doctype html><style>{container}</style><body><main>
+            <form action=visit method=post><label id=label>Walk <input id=walk name=walk></label><button id=save>Save</button></form>
+            <textarea id=notes rows=3 cols=10></textarea><input id=check type=checkbox>
+            <select id=list size=2><option>One</option><option>Two</option></select>
+            <input id=hidden type=hidden><input id=sized size=8>
+            <input id=styled style="width:93px;height:18px">
+            <input id=zero style="height:0;width:0">
+            <input id=limit style="max-height:27px;max-width:101px">
+            <input id=larger style="font-size:20px;line-height:28px">
+        </main>"#
+        ))?;
+        let ids = [
+            "label", "walk", "save", "notes", "check", "list", "hidden", "sized", "styled", "zero",
+            "limit", "larger",
+        ]
+        .map(|name| find(&doc, name));
+        let [
+            label,
+            walk,
+            save,
+            notes,
+            check,
+            list,
+            hidden,
+            sized,
+            styled,
+            zero,
+            limit,
+            larger,
+        ] = ids;
+        let mut size = |id| -> PortResult<[f32; 2]> {
+            let frame = doc.frame(id)?;
+            Ok([frame.width, frame.height])
+        };
+        assert_eq!(size(walk)?, [176., 40.]);
+        assert!(size(label)?[1] >= 40.);
+        assert!(size(save)?[1] >= 40.);
+        assert_eq!(size(notes)?, [96., 80.]);
+        assert_eq!(size(check)?, [16., 16.]);
+        assert_eq!(size(list)?[1], 60.);
+        assert_eq!(size(hidden)?, [0., 0.]);
+        assert_eq!(size(sized)?, [80., 40.]);
+        assert_eq!(size(styled)?, [93., 18.]);
+        assert_eq!(size(zero)?, [0., 0.]);
+        assert_eq!(size(limit)?, [101., 27.]);
+        assert_eq!(size(larger)?, [220., 53.]);
+        assert!(doc.frame(save)?.y >= doc.frame(label)?.height);
+        let batch = doc.flush()?.unwrap();
+        assert!(batch.ops.iter().any(|op|matches!(op,MountOp::Create{id,view:ViewKind::Editor,initial} if *id==walk && initial.frame.is_some_and(|f|f.height==40.))));
+        doc.ack(ID.generation, batch.revision, true)?;
+        doc.set_attribute(walk, "size", Some("12"))?;
+        doc.set_attribute(notes, "rows", Some("5"))?;
+        assert_eq!(doc.frame(walk)?.width, 112.);
+        assert_eq!(doc.frame(notes)?.height, 120.);
+        let patch = doc.flush()?.unwrap();
+        assert!(
+            !patch
+                .ops
+                .iter()
+                .any(|op| matches!(op, MountOp::Create { .. }))
+        );
+    }
+    Ok(())
+}

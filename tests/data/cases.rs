@@ -277,6 +277,21 @@ pub fn run(config: &str) -> PortResult<()> {
     let csp=c.fork(p.clone(),&s.first,vec![
         ("Content-Security-Policy".into(),"default-src 'self'; script-src 'nonce-ok'; style-src 'unsafe-inline'; connect-src 'self'".into()),
         ("content-security-policy".into(),"img-src 'none'".into())])?;
+    let dynamic = c.fork(
+        p.clone(),
+        &s.first,
+        vec![(
+            "Content-Security-Policy".into(),
+            "script-src 'nonce-secret' 'strict-dynamic'".into(),
+        )],
+    )?;
+    for parser_inserted in [false, true] {
+        assert_eq!(
+            dynamic.check_inline("script", "", "denied()", false, parser_inserted),
+            Err(PortError::Denied)
+        );
+        dynamic.check_inline("script", "secret", "allowed()", false, parser_inserted)?;
+    }
     csp.check_inline("script", "ok", "allowed()", false, true)?;
     assert_eq!(
         csp.check_inline("script", "ok", "blocked()", true, true),
@@ -427,6 +442,15 @@ pub fn browser_api() -> PortResult<()> {
         const u=new URL("../x?name=한+글#y",document.baseURI)
         u.searchParams.append("x","A B")
         document.cookie="foo=set; Secure; Path=/"
+        document.cookie="blog=source; Secure"
+        document.cookie="scoped=destination; Secure; Path=/private"
+        history.replaceState(null,"","/private/one")
+        if(document.cookie.includes("blog=")||!document.cookie.includes("scoped="))return false
+        document.cookie="derived=private; Secure"
+        history.replaceState(null,"","/private/two")
+        if(!document.cookie.includes("derived=private"))return false
+        history.replaceState(null,"","/blog/other")
+        if(!document.cookie.includes("blog=source")||document.cookie.includes("derived="))return false
         history.replaceState({old:1},"","/one")
         history.pushState({id:2},"","/two")
         if(history.length!==2||history.state.id!==2)return false
@@ -510,12 +534,34 @@ fn web_fetch(s: &Site) -> PortResult<()> {
     nav.destination = "document".into();
     let reply = send(&restored, nav.clone())?;
     assert_eq!(reply.text(), "online:7");
+    let mut stored = nav.clone();
+    stored.request.url = format!("{}/saved", s.first);
+    assert_eq!(send(&restored, stored)?.text(), "installed");
     let stranger = profile.connect(
         DocumentPolicy::web(id(2), &s.first, "other")?,
         &s.first,
         vec![],
     )?;
     send(&stranger, nav.clone())?.failed("offline");
+    // A shared origin never grants a web worker access to a signed load.
+    let lease = ReleaseLease {
+        app: "demo".into(),
+        channel: "stable".into(),
+        release: "10".into(),
+        origin: s.first.clone(),
+        token: 9,
+    };
+    let mut packaged = nav.clone();
+    packaged.request.lease = Some(lease.clone());
+    assert_eq!(restored.start(packaged.clone()), Err(PortError::Denied));
+    let installed =
+        domport_runtime::policy::ApplicationPolicy::new("demo", "stable", &s.first, "isolated")?
+            .admit(id(2), &lease, "isolated")?;
+    let installed = profile.connect(installed, &s.first, vec![])?;
+    send(&installed, packaged.clone())?.failed("offline");
+    packaged.request.lease.as_mut().unwrap().release = "11".into();
+    assert_eq!(installed.start(packaged), Err(PortError::Denied));
+    send(&installed, nav.clone())?.failed("offline");
     nav.request.url = format!("{}/restored", s.second);
     let other = profile.connect(
         DocumentPolicy::web(id(2), &s.second, "isolated")?,

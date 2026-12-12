@@ -8,7 +8,7 @@ import { ios } from '../../../examples/rn/ios/run.mjs'
 import { digest, json, logged, text } from '../../../examples/rn/native.mjs'
 import { encodeSource } from '../../../packages/react-native/request.js'
 
-const [platform, work, out, sha] = process.argv.slice(2)
+const [platform, work, out, sha, stage] = process.argv.slice(2)
 assert.equal(text('git', 'rev-parse', 'HEAD'), sha)
 assert(['ios', 'android'].includes(platform))
 const assets = join(work, 'assets')
@@ -20,7 +20,7 @@ logged(join(out, 'metro.log'), process.execPath, ['examples/rn/bundle.mjs', plat
 const bundle = readFileSync(entry)
 const app = 'dev.domport.activation.r' + randomUUID().replaceAll('-', '')
 const driver = platform === 'ios' ? ios : android
-const native = await driver({ sha, standard: false, recovery: true, work, out, app, sourceBytes, bundle })
+const native = await driver({ sha, stage, standard: false, recovery: true, work, out, app, sourceBytes, bundle })
 json(join(out, 'installed.json'), {
   ...native, sha, platform, runner: process.env.RUNNER ?? 'local-arm64',
   source: request.kind, origin: 'app:' + request.appId, sourceSha256: digest(sourceBytes),

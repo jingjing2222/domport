@@ -74,13 +74,44 @@ try {
         return res.end(`
           if(typeof document !== "undefined" || typeof domport !== "undefined" ||
              typeof window !== "undefined" || typeof localStorage !== "undefined") throw new Error("scope")
-          self.addEventListener('install', e => e.waitUntil(
-            caches.open('offline').then(cache => cache.addAll(['/api?id=7']))))
+          const open=()=>new Promise((resolve,reject)=>{
+            const req=indexedDB.open('offline-worker',1)
+            req.onupgradeneeded=e=>e.target.result.createObjectStore('records').put('installed','flag')
+            req.onsuccess=e=>resolve(e.target.result)
+            req.onerror=()=>reject(req.error)
+          })
+          self.addEventListener('install', e => e.waitUntil(Promise.all([
+            caches.open('offline').then(cache => cache.addAll(['/api?id=7'])),
+            open().then(db=>db.close())
+          ])))
           self.addEventListener('activate', e => e.waitUntil(self.clients.claim()))
           self.addEventListener('fetch', e => {
             const path = new URL(e.request.url).pathname
             if(path === '/intercept') e.respondWith(new Response('worker response'))
             if(path === '/restored') e.respondWith(caches.match('/api?id=7'))
+            if(path === '/saved') e.respondWith(open().then(db=>new Promise((resolve,reject)=>{
+              const cancelled=setTimeout(()=>reject(new Error('retired')),0)
+              clearTimeout(cancelled)
+              const req=db.transaction('records').objectStore('records').get('flag')
+              req.addEventListener('success',event=>{
+                if(event.target!==req||event.currentTarget!==req)reject(new Error('wrong receiver'))
+                db.close()
+                setTimeout(()=>resolve(new Response(event.target.result)),4)
+              })
+              req.onerror=()=>reject(req.error)
+            })))
+            if(path === '/background'){
+              e.respondWith(new Response('immediate'))
+              e.waitUntil(Promise.reject(new Error('background failure')))
+              e.waitUntil(new Promise(resolve=>setTimeout(resolve,50)).then(async()=>{
+                const cache=await caches.open('background')
+                await cache.put('/background-saved',new Response('later'))
+              }))
+            }
+            if(path === '/held'){
+              e.respondWith(new Response('not held'))
+              e.waitUntil(new Promise(()=>{}))
+            }
             if(path === '/proxy') e.respondWith(fetch('/api?id=8'))
             if(path === '/fail') e.respondWith(Promise.reject(new Error('network')))
           })

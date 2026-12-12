@@ -89,7 +89,7 @@
         if(typeof v.then==='function'||v instanceof WeakMap||v instanceof WeakSet)throw exception('DataCloneError')
         tag=Array.isArray(v)?'array':'object';body=Object.keys(v).map(key=>[key,encode(v[key])])
       }
-      table[id]=[tag,body]
+      table[id]=tag==='array'?[tag,body,v.length]:[tag,body]
       return {ref:id}
     }
     const root=encode(value)
@@ -97,7 +97,7 @@
   }
   const types={Uint8Array,Uint16Array,Uint32Array,Int8Array,Int16Array,Int32Array,Float32Array,Float64Array,Uint8ClampedArray,ArrayBuffer,DataView}
   function unpack(graph){
-    const objects=graph.table.map(([tag,b])=>{
+    const objects=graph.table.map(([tag,b,length])=>{
       switch(tag){
         case 'map':return new Map()
         case 'set':return new Set()
@@ -108,7 +108,7 @@
           if(!Object.hasOwn(types,name))throw exception('DataCloneError')
           return name==='ArrayBuffer'?buffer:new types[name](buffer)
         }
-        case 'array':return []
+        case 'array':return new Array(length??0)
         default:return {}
       }
     })

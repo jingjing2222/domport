@@ -392,14 +392,14 @@ impl Document {
     }
 
     fn record(&mut self, target: NodeId, kind: MutationKind) {
-        self.usage.journal += self.change_size(target, &kind);
-        debug_assert!(self.usage.journal <= self.limits.journal);
-        debug_assert!(self.mutations.len() < self.limits.records);
         if matches!(&kind, MutationKind::Attributes { namespace: None, name, .. }
             if matches!(name.as_str(), "src" | "srcset" | "sizes"))
         {
             self.images.invalidate(target)
         }
+        self.usage.journal += self.change_size(target, &kind);
+        debug_assert!(self.usage.journal <= self.limits.journal);
+        debug_assert!(self.mutations.len() < self.limits.records);
         self.update_controls(target, &kind);
         self.sequence += 1;
         self.mutations.push(Mutation {

@@ -348,15 +348,14 @@ pub(super) fn inline(
     nonce: &str,
     source: &str,
     duplicate: bool,
-    parser_inserted: bool,
+    _parser_inserted: bool,
 ) -> PortResult<()> {
     let attr = dest.ends_with("-attr");
     directives(h, dest, |tokens| {
         let contains = |key: &str| tokens.iter().any(|v| v.eq_ignore_ascii_case(key));
         let strict = dest == "script" && contains("'strict-dynamic'");
-        if strict && !parser_inserted {
-            return true;
-        }
+        // Trust propagation for a dynamically fetched script does not
+        // authorize an inline body. Always require its own nonce or hash.
         let constrained = strict
             || tokens
                 .iter()

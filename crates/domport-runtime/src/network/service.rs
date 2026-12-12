@@ -46,11 +46,28 @@ pub(super) struct Manager {
     pub bypass: Cell<bool>,
     downloads: RefCell<HashMap<RequestId, Registration>>,
     installing: RefCell<VecDeque<Installing>>,
+    background: RefCell<VecDeque<Job>>,
 }
 impl Manager {
     pub fn clear(&self) {
         self.downloads.borrow_mut().clear();
-        self.installing.borrow_mut().clear()
+        self.installing.borrow_mut().clear();
+        self.background.borrow_mut().clear()
+    }
+    pub fn retain(&self, job: Job) {
+        if job.lifetime.get() {
+            self.background.borrow_mut().push_back(job)
+        }
+    }
+    pub fn advance_background(&self) {
+        let Some(mut job) = self.background.borrow_mut().pop_front() else {
+            return;
+        };
+        // A lifetime failure cannot retract a response delivered to Fetch.
+        // Reuse the event deadline, worker reservation and owner revocation.
+        if job.poll().is_ok() {
+            self.retain(job)
+        }
     }
 }
 fn trusted(url: &Url) -> bool {
@@ -273,6 +290,7 @@ pub(super) struct Job {
     budget: TurnBudget,
     client: Rc<Client>,
     result: Rc<RefCell<Option<String>>>,
+    lifetime: Rc<Cell<bool>>,
     deadline: Instant,
     _slot: Reservation,
 }
@@ -294,6 +312,8 @@ impl Job {
         let context = Context::full(&runtime).map_err(exception)?;
         let result = Rc::new(RefCell::new(None));
         let writer = result.clone();
+        let lifetime = Rc::new(Cell::new(false));
+        let flag = lifetime.clone();
         context.with(|ctx| -> PortResult<()> {
             let _turn = budget.enter();
             let port = http.make_port(&ctx).map_err(exception)?;
@@ -315,8 +335,13 @@ impl Job {
                 ))
                 .catch(&ctx)
                 .map_err(exception)?;
+            let started = Instant::now();
+            let now = Function::new(ctx.clone(), move || started.elapsed().as_secs_f64() * 1000.)
+                .map_err(exception)?;
+            let active =
+                Function::new(ctx.clone(), move |v: bool| flag.set(v)).map_err(exception)?;
             let event: Function = init
-                .call((port, send, p.url.as_str(), p.scope.as_str()))
+                .call((port, send, p.url.as_str(), p.scope.as_str(), now, active))
                 .catch(&ctx)
                 .map_err(exception)?;
             ctx.eval::<(), _>(p.script.as_bytes())
@@ -336,6 +361,7 @@ impl Job {
             budget,
             client: http,
             result,
+            lifetime,
             deadline: Instant::now() + Duration::from_secs(30),
             _slot: slot,
         })
@@ -345,13 +371,8 @@ impl Job {
         if Instant::now() > self.deadline {
             return Err(PortError::Io);
         }
-        if let Some((id, part)) = self.client.poll_matching(|_| true)? {
-            if matches!(
-                part,
-                ResponsePart::End | ResponsePart::Failed(_) | ResponsePart::Cancelled
-            ) {
-                self.client.forget_web(id)
-            }
+        if self.result.borrow().is_none() {
+            let message = self.client.poll_matching(|_| true)?;
             self.context.with(|ctx| {
                 let _turn = self.budget.enter();
                 let hook = ctx
@@ -359,10 +380,24 @@ impl Job {
                     .ok_or(PortError::Closed)?
                     .0
                     .clone();
-                bindings::deliver(&ctx, hook, id, part)
-                    .catch(&ctx)
-                    .map_err(exception)?;
-                scheduler::checkpoint(&ctx)
+                if let Some((id, part)) = message {
+                    if matches!(
+                        part,
+                        ResponsePart::End | ResponsePart::Failed(_) | ResponsePart::Cancelled
+                    ) {
+                        self.client.forget_web(id)
+                    }
+                    bindings::deliver(&ctx, hook.clone(), id, part)
+                        .catch(&ctx)
+                        .map_err(exception)?;
+                    scheduler::checkpoint(&ctx)?;
+                }
+                if self.result.borrow().is_none() {
+                    // Zero is reserved. Request IDs start at one.
+                    hook.call::<_, ()>((0,)).catch(&ctx).map_err(exception)?;
+                    scheduler::checkpoint(&ctx)?;
+                }
+                Ok::<_, PortError>(())
             })?;
         }
         let Some(result) = self.result.borrow_mut().take() else {

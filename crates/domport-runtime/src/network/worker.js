@@ -1,4 +1,4 @@
-(function serviceWorker(invoke,send,scriptURL,scope){
+(function serviceWorker(invoke,send,scriptURL,scope,now,lifetime){
   'use strict'
   const {parse,stringify}=JSON
   const call=(op,data={})=>{
@@ -6,12 +6,28 @@
     if(!ok)throw new TypeError('Operation denied')
     return value
   }
-  class Event{constructor(type){this.type=type}}
+  class Event{
+    constructor(type,options={}){
+      this.type=String(type);this.cancelable=!!options.cancelable
+      this.defaultPrevented=false;this.target=null;this.currentTarget=null
+    }
+    preventDefault(){if(this.cancelable)this.defaultPrevented=true}
+  }
   class EventTarget{
     constructor(){this.handlers=new Map()}
     addEventListener(type,fn){const h=this.handlers.get(type)??new Set();h.add(fn);this.handlers.set(type,h)}
     removeEventListener(type,fn){this.handlers.get(type)?.delete(fn)}
-    dispatchEvent(event){for(const fn of this.handlers.get(event.type)??[])fn.call(globalThis,event)}
+    dispatchEvent(event){
+      const receiver=this===route?globalThis:this
+      event.target=receiver;event.currentTarget=receiver
+      try{
+        for(const fn of [...this.handlers.get(event.type)??[]]){
+          if(typeof fn==='function')fn.call(receiver,event)
+          else fn?.handleEvent?.(event)
+        }
+      }finally{event.currentTarget=null}
+      return !event.defaultPrevented
+    }
   }
   class DOMException extends Error{constructor(message,name){super(message);this.name=name}}
   class AbortSignal extends EventTarget{
@@ -30,10 +46,29 @@
     toString(){return this.href}
   }
   const route=new EventTarget(),requests=new Map()
+  // One due timer per native turn, followed by a microtask checkpoint.
+  // Jobs and timers share one lifetime. No timer survives event retirement.
+  const timers=new Map()
+  let nextTimer=1
+  function setTimeout(fn,delay=0,...args){
+    if(typeof fn!=='function')throw new TypeError('Expected a callback')
+    const id=nextTimer++
+    timers.set(id,{at:now()+Math.max(0,Number(delay)|0),fn,args})
+    return id
+  }
+  function clearTimeout(id){timers.delete(Number(id))}
+  function runDueTimer(){
+    const limit=now()
+    let due,first
+    for(const [id,timer] of timers){
+      if(timer.at<=limit&&(!first||timer.at<first.at)){due=id;first=timer}
+    }
+    if(first){timers.delete(due);first.fn.apply(globalThis,first.args)}
+  }
   const absolute=url=>new URL(url).href
   const url=Object.freeze(new URL(scriptURL))
   Object.assign(globalThis,{self:globalThis,location:url,origin:url.origin,registration:Object.freeze({scope}),
-    Event,EventTarget,DOMException,AbortSignal,AbortController,URL,
+    Event,EventTarget,DOMException,AbortSignal,AbortController,URL,setTimeout,clearTimeout,
     addEventListener:route.addEventListener.bind(route),removeEventListener:route.removeEventListener.bind(route),
     skipWaiting:async()=>{},clients:Object.freeze({claim:async()=>{}})})
   // Worker URLs use the same form-encoded query rules as the document.
@@ -59,8 +94,13 @@
     route.dispatchEvent(event)
     globalThis['on'+type]?.(event)
     open=false
-    await Promise.all(pending)
-    if(!request)return
+    if(!request){await Promise.all(pending);return}
+    // Fetch delivery is independent of waitUntil, including rejections.
+    // Keep this realm scheduled while its remaining lifetime work settles.
+    if(pending.length){
+      lifetime(true)
+      Promise.allSettled(pending).then(()=>lifetime(false))
+    }
     if(!response){finish({type:'fallback'});return}
     const result=await response
     if(!(result instanceof Response))throw new TypeError('Expected Response')
@@ -77,6 +117,7 @@
         })()
     operation.catch(()=>finish({type:'failed'}))
     return function deliver(id,kind,value){
+      if(id===0)return runDueTimer()
       const fn=requests.get(id)
       if(fn)fn(kind,kind==='head'?parse(value):value)
     }

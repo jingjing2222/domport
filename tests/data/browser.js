@@ -21,6 +21,19 @@
   const body=await echo.json()
   assert(body.body==='k=x+y'&&body.type.startsWith('application/x-www-form-urlencoded'),'body')
   const ctrl=new AbortController()
+  const uploadSignal=new AbortController()
+  let cancelled
+  const upload=new ReadableStream({
+    start(c){c.enqueue(Uint8Array.of(1,2))},
+    cancel(reason){cancelled=reason;return new Promise(()=>{})}
+  })
+  const uploading=fetch('/slow-cookie',{method:'POST',body:upload,signal:uploadSignal.signal})
+  await Promise.resolve()
+  assert(upload.locked,'reading upload')
+  const reason=new Error('stop upload')
+  uploadSignal.abort(reason)
+  await uploading.then(()=>assert(false,'upload continued'),e=>assert(e===reason,'upload reason'))
+  assert(cancelled===reason&&!upload.locked,'upload stream cancelled and unlocked')
   const pending=fetch('/slow-cookie',{signal:ctrl.signal})
   ctrl.abort()
   await pending.then(()=>assert(false,'did not abort'),e=>assert(e.name==='AbortError','abort '+e))
@@ -73,12 +86,15 @@
   const saved=await success(db.transaction('books').objectStore('books').get(1))
   assert(saved.title==='original'&&saved.content[2]===4,'atomic rollback')
   const write=db.transaction('books','readwrite')
-  const record={id:2,title:'final'}
+  const record={id:2,title:'final',holes:new Array(3),tail:[1,,],sparse:[,undefined,3,,]}
   record.link=record
   write.objectStore('books').put(record)
   await new Promise((resolve,reject)=>{write.oncomplete=resolve;write.onabort=reject})
   const value=await success(db.transaction('books').objectStore('books').get(2))
   assert(value.link===value,'structured data')
+  assert(value.holes.length===3&&!(0 in value.holes)&&!(2 in value.holes),'array with only holes')
+  assert(value.tail.length===2&&value.tail[0]===1&&!(1 in value.tail),'trailing array hole')
+  assert(value.sparse.length===4&&!(0 in value.sparse)&&1 in value.sparse&&value.sparse[1]===undefined&&!(3 in value.sparse),'undefined versus hole')
   db.close()
   const cache=await caches.open('pages')
   await cache.put('/document',new Response('cached 한글'))
@@ -103,5 +119,9 @@
   let bad=false
   try{await sw.register('/bad-sw.js')}catch(e){bad=true}
   assert(bad&&(await sw.getRegistration()).active.scriptURL.endsWith('/sw.js'),'keep last worker')
+  assert(await (await fetch('/background')).text()==='immediate','waitUntil rejection cancelled response')
+  assert(await (await fetch('/held')).text()==='not held','waitUntil delayed response')
+  for(let n=0;n<100&&!(await caches.match('/background-saved'));n++)await new Promise(r=>setTimeout(r,5))
+  assert(await (await caches.match('/background-saved')).text()==='later','worker lifetime retired early')
   return 'ok'
 })().then(value=>globalThis.result=value,e=>globalThis.result=String(e)+' '+e.stack)

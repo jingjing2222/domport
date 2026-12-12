@@ -69,7 +69,7 @@ async function registered(deployment) {
   // Give the UI test its own device even if headless probes used a shared simulator.
   delete env.DOMPORT_SIMULATOR
   try {
-    const child = spawn(process.execPath, ['tests/ota/activation/rn.mjs', platform, work, out, sha],
+    const child = spawn(process.execPath, ['tests/ota/activation/rn.mjs', platform, work, out, sha, stage],
       { stdio: 'inherit', env })
     const [code, signal] = await once(child, 'exit')
     assert.equal(code, 0, 'Registered RN host did not finish ' + (signal ?? code))
