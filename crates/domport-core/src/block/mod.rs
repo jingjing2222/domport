@@ -305,7 +305,7 @@ impl BlockLayout {
                     NodeKind::Text(data) => (ViewKind::Text, Some(data.clone())),
                     NodeKind::Element(tag) => match tag.as_str() {
                         "img" => (ViewKind::Image, None),
-                        "input" => (ViewKind::Editor, node.attributes.get("value").cloned()),
+                        "input" => input_view(node),
                         "textarea" => (
                             ViewKind::Editor,
                             Some(
@@ -345,6 +345,32 @@ impl BlockLayout {
             }
         }
         scene
+    }
+}
+
+// Use the same native kind for layout and editor delivery. An input button
+// does not accept keyboard text and must never receive an editor command.
+pub(crate) fn input_button(node: &NodeSnapshot) -> Option<&'static str> {
+    let kind = node.attributes.get("type")?;
+    if kind.eq_ignore_ascii_case("submit") {
+        Some("Submit")
+    } else if kind.eq_ignore_ascii_case("reset") {
+        Some("Reset")
+    } else if kind.eq_ignore_ascii_case("button") {
+        Some("")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn input_view(node: &NodeSnapshot) -> (ViewKind, Option<String>) {
+    let value = node.attributes.get("value").cloned();
+    match input_button(node) {
+        Some(label) => (
+            ViewKind::Button,
+            Some(value.unwrap_or_else(|| label.to_owned())),
+        ),
+        None => (ViewKind::Editor, value),
     }
 }
 

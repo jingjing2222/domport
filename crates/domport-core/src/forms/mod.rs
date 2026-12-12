@@ -475,6 +475,11 @@ impl Editors {
                     {
                         continue;
                     }
+                    if matches!(&node.kind,NodeKind::Element(tag) if tag=="input")
+                        && crate::block::input_button(&node).is_some()
+                    {
+                        continue;
+                    }
                     let id = node.id;
                     let Some(view) = doc.applied_view(id)? else {
                         continue;
