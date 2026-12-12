@@ -29,3 +29,7 @@ path = "tests/vm/main.rs"
 [[example]]
 name = "vm-probe"
 path = "tests/vm/probe.rs"
+
+[[example]]
+name = "bundle-probe"
+path = "../../tests/bundle/probe.rs"

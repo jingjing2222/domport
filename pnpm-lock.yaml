@@ -33,6 +33,24 @@ importers:
         specifier: 24.5.0
         version: 24.5.0
 
+  examples/web:
+    devDependencies:
+      '@domport/android':
+        specifier: workspace:*
+        version: link:../../packages/android
+      '@domport/haptics':
+        specifier: workspace:*
+        version: link:../../packages/haptics
+      '@domport/ios':
+        specifier: workspace:*
+        version: link:../../packages/ios
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
   packages/android:
     dependencies:
       '@domport/client':

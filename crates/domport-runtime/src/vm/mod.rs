@@ -37,7 +37,8 @@ struct Realm {
     budget: TurnBudget,
 }
 pub struct Vm<D: DocumentPort + 'static> {
-    realm: Option<Realm>,
+    realm: RefCell<Option<Realm>>,
+    revoked: Cell<bool>,
     entered: Cell<bool>,
     document: Rc<RefCell<D>>,
     id: DocumentId,
@@ -78,13 +79,14 @@ impl<D: DocumentPort + 'static> Vm<D> {
         })?;
         let budget = TurnBudget::install(&runtime, limits.turn_timeout);
         Ok(Self {
+            revoked: Cell::new(false),
             entered: Cell::new(false),
-            realm: Some(Realm {
+            realm: RefCell::new(Some(Realm {
                 dispatch,
                 context,
                 runtime,
                 budget,
-            }),
+            })),
             document,
             id,
             diagnostics,
@@ -97,12 +99,26 @@ impl<D: DocumentPort + 'static> Vm<D> {
         std::mem::take(&mut *self.diagnostics.borrow_mut())
     }
     pub fn collect_garbage(&self) -> PortResult<()> {
-        self.realm
-            .as_ref()
-            .ok_or(PortError::Closed)?
-            .runtime
-            .run_gc();
-        Ok(())
+        self.in_realm(|realm| {
+            realm.runtime.run_gc();
+            Ok(())
+        })
+    }
+    // QuickJS must never be locked recursively. Nested script work runs
+    // inside the current Ctx, without entering another top-level turn.
+    fn in_realm<T>(&self, run: impl FnOnce(&Realm) -> PortResult<T>) -> PortResult<T> {
+        if self.revoked.get() {
+            return Err(PortError::Closed);
+        }
+        let result = {
+            let realm = self.realm.try_borrow_mut().map_err(|_| PortError::Busy)?;
+            run(realm.as_ref().ok_or(PortError::Closed)?)
+        };
+        if self.revoked.get() {
+            self.revoke();
+            return Err(PortError::Closed);
+        }
+        result
     }
     /// Only a pristine realm may receive lexical host grants. A failed script
     /// can already have run arbitrary code, so it consumes its first turn too.
@@ -121,22 +137,23 @@ impl<D: DocumentPort + 'static> Vm<D> {
         &self,
         run: impl for<'js> FnOnce(&Ctx<'js>) -> rquickjs::Result<T>,
     ) -> PortResult<T> {
-        let realm = self.realm.as_ref().ok_or(PortError::Closed)?;
-        if self
-            .document
-            .try_borrow()
-            .map_err(|_| PortError::Busy)?
-            .identity()
-            != self.id
-        {
-            return Err(PortError::Stale);
-        }
-        self.entered.set(true);
-        let _turn = realm.budget.enter();
-        realm.context.with(|ctx| {
-            let result = run(&ctx).catch(&ctx).map_err(exception);
-            let jobs = scheduler::checkpoint(&ctx);
-            result.and_then(|value| jobs.map(|_| value))
+        self.in_realm(|realm| {
+            if self
+                .document
+                .try_borrow()
+                .map_err(|_| PortError::Busy)?
+                .identity()
+                != self.id
+            {
+                return Err(PortError::Stale);
+            }
+            self.entered.set(true);
+            let _turn = realm.budget.enter();
+            realm.context.with(|ctx| {
+                let result = run(&ctx).catch(&ctx).map_err(exception);
+                let jobs = scheduler::checkpoint(&ctx);
+                result.and_then(|value| jobs.map(|_| value))
+            })
         })
     }
     pub fn eval<T: for<'js> FromJs<'js>>(&self, source: &str) -> PortResult<T> {
@@ -156,7 +173,7 @@ impl<D: DocumentPort + 'static> Vm<D> {
     /// Returns whether the default action may run. Resolve the hit in Rust
     /// before entering JS, then release the document borrow for reentrant writes.
     pub fn click(&self, tap: Tap) -> PortResult<bool> {
-        let realm = self.realm.as_ref().ok_or(PortError::Closed)?;
+        let dispatch = self.in_realm(|realm| Ok(realm.dispatch.clone()))?;
         if tap.surface_id != self.id.surface || tap.generation != self.id.generation {
             return Err(PortError::Stale);
         }
@@ -169,14 +186,14 @@ impl<D: DocumentPort + 'static> Vm<D> {
             .map_err(|_| PortError::Busy)?
             .click(tap)?;
         self.turn(|ctx| {
-            let deliver = realm.dispatch.clone().restore(ctx)?;
+            let deliver = dispatch.restore(ctx)?;
             deliver.call((path.nodes, tap.x, tap.y, tap.monotonic_ns as f64 / 1e6))
         })
     }
     /// Keep the RefCell and its guards private. The caller cannot retain a
     /// borrow past this call, including when the VM is about to be dropped.
     pub fn with_document<T>(&self, access: impl FnOnce(&mut D) -> PortResult<T>) -> PortResult<T> {
-        if self.realm.is_none() {
+        if self.revoked.get() {
             return Err(PortError::Closed);
         }
         let mut document = self
@@ -186,13 +203,32 @@ impl<D: DocumentPort + 'static> Vm<D> {
         if document.identity() != self.id {
             return Err(PortError::Stale);
         }
-        access(&mut document)
+        let result = access(&mut document);
+        drop(document);
+        if self.revoked.get() {
+            self.revoke();
+            return Err(PortError::Closed);
+        }
+        result
+    }
+    /// Stop entry before running any external disposers. Persistent JS
+    /// values can still be dropped while their runtime is alive.
+    pub(crate) fn mark_revoked(&self) {
+        self.revoked.set(true);
+    }
+    /// If an engine callback is still borrowing the VM, finish teardown on
+    /// its return. Closing an already-closed VM is idempotent.
+    pub(crate) fn revoke(&self) {
+        self.mark_revoked();
+        if let (Ok(mut realm), Ok(mut document)) =
+            (self.realm.try_borrow_mut(), self.document.try_borrow_mut())
+            && realm.take().is_some()
+        {
+            document.close();
+        }
     }
     pub fn close(&mut self) {
-        if self.realm.take().is_some() {
-            // No borrow from with_document can overlap this exclusive call.
-            self.document.borrow_mut().close();
-        }
+        self.revoke();
     }
 }
 impl<D: DocumentPort + 'static> Drop for Vm<D> {
