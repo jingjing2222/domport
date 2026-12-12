@@ -137,6 +137,7 @@ function sessionReader() {
 // resource's preload. Identify the exact packet and the requesting session
 // separately. Keys never leave this particular run. The public labels encode
 // equality only, never the credential, query, body, or validator itself.
+const credentials = req => [req.headers.cookie, req.headers.authorization, req.headers['x-wp-nonce']]
 function captureReader(origin) {
   const routes = new Map(), variants = new Map(), requests = new Map()
   const sources = new WeakMap(), files = new Map()
@@ -147,8 +148,7 @@ function captureReader(origin) {
       return set.get(value)
     }
     const route = label(routes,JSON.stringify([req.method,req.url,sha256(payload)]))
-    const cookies = (req.headers.cookie ?? '').split(/;\s*/).sort()
-    const request = label(requests,JSON.stringify([route,cookies,req.headers['x-wp-nonce'],req.headers.authorization]))
+    const request = label(requests,JSON.stringify([route,credentials(req)]))
     if (scope.mode === 'live') {
       sources.set(response,{index:scope.log.length,request})
       if (!files.has(route)) files.set(route,{eligible:true,rows:[]})
@@ -176,9 +176,9 @@ function captureReader(origin) {
     const file = files.get(route)
     const shareable = !!(file.eligible && file.body)
     if (scope.mode === 'replay') {
-      // Refuse before delivering any response whose cookie context differs
-      // unless every original for this route is the same public asset.
-      assert(shareable || source.request === request, 'Private replay crossed request contexts')
+      // Even an immutable asset can repeat only inside its exact request
+      // context. Labels expose equality without retaining header values.
+      assert.equal(source.request,request,'Replay crossed request contexts')
       assert(shareable || !entry.reused, 'Private replay cannot repeat a response')
     }
     entry.capture = { source:source.index, route, request, variant:label(variants,key),
@@ -210,7 +210,7 @@ export async function withGateway(upstream, use, port = 0) {
       // Ordinary GET responses can carry a signed-in reader and fresh
       // nonces. The cookie order also matters for duplicate names on
       // different paths. Keep the full context private to this tape.
-      const auth = [req.headers.cookie, req.headers.authorization, req.headers['x-wp-nonce']]
+      const auth = credentials(req)
       // Preload and import can complete in either order. Conditional requests
       // must never consume the body's slot, nor a cold request receive a 304.
       // Keep the original validators in memory only, beside the private tape.
