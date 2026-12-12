@@ -123,3 +123,46 @@ fn paste_default_and_multiline_selection_are_revision_safe() -> PortResult<()> {
     assert!(vm.take_diagnostics().is_empty());
     Ok(())
 }
+
+#[test]
+fn queued_native_edit_discards_the_late_controlled_render_before_dispatch() -> PortResult<()> {
+    let (vm, mut edit) = fixture()?;
+    vm.execute("el.addEventListener('input',()=>{if(el.value==='a') el.value='obsolete'})")?;
+    edit.intent = Intent::Insert;
+    edit.text.value = "a".into();
+    edit.text.selection = 1..1;
+    vm.edit(edit.clone())?;
+    assert_eq!(vm.eval::<String>("el.value")?, "obsolete");
+    edit.sequence += 1;
+    edit.text.value = "ab".into();
+    edit.text.selection = 2..2;
+    vm.edit(edit)?;
+    assert_eq!(
+        vm.eval::<String>(
+            "JSON.stringify(events.filter(e=>e[0]==='beforeinput').map(e=>e.slice(1,3)))"
+        )?,
+        r#"[["","a"],["a","b"]]"#
+    );
+    assert_eq!(vm.eval::<String>("el.value")?, "ab");
+    Ok(())
+}
+
+#[test]
+fn unmark_supersedes_controlled_writes_from_earlier_composition() -> PortResult<()> {
+    let (vm, mut edit) = fixture()?;
+    edit.intent = Intent::Composition;
+    edit.text.value = "각".into();
+    edit.text.selection = 1..1;
+    edit.text.marked = Some(0..1);
+    vm.edit(edit.clone())?;
+    vm.execute(
+        "el.value='earlier'; el.oncompositionend=()=>{globalThis.committed=el.value;el.value+='!'}",
+    )?;
+    assert_eq!(vm.eval::<String>("el.value")?, "earlier");
+    edit.sequence += 1;
+    edit.text.marked = None;
+    vm.edit(edit)?;
+    assert_eq!(vm.eval::<String>("committed")?, "각");
+    assert_eq!(vm.eval::<String>("el.value")?, "각!");
+    Ok(())
+}

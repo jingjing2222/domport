@@ -5,7 +5,7 @@ import UIKit
 
 /// The controlled probe drives UITextInput directly. A normal launch leaves
 /// the same controls available to the device keyboard for physical review.
-final class RuntimePlaygroundController: UIViewController {
+final class RuntimePlaygroundController: UIViewController, UITextFieldDelegate {
     private let runtime = DomportDocumentRuntime()
     private lazy var host = DomportView(surfaceId: 7, runtime: runtime)
     private let status = UILabel()
@@ -37,6 +37,10 @@ final class RuntimePlaygroundController: UIViewController {
         reference.borderStyle = .roundedRect
         reference.placeholder = "Native baseline"
         view.addSubview(reference)
+        if !automated {
+            reference.delegate = self
+            reference.addTarget(self, action: #selector(baselineChanged), for: [.editingChanged, .editingDidEnd])
+        }
         host.onError = { [weak self] failure in self?.fail(failure.code) }
         host.onEditorObservation = { [weak self] event in self?.observe(event) }
         runtime.onEvent = { [weak self] event in
@@ -68,7 +72,13 @@ final class RuntimePlaygroundController: UIViewController {
     private func observe(_ event: EditorObservation) {
         events.append(["phase": event.phase, "view": event.viewId, "sequence": event.sequence,
                        "command": event.command, "intent": event.intent, "main": Thread.isMainThread])
-        if event.phase == "submitted" { lastSent = event.sequence }
+        if event.phase == "submitted" {
+            lastSent = event.sequence
+            if !automated, event.viewId == 2, let first {
+                hosted.append(manualState(first))
+                save()
+            }
+        }
         if event.phase == "applied" { lastApplied = max(lastApplied, event.sequence) }
         if first == nil { first = host.nativeEditor(id: 2) as? UITextField }
         if second == nil { second = host.nativeEditor(id: 3) as? UITextView }
@@ -96,6 +106,18 @@ final class RuntimePlaygroundController: UIViewController {
         guard let range else { return [-1, -1] }
         return [range.start, range.end].map { field.offset(from: field.beginningOfDocument, to: $0) }
     }
+
+    private func manualState(_ field: UITextField) -> [String: Any] {
+        ["value": field.text ?? "", "selection": positions(field, field.selectedTextRange),
+         "marked": positions(field, field.markedTextRange), "ns": String(DispatchTime.now().uptimeNanoseconds)]
+    }
+
+    @objc private func baselineChanged() {
+        baseline.append(manualState(reference))
+        save()
+    }
+
+    func textFieldDidChangeSelection(_ textField: UITextField) { baselineChanged() }
 
     private func run(_ field: UITextField, step: Int, retries: Int = 100) {
         guard error.isEmpty, field.isFirstResponder else { fail("lost first responder"); return }

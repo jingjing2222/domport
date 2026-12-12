@@ -43,6 +43,9 @@ export function checkEditorTrace(trace, { sha, digest, platform }) {
   assert.equal(input.filter(event => event.type === 'paste').length, 1)
   assert.deepEqual(values.slice(0, 4).map(e => e.composing), [true, true, true, true])
   assert(values.slice(0, 4).every(e => e.inputType === 'insertCompositionText' && !e.cancelable))
+  const before = input.filter(event => event.type === 'beforeinput')
+  assert.deepEqual(before.map(event => event.value), ['', 'ㄱ', '가', '각', '가가', '가', '한가', '한가a', '한가ab'])
+  assert.equal(values[7].data, 'b')
   assert.equal(values[4].inputType, 'deleteContentBackward')
   assert.equal(values[5].inputType, 'insertFromPaste')
   for (const [index, event] of input.entries()) {

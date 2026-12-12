@@ -3,6 +3,8 @@ package dev.domport.example
 import android.app.Activity
 import android.content.ClipData
 import android.os.Looper
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.ContentInfo
 import android.view.ViewGroup
 import android.view.inputmethod.BaseInputConnection
@@ -59,7 +61,19 @@ private class ImeProbe(val activity: Activity, val host: DomportView, val status
         (host.parent as ViewGroup).addView(reference, 2, android.widget.LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         runtime.loadScriptForTesting(script)
-        if (!automated) { baselineDone = true; ready(); return }
+        if (!automated) {
+            reference.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(value: Editable?) {
+                    reference.post { baseline.put(manualState(reference)); save() }
+                }
+            })
+            reference.setOnFocusChangeListener { _, _ -> baseline.put(manualState(reference)); save() }
+            baselineDone = true
+            ready()
+            return
+        }
         host.post {
             if (!reference.requestFocus()) fail("baseline focus")
             else host.postDelayed({ run(reference, 0) }, 200)
@@ -76,7 +90,10 @@ private class ImeProbe(val activity: Activity, val host: DomportView, val status
         events.put(JSONObject().put("phase", event.phase).put("view", event.viewId)
             .put("sequence", event.sequence).put("command", event.command).put("intent", event.intent)
             .put("main", Looper.myLooper() == Looper.getMainLooper()))
-        if (event.phase == "submitted") lastSent = event.sequence
+        if (event.phase == "submitted") {
+            lastSent = event.sequence
+            if (!automated && event.viewId == 2L) first?.let { hosted.put(manualState(it)); save() }
+        }
         if (event.phase == "applied") lastApplied = maxOf(lastApplied, event.sequence)
         if (first == null) first = host.nativeView(2) as? EditText
         if (second == null) second = host.nativeView(3) as? EditText
@@ -98,6 +115,12 @@ private class ImeProbe(val activity: Activity, val host: DomportView, val status
             }, 250)
         }
     }
+
+    private fun manualState(field: EditText): JSONObject = JSONObject()
+        .put("value", field.text.toString()).put("selection", JSONArray(listOf(field.selectionStart, field.selectionEnd)))
+        .put("marked", JSONArray(listOf(BaseInputConnection.getComposingSpanStart(field.text),
+            BaseInputConnection.getComposingSpanEnd(field.text))))
+        .put("ns", System.nanoTime().toString())
 
     private val operations = listOf("initial", "initial jamo", "vowel", "final", "resyllabify", "commit",
         "middle", "delete", "paste", "end", "rapid")

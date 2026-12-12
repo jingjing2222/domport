@@ -120,6 +120,9 @@ struct Control {
     dirty: bool,
     focused: bool,
     native: u64,
+    // Most recent native snapshot before controlled JS effects. The next
+    // input may already be queued before those effects reach the UI.
+    native_base: Option<(u64, Snapshot)>,
     // Earliest command valid for this particular mounted editor.
     mounted: Option<(NodeId, u64)>,
     command: u64,
@@ -243,8 +246,9 @@ impl Editors {
         }
         if field.state.marked.is_some() {
             // Script reads its assignment immediately. Keep the native IME's
-            // marked text intact until commit, and discard this assignment
-            // if a newer input arrives before it can safely be applied.
+            // marked text intact. The next IME packet, including an unmark,
+            // supersedes this assignment. A compositionend handler may commit
+            // a fresh controlled value once the OS releases its range.
             field.pending_value = Some(value);
             return Ok(());
         }
@@ -341,7 +345,7 @@ impl Editors {
         if !self.ensure(doc, id)? {
             return Err(PortError::Stale);
         }
-        let field = &self.controls[&id];
+        let field = self.controls.get_mut(&id).unwrap();
         let Some((view, floor)) = field.mounted else {
             return Err(PortError::Stale);
         };
@@ -357,7 +361,11 @@ impl Editors {
             return Err(PortError::Invalid);
         }
         event.text.normalize_selection();
-        let old = &field.state;
+        let stale = field
+            .native_base
+            .as_ref()
+            .filter(|(command, _)| event.based_on < field.command && event.based_on <= *command);
+        let old = stale.map_or(&field.state, |(_, state)| state);
         let new = &event.text;
         let changed = old.value != new.value;
         if changed && field.config.read_only {
@@ -393,10 +401,17 @@ impl Editors {
             _ if !removed.is_empty() && inserted.is_empty() => "deleteContentBackward",
             _ => "insertText",
         };
+        let previous = old.clone();
+        // beforeinput and its data must describe the actual preceding native
+        // contents, even when a controlled JS write was in flight.
+        if stale.is_some() {
+            field.state = previous.clone();
+        }
+        field.pending_value = None;
         Ok(Pending {
             node: id,
             edit: event,
-            previous: old.clone(),
+            previous,
             inserted,
             input_type,
             selection_changed,
@@ -426,25 +441,16 @@ impl Editors {
             }
         }
         if allow {
-            let deferred = field.pending_value.take();
+            field.pending_value = None;
             field.state = step.edit.text.clone();
             field.dirty |= step.changed;
-            if step.ended
-                && !step.changed
-                && let Some(value) = deferred
-            {
-                let end = length(&value);
-                field.state = Snapshot {
-                    value,
-                    selection: end..end,
-                    ..Default::default()
-                };
-                field.dirty = true;
-            }
         }
         // Even a cancellation has an acknowledgment. A later native edit
         // will already have moved beyond its base and reject this rollback.
-        self.publish(step.node)
+        self.publish(step.node)?;
+        let field = self.controls.get_mut(&step.node).unwrap();
+        field.native_base = Some((field.command, field.state.clone()));
+        Ok(())
     }
 
     pub fn plan<T>(
@@ -483,6 +489,7 @@ impl Editors {
                 if !seen.contains(id) {
                     field.mounted = None;
                     field.native = 0;
+                    field.native_base = None;
                     field.focused = false;
                     field.state.marked = None;
                     field.pending_value = None;

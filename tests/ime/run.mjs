@@ -30,6 +30,8 @@ for (const test of ['utf16_replacements_share_w03_grapheme_boundaries',
   'canceled_edit_and_malformed_ranges_cannot_consume_a_newer_edit',
   'editor_input_rejects_unacknowledged_wrong_generation_and_duplicate_packets',
   'korean_recomposition_preserves_value_and_composition_event_order',
+  'unmark_supersedes_controlled_writes_from_earlier_composition',
+  'queued_native_edit_discards_the_late_controlled_render_before_dispatch',
   'paste_default_and_multiline_selection_are_revision_safe']) assert(host.includes(test + ' ... ok'), test)
 
 function verify(trace) {
