@@ -249,6 +249,9 @@ impl Client {
         let url = self.document_url()?;
         self.jar(&url)?.set(&url, value, true, self.same_site(&url))
     }
+    pub(crate) fn module_preload_matches_import(&self) -> bool {
+        security::module_preload_matches_import(&self.headers)
+    }
     pub fn check_inline(
         &self,
         destination: &str,

@@ -13,11 +13,22 @@ pub enum Dispatch {
     Cancelled(RequestId),
 }
 impl Resources {
+    fn check_client(&self, client: &Client) -> PortResult<()> {
+        if let Some(expected) = &self.client {
+            let owner = expected.upgrade().ok_or(PortError::Stale)?;
+            if !std::ptr::eq(owner.as_ref(), client) {
+                return Err(PortError::Denied);
+            }
+        }
+        Ok(())
+    }
+
     pub fn submit_to(
         &mut self,
         client: &Client,
         mut observe: impl FnMut(Dispatch),
     ) -> PortResult<bool> {
+        self.check_client(client)?;
         let mut progress = false;
         for _ in 0..64 {
             let Some(cmd) = self.next_command() else {
@@ -68,6 +79,7 @@ impl Resources {
         mut observe: impl FnMut(RequestId, &ResponsePart),
     ) -> PortResult<bool> {
         self.check()?;
+        self.check_client(client)?;
         let mut progress = false;
         for _ in 0..64 {
             let Some(delivery) = client.poll_resource()? else {
