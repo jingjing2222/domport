@@ -133,7 +133,7 @@ export function captureFonts() {
   return sources
 }
 
-export async function inspect(browser, viewport, scene, url, intercept, release, onReady) {
+export async function inspect(browser, viewport, scene, url, intercept, release, onReady, observe) {
   const role = roles[scene]
   const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height },
     deviceScaleFactor: viewport.scale, hasTouch: true, serviceWorkers: 'block', ignoreHTTPSErrors: Boolean(release || onReady) })
@@ -159,6 +159,7 @@ export async function inspect(browser, viewport, scene, url, intercept, release,
     if (release) {
       first = await describe(page, role.body)
       assert.equal(first.marker.text, 'Clear skies • 맑음')
+      await observe?.(page, 'first', first)
       await release()
     }
     await page.waitForLoadState('load')
@@ -179,6 +180,7 @@ export async function inspect(browser, viewport, scene, url, intercept, release,
     const fontSources = await page.evaluate(captureFonts)
     const before = await describe(page, role.body, role.tap)
     assert.deepEqual(before.viewport, viewport, 'Reference CSS viewport did not match the host')
+    await observe?.(page, 'before', before)
     if (!release) await onReady?.()
     const { tap } = before
     const [x, y, w, h] = tap.rect
@@ -199,6 +201,7 @@ export async function inspect(browser, viewport, scene, url, intercept, release,
       await page.waitForURL('**/paths/ridge.html')
     }
     const after = await describe(page, role.response)
+    await observe?.(page, 'after', after)
     assert.deepEqual(after.viewport, viewport)
     assert.deepEqual(errors, [])
     return { viewport, fontSources, body: (first ?? before).marker, tap: { ...tap, label: tap.text },

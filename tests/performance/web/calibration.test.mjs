@@ -1,0 +1,82 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { installCalibration, verifyCalibration, verifyCalibratedTrial } from './calibration.mjs'
+import { canonical, digest } from './visual.mjs'
+
+// Validator-only fixtures. Neither test creates a timing sample.
+test('collector code contains selectors and identities, never response bodies or desktop geometry', () => {
+  const assets = mkdtempSync(join(tmpdir(), 'dp-calibration-'))
+  const key = 'streaming'
+  const origin = 'https://127.0.0.1:24991'
+  const entry = '/stream'
+  const route = { method: 'GET', route: entry, bytes: 3, sha256: digest('abc') }
+  const resources = [{...route,routeSHA256:digest('GET ' + entry)}]
+  const payloadSHA256 = digest(canonical(resources))
+  const originSHA256 = digest(canonical({ origin,entry }))
+  const view = Object.fromEntries(['first','before','after'].map(phase => [phase, {
+    marker:{selector:'#'+phase, text:'Text', rect:[533.281,1,1,1]},
+    ...(phase === 'before' ? {tap:{selector:'#button'}} : {})
+  }]))
+  const scenes = { [key]:{ key, scene:key, view, resources, originSHA256, payloadSHA256 } }
+  const source = { key:'test-secret', scenes: { [key]:{ key, origin,entry,payloadSHA256,routes:[{
+    ...route,headers:[['set-cookie','private-response-value']]
+  }] } } }
+  try {
+    writeFileSync(join(assets,'web.json'),JSON.stringify(source),{ mode:0o600 })
+    const altered = structuredClone(scenes)
+    altered[key].resources[0].bytes++
+    assert.throws(() => installCalibration({assets,scenes:altered}))
+    const recipes = installCalibration({assets,scenes})
+    const file = join(assets,'calibration.json')
+    assert.equal(statSync(file).mode & 0o077,0)
+    const bytes = readFileSync(file,'utf8')
+    assert.doesNotMatch(bytes,/test-secret|private-response-value|533\.281/)
+    const scripts = JSON.parse(bytes)
+    assert.deepEqual(Object.keys(scripts[key]),['first','before','after'])
+    for (const [phase,script] of Object.entries(scripts[key])) {
+      assert.equal(recipes[key][phase],digest(script))
+      assert.ok(script.includes('#'+phase))
+    }
+    assert.throws(() => installCalibration({assets,scenes}),/EEXIST/)
+    assert.doesNotMatch(JSON.stringify(recipes),/https|secret|button/)
+  } finally { rmSync(assets,{recursive:true,force:true}) }
+})
+
+test('a measured trial must reuse the original input, device, fonts and WebView without a collector', () => {
+  const sha = 'd'.repeat(40)
+  const viewport = {width:411,height:845,scale:2.625}
+  const payloadSHA256 = digest('payload')
+  const viewSHA256 = digest('device view')
+  const key = 'plain-mpa'
+  const device = null
+  const environment = { model:'Pixel', osBuild:'build', textScale:1, webview:'133.1',
+    fonts:[digest('font')], faces:[], scale:viewport.scale, viewport:[411,845] }
+  const trial = { key, payloadSHA256 }
+  const row = {sha,environment,observed:{bounds:[1080,2400]},payloadSHA256,trial}
+  const {scale, ...common} = environment
+  const provenance = {sha,device,platform:'android',viewport,entries:{
+    [key]:{payloadSHA256, viewSHA256,inputFonts:[],environment:{...common,viewport,bounds:row.observed}}
+  }}
+  assert.equal(verifyCalibratedTrial({row,provenance,device}),viewSHA256)
+  for (const change of [
+    copy => { copy.environment.fonts = [] },
+    copy => { copy.environment.webview = '133.2' },
+    copy => { copy.environment.scale = 3 },
+    copy => { copy.environment.textScale = 2 },
+    copy => { copy.environment.model = 'Another' },
+    copy => { copy.observed.bounds[0]++ },
+    copy => { copy.trial.payloadSHA256 = digest('replacement') },
+    copy => { copy.calibration = {} },
+    copy => { copy.calibrationScripts = {} }
+  ]) {
+    const copy = structuredClone(row)
+    change(copy)
+    assert.throws(() => verifyCalibratedTrial({row:copy,provenance,device}))
+  }
+  assert.throws(() => verifyCalibratedTrial({row,provenance,device:{physical:true}}))
+  assert.throws(() => verifyCalibration({sha,stage:'integration',platform:'android',physical:false,
+    viewport,device,rows:[],recipes:{},identity:{caSHA256:digest('a'),leafSHA256:digest('b')}}))
+})

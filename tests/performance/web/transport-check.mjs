@@ -9,7 +9,8 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { withReferenceBrowsers } from '../../harness/services.mjs'
 import { exchange } from '../../sites/wordpress/gateway.mjs'
-import { inspect } from './visual.mjs'
+import { digest, inspect } from './visual.mjs'
+import { installCalibration } from './calibration.mjs'
 import { rehearseWeb, renewWebIdentity, verifyWebTrial, webKeys } from './index.mjs'
 
 const root = dirname(fileURLToPath(import.meta.url))
@@ -73,7 +74,7 @@ function command(assets, scene, host, cache) {
 // Real GETs and same-process navigation, without replacing a module, action
 // or document. Browser trust exceptions are restricted to the captured origin.
 // Use a second strict TLS client for positive and wrong-CA checks.
-async function visit(browser, prepared, scene) {
+async function visit(browser, prepared, scene, expressions) {
   const start = command(prepared.assets, scene, 'webview', 'cold-reset')
   const { trial } = start
   const init = await invoke(start)
@@ -87,10 +88,25 @@ async function visit(browser, prepared, scene) {
     await assert.rejects(exchange(init.url), { code: /CERT|UNABLE_TO_VERIFY/ })
     await invoke({ op: 'bodyVisible' }, -2)
     const visible = () => op('bodyVisible')
+    const observations = []
+    const observe = async (page, phase, reference) => {
+      const captured = await page.evaluate(expressions[phase])
+      assert.ok(captured, 'Unready calibration state in ' + phase)
+      assert.deepEqual(captured.marker, reference.marker)
+      assert.deepEqual(captured.tap, reference.tap)
+      assert.deepEqual(captured.viewport, reference.viewport)
+      assert.deepEqual(captured.items, scene.view[phase].items)
+      assert.deepEqual(captured.fonts, scene.view.fonts)
+      assert.equal(captured.documentScale, 1)
+      assert.ok(captured.visualViewport.width > 0 && captured.visualViewport.height > 0)
+      assert.ok(!JSON.stringify(captured).includes(init.origin))
+      observations.push(phase)
+    }
     const view = await inspect(browser, viewport, scene.scene, init.url, route => {
       assert.ok(new URL(route.request().url()).origin === init.origin)
       return route.continue()
-    }, scene.scene === 'streaming' ? visible : undefined, visible)
+    }, scene.scene === 'streaming' ? visible : undefined, visible, observe)
+    assert.deepEqual(observations, Object.keys(expressions))
     assert.deepEqual(view.tap.rect, scene.view.tap.rect)
     assert.equal(view.after.marker.text, scene.view.after.marker.text)
     await invoke({ op: 'bodyVisible' }, -2)
@@ -149,11 +165,19 @@ try {
   prepared = await rehearseWeb({ out, sha, stage: 'integration', platform, viewport }, selected)
   const report = readFileSync(join(out, 'web-rehearsal.json'), 'utf8')
   assert.ok(!/PRIVATE KEY|BEGIN CERTIFICATE|restNonce|ajaxNonce|wpnonce|set-cookie|[?&]ver=/i.test(report))
+  const recipes = installCalibration(prepared)
+  const expressions = JSON.parse(readFileSync(join(prepared.assets, 'calibration.json')))
+  for (const [key, script] of Object.entries(expressions)) {
+    for (const [phase, source] of Object.entries(script)) {
+      assert.equal(digest(source), recipes[key][phase])
+      assert.ok(!/PRIVATE KEY|BEGIN CERTIFICATE|restNonce|ajaxNonce|wpnonce|set-cookie/i.test(source))
+    }
+  }
   await withReferenceBrowsers(async (browser, name) => {
     if (name !== engine) return
     for (const key of selected) {
       const scene = prepared.scenes[key]
-      await visit(browser, prepared, scene)
+      await visit(browser, prepared, scene, expressions[key])
       await control(prepared, scene)
       console.error('Validated real TLS and altered traces for', key, name)
     }
@@ -161,6 +185,7 @@ try {
   const fresh = renewWebIdentity(prepared)
   try {
     assert.deepEqual(fresh.scenes, prepared.scenes)
+    assert.ok(!existsSync(join(fresh.assets, 'calibration.json')))
     assert.notEqual(fresh.identity.caSHA256, prepared.identity.caSHA256)
     assert.notEqual(fresh.identity.leafSHA256, prepared.identity.leafSHA256)
     const scene = prepared.scenes['plain-mpa']

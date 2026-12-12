@@ -124,3 +124,40 @@ loopback TLS, streaming, stale events and altered traces. The explicit
 WordPress flag adds Docker-backed deployments and all six dependency
 graphs. These checks do not start without the feature. `rehearseWeb`
 writes `web-rehearsal.json`, which cannot serve as a physical result.
+
+## Calibrating the native peer
+
+Keep the desktop descriptors and their digests as independent inputs. After
+measuring the device bounds and before constructing the trial schedule, run
+one separate calibration cell on the target WebView. Call
+`installCalibration({assets, scenes})` on a private copy with its own TLS
+identity. Retain only the returned per-phase expression hashes as recipes.
+The file `calibration.json` contains private resource paths and belongs only
+in that disposable app. A measured app must never contain this file.
+
+Set `schedule.calibration` to true for the separate cell numbered zero.
+It contains one cold WebView navigation per remote key, no local scenes,
+no warmups and no performance samples. The stock WebView evaluates each
+expression only on the corresponding loaded document. Null means the
+requested state is not ready. An exception or expired deadline fails the
+capture. Use the following sequence.
+
+1. For streaming, capture `first` on the early document and wait for actual
+   presentation before marking the body visible and releasing the gate.
+2. Capture `before` on the loaded document. Confirm displayed content and
+   use the observed `before.tap.rect` to make a real tap.
+3. Capture `after` once the page has responded. Copy each returned frame
+   unchanged into `row.calibration` under its phase and record the executed
+   UTF-8 source hash under the same key in `row.calibrationScripts`.
+
+The collector reads visual bounds, visible text, nested same-origin frames,
+image identities and loaded font faces. It does not receive desktop geometry,
+change the document or trigger input. Archive the raw device evidence and
+server receipts beside the original inputs. `verifyCalibration` checks every
+phase and payload, then returns the device templates and their provenance.
+Use these fixed templates for the entire series. `verifyCalibratedTrial`
+requires the same device record, WebView version, font identities, viewport,
+text scale and source payload. Check its returned hash against the canonical
+serialized view in that trial. Recompute both checks from the archived inputs
+during review. Reject a changed calibration, an observer in a measured row
+or an incompatible input. Calibration never supplies a performance verdict.
