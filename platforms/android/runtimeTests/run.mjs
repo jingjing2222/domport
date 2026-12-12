@@ -1,3 +1,4 @@
+import { bridge } from './bridge.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -211,7 +212,9 @@ try {
   const lib = exec('unzip',['-p',apk,'lib/'+abi+'/libdomport_android.so'])
   assert.equal(lib.readUInt32BE(),0x7f454c46)
   const cases = [await run(false),await run(true),await run(false,true)]
-  json('observations.json',{sha,stage,platform,device,osBuild,abi,apk:digest(readFileSync(apk)),runtime:digest(lib),cases})
+  const apkDigest = digest(readFileSync(apk))
+  const queue = await bridge({sha,out,abi,serial})
+  json('observations.json',{sha,stage,platform,device,osBuild,abi,apk:apkDigest,runtime:digest(lib),cases,queue})
   json('result.json',{sha,status:'PASS',evidence:'observations.json'})
   console.log('Native Android JNI',sha,cases)
 } catch (error) {
