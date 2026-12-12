@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { git } from '../../../harness/log.mjs'
+import { instrument, viewportIOS } from './index.mjs'
+import { save, verifyIOS, viewportOf } from './verify.mjs'
+
+const sha='f'.repeat(40)
+const position={bounds:[393.5,900],insets:[0,46,0,34],content:[0,46,393,820],remainder:[.5,0],scale:3}
+const viewport={width:393,height:820,scale:3}
+const ms=n=>String(n*1e6)
+const folder=t=>{
+  const out=mkdtempSync(join(tmpdir(),'domport-scenes-unit-'))
+  t.after(()=>rmSync(out,{force:true,recursive:true}))
+  return out
+}
+
+test('the viewport is measured inside system insets with the fractional remainder retained',()=>{
+  assert.deepEqual(viewportOf(position),viewport)
+  assert.throws(()=>viewportOf({...position,content:[0,0,393,820]}))
+  assert.throws(()=>viewportOf({...position,remainder:[0,0]}))
+})
+
+test('missing physical selection blocks the driver before compilation',async t=>{
+  const out=folder(t)
+  const old=process.env.DOMPORT_PHYSICAL_RUN
+  delete process.env.DOMPORT_PHYSICAL_RUN
+  try {
+    await assert.rejects(viewportIOS({out,sha:git('rev-parse','HEAD'),platform:'ios',physical:true,stage:'w13'}),
+      {code:'DOMPORT_UNAVAILABLE'})
+  } finally {
+    if(old!==undefined)process.env.DOMPORT_PHYSICAL_RUN=old
+  }
+})
+
+test('temporary pointer timing surrounds only the single real dispatch',t=>{
+  const root=folder(t)
+  const temp=join(root,'Runtime/DocumentThread.swift')
+  const original=readFileSync(new URL('../../../../platforms/ios/Runtime/DocumentThread.swift',import.meta.url),'utf8')
+  mkdirSync(join(root,'Runtime'))
+  writeFileSync(temp,original)
+  instrument(root)
+  const code=readFileSync(temp,'utf8')
+  assert.equal(code.match(/dp_pointer\(handle, sample\)/g).length,1)
+  assert(code.indexOf('let pointerStart')<code.indexOf('dp_pointer(handle, sample)'))
+  assert(code.indexOf('phase: "pointerDown"')>code.indexOf('dp_pointer(handle, sample)'))
+  writeFileSync(temp,original+original)
+  assert.throws(()=>instrument(root))
+})
+
+function capture(t, change=()=>{}) {
+  const out=folder(t)
+  mkdirSync(join(out,'ios'))
+  const metadata={binary:'a'.repeat(64),archive:'b'.repeat(64),appId:'dev.domport.scenes.r'+'a'.repeat(16),
+    sha,physical:false,stage:'integration'}
+  const trial={index:123,cell:7,host:'domport',scene:'scroll-200ms'}
+  const schedule={sha,physical:false,stage:'integration',trials:[trial],cell:7,viewport,platform:'ios'}
+  function marker(hex,lower,at) {
+    return {earliestNs:ms(lower),sampleStartNs:ms(at-2),latestNs:ms(at),
+      samples:1,ink:200,rect:[0,0,190,48],pixelSHA256:hex.repeat(64),regionSHA256:hex.repeat(64)}
+  }
+  const raw = {
+    trial,sha,status:'PASS',observed:position,
+    environment:{viewport:[393,820],scale:3,fonts:[],glyphs:[],webGlyphs:[]},
+    clock:{entry:ms(100),body:ms(200),input:ms(300),inputDispatch:ms(302),
+      response:ms(360),settled:ms(5200),settledEnd:ms(5202)},
+    contacts:[{phase:0,hardwareNs:ms(250),dispatchNs:ms(251),x:90,y:25},
+      {phase:3,hardwareNs:ms(300),dispatchNs:ms(302),x:90,y:25}],
+    timebase:{startNs:ms(110),endNs:ms(111),mediaNs:ms(110),uptimeNs:ms(111),displayNs:ms(99)},
+    tap:{x:90,y:25},
+    display:{method:'XCUIApplication.screenshot',quantized:true,before:marker('1',100,200),after:marker('2',300,360),
+      change:{before:'1'.repeat(64),after:'2'.repeat(64),rect:[0,0,190,48]}},
+    memory:{metric:'phys_footprint',idle:{pid:3,children:[],self:12000,complete:true,time:ms(99)},
+      settled:{pid:3,children:[],self:13000,complete:true,time:ms(5201)}},
+    scroll:{start:ms(400),end:ms(611),frames:2,touchNs:ms(398),offsetBefore:1,offsetAfter:25,
+      samples:[{time:ms(410),callback:ms(412),offset:1},{time:ms(430),callback:ms(432),offset:25}],
+      receipt:{source:'dp_pointer',durationNs:ms(211),viewId:5,sequence:2}}
+  }
+  change(raw)
+  const original=[save(out,'ios/row-123.json',raw)]
+  const sources=save(out,'ios/sources.json',{protocol:1,metadata,viewport,cell:7,original,instruments:null})
+  return {out,schedule,rows:[structuredClone(raw)],record:{...metadata,sources,count:1}}
+}
+
+test('global trial indices survive archive replay and every copy is checked',t=>{
+  const input=capture(t)
+  assert.deepEqual(verifyIOS(input),input.rows)
+  input.rows[0].clock.body=ms(180)
+  assert.throws(()=>verifyIOS(input),/substituted/)
+  writeFileSync(join(input.out,'ios/row-123.json'),'{}')
+  assert.throws(()=>verifyIOS(input),/changed/)
+})
+
+test('matching claimed copies cannot substitute for observed pixels, touches or motion', t=>{
+  for (const change of [
+    row=>{row.display.change.before=row.display.change.after},
+    row=>{row.clock.input=row.clock.inputDispatch},
+    row=>{row.contacts[0].x=100},
+    row=>{row.scroll.samples.reverse()},
+    row=>{row.scroll.receipt.durationNs=ms(5)},
+    row=>{row.memory.settled.children=[1]},
+    row=>{row.timebase.mediaNs=ms(5)}
+  ]) assert.throws(()=>verifyIOS(capture(t,change)))
+})
+
+test('a WK raster needs one matching native face set and measured advances', t => {
+  const raster='5'.repeat(64),file='3'.repeat(64)
+  const browser=(row,alter=()=>{})=>{
+    row.trial={...row.trial,host:'webview',scene:'hangul-paragraph'}
+    row.environment.fonts=[file]
+    row.environment.webGlyphs=[{
+      width:40,height:40,advance:22,matched:true,loaded:true,ink:true,
+      fontSHA256:'6'.repeat(64),pixelSHA256:raster,
+      candidates:[{files:[file],names:['ObservedFont'],advance:22,pixelSHA256:raster}]
+    }]
+    row.memory.idle.complete=false
+    row.memory.settled.complete=false
+    row.unavailable=[]
+    alter(row.environment.webGlyphs[0])
+  }
+  const web=(alter)=>{
+    const data=capture(t,row=>browser(row,alter))
+    data.schedule.trials[0]=data.rows[0].trial
+    return data
+  }
+  assert.equal(verifyIOS(web())[0].environment.fonts[0],file)
+  for(const edit of [
+    run=>{run.loaded=false},
+    run=>{run.candidates[0].advance=23},
+    run=>{run.pixelSHA256='9'.repeat(64)},
+    run=>{run.candidates.push({...run.candidates[0],files:['8'.repeat(64)]})}
+  ])assert.throws(()=>verifyIOS(web(edit)))
+})
