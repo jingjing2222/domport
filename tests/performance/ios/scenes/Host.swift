@@ -128,11 +128,19 @@
         decisionHandler(allowed ? .allow : .cancel)
     }
 
-    private func inspect(_ script: String) async throws -> JSONRow? {
+    private func inspect(_ script: String, objectResult: Bool = false) async throws -> JSONRow? {
         guard let web else { throw ProbeError.protocolError }
         let result: Data? = try await withCheckedThrowingContinuation { continuation in
             web.evaluateJavaScript(script) { object, error in
                 if error != nil { continuation.resume(throwing: ProbeError.lifecycle) }
+                else if objectResult, let object, !(object is NSNull) {
+                    guard JSONSerialization.isValidJSONObject(object),
+                          let encoded = try? JSONSerialization.data(withJSONObject: object) else {
+                        continuation.resume(throwing: ProbeError.protocolError)
+                        return
+                    }
+                    continuation.resume(returning: encoded)
+                }
                 else if let data = (object as? String)?.data(using: .utf8) { continuation.resume(returning: data) }
                 else { continuation.resume(returning: nil) }
             }
@@ -174,6 +182,31 @@
             return nil
         }
         return observed
+    }
+
+    /// Device reference capture runs in a different application from the
+    /// measured WebView. Wait for exactly the requested, settled DOM phase.
+    func reference(_ expression: String, early: Bool) async throws -> JSONRow {
+        guard let web, !expression.isEmpty else { throw ProbeError.preparation }
+        let end = now() + 20_000_000_000
+        while now() < end {
+            guard !failed else { throw ProbeError.lifecycle }
+            if commits > 0 && (early || complete), let result = try await inspect(expression, objectResult: true) {
+                guard let viewport = result["viewport"] as? JSONRow,
+                      let width = viewport["width"] as? Int, let height = viewport["height"] as? Int,
+                      let scale = viewport["scale"] as? CGFloat, let screen = web.window?.windowScene?.screen,
+                      scale == screen.scale, result["marker"] is JSONRow,
+                      result["items"] is [JSONRow] else { throw ProbeError.protocolError }
+                if width == Int(web.bounds.width), height == Int(web.bounds.height) {
+                    return result
+                }
+                guard early, peer.streaming, web.pageZoom == 1, width > Int(web.bounds.width)
+                else { throw ProbeError.display }
+                web.pageZoom = CGFloat(width)/web.bounds.width
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw ProbeError.deadline
     }
 
     func marker(_ descriptor: JSONRow, ready: Bool) async throws -> JSONRow {

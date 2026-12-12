@@ -19,12 +19,24 @@ const identifier = () => 'dev.domport.scenes.r' + randomBytes(16).toString('hex'
 
 // The app gets a fresh, explicitly enumerated sandbox. Never copy the
 // source tree, signatures, project keys or other run directories into it.
+export function calibrationInput(schedule) {
+  if (schedule.calibration == null || schedule.calibration === false) return []
+  assert.equal(schedule.calibration,true)
+  const {trials}=schedule
+  assert(trials.length > 0 && trials.every(trial =>
+    trial.host === 'webview' && trial.source === 'web' && trial.cache === 'cold-reset' &&
+    trial.warmup === false && typeof trial.key === 'string'))
+  assert.equal(new Set(trials.map(trial=>trial.key)).size,trials.length)
+  return ['calibration.json']
+}
+
 function inputs(source, assets, schedule) {
   const files = ['plan.json']
   save(assets, 'plan.json', schedule)
+  const calibration = calibrationInput(schedule)
   if (!schedule.trials.length) return files
   const views = JSON.parse(readFileSync(join(source,'views.json')))
-  const selected = new Set(['views.json'])
+  const selected = new Set(['views.json', ...calibration])
   let web = false
   for (const trial of schedule.trials) {
     const { view, payloadSHA256 } = views[trial.key]
@@ -152,7 +164,7 @@ export async function runIOS(opts) {
   assert(isAbsolute(assets) && typeof onTrial === 'function')
   assert.deepEqual(schedule.viewport,viewport)
   assert(schedule.trials.length > 0)
-  const directory = schedule.physical && process.env.DOMPORT_IOS_INSTRUMENTS_DIR
+  const directory = schedule.physical && !schedule.calibration && process.env.DOMPORT_IOS_INSTRUMENTS_DIR
   if (directory) assert(isAbsolute(directory))
   const rows = []
   const original = []

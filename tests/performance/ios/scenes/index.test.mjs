@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { git } from '../../../harness/log.mjs'
-import { instrument, viewportIOS } from './index.mjs'
+import { calibrationInput, instrument, viewportIOS } from './index.mjs'
 import { save, verifyIOS, viewportOf } from './verify.mjs'
 
 const sha='f'.repeat(40)
@@ -16,6 +16,17 @@ const folder=t=>{
   t.after(()=>rmSync(out,{force:true,recursive:true}))
   return out
 }
+
+test('calibration assets cannot enter measured or mixed-host schedules',()=>{
+  const first={host:'webview',source:'web',key:'react',cache:'cold-reset',warmup:false}
+  const trials=[first,{...first,key:'streaming'}]
+  assert.deepEqual(calibrationInput({trials}),[])
+  assert.deepEqual(calibrationInput({trials,calibration:true}),['calibration.json'])
+  for(const altered of [{host:'native'},{host:'domport'},{cache:'warm-primed'},{warmup:true},{source:'local'}]) {
+    assert.throws(()=>calibrationInput({trials:[{...first,...altered}],calibration:true}))
+  }
+  assert.throws(()=>calibrationInput({trials:[first,first],calibration:true}))
+})
 
 test('the viewport is measured inside system insets with the fractional remainder retained',()=>{
   assert.deepEqual(viewportOf(position),viewport)
@@ -132,4 +143,33 @@ test('a WK raster needs one matching native face set and measured advances', t =
     run=>{run.pixelSHA256='9'.repeat(64)},
     run=>{run.candidates.push({...run.candidates[0],files:['8'.repeat(64)]})}
   ])assert.throws(()=>verifyIOS(web(edit)))
+})
+
+test('offline calibration binds each device phase, script and screen observation', t => {
+  function fixture(edit=()=>{}) {
+    const input=capture(t,row=>{
+      row.trial={...row.trial,host:'webview',source:'web',scene:'plain-mpa',cache:'cold-reset',warmup:false}
+      row.memory.idle.complete=row.memory.settled.complete=false
+      delete row.scroll
+      const marker={selector:'h1',rect:[0,0,190,48],text:'heading'}
+      row.display.before.text=row.display.after.text=marker.text
+      const frame={viewport,items:[],marker,documentScale:1}
+      row.calibration={before:{...frame,tap:{rect:[0,1,180,48]}},after:structuredClone(frame)}
+      row.calibrationScripts={before:'3'.repeat(64),after:'4'.repeat(64)}
+      edit(row)
+    })
+    input.schedule.trials[0]=input.rows[0].trial
+    input.schedule.calibration=true
+    return input
+  }
+  const input=fixture()
+  assert.deepEqual(verifyIOS(input),input.rows)
+  input.schedule.calibration=false
+  assert.throws(()=>verifyIOS(input))
+  for(const edit of [
+    row=>{delete row.calibrationScripts.after},
+    row=>{row.calibration.after.marker.rect[0]=2},
+    row=>{row.calibration.before.tap.rect[0]=2},
+    row=>{row.calibration.before.documentScale=0}
+  ]) assert.throws(()=>verifyIOS(fixture(edit)))
 })

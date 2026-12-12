@@ -25,6 +25,13 @@ the complete prepared scene and perform the actual asynchronous button
 request. All entry requests, document failures and indicator delays remain
 in the results.
 
+Device calibration uses a separate cold WebView app. Its private inputs
+include one expression per required phase of each web scene. It retains
+the original frames, observes the actual marker through the display and
+exercises the calibrated target with a tap. Replayed screenshots and taps
+are checked against those frames. Only this calibration app receives the
+expressions. Native, Domport and measured WebView runs exclude them.
+
 The XCUITest runner lives outside the application. It samples the marker
 reported by the live peer and records the lower and upper exposure bounds.
 Tap and drag use real UI coordinates in the measured, inset safe area.

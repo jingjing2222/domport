@@ -66,7 +66,9 @@
         let idle = UIApplication.shared.isIdleTimerDisabled
         UIApplication.shared.isIdleTimerDisabled = true
         defer { UIApplication.shared.isIdleTimerDisabled = idle }
-        if physical && FileManager.default.fileExists(atPath: assets.appendingPathComponent("capture.enabled").path) {
+        let calibrating = plan["calibration"] as? Bool == true
+        let expressions = calibrating ? try load("calibration.json") : nil
+        if !calibrating && physical && FileManager.default.fileExists(atPath: assets.appendingPathComponent("capture.enabled").path) {
             try saveRecord(["sha": sha, "pid": ProcessInfo.processInfo.processIdentifier], name: "capture")
             try await Task.sleep(for: .seconds(30))
         }
@@ -89,7 +91,11 @@
                 let peer = try Peer(trial, assets: assets, catalog: views, sha: sha, stage: stage)
                 self.peer = peer
                 output["payloadSHA256"] = peer.payload
-                try await measure(peer, trial, prepareStart, directory, expected, rate, window, socket, sha)
+                let scripts = expressions?[trial["key"] as? String ?? ""] as? [String: String]
+                guard !calibrating || (scripts != nil && peer.host == "webview" && peer.page == nil &&
+                                       trial["cache"] as? String == "cold-reset" && trial["warmup"] as? Bool == false)
+                else { throw ProbeError.preparation }
+                try await measure(peer, trial, prepareStart, directory, expected, rate, window, socket, sha, scripts)
             } catch {
                 failure = (error as? ProbeError).map { String(describing: $0) } ?? "Scene preparation failed"
             }
@@ -143,7 +149,7 @@
 
     private func measure(_ peer: Peer, _ trial: JSONRow, _ prepareStart: UInt64, _ directory: URL,
                          _ expected: JSONRow, _ rate: Int, _ window: SampleWindow,
-                         _ socket: ProbeSocket, _ sha: String) async throws {
+                         _ socket: ProbeSocket, _ sha: String, _ scripts: [String: String]?) async throws {
         let (frame, observed) = try measureViewport(view)
         let origin = view.convert(frame.origin, to: window)
         let scale = window.windowScene!.screen.scale
@@ -197,10 +203,33 @@
         let entry = now()
         try scene.enter(view, frame: frame)
         interval("entry", entry, now())
-        let (first, body) = try await sample(scene, bodyDescriptor, entry)
+        // Collect mobile reference geometry only on a dedicated cold
+        // WebView run. Measured applications do not receive this file.
+        var references = [String: JSONRow]()
+        var expressionDigests = [String: String]()
+        func capture(_ phase: String) async throws {
+            guard let scripts else { return }
+            guard let expression = scripts[phase] else { throw ProbeError.protocolError }
+            expressionDigests[phase] = fingerprint(Data(expression.utf8))
+            output["calibrationScripts"] = expressionDigests
+            references[phase] = try await scene.reference(expression, early: phase == "first")
+            output["calibration"] = references
+        }
+        func target(_ phase: String, _ key: String, _ measured: JSONRow) throws -> JSONRow {
+            guard scripts != nil else { return measured }
+            guard let frame = references[phase], let descriptor = frame[key] as? JSONRow,
+                  descriptor["selector"] is String else { throw ProbeError.protocolError }
+            return descriptor
+        }
+        let bodyPhase = peer.streaming ? "first" : "before"
+        try await capture(bodyPhase)
+        let bodyTarget = try target(bodyPhase, "marker", bodyDescriptor)
+        let (first, body) = try await sample(scene, bodyTarget, entry)
         try scene.visible()
         output["display"] = ["before": first]
-        let tap = try await scene.marker(tapDescriptor, ready: true)
+        if peer.streaming { try await capture("before") }
+        let tapTarget = try target("before", "tap", tapDescriptor)
+        let tap = try await scene.marker(tapTarget, ready: true)
         let hit = try frameOf(tap["rect"])
         try await scene.fonts()
         guard CGRect(origin: .zero, size: frame.size).contains(hit) else { throw ProbeError.input }
@@ -227,7 +256,9 @@
               let input = UInt64(stamp), let arrival = ended["dispatchNs"] as? String,
               let dispatch = UInt64(arrival), input > body, input <= dispatch else { throw ProbeError.input }
         interval("input", input, dispatch)
-        let (after, visible) = try await sample(scene, replyDescriptor, input)
+        try await capture("after")
+        let replyTarget = try target("after", "marker", replyDescriptor)
+        let (after, visible) = try await sample(scene, replyTarget, input)
         try scene.checkActivation()
         guard let beforeMarker = first["marker"] as? JSONRow, let afterMarker = after["marker"] as? JSONRow,
               let change = after["change"] as? JSONRow, let start = afterMarker["sampleStartNs"] as? String,

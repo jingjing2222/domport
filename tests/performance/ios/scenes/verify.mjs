@@ -177,12 +177,35 @@ export function verifyIOS({out,record,rows,schedule}) {
   assert.equal(count,rows.length)
   assert.equal(count,schedule.trials.length)
   let pid
+  if (schedule.calibration) assert.equal(instruments,null)
   const native=schedule.trials.map((trial,i)=>{
     const row=read(out,'ios/row-'+trial.index+'.json',original[i])
     assert.deepEqual(row,rows[i],'Copied iOS scene sample was substituted')
     assert.deepEqual(row.trial,trial)
     assert.equal(row.sha,sha)
+    if (!schedule.calibration) assert(!Object.hasOwn(row,'calibration') && !Object.hasOwn(row,'calibrationScripts'))
     if (row.status==='PASS') {
+      if (schedule.calibration) {
+        assert(trial.host==='webview' && trial.source==='web' && trial.cache==='cold-reset' && !trial.warmup)
+        const frames = row.calibration
+        const phases = trial.scene==='streaming' ? ['after','before','first'] : ['after','before']
+        assert.deepEqual(Object.keys(frames).sort(),phases)
+        assert.deepEqual(Object.keys(row.calibrationScripts).sort(),phases)
+        for (const value of Object.values(row.calibrationScripts)) assert.match(value,hash)
+        for (const frame of Object.values(frames)) {
+          assert.deepEqual(frame.viewport,viewport)
+          assert(Array.isArray(frame.items) && positive(frame.documentScale))
+          assert(typeof frame.marker?.selector==='string')
+        }
+        for (const [frame,observed] of [[frames.first??frames.before,row.display.before],[frames.after,row.display.after]]) {
+          assert.equal(frame.marker.text,observed.text)
+          // The public geometry recipe rounds to a thousandth of a CSS pixel.
+          assert.equal(frame.marker.rect.length,4)
+          assert(frame.marker.rect.every((n,i)=>Math.abs(n-observed.rect[i])<=.000501))
+        }
+        const [left,top,width,height]=frames.before.tap.rect
+        assert(Math.abs(left+width/2-row.tap.x)<=.000751 && Math.abs(top+height/2-row.tap.y)<=.000751)
+      }
       check(row,viewport)
       pid??=row.memory.idle.pid
       assert.equal(row.memory.idle.pid,pid)
