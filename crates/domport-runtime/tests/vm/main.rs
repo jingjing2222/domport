@@ -220,3 +220,52 @@ fn new_ancestor_listener_runs_during_bubbling_on_the_original_path() -> PortResu
     assert_eq!(vm.eval::<String>("events.join('/')")?, "target/bubble");
     Ok(())
 }
+#[test]
+fn real_rust_document_and_vm_share_one_tree_across_turns() -> PortResult<()> {
+    use domport_core::dom::Document;
+    let id = DocumentId {
+        surface: 7,
+        generation: 1,
+    };
+    let viewport = Viewport {
+        width: 360.,
+        height: 800.,
+        scale: 2.,
+    };
+    let mut vm = Vm::new(Document::new(id, viewport)?)?;
+    vm.execute(FIXTURE)?;
+    vm.execute(r#"
+        if (!document.head.isConnected || !document.documentElement.isConnected ||
+            document.documentElement.parentNode!==document || document.body.parentNode!==document.documentElement)
+            throw Error('document root')
+        let callbacks=0
+        document.addEventListener('click',()=>callbacks++,{once:true})
+    "#)?;
+    let first = vm.with_document(|d| d.flush())?.unwrap();
+    assert_eq!(
+        first.encode()?,
+        include_bytes!("../../../../contracts/fixtures/mount-1.bin")
+    );
+    vm.with_document(|d| d.ack(1, 1, true))?;
+    assert!(vm.click(tap())?);
+    let second = vm.with_document(|d| d.flush())?.unwrap();
+    assert_eq!(
+        second.encode()?,
+        include_bytes!("../../../../contracts/fixtures/mount-2.bin")
+    );
+    vm.with_document(|d| d.ack(1, 2, true))?;
+    assert!(vm.click(Tap {
+        revision: 2,
+        ..tap()
+    })?);
+    assert_eq!(vm.eval::<i32>("callbacks")?, 1);
+    assert!(vm.with_document(|d| d.flush())?.is_none());
+    assert!(vm.take_diagnostics().is_empty());
+    vm.close();
+
+    let parsing = Vm::new(Document::empty(id, viewport)?)?;
+    assert!(parsing.eval::<bool>(
+        "document.body===null && document.head===null && document.documentElement===null"
+    )?);
+    Ok(())
+}
