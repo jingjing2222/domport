@@ -454,3 +454,112 @@ fn intrinsic_controls_keep_labels_editable_without_author_dimensions() -> PortRe
     }
     Ok(())
 }
+
+#[test]
+fn stable_order_values_follow_the_current_formatting_context() -> PortResult<()> {
+    for (first, next) in [
+        ("block", "flex"),
+        ("block", "grid"),
+        ("flex", "block"),
+        ("grid", "block"),
+    ] {
+        let mut doc = parse(&format!(
+            r#"<!doctype html><style>
+          #host{{display:{first};overflow:hidden;grid-template-columns:20px 20px}}
+          #host div{{height:12px;width:20px}}
+          #a{{order:2}}#b{{order:1}}
+          </style><div id=host><div id=a></div><div id=b></div></div>"#
+        ))?;
+        let [host, a, b] = ["host", "a", "b"].map(|name| find(&doc, name));
+        for mode in [first, next, first] {
+            doc.set_style(host, "display", mode)?;
+            if mode == "block" {
+                approx(doc.frame(a)?, [0., 0., 20., 12.]);
+                approx(doc.frame(b)?, [0., 12., 20., 12.]);
+            } else {
+                approx(doc.frame(a)?, [20., 0., 20., 12.]);
+                approx(doc.frame(b)?, [0., 0., 20., 12.]);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn viewport_fixed_escapes_scrolled_wrappers_and_their_clips() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><style>
+      #offset{height:70px}
+      #panel{height:110px;overflow:auto}
+      #wrapper{height:500px;position:relative}
+      #fixed{position:fixed;left:11px;top:29px;width:40px;height:19px}
+      #tail{height:1500px}
+      </style><div id=offset></div><div id=panel><div id=wrapper><div id=fixed></div></div></div><div id=tail></div>"#,
+    )?;
+    let [panel, fixed] = ["panel", "fixed"].map(|n| find(&doc, n));
+    let root = doc.body()?;
+    for (page, inside) in [(0., 0.), (0., 90.), (110., 90.), (130., 0.)] {
+        doc.set_scroll(root, 0., page)?;
+        doc.set_scroll(panel, 0., inside)?;
+        approx(doc.frame(fixed)?, [11., 29., 40., 19.]);
+        approx(doc.bounding_rect(fixed)?, [11., 29., 40., 19.]);
+        assert!(doc.is_viewport_fixed(fixed)?);
+        assert_eq!(doc.layout_parent(fixed)?, Some(root));
+        assert_eq!(doc.hit_test(14., 34.)?, Some(fixed));
+    }
+    let batch = doc.flush()?.unwrap();
+    assert!(
+        batch
+            .ops
+            .iter()
+            .any(|op| matches!(op,MountOp::Insert{parent:HOST_ROOT,id,..} if *id==fixed))
+    );
+    let frame = batch
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            MountOp::Create { id, initial, .. } if *id == fixed => initial.frame,
+            _ => None,
+        })
+        .unwrap();
+    approx(frame, [11., 29., 40., 19.]);
+    Ok(())
+}
+
+#[test]
+fn a_transform_claims_fixed_descendants_across_positioned_wrappers() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><style>
+      #offset{height:50px}
+      #anchor{margin-left:20px;width:160px;height:120px;overflow:auto;transform:translate(7px,11px)}
+      #wrapper{width:310px;height:260px;position:relative}
+      #fixed{position:fixed;left:10px;top:20px;width:50%;height:19px}
+      #tail{height:1500px}
+      </style><div id=offset></div><div id=anchor><div id=wrapper><div id=fixed></div></div></div><div id=tail></div>"#,
+    )?;
+    let [anchor, fixed] = ["anchor", "fixed"].map(|n| find(&doc, n));
+    let root = doc.body()?;
+    approx(doc.frame(fixed)?, [30., 70., 80., 19.]);
+    assert!(!doc.is_viewport_fixed(fixed)?);
+    assert_eq!(doc.layout_parent(fixed)?, Some(anchor));
+    approx(doc.bounding_rect(fixed)?, [37., 81., 80., 19.]);
+    doc.set_scroll(root, 0., 30.)?;
+    doc.set_scroll(anchor, 0., 15.)?;
+    approx(doc.bounding_rect(fixed)?, [37., 36., 80., 19.]);
+    assert_eq!(doc.hit_test(45., 39.)?, Some(fixed));
+    let batch = doc.flush()?.unwrap();
+    assert!(
+        batch
+            .ops
+            .iter()
+            .any(|op| matches!(op,MountOp::Insert{parent,id,..} if *parent==anchor && *id==fixed))
+    );
+    doc.set_style(anchor, "transform", "none")?;
+    assert!(doc.is_viewport_fixed(fixed)?);
+    approx(doc.bounding_rect(fixed)?, [10., 20., 180., 19.]);
+    assert_eq!(doc.hit_test(15., 25.)?, Some(fixed));
+    doc.set_style(anchor, "transform", "translate(0px)")?;
+    assert!(!doc.is_viewport_fixed(fixed)?);
+    approx(doc.bounding_rect(fixed)?, [30., 25., 80., 19.]);
+    Ok(())
+}

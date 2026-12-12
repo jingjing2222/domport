@@ -44,7 +44,7 @@ pub(crate) struct Inputs<'a> {
 pub(crate) struct Engine {
     layout: TaffyTree<Content>,
     keys: HashMap<NodeId, taffy::NodeId>,
-    topology: Vec<(NodeId, Option<NodeId>, i32)>,
+    topology: Vec<(NodeId, Option<NodeId>, i32, Display)>,
     order: Vec<NodeId>,
     boxes: HashMap<NodeId, BoxRecord>,
     scroll: HashMap<NodeId, (f32, f32)>,
@@ -137,10 +137,10 @@ impl Engine {
             .skip(1)
             .find_map(|id| tree.nodes[&id].attributes.get("lang"))
             .map_or("", String::as_str);
-        let mut pending = vec![(root, 0_usize, lang, 1_usize)];
+        let mut pending = vec![(root, 0_usize, lang, 1_usize, None::<usize>)];
         let mut depth = 1;
         let mut adjustable = vec![];
-        while let Some((id, parent, language, level)) = pending.pop() {
+        while let Some((id, parent, language, level, mut fixed_block)) = pending.pop() {
             let node = &tree.nodes[&id];
             if hidden(tree, node) {
                 continue;
@@ -151,13 +151,31 @@ impl Engine {
             let mut index = parent;
             if !contents {
                 let mut content = None;
+                let fixed = css.is_some_and(|s| s.get("position") == "fixed");
+                // Viewport-fixed candidates keep their static-position anchor
+                // in Taffy, which resolves their final location at the root.
+                // A transformed ancestor instead claims the box, even across
+                // intervening positioned or scrolling elements.
+                let basis_index = if fixed {
+                    fixed_block.unwrap_or(0)
+                } else {
+                    parent
+                };
+                let parent = if fixed {
+                    fixed_block.unwrap_or(parent)
+                } else {
+                    parent
+                };
                 let mut style = if let Some(css) = css {
-                    let basis = self.boxes.get(&plan[parent].id).map_or(viewport, |b| Size {
-                        width: b.client[0],
-                        height: b.client[1],
-                    });
+                    let basis = self
+                        .boxes
+                        .get(&plan[basis_index].id)
+                        .map_or(viewport, |b| Size {
+                            width: b.client[0],
+                            height: b.client[1],
+                        });
                     if css.properties().any(|(_, v)| v.starts_with("calc(")) {
-                        adjustable.push((plan.len(), parent));
+                        adjustable.push((plan.len(), basis_index));
                     }
                     style::resolve(node, css, basis)?
                 } else {
@@ -166,6 +184,9 @@ impl Engine {
                         ..Default::default()
                     }
                 };
+                if fixed && fixed_block.is_some() {
+                    style.position = Position::Absolute;
+                }
                 match &node.kind {
                     NodeKind::Text(value) => {
                         let css = node
@@ -204,6 +225,9 @@ impl Engine {
                     .and_then(|s| s.get("order").parse::<i32>().ok())
                     .unwrap_or(0);
                 index = plan.len();
+                if css.is_some_and(style::establishes_fixed_block) {
+                    fixed_block = Some(index);
+                }
                 plan[parent].children.push(index);
                 plan.push(Plan {
                     id,
@@ -220,7 +244,7 @@ impl Engine {
                 node.children
                     .iter()
                     .rev()
-                    .map(|id| (*id, index, locale, next_level)),
+                    .map(|id| (*id, index, locale, next_level, fixed_block)),
             );
         }
         if plan.len() == 1 {
@@ -238,7 +262,12 @@ impl Engine {
         if stack > 64 << 20 {
             return Err(PortError::Quota);
         }
-        let topology: Vec<_> = plan.iter().map(|p| (p.id, p.parent, p.order)).collect();
+        // Child order is conditional on the parent's display. A mode change
+        // must also unsort previously ordered children when returning to block.
+        let topology: Vec<_> = plan
+            .iter()
+            .map(|p| (p.id, p.parent, p.order, p.style.display))
+            .collect();
         let rebuild = topology != self.topology;
         let mut visits = 0;
         // Updating a leaf also walks Taffy's parent cache chain.
@@ -321,7 +350,8 @@ impl Engine {
                 let id = plan[idx].id;
                 let key = self.keys[&id];
                 let css = tree.css(id).ok_or(PortError::NotFound)?;
-                let resolved = style::resolve(&tree.nodes[&id], css, basis)?;
+                let mut resolved = style::resolve(&tree.nodes[&id], css, basis)?;
+                resolved.position = plan[idx].style.position;
                 if *self.layout.style(key).map_err(internal)? != resolved {
                     stacker::maybe_grow(stack, stack, || self.layout.set_style(key, resolved))
                         .map_err(internal)?;
@@ -351,9 +381,14 @@ impl Engine {
                 return Err(PortError::Invalid);
             }
             let css = tree.css(id);
-            let parent = p.parent.filter(|n| *n != 0);
+            let fixed = p.style.position == Position::Fixed;
+            let parent = if fixed && id != root {
+                Some(root)
+            } else {
+                p.parent.filter(|n| *n != 0)
+            };
             let mut frame = local;
-            if let Some(parent) = parent {
+            if !fixed && let Some(parent) = parent {
                 frame.x += self.boxes[&parent].frame.x;
                 frame.y += self.boxes[&parent].frame.y;
             }
@@ -408,7 +443,7 @@ impl Engine {
                     paragraph,
                     image,
                     matrix,
-                    fixed: p.style.position == Position::Fixed,
+                    fixed,
                     visible: css.is_none_or(|s| s.get("visibility") != "hidden"),
                     pointer: css.is_none_or(|s| s.get("pointer-events") != "none"),
                     ..Default::default()
@@ -439,12 +474,10 @@ impl Engine {
                     0.
                 };
             }
-            let (base, offset) = if let Some(p) = item.parent {
-                let offset = if item.fixed {
-                    (0., 0.)
-                } else {
-                    self.scroll.get(&p).copied().unwrap_or_default()
-                };
+            let (base, offset) = if !item.fixed
+                && let Some(p) = item.parent
+            {
+                let offset = self.scroll.get(&p).copied().unwrap_or_default();
                 (self.boxes[&p].world, offset)
             } else {
                 (Affine::IDENTITY, (0., 0.))
@@ -523,6 +556,9 @@ impl Engine {
     }
     pub fn sticky_offset(&self, id: NodeId) -> (f32, f32) {
         self.boxes.get(&id).map_or((0., 0.), |b| b.correction)
+    }
+    pub fn is_viewport_fixed(&self, id: NodeId) -> bool {
+        self.boxes.get(&id).is_some_and(|item| item.fixed)
     }
     pub fn sticky_insets(&self, id: NodeId) -> Option<[Option<f32>; 4]> {
         self.boxes.get(&id)?.sticky
@@ -650,7 +686,7 @@ impl Engine {
                 frame.y += item.correction.1
             }
             let mut matrix = item.matrix;
-            if view == HOST_ROOT {
+            if view == HOST_ROOT && !item.fixed {
                 let body = &self.boxes[&root];
                 frame.x += body.frame.x;
                 frame.y += body.frame.y;

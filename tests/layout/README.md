@@ -19,6 +19,8 @@ Data URLs are decoded locally. An external resource loader supplies bytes via `D
 
 The engine exposes untransformed geometry via `frame` and viewport geometry via `bounding_rect`. Pointer tests invert the full world transform and honor ancestor clips. Native scrolling can keep DPM1 coordinates independent of scroll offsets. Clients consume `layout_parent`, `scroll_ancestor`, `scroll_metrics`, `sticky_insets`, `sticky_offset`, and `scroll_version` to synchronize the same document state.
 
+Use `is_viewport_fixed` when deciding whether to compensate a native view for root scrolling. A viewport-fixed box mounts at the host root. A fixed descendant of a transformed element mounts at that element and follows its scrolling and transforms. This applies even to an explicitly specified identity transform.
+
 ## Limits
 
 The supported transforms are 2D affine transforms. Perspective and 3D projections are unsupported. General skew requires Android API 29 or later for a native animation matrix. Earlier Android versions use translation, rotation and scale. This work does not add codecs for formats unsupported by the host, animated image playback, arbitrary filters or a browser fallback.

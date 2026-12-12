@@ -98,3 +98,34 @@ fn shared_sdk_fixture_checks_intrinsic_sizes_before_and_after_click() -> PortRes
         Ok(())
     })
 }
+
+#[test]
+fn ordinary_block_overflow_scrolls_the_viewport_in_the_same_script_turn() -> PortResult<()> {
+    let id = DocumentId {
+        surface: 128,
+        generation: 1,
+    };
+    let viewport = Viewport {
+        width: 360.,
+        height: 640.,
+        scale: 2.,
+    };
+    let vm = Rc::new(Vm::new(Document::empty(id, viewport)?)?);
+    let mut loader = HtmlLoader::new(vm.clone(), "https://example.test/scroll/", None)?;
+    loader.load_local(br#"<!doctype html><body><div id=top style="height:1000px"></div><div id=end style="height:40px"></div>"#)?;
+    let observed = vm.eval::<Vec<i32>>(
+        r#"
+        const root=document.documentElement, end=document.getElementById('end')
+        const values=[root.clientHeight,root.scrollHeight]
+        root.scrollTop=82
+        values.push(root.scrollTop,scrollY,end.getBoundingClientRect().top)
+        scrollTo(0,5000)
+        values.push(root.scrollTop,pageYOffset,end.getBoundingClientRect().top)
+        document.getElementById('top').style.height='100px'
+        values.push(root.scrollTop,scrollY,root.scrollHeight)
+        values
+    "#,
+    )?;
+    assert_eq!(observed, [640, 1040, 82, 82, 918, 400, 400, 600, 0, 0, 640]);
+    Ok(())
+}

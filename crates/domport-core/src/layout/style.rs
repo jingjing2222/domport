@@ -85,9 +85,15 @@ pub(super) fn needs_boxes(node: &NodeSnapshot, css: &ComputedStyle) -> bool {
         || !matches!(css.get("aspect-ratio"), "" | "auto")
         || !matches!(css.get("overflow-x"), "" | "visible")
         || !matches!(css.get("overflow-y"), "" | "visible")
-        || ["transform", "translate", "rotate", "scale"]
-            .iter()
-            .any(|k| !matches!(css.get(k), "" | "none"))
+        || establishes_fixed_block(css)
+}
+
+pub(super) fn establishes_fixed_block(css: &ComputedStyle) -> bool {
+    // A specified transform, even an identity transform, establishes a new
+    // containing block for fixed and absolutely positioned descendants.
+    ["transform", "translate", "rotate", "scale"]
+        .iter()
+        .any(|k| !matches!(css.get(k), "" | "none"))
 }
 
 pub(super) fn resolve(
@@ -277,6 +283,12 @@ pub(super) fn resolve(
                 *value = Dimension::length(n);
             }
         }
+    }
+    if style.position == Position::Static && establishes_fixed_block(css) {
+        // Taffy's relative position establishes an absolute containing block.
+        // Top/left declarations on a static CSS box still have no effect.
+        style.position = Position::Relative;
+        style.inset = Rect::AUTO;
     }
     Ok(style)
 }
