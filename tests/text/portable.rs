@@ -127,6 +127,67 @@ fn malformed_truncated_and_stale_responses_are_never_cached() -> PortResult<()> 
 }
 
 #[test]
+fn dpt2_font_style_changes_remeasure_and_legacy_requests_stay_byte_identical() -> PortResult<()> {
+    use crate::contract::FontStyle;
+    let p = paragraph();
+    let initial = wire::Request::new(&p)?.bytes;
+    let mut extended = initial.clone();
+    extended[3] = b'2';
+    extended.splice(24..24, [0x8a, 0x02, 1]);
+    let face = FontStyle {
+        weight: 650,
+        italic: true,
+    };
+    assert_eq!(wire::Request::styled(&p, face)?.bytes, extended);
+    for weight in [0, 1001, u16::MAX] {
+        assert!(matches!(
+            wire::Request::styled(&p, FontStyle { weight, ..face }),
+            Err(PortError::Invalid)
+        ));
+    }
+    let expected = initial.clone();
+    let old = NativeTextBackend::new(move |bytes| {
+        assert_eq!(bytes, expected);
+        Ok(reply(9))
+    });
+    let mut legacy = old.port();
+    legacy.layout(&p)?;
+    legacy.layout_styled(&p, face)?;
+    assert_eq!(legacy.stats().backend_calls, 1);
+    let requests = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = requests.clone();
+    let current = NativeTextBackend::with_typography(move |bytes| {
+        assert_eq!(&bytes[..4], b"DPT2");
+        log.borrow_mut().push(bytes[24..27].to_vec());
+        Ok(reply(9))
+    });
+    let mut port = current.port();
+    let a = port.layout_styled(&p, face)?;
+    port.layout_styled(
+        &p,
+        FontStyle {
+            italic: false,
+            ..face
+        },
+    )?;
+    port.layout_styled(
+        &p,
+        FontStyle {
+            weight: 651,
+            ..face
+        },
+    )?;
+    assert!(Rc::ptr_eq(&a, &port.layout_styled(&p, face)?));
+    assert_eq!(port.stats().backend_calls, 3);
+    port.next_document().layout_styled(&p, face)?;
+    assert_eq!(
+        *requests.borrow(),
+        vec![[138, 2, 1], [138, 2, 0], [139, 2, 1], [138, 2, 1]]
+    );
+    Ok(())
+}
+
+#[test]
 fn native_cache_covers_width_family_locale_direction_and_font_version() -> PortResult<()> {
     let count = Rc::new(Cell::new(0));
     let calls = count.clone();

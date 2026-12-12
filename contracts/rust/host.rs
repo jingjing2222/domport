@@ -1,5 +1,38 @@
 use super::{DocumentId, Frame, NodeId, PortResult, RequestId, Revision};
 use std::ops::Range;
+
+/// Native font selection. Keep the original paragraph and TextPort entry
+/// point available to hosts that only support regular faces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FontStyle {
+    pub weight: u16,
+    pub italic: bool,
+}
+impl Default for FontStyle {
+    fn default() -> Self {
+        Self {
+            weight: 400,
+            italic: false,
+        }
+    }
+}
+impl FontStyle {
+    pub fn valid(self) -> bool {
+        (1..=1000).contains(&self.weight)
+    }
+    pub fn is_normal(&self) -> bool {
+        *self == Self::default()
+    }
+    pub fn encode(self, out: &mut Vec<u8>) -> PortResult<()> {
+        if !self.valid() {
+            return Err(super::PortError::Invalid);
+        }
+        out.extend_from_slice(&self.weight.to_le_bytes());
+        out.push(u8::from(self.italic));
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Paragraph {
     pub text: String,

@@ -196,14 +196,20 @@ impl ParagraphLayout {
 type Measure = dyn Fn(&[u8]) -> PortResult<Vec<u8>>;
 /// Only the surface owns the backend. A document retained past replacement
 /// never extends the lifetime of a foreign callback or its context.
-pub struct NativeTextBackend(Rc<Measure>);
+pub struct NativeTextBackend(Rc<Measure>, bool);
 impl NativeTextBackend {
     pub fn new(measure: impl Fn(&[u8]) -> PortResult<Vec<u8>> + 'static) -> Self {
-        Self(Rc::new(measure))
+        Self(Rc::new(measure), false)
+    }
+    /// Register a DPT2 reader. Reply bytes and callback lifetime are the
+    /// same as for DPT1, including after document replacement.
+    pub fn with_typography(measure: impl Fn(&[u8]) -> PortResult<Vec<u8>> + 'static) -> Self {
+        Self(Rc::new(measure), true)
     }
     pub fn port(&self) -> NativeTextPort {
         NativeTextPort {
             measure: Some(Rc::downgrade(&self.0)),
+            typography: self.1,
             ..Default::default()
         }
     }
@@ -218,12 +224,14 @@ pub struct TextStats {
 
 struct Cached {
     paragraph: Paragraph,
+    style: crate::contract::FontStyle,
     layout: Rc<ParagraphLayout>,
     weight: usize,
 }
 #[derive(Default)]
 pub struct NativeTextPort {
     measure: Option<Weak<Measure>>,
+    typography: bool,
     cache: VecDeque<Cached>,
     bytes: usize,
     stats: TextStats,
@@ -234,6 +242,7 @@ impl NativeTextPort {
     pub(crate) fn next_document(&self) -> Self {
         Self {
             measure: self.measure.clone(),
+            typography: self.typography,
             ..Default::default()
         }
     }
@@ -248,6 +257,21 @@ impl NativeTextPort {
         self.bytes = 0;
     }
     pub fn layout(&mut self, paragraph: &Paragraph) -> PortResult<Rc<ParagraphLayout>> {
+        self.layout_styled(paragraph, Default::default())
+    }
+    pub fn layout_styled(
+        &mut self,
+        paragraph: &Paragraph,
+        style: crate::contract::FontStyle,
+    ) -> PortResult<Rc<ParagraphLayout>> {
+        if !style.valid() {
+            return Err(PortError::Invalid);
+        }
+        let style = if self.typography {
+            style
+        } else {
+            Default::default()
+        };
         let measure = self
             .measure
             .as_ref()
@@ -257,7 +281,7 @@ impl NativeTextPort {
         if let Some(index) = self
             .cache
             .iter()
-            .position(|entry| entry.paragraph == *paragraph)
+            .position(|entry| entry.style == style && entry.paragraph == *paragraph)
         {
             self.stats.cache_hits += 1;
             let entry = self.cache.remove(index).ok_or(PortError::Invalid)?;
@@ -265,7 +289,11 @@ impl NativeTextPort {
             self.cache.push_front(entry);
             return Ok(result);
         }
-        let request = wire::Request::new(paragraph)?;
+        let request = if self.typography {
+            wire::Request::styled(paragraph, style)?
+        } else {
+            wire::Request::new(paragraph)?
+        };
         self.stats.backend_calls += 1;
         self.stats.request_bytes += request.bytes.len() as u64;
         let bytes = measure(&request.bytes)?;
@@ -286,6 +314,7 @@ impl NativeTextPort {
             }
             self.cache.push_front(Cached {
                 paragraph: paragraph.clone(),
+                style,
                 layout: result.clone(),
                 weight,
             });

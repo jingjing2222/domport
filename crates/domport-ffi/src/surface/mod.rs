@@ -199,7 +199,7 @@ pub unsafe extern "C" fn dp_load(
 /// releasing thread. Never read the data after dp_release_buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dp_flush(handle: DpHandle, out: *mut DpBuffer) -> DpStatus {
-    unsafe { flush(handle, out, false, false) }
+    unsafe { flush(handle, out, TextEncoding::Legacy) }
 }
 
 /// # Safety
@@ -207,7 +207,7 @@ pub unsafe extern "C" fn dp_flush(handle: DpHandle, out: *mut DpBuffer) -> DpSta
 /// must understand the additional font bit and resolve faces before delivery.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dp_flush_with_fonts(handle: DpHandle, out: *mut DpBuffer) -> DpStatus {
-    unsafe { flush(handle, out, true, false) }
+    unsafe { flush(handle, out, TextEncoding::Fonts) }
 }
 const _: unsafe extern "C" fn(DpHandle, *mut DpBuffer) -> DpStatus =
     crate::abi::dp_flush_with_fonts;
@@ -219,29 +219,55 @@ pub unsafe extern "C" fn dp_flush_with_text_styles(
     handle: DpHandle,
     out: *mut DpBuffer,
 ) -> DpStatus {
-    unsafe { flush(handle, out, true, true) }
+    unsafe { flush(handle, out, TextEncoding::Foreground) }
 }
 const _: unsafe extern "C" fn(DpHandle, *mut DpBuffer) -> DpStatus =
     crate::abi::dp_flush_with_text_styles;
-unsafe fn flush(handle: DpHandle, out: *mut DpBuffer, fonts: bool, foreground: bool) -> DpStatus {
+/// # Safety
+/// Use the same thread, buffer ownership and ACK rules as dp_flush. The
+/// caller must understand DPM2 before requesting this encoding.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dp_flush_with_typography(
+    handle: DpHandle,
+    out: *mut DpBuffer,
+) -> DpStatus {
+    unsafe { flush(handle, out, TextEncoding::Typography) }
+}
+const _: unsafe extern "C" fn(DpHandle, *mut DpBuffer) -> DpStatus =
+    crate::abi::dp_flush_with_typography;
+
+#[derive(Clone, Copy)]
+enum TextEncoding {
+    Legacy,
+    Fonts,
+    Foreground,
+    Typography,
+}
+
+unsafe fn flush(handle: DpHandle, out: *mut DpBuffer, encoding: TextEncoding) -> DpStatus {
     guarded_status(|| {
         check_out(out)?;
         with_surface(handle, |surface| {
-            let Some(batch) = surface.flush()? else {
+            let pending = if matches!(encoding, TextEncoding::Typography) {
+                surface.flush_with_typography()?
+            } else {
+                surface.flush()?
+            };
+            let Some(batch) = pending else {
                 unsafe {
                     write_out(out, DpBuffer::default())?;
                 }
                 return Ok(DP_EMPTY as DpStatus);
             };
-            let buffer = match batch
-                .encode_with_styles(
-                    surface.layout_enabled(),
-                    fonts,
-                    surface.clipping_enabled(),
-                    foreground,
-                )
-                .and_then(buffers::retain)
-            {
+            let layout = surface.layout_enabled();
+            let clipping = surface.clipping_enabled();
+            let bytes = match encoding {
+                TextEncoding::Legacy => batch.encode_with_clipping(layout, clipping),
+                TextEncoding::Fonts => batch.encode_negotiated(layout, true, clipping),
+                TextEncoding::Foreground => batch.encode_with_styles(layout, true, clipping, true),
+                TextEncoding::Typography => batch.encode_with_typography(layout, clipping),
+            };
+            let buffer = match bytes.and_then(buffers::retain) {
                 Ok(buffer) => buffer,
                 Err(error) => {
                     // No lease reached the adapter. Keep the changes eligible

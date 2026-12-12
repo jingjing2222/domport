@@ -1,6 +1,7 @@
 #ifndef DOMPORT_TEXT_H
 #define DOMPORT_TEXT_H
 #include "domport.h"
+#define DP_TYPOGRAPHY_V2 1
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -25,6 +26,12 @@ typedef struct DpTextBackend {
  * registration, unregistration or dp_close. Failure keeps the old backend. */
 DpStatus dp_set_text_backend(DpHandle handle, DpTextBackend backend);
 
+/* Opt in to DPT2 requests. After the RTL word the host reads a packed u16
+ * weight (1..1000) and u8 italic (0 or 1), then the usual family, locale,
+ * text and cluster boundaries. The response remains DPL1. This registration
+ * has the same synchronous lifetime rules as dp_set_text_backend. */
+DpStatus dp_set_text_backend_v2(DpHandle handle, DpTextBackend backend);
+
 /* Same storage and ACK rules as dp_flush. This call additionally negotiates
  * DPM1 bit 5 for font properties. Resolve the scoped face on the document
  * thread before delivering immutable font handles to the native UI. */
@@ -33,6 +40,14 @@ DpStatus dp_flush_with_fonts(DpHandle handle, DpBuffer *out);
 /* Like dp_flush_with_fonts, additionally opt in to the little-endian
  * foreground RGBA value at DPM1 mask bit 7. Use consistently per surface. */
 DpStatus dp_flush_with_text_styles(DpHandle handle, DpBuffer *out);
+
+/* Opt in to DPM2 instead of DPM1 on this surface. The mask and all existing
+ * fields match dp_flush_with_text_styles. A font (bit 5) additionally has
+ * a packed little-endian u16 weight (1..1000) and u8 italic (0 or 1) after
+ * its family bytes. Revision 0 denotes an unscoped system font. All other
+ * revisions require a nonzero high word. Use consistently from first flush.
+ * Buffer ownership and ACK rules are identical to dp_flush. */
+DpStatus dp_flush_with_typography(DpHandle handle, DpBuffer *out);
 
 /* Register once before loading. The context remains owned by the host until
  * dp_close returns. Both callbacks run on the registering document thread,

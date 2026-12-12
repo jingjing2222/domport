@@ -28,6 +28,13 @@ public final class DomportText {
     static Typeface systemTypeface(String family) {
         return Paragraph.typeface(family, 0);
     }
+    static Typeface styled(Typeface face, int weight, boolean italic) {
+        if (Build.VERSION.SDK_INT >= 28) return Typeface.create(face, weight, italic);
+        return Typeface.create(face, (weight >= 600 ? Typeface.BOLD : 0) | (italic ? Typeface.ITALIC : 0));
+    }
+    static String variations(int weight, boolean italic) {
+        return "'wght' " + weight + ", 'ital' " + (italic ? 1 : 0);
+    }
     // StaticLayout requires an integer width. Measure in subpixels and convert
     // every coordinate back to CSS units, independently of device density.
     private static final float SCALE = 8f;
@@ -90,14 +97,22 @@ public final class DomportText {
         final LinkedHashMap<String, Integer> fonts = new LinkedHashMap<>();
 
         Paragraph(ByteBuffer in) {
-            if (in.getInt() != 0x31545044) throw new IllegalArgumentException("DPT1");
+            int magic = in.getInt();
+            boolean typography = magic == 0x32545044;
+            if (!typography && magic != 0x31545044) throw new IllegalArgumentException("DPT magic");
             revision = in.getLong();
             float size = in.getFloat();
             float constraint = in.getFloat();
             if (!Float.isFinite(size) || size <= 0 || size > 16384 || !Float.isFinite(constraint)
                     || constraint < 0 || constraint > 1000000) throw new IllegalArgumentException("dimensions");
             width = Math.max(1, Math.round(constraint * SCALE));
-            rtl = in.getInt() != 0;
+            int direction = in.getInt();
+            if (direction != 0 && direction != 1) throw new IllegalArgumentException("direction");
+            rtl = direction == 1;
+            int weight = typography ? in.getShort() : 400;
+            int italic = typography ? in.get() : 0;
+            if (weight < 1 || weight > 1000 || italic < 0 || italic > 1)
+                throw new IllegalArgumentException("font style");
             String family = string(in);
             String locale = string(in);
             text = string(in);
@@ -115,7 +130,10 @@ public final class DomportText {
             }
             if (previous != chars.length) throw new IllegalArgumentException("incomplete boundaries");
             paint.setTextSize(size * SCALE);
-            paint.setTypeface(typeface(family, (int) (revision >>> 32)));
+            Typeface base = typeface(family, (int) (revision >>> 32));
+            paint.setTypeface(typography ? styled(base, weight, italic == 1) : base);
+            if (typography && Build.VERSION.SDK_INT >= 26)
+                paint.setFontVariationSettings(variations(weight, italic == 1));
             if (!locale.isEmpty()) paint.setTextLocale(Locale.forLanguageTag(locale));
         }
 

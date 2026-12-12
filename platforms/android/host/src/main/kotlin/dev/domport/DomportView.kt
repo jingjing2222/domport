@@ -322,7 +322,11 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         if (view !is DomportEditText) props.text?.let { (view as TextView).text = it }
         props.font?.let { font ->
             val label = view as TextView
-            label.typeface = font.face ?: DomportText.systemTypeface(font.family)
+            val base = font.face ?: DomportText.systemTypeface(font.family)
+            label.typeface = if (font.styled) DomportText.styled(base, font.weight, font.italic) else base
+            if (android.os.Build.VERSION.SDK_INT >= 26 && font.styled) {
+                label.setFontVariationSettings(DomportText.variations(font.weight, font.italic))
+            }
             // Match the document shaper at fractional display densities.
             label.paint.isSubpixelText = true
             label.paint.hinting = android.graphics.Paint.HINTING_OFF

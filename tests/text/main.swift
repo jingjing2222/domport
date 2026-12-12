@@ -4,10 +4,12 @@ import CoreText
 
 let arg = CommandLine.arguments[1]
 if arg == "surface" {
-    var handle: UInt64 = 0
-    precondition(dp_create(91, DpViewport(width: 360, height: 780, scale: 3), &handle) == DP_OK)
-    precondition(DomportText.register(handle: handle) == DP_OK)
-    precondition(dp_test_text_surface(handle) == 0)
+    for mode in Int32(0)...1 {
+        var handle: UInt64 = 0
+        precondition(dp_create(91 + UInt64(mode), DpViewport(width: 360, height: 780, scale: 3), &handle) == DP_OK)
+        precondition(DomportText.register(handle: handle) == DP_OK)
+        precondition(dp_test_text_surface(handle, mode) == 0)
+    }
 } else if arg.hasPrefix("font-") {
     let data = Data(base64Encoded: String(arg.dropFirst(5)))!
     precondition(!DomportWebFonts.install(scope: 41, family: "Alias", data: Data([1, 2])))

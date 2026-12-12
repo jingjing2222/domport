@@ -134,6 +134,7 @@ fn intrinsic(size: ImageSize, known: Size<Option<f32>>) -> Size<f32> {
 pub(super) enum Content {
     Text {
         paragraph: Paragraph,
+        style: crate::contract::FontStyle,
         fixed_line: Option<f32>,
         nowrap: bool,
     },
@@ -157,6 +158,7 @@ impl Content {
             .or_else(|| line.parse::<f32>().ok().map(|v| v * size))
             .filter(|n| n.is_finite() && *n > 0.);
         Some(Self::Text {
+            style: css.font_style(),
             paragraph: Paragraph {
                 text: data.into(),
                 family: css.get("font-family").into(),
@@ -177,6 +179,7 @@ impl Content {
     ) -> PortResult<Option<Rc<ParagraphLayout>>> {
         let Self::Text {
             paragraph,
+            style,
             fixed_line,
             nowrap,
         } = self
@@ -189,7 +192,7 @@ impl Content {
         } else {
             width.clamp(0., 1_000_000.)
         };
-        let result = text.layout(paragraph);
+        let result = text.layout_styled(paragraph, *style);
         paragraph.width = old;
         let mut result = result?;
         if let Some(h) = fixed_line {

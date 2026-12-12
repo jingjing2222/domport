@@ -391,6 +391,14 @@ impl Surface {
         }
         Ok(accepted)
     }
+    /// A local DPM2 host receives unscoped system fonts. Network and signed
+    /// documents already use the per-document font registry and render path.
+    pub fn flush_with_typography(&self) -> PortResult<Option<MountBatch>> {
+        if let Some(active) = &self.current {
+            return active.vm.with_document(Document::flush_with_typography);
+        }
+        self.flush()
+    }
     pub fn flush(&self) -> PortResult<Option<MountBatch>> {
         let Some(active) = &self.current else {
             let mut remote = self.remote.borrow_mut();

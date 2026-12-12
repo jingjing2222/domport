@@ -1,7 +1,7 @@
 //! Little-endian, length-delimited native measurement. The engine supplies
 //! Unicode grapheme boundaries so both hosts return the same logical ranges.
 use super::{Cluster, Glyph, ParagraphLayout};
-use crate::contract::{Frame, LineFragment, Paragraph, PortError, PortResult};
+use crate::contract::{FontStyle, Frame, LineFragment, Paragraph, PortError, PortResult};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub struct Request {
@@ -16,6 +16,12 @@ fn put_string(out: &mut Vec<u8>, value: &str) {
 }
 impl Request {
     pub fn new(p: &Paragraph) -> PortResult<Self> {
+        Self::encode(p, None)
+    }
+    pub fn styled(p: &Paragraph, style: FontStyle) -> PortResult<Self> {
+        Self::encode(p, Some(style))
+    }
+    fn encode(p: &Paragraph, style: Option<FontStyle>) -> PortResult<Self> {
         if !p.width.is_finite() || p.width < 0. || !p.size.is_finite() || p.size <= 0. {
             return Err(PortError::Invalid);
         }
@@ -27,11 +33,14 @@ impl Request {
         {
             return Err(PortError::Quota);
         }
-        let mut bytes = b"DPT1".to_vec();
+        let mut bytes = (if style.is_some() { b"DPT2" } else { b"DPT1" }).to_vec();
         bytes.extend_from_slice(&p.font_revision.to_le_bytes());
         bytes.extend_from_slice(&p.size.to_le_bytes());
         bytes.extend_from_slice(&p.width.to_le_bytes());
         bytes.extend_from_slice(&u32::from(p.rtl).to_le_bytes());
+        if let Some(style) = style {
+            style.encode(&mut bytes)?;
+        }
         for text in [&p.family, &p.locale, &p.text] {
             put_string(&mut bytes, text)
         }

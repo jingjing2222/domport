@@ -36,7 +36,7 @@ public final class TextProbe extends Instrumentation {
         if (input.equals("surface")) {
             System.loadLibrary("textprobe");
             if (surface() != 0) throw new AssertionError("registered paragraph did not wrap");
-            return "PASS live surface two HTML replacements, synchronous width and font reads, failed provisional script, mount and ACK";
+            return "PASS live surface DPM1 and DPM2, two HTML replacements each, synchronous width and font reads, failed provisional script, mount and ACK";
         }
         if (input.startsWith("font-")) {
             byte[] data = android.util.Base64.decode(input.substring(5), android.util.Base64.DEFAULT);

@@ -76,6 +76,25 @@ impl ComputedStyle {
                     .map(|(name, value)| (name.as_str(), value.as_ref())),
             )
     }
+    /// CSS permits fractional weights. Native face requests use the nearest
+    /// supported integer and represent both slanted styles with the italic bit.
+    pub fn font_style(&self) -> crate::contract::FontStyle {
+        let weight = self
+            .get("font-weight")
+            .parse::<f32>()
+            .ok()
+            .filter(|weight| (1.0..=1000.0).contains(weight))
+            .unwrap_or(400.0)
+            .round() as u16;
+        let italic = self
+            .get("font-style")
+            .split_ascii_whitespace()
+            .next()
+            .is_some_and(|style| {
+                style.eq_ignore_ascii_case("italic") || style.eq_ignore_ascii_case("oblique")
+            });
+        crate::contract::FontStyle { weight, italic }
+    }
     pub fn font_size(&self) -> f32 {
         self.get("font-size")
             .strip_suffix("px")

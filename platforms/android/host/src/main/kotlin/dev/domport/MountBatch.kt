@@ -24,7 +24,8 @@ internal data class Props(val frame: CssFrame?, val rgba: Int?, val text: String
     val image: Long? = null, val transform: List<Float>? = null, val font: ViewFont? = null,
     val clipping: Int? = null, val foreground: Int? = null)
 internal data class ViewFont(val revision: Long, val size: Float, val family: String,
-    val face: android.graphics.Typeface?)
+    val face: android.graphics.Typeface?, val weight: Int = 400, val italic: Boolean = false,
+    val styled: Boolean = false)
 internal sealed class Op(val id: Long) {
     class Create(id: Long, val kind: ViewKind, val props: Props) : Op(id)
     class Insert(id: Long, val parent: Long, val index: Int, val move: Boolean) : Op(id)
@@ -38,10 +39,14 @@ internal data class Batch(val surface: Long, val generation: Long, val base: Lon
 /** Reads a bounded slice without mutating the caller's position or byte order. */
 internal object Dpm1 {
     fun decode(source: ByteBuffer, layout: Boolean = false, fonts: Boolean = false,
-               clipping: Boolean = false, foreground: Boolean = false): Batch {
+               clipping: Boolean = false, foreground: Boolean = false, typography: Boolean = false): Batch {
         val b = source.slice().order(ByteOrder.LITTLE_ENDIAN)
         try {
-            require(b.int == 0x314d5044) { "DPM1 magic" }
+            val styled = when (b.int) {
+                0x314d5044 -> false
+                0x324d5044 -> { require(typography && fonts); true }
+                else -> errorFormat("magic")
+            }
             val count = b.int
             val surface = b.id()
             val generation = b.id()
@@ -55,7 +60,7 @@ internal object Dpm1 {
                 when (tag) {
                     1 -> {
                         val kind = ViewKind.entries.getOrNull(b.byte() - 1) ?: errorFormat("view kind")
-                        val props = b.props(layout, fonts, clipping, foreground)
+                        val props = b.props(layout, fonts, clipping, foreground, styled)
                         if (props.clipping != null) require(kind == ViewKind.BOX)
                         if (props.image != null) require(props.image > 0 && kind == ViewKind.IMAGE)
                         if (props.font != null || props.foreground != null)
@@ -63,7 +68,7 @@ internal object Dpm1 {
                         Op.Create(id, kind, props)
                     }
                     2, 4 -> Op.Insert(id, b.id(), b.int.also { require(it >= 0) }, tag == 4)
-                    3 -> Op.Update(id, b.props(layout, fonts, clipping, foreground))
+                    3 -> Op.Update(id, b.props(layout, fonts, clipping, foreground, styled))
                     5 -> Op.Remove(id)
                     6 -> Op.Destroy(id)
                     else -> errorFormat("operation tag")
@@ -80,7 +85,7 @@ internal object Dpm1 {
     private fun errorFormat(field: String): Nothing = throw IllegalArgumentException("DPM1 $field")
     private fun ByteBuffer.byte() = get().toInt() and 255
     private fun ByteBuffer.id() = long.also { require(it > 0) }
-    private fun ByteBuffer.props(layout: Boolean, fonts: Boolean, clipping: Boolean, foreground: Boolean): Props {
+    private fun ByteBuffer.props(layout: Boolean, fonts: Boolean, clipping: Boolean, foreground: Boolean, styled: Boolean): Props {
         val mask = byte()
         val allowed = (if (layout) 31 else 7) or (if (fonts) 32 else 0) or
             (if (layout && clipping) 64 else 0) or (if (foreground) 128 else 0)
@@ -101,7 +106,7 @@ internal object Dpm1 {
             val scope = (revision ushr 32).toInt()
             val size = float
             val length = int
-            require(scope != 0 && size in 0f..16384f && length in 1..4096 && length <= remaining())
+            require((scope != 0 || styled && revision == 0L) && size in 0f..16384f && length in 1..4096 && length <= remaining())
             val data = slice().apply { limit(length) }
             position(position() + length)
             val family = Charsets.UTF_8.newDecoder().decode(data).toString()
@@ -109,7 +114,9 @@ internal object Dpm1 {
             // Keep a strong reference while queued for the UI. A navigation
             // may retire the document's registry before this batch arrives.
             val face = if (revision.toInt() != 0) requireNotNull(DomportWebFonts.face(scope, family)) else null
-            ViewFont(revision, size, family, face)
+            val weight = if (styled) short.toInt().also { require(it in 1..1000) } else 400
+            val italic = styled && byte().also { require(it <= 1) } == 1
+            ViewFont(revision, size, family, face, weight, italic, styled)
         } else null
         val axes = if (mask and 64 != 0) byte().also { require(it <= 3) } else null
         val color = if (mask and 128 != 0) int else null

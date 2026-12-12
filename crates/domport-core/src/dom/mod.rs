@@ -202,6 +202,28 @@ impl Document {
         Ok(new)
     }
 
+    /// Include system fonts on unscoped local documents for DPM2, independently
+    /// of which text measurement callback the host has registered.
+    pub fn flush_with_typography(&mut self) -> PortResult<Option<MountBatch>> {
+        self.flush_for_host(true)
+    }
+
+    fn flush_for_host(&mut self, typography: bool) -> PortResult<Option<MountBatch>> {
+        self.check()?;
+        #[cfg(feature = "engine-probe")]
+        crate::counters::record(|c| c.flushes += 1);
+        if !self.render_dirty || self.mount.busy() {
+            return Ok(None);
+        }
+        self.update_layout()?;
+        let scene = self.composite_scene(typography)?;
+        let batch = self.mount.submit(self.id, scene)?;
+        #[cfg(feature = "engine-probe")]
+        crate::counters::record(|c| c.mounts += u64::from(batch.is_some()));
+        self.render_dirty = false;
+        Ok(batch)
+    }
+
     pub fn set_text_backend(&mut self, backend: Option<&NativeTextBackend>) -> PortResult<()> {
         self.check()?;
         self.text = backend.map(NativeTextBackend::port).unwrap_or_default();
@@ -290,6 +312,7 @@ impl Document {
                     revision,
                     size,
                     family: name.into(),
+                    style: css.font_style(),
                 };
             }
         }
@@ -302,6 +325,7 @@ impl Document {
             revision: self.font_revision & (!0u64 << 32),
             size,
             family: family.into(),
+            style: css.font_style(),
         }
     }
     pub fn text_layout(&mut self, node: NodeId) -> PortResult<Rc<ParagraphLayout>> {
@@ -957,19 +981,7 @@ impl DocumentPort for Document {
     }
 
     fn flush(&mut self) -> PortResult<Option<MountBatch>> {
-        self.check()?;
-        #[cfg(feature = "engine-probe")]
-        crate::counters::record(|c| c.flushes += 1);
-        if !self.render_dirty || self.mount.busy() {
-            return Ok(None);
-        }
-        self.update_layout()?;
-        let scene = self.composite_scene()?;
-        let batch = self.mount.submit(self.id, scene)?;
-        #[cfg(feature = "engine-probe")]
-        crate::counters::record(|c| c.mounts += u64::from(batch.is_some()));
-        self.render_dirty = false;
-        Ok(batch)
+        self.flush_for_host(false)
     }
 
     fn ack(&mut self, generation: Generation, revision: Revision, applied: bool) -> PortResult<()> {

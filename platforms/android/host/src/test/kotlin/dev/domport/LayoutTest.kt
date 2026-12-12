@@ -28,6 +28,32 @@ class LayoutTest {
         }
     }
 
+    @Test fun typographyRequiresNegotiationAndChecksAllStyleBytes() {
+        fun packet(weight: Int = 650, italic: Int = 1, revision: Long = 0) =
+            ByteBuffer.allocate(90).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putInt(0x324d5044).putInt(1).putLong(7).putLong(1).putLong(0).putLong(1)
+                put(3).putLong(2).put(0xa0.toByte()).putLong(revision).putFloat(17f)
+                putInt(5).put("serif".encodeToByteArray()).putShort(weight.toShort()).put(italic.toByte())
+                putInt(0x123456ff)
+                flip()
+            }
+        fun decode(bytes: ByteBuffer) =
+            Dpm1.decode(bytes, fonts = true, foreground = true, typography = true)
+        val valid = packet()
+        assertThrows(IllegalArgumentException::class.java) { Dpm1.decode(valid, fonts = true, foreground = true) }
+        val patch = (decode(valid).ops.single() as Op.Update).props
+        assertEquals(0x123456ff, patch.foreground)
+        assertEquals(ViewFont(0,17f,"serif",null,650,true,true), patch.font)
+        for (weight in listOf(1, 400, 1000)) decode(packet(weight, 0, 3L shl 32))
+        for (end in 0 until valid.remaining()) {
+            val bytes = valid.duplicate().apply { limit(end) }
+            assertThrows(IllegalArgumentException::class.java) { decode(bytes) }
+        }
+        for (invalid in listOf(packet(0), packet(1001), packet(-1), packet(italic = 2),
+            packet(italic = 255), packet(revision = 1))) {
+            assertThrows(IllegalArgumentException::class.java) { decode(invalid) }
+        }
+    }
     @Test fun fontNegotiationRejectsStaleOrMalformedFaces() {
         fun font(kind: Byte = 2, revision: Long = 7L shl 32, size: Float = 19f,
                  family: ByteArray = "serif".encodeToByteArray()): ByteBuffer =

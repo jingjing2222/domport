@@ -2,7 +2,7 @@
 //! closure invokes one real OS process for each cache miss and returns the
 //! platform bytes to the production decoder and layout APIs.
 use domport_core::{
-    contract::{Paragraph, PortResult, TextPort},
+    contract::{FontStyle, Paragraph, PortResult, TextPort},
     text::{Affinity, NativeTextBackend, ParagraphLayout, TextPosition},
 };
 use std::{env, fmt::Write, process::Command, rc::Rc};
@@ -241,6 +241,35 @@ fn main() -> PortResult<()> {
     let overflow = port.layout(&p)?;
     check("oversized graphemes", &p, &overflow)?;
     assert_eq!(overflow.lines.len(), 3);
+    let styled = NativeTextBackend::with_typography(move |bytes| call(&reference, bytes));
+    let mut styled_port = styled.port();
+    p.width = 640.;
+    p.family = "sans-serif".into();
+    p.text = "Variable AV WMWi 012345".into();
+    let regular = styled_port.layout_styled(&p, FontStyle::default())?;
+    check("dpt2-regular", &p, &regular)?;
+    let heavy = styled_port.layout_styled(
+        &p,
+        FontStyle {
+            weight: 750,
+            italic: false,
+        },
+    )?;
+    check("dpt2-heavy", &p, &heavy)?;
+    let italic = styled_port.layout_styled(
+        &p,
+        FontStyle {
+            weight: 650,
+            italic: true,
+        },
+    )?;
+    check("dpt2-italic", &p, &italic)?;
+    assert!(
+        (regular.width() - heavy.width()).abs() > 0.05 || regular.fonts != heavy.fonts,
+        "weight did not change the native run"
+    );
+    assert_eq!(styled_port.stats().backend_calls, 3);
+    assert!(Rc::ptr_eq(&regular, &styled_port.layout(&p)?));
     println!(
         "PASS real backend UTF-16 clusters, selections, carets, hits, family, font revision and width changes {:?}",
         port.stats()

@@ -1,4 +1,4 @@
-use super::{Generation, NodeId, PortResult, Revision, SurfaceId};
+use super::{FontStyle, Generation, NodeId, PortResult, Revision, SurfaceId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -64,6 +64,8 @@ pub struct TextFont {
     pub revision: u64,
     pub size: f32,
     pub family: String,
+    #[serde(default, skip_serializing_if = "FontStyle::is_normal")]
+    pub style: FontStyle,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -147,6 +149,21 @@ impl MountBatch {
         clipping: bool,
         foreground: bool,
     ) -> PortResult<Vec<u8>> {
+        self.encode_text(layout, fonts, clipping, foreground, false)
+    }
+    /// Explicitly negotiate DPM2. Bit 5 additionally carries the style
+    /// immediately after the family. An unscoped system font has revision 0.
+    pub fn encode_with_typography(&self, layout: bool, clipping: bool) -> PortResult<Vec<u8>> {
+        self.encode_text(layout, true, clipping, true, true)
+    }
+    fn encode_text(
+        &self,
+        layout: bool,
+        fonts: bool,
+        clipping: bool,
+        foreground: bool,
+        typography: bool,
+    ) -> PortResult<Vec<u8>> {
         use super::PortError;
         use MountOp::*;
         if clipping && !layout {
@@ -159,14 +176,16 @@ impl MountBatch {
             fonts: bool,
             clipping: bool,
             foreground: bool,
+            typography: bool,
         ) -> PortResult<()> {
+            let font = p.font.as_ref().filter(|_| fonts);
             out.push(
                 u8::from(p.frame.is_some())
                     | (u8::from(p.background.is_some()) << 1)
                     | (u8::from(p.text.is_some()) << 2)
                     | (u8::from(layout && p.image.is_some()) << 3)
                     | (u8::from(layout && p.transform.is_some()) << 4)
-                    | (u8::from(fonts && p.font.is_some()) << 5)
+                    | (u8::from(font.is_some()) << 5)
                     | (u8::from(clipping && p.clipping.is_some()) << 6)
                     | (u8::from(foreground && p.foreground.is_some()) << 7),
             );
@@ -206,8 +225,8 @@ impl MountBatch {
                     out.extend(component.to_le_bytes());
                 }
             }
-            if fonts && let Some(font) = &p.font {
-                if font.revision >> 32 == 0
+            if let Some(font) = font {
+                if ((!typography || font.revision != 0) && font.revision >> 32 == 0)
                     || !font.size.is_finite()
                     || !(0.0..=16384.0).contains(&font.size)
                     || font.family.is_empty()
@@ -220,6 +239,9 @@ impl MountBatch {
                 out.extend(font.size.to_le_bytes());
                 out.extend((font.family.len() as u32).to_le_bytes());
                 out.extend(font.family.as_bytes());
+                if typography {
+                    font.style.encode(out)?;
+                }
             }
             if clipping && let Some(axes) = p.clipping {
                 if axes > 3 {
@@ -239,7 +261,7 @@ impl MountBatch {
         {
             return Err(PortError::Invalid);
         }
-        let mut bytes = b"DPM1".to_vec();
+        let mut bytes = (if typography { b"DPM2" } else { b"DPM1" }).to_vec();
         bytes.extend(
             u32::try_from(self.ops.len())
                 .map_err(|_| PortError::Quota)?
@@ -293,7 +315,9 @@ impl MountBatch {
                     if clipping && initial.clipping.is_some() && *view != ViewKind::Box {
                         return Err(PortError::Invalid);
                     }
-                    props(&mut bytes, initial, layout, fonts, clipping, foreground)?;
+                    props(
+                        &mut bytes, initial, layout, fonts, clipping, foreground, typography,
+                    )?;
                 }
                 Insert { parent, index, .. } | Move { parent, index, .. } => {
                     if *parent == 0 || parent == id {
@@ -302,9 +326,9 @@ impl MountBatch {
                     bytes.extend(parent.to_le_bytes());
                     bytes.extend(index.to_le_bytes());
                 }
-                Update { patch, .. } => {
-                    props(&mut bytes, patch, layout, fonts, clipping, foreground)?
-                }
+                Update { patch, .. } => props(
+                    &mut bytes, patch, layout, fonts, clipping, foreground, typography,
+                )?,
                 Remove { .. } | Destroy { .. } => {}
             }
         }

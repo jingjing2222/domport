@@ -31,6 +31,139 @@ fn approx(frame: Frame, want: [f32; 4]) {
     }
 }
 #[test]
+fn negotiated_typography_tracks_inheritance_and_style_only_mounts() -> PortResult<()> {
+    let mut doc =
+        parse("<!doctype html><button id=b style='font:italic 650 16px serif'>Hello</button>")?;
+    let batch = doc.flush_with_typography()?.unwrap();
+    let font = match batch.ops.first().unwrap() {
+        MountOp::Create { initial, .. } => initial.font.as_ref().unwrap(),
+        _ => panic!("expected button creation"),
+    };
+    assert_eq!(font.revision, 0);
+    assert_eq!(
+        font.style,
+        FontStyle {
+            weight: 650,
+            italic: true
+        }
+    );
+    let packet = batch.encode_with_typography(false, false)?;
+    assert_eq!(&packet[..4], b"DPM2");
+    assert!(packet.windows(8).any(|s| s == b"serif\x8a\x02\x01"));
+    for display in ["block", "flex"] {
+        let mut doc = parse(&format!(
+            r#"<!doctype html><main id=wrap style="display:{display};font-weight:625.5;font-style:oblique 7deg"><span>ink</span><button style="font-weight:bold;font-style:normal">Go</button><input style="font-weight:1000;font-style:normal"></main>"#
+        ))?;
+        let wrap = find(&doc, "wrap");
+        let batch = doc.flush_with_typography()?.unwrap();
+        let mut text = None;
+        let mut count = 0;
+        for op in &batch.ops {
+            if let MountOp::Create { id, view, initial } = op {
+                let expected = match view {
+                    ViewKind::Text => {
+                        text = Some(*id);
+                        FontStyle {
+                            weight: 626,
+                            italic: true,
+                        }
+                    }
+                    ViewKind::Button => FontStyle {
+                        weight: 700,
+                        italic: false,
+                    },
+                    ViewKind::Editor => FontStyle {
+                        weight: 1000,
+                        italic: false,
+                    },
+                    _ => {
+                        assert!(initial.font.is_none());
+                        continue;
+                    }
+                };
+                assert_eq!(initial.font.as_ref().unwrap().style, expected);
+                count += 1;
+            }
+        }
+        assert_eq!(count, 3);
+        doc.ack(ID.generation, batch.revision, true)?;
+        for (name, value, weight, italic) in [
+            ("font-weight", "675", 675, true),
+            ("font-style", "normal", 675, false),
+            ("font-weight", "normal", 400, false),
+        ] {
+            doc.set_style(wrap, name, value)?;
+            let changed = doc.flush_with_typography()?.unwrap();
+            let [MountOp::Update { id, patch }] = changed.ops.as_slice() else {
+                panic!(
+                    "expected only the inherited text to update: {:?}",
+                    changed.ops
+                )
+            };
+            assert_eq!(Some(*id), text);
+            assert_eq!(
+                patch.font.as_ref().unwrap().style,
+                FontStyle { weight, italic }
+            );
+            assert_eq!(
+                *patch,
+                Props {
+                    font: patch.font.clone(),
+                    ..Default::default()
+                }
+            );
+            let bytes = changed.encode_with_typography(false, false)?;
+            assert_eq!(bytes[49], 32);
+            assert_eq!(
+                &bytes[bytes.len() - 3..],
+                &[weight as u8, (weight >> 8) as u8, u8::from(italic)]
+            );
+            doc.ack(ID.generation, changed.revision, true)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn malformed_typography_never_crosses_the_mount_boundary() {
+    let encode = |weight, revision| {
+        MountBatch {
+            surface_id: 1,
+            generation: 1,
+            base_revision: 0,
+            revision: 1,
+            ops: vec![MountOp::Update {
+                id: 2,
+                patch: Props {
+                    font: Some(TextFont {
+                        family: "Test".into(),
+                        size: 17.,
+                        revision,
+                        style: FontStyle {
+                            weight,
+                            italic: true,
+                        },
+                    }),
+                    ..Default::default()
+                },
+            }],
+        }
+        .encode_with_typography(false, false)
+    };
+    for weight in [0, 1001, u16::MAX] {
+        assert_eq!(encode(weight, 0), Err(PortError::Invalid));
+    }
+    for rev in [1, u64::from(u32::MAX)] {
+        assert_eq!(encode(400, rev), Err(PortError::Invalid));
+    }
+    for rev in [0, 1 << 32, (1 << 32) + 1] {
+        for weight in [1, 400, 1000] {
+            assert!(encode(weight, rev).is_ok());
+        }
+    }
+}
+
+#[test]
 fn foreground_inherits_and_updates_without_remounting_either_layout() -> PortResult<()> {
     for display in ["block", "flex"] {
         let mut doc = parse(&format!(

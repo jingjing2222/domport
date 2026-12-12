@@ -15,9 +15,16 @@ cleanup() {
     rm -rf "$work"
 }
 trap cleanup EXIT
-cargo build --locked -p domport-core
-out=$(cd "${CARGO_TARGET_DIR:-target}" && pwd)
-rustc --edition 2024 -D warnings tests/text/verify.rs -L "dependency=$out/debug/deps" --extern "domport_core=$out/debug/libdomport_core.rlib" -o "$work/verify"
+target="${CARGO_TARGET_DIR:-target}"
+host="${DOMPORT_TEXT_HOST_TARGET_DIR:-$target}"
+profile=dev
+folder=debug
+if [[ "${DOMPORT_TEXT_RELEASE:-0}" == 1 ]]; then profile=release; folder=release; fi
+printf 'Linked Rust profile %s\n' "$profile"
+cargo build --locked -p domport-core --target-dir "$host"
+mkdir -p "$target"
+out=$(cd "$target" && pwd)
+rustc --edition 2024 -D warnings tests/text/verify.rs -L "dependency=$host/debug/deps" --extern "domport_core=$host/debug/libdomport_core.rlib" -o "$work/verify"
 shasum -a 256 tests/text/verify.rs tests/text/surface.c crates/domport-core/src/text/{mod,wire}.rs
 cflags=(-std=c17 -Wall -Wextra -Werror -Icontracts/include -Icrates/domport-ffi/src/text -Itests/text)
 case "$platform" in
@@ -28,7 +35,7 @@ ios)
         DOMPORT_SIMULATOR="$created_simulator"
         xcrun simctl boot "$DOMPORT_SIMULATOR"
     fi
-    cargo build --locked -p domport-ffi --target aarch64-apple-ios-sim --target aarch64-apple-ios
+    cargo build --locked --profile "$profile" -p domport-ffi --target aarch64-apple-ios-sim --target aarch64-apple-ios
     cp contracts/include/domport.h crates/domport-ffi/src/text/domport_text.h tests/text/surface.h "$work/"
     echo 'module DomportTextCore { header "surface.h" export * }' > "$work/module.modulemap"
     for sdk in iphoneos iphonesimulator; do
@@ -37,7 +44,7 @@ ios)
         if [[ "$sdk" == iphonesimulator ]]; then target="$target-simulator"; triple="$triple-sim"; fi
         xcrun --sdk "$sdk" clang -target "$target" "${cflags[@]}" -c tests/text/surface.c -o "$work/surface.o"
         xcrun --sdk "$sdk" swiftc -swift-version 6 -warnings-as-errors -target "$target" -sdk "$(xcrun --sdk "$sdk" --show-sdk-path)" \
-          -I "$work" platforms/ios/Text/{DomportText,DomportWebFonts}.swift tests/text/main.swift "$work/surface.o" "$out/$triple/debug/libdomport.a" -o "$work/$sdk"
+          -I "$work" platforms/ios/Text/{DomportText,DomportWebFonts}.swift tests/text/main.swift "$work/surface.o" "$out/$triple/$folder/libdomport.a" -o "$work/$sdk"
         file "$work/$sdk"
     done
     shasum -a 256 platforms/ios/Text/{DomportText,DomportWebFonts}.swift
@@ -56,8 +63,8 @@ android)
         x86_64) triple=x86_64-linux-android; cc="${CC_x86_64_linux_android:?select the x86_64 NDK clang driver}" ;;
         *) echo "unsupported emulator ABI $abi" >&2; exit 2 ;;
     esac
-    cargo build --locked -p domport-ffi --target "$triple"
-    library="$out/$triple/debug"
+    cargo build --locked --profile "$profile" -p domport-ffi --target "$triple"
+    library="$out/$triple/$folder"
     "$cc" "${cflags[@]}" -Iplatforms/android/text/src/main/cpp \
       -shared -fPIC tests/text/surface.c -L"$library" -ldomport -o "$work/libtextprobe.so"
     mkdir "$work/classes"

@@ -168,7 +168,11 @@ impl BlockLayout {
                             font_revision,
                         };
                         let layout = if font > 0. {
-                            Some(text.layout(&paragraph)?)
+                            let style = tree
+                                .css(parent)
+                                .map(|css| css.font_style())
+                                .unwrap_or_default();
+                            Some(text.layout_styled(&paragraph, style)?)
                         } else {
                             None
                         };
