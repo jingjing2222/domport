@@ -97,17 +97,19 @@ export function requirementsPlugin(options, receive) {
   }
 }
 
-/** Produce one browser IIFE, regardless of the number of deployment targets.
+/** Produce one browser entry, regardless of the number of deployment targets.
  * A plain, prebuilt classic script may be preserved byte for byte. No build
  * or manifest is needed for a remote document. */
 export async function bundle(entry, options = {}) {
+  if (options.module && options.classic) throw new Error("Choose one script kind")
   const path = resolve(entry)
   let requirements
   const result = await build({
     absWorkingDir: root,
     entryPoints: [path],
     nodePaths: [join(here, 'node_modules')],
-    bundle: true, format: 'iife', platform: 'browser', target: 'es2022',
+    bundle: true, format: options.module ? 'esm' : 'iife', platform: 'browser', target: 'es2022',
+    minify: options.module === true,
     treeShaking: true, metafile: true, write: false, logLevel: 'silent',
     // Keep framework output reproducible under different NODE_ENV values.
     define: { 'process.env.NODE_ENV': '"production"' },
