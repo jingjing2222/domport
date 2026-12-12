@@ -21,19 +21,25 @@ test('same-origin WebKit worker GET stays in its object store and never enters t
   assert.deepEqual(log, ['object', ['GET','/assets/worker.js?ver=1']])
 })
 
-test('performance composition binds the original UTF-8 prefix and changes only the second chunk', () => {
+test('performance composition binds the original UTF-8 prefix and both authored additions', () => {
   const link = '<a href="paths/ridge.html">Ridge</a>'
+  const meta = '<meta name="viewport" content="width=device-width, initial-scale=1">'
   const prefix = '<!doctype html><body><p id="early">Clear skies • 맑음</p>'
   const tail = '<p id="tail">Outlook updated</p></body>'
   const source = Buffer.from(prefix + tail)
-  const composed = composeStream(Buffer.from('<main>' + link + '</main>'), source)
-  assert.ok(composed.first.equals(Buffer.from(prefix)))
+  const composed = composeStream(Buffer.from(meta + '<main>' + link + '</main>'), source)
+  assert.ok(composed.first.equals(Buffer.from(prefix + meta)))
   assert.equal(composed.source.firstSHA256, digest(Buffer.from(prefix)))
+  assert.equal(composed.source.viewportSHA256, digest(meta))
+  assert.equal(composed.source.firstFlightSHA256, digest(composed.first))
   assert.equal(composed.source.tailSHA256, digest(Buffer.from(tail)))
   assert.equal(composed.source.linkSHA256, digest(link))
   assert.equal(composed.source.originalSHA256, digest(source))
   assert.equal(composed.source.composedSHA256, digest(composed.body))
-  assert.ok(Buffer.from(composed.body.toString().replace(link, '')).equals(source))
-  assert.throws(() => composeStream(Buffer.from(link + link), source))
-  assert.throws(() => composeStream(Buffer.from(link), Buffer.from(prefix)))
+  assert.ok(Buffer.from(composed.body.toString().replace(meta, '').replace(link, '')).equals(source))
+  for (const malformed of [meta + link + link, meta + meta + link, link, meta, link + meta, '<body>' + meta + link]) {
+    assert.throws(() => composeStream(Buffer.from(malformed), source))
+  }
+  assert.throws(() => composeStream(Buffer.from(meta + link), Buffer.from(meta + source)))
+  assert.throws(() => composeStream(Buffer.from(meta + link), Buffer.from(prefix)))
 })

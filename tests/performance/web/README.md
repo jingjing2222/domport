@@ -59,14 +59,14 @@ Validate both marker text or pixels and presented change in `after.marker`.
 * `plain-mpa` uses S06 **Hill walks** and its **Ridge** link. Measure the
   next document through the visible paragraph **Follow the fence.**
 * `streaming` preserves the S06 first chunk, **Clear skies • 맑음**, byte
-  for byte. Only this performance composition adds the ordinary S06 Ridge
-  link just before the original closing body tag in the second chunk. It
-  keeps the rest of the tail unchanged. The descriptor binds the original
-  response, first chunk, original tail, added link and final bytes to
-  separate SHA-256 digests. No viewport, app script, style or marker is
-  injected. The three hosts share the composed bytes. Disable wide viewport
-  scaling on the physical WebView. The network never releases the tail
-  until the first body pixels have been presented.
+  for byte. This performance composition appends the viewport declaration
+  from **Hill walks** to the first flight, so WKWebView lays out the early
+  content at device width. The second flight adds the same page’s Ridge link
+  before the closing body tag. Its descriptor binds the original response,
+  both original chunks, each addition, the first flight and the final body
+  to separate SHA-256 digests. All three hosts use the same composed bytes
+  without runtime injection. The gate holds the tail until the first body
+  pixels have been presented.
 * `wordpress` uses the six S06 theme/layout combinations. Capture only the
   anonymous page and same-origin GET dependency graph, verifying every
   response against its live/replay pair. Preserve origin, response bytes,
