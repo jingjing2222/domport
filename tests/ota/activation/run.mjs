@@ -81,7 +81,7 @@ async function registered(deployment) {
 }
 
 try {
-  for (const [crate, suite, count] of [['domport-runtime', 'activation', 6], ['domport-ffi', 'recovery-ffi', 1]]) {
+  for (const [crate, suite, count] of [['domport-runtime', 'activation', 7], ['domport-ffi', 'recovery-ffi', 1]]) {
     const log = run(suite + '.log', 'cargo', ['test', '--locked', '-p', crate, '--test', suite,
       '--', '--nocapture', '--test-threads=2'])
     const pass = log.match(/test result: ok\. (\d+) passed; 0 failed; 0 ignored/)

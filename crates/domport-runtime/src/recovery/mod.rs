@@ -260,8 +260,8 @@ impl Recovery {
     }
 }
 
-impl StartupGate for Recovery {
-    fn pin(&self, document: DocumentId) -> PortResult<Lease> {
+impl Recovery {
+    fn pin_roles(&self, document: DocumentId, roles: &[Role]) -> PortResult<Lease> {
         if document.generation == 0 || document.surface == 0 {
             return Err(PortError::Invalid);
         }
@@ -270,7 +270,7 @@ impl StartupGate for Recovery {
             return Err(PortError::Busy);
         }
         let mut journal = Journal::open(&self.store).map_err(port)?;
-        let lease = self.store.pin().map_err(|error| match error {
+        let lease = self.store.pin_first(roles).map_err(|error| match error {
             versions::Error::Missing
             | versions::Error::Incompatible
             | versions::Error::Quarantined
@@ -314,6 +314,19 @@ impl StartupGate for Recovery {
             return Err(err);
         }
         Ok(lease)
+    }
+}
+
+impl StartupGate for Recovery {
+    fn pin(&self, document: DocumentId) -> PortResult<Lease> {
+        self.pin_roles(
+            document,
+            &[Role::Staged, Role::Stable, Role::Previous, Role::Bundled],
+        )
+    }
+
+    fn pin_fallback(&self, document: DocumentId) -> PortResult<Lease> {
+        self.pin_roles(document, &[Role::Stable, Role::Previous, Role::Bundled])
     }
 
     fn signal(

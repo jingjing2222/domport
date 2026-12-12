@@ -348,6 +348,9 @@ impl Surface {
     }
 
     pub fn click(&self, tap: Tap) -> PortResult<bool> {
+        if self.remote.borrow().installed().is_some_and(|b| b.failed()) {
+            return Err(PortError::Stale);
+        }
         if let Some(page) = self.remote.borrow_mut().page_mut() {
             return page.click(tap);
         }
@@ -362,6 +365,9 @@ impl Surface {
     pub fn flush(&self) -> PortResult<Option<MountBatch>> {
         let Some(active) = &self.current else {
             let mut remote = self.remote.borrow_mut();
+            if remote.installed().is_some_and(|b| b.failed()) {
+                return Ok(None);
+            }
             let now = remote.now;
             return match remote.page_mut() {
                 Some(page) => page.render(now),
@@ -374,7 +380,10 @@ impl Surface {
         let mut remote = self.remote.borrow_mut();
         if let Some(page) = remote.page_mut() {
             page.ack(generation, revision, applied)?;
-            if applied && let Some(binding) = remote.installed() {
+            if applied
+                && let Some(binding) = remote.installed()
+                && !binding.failed()
+            {
                 binding.signal(LaunchSignal::Mounted(revision), false)?
             }
             return Ok(());

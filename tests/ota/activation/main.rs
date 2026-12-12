@@ -1,4 +1,20 @@
+mod entry;
 mod scenario;
+
+#[test]
+fn signed_script_failure_reopens_one_installed_predecessor() {
+    let tmp = tempdir().unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/ota/activation/entry.mjs");
+    assert!(
+        Command::new("node")
+            .arg(script)
+            .arg(tmp.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    entry::exercise(tmp.path());
+}
 use domport_runtime::{
     contract::{LaunchSignal as Signal, PortError},
     recovery::{Action, Recovery},

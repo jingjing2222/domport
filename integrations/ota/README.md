@@ -36,6 +36,15 @@ background transition retires the diagnostic ticket without quarantine.
 `Failed` is reserved for a confirmed startup failure. Do not send it for
 a transient update error, revoked background budget, or a navigation away.
 
+At the first registered entry, initialization waits for the document load
+and the successful evaluation of parser-owned blocking and deferred scripts
+from the signed package, including inline scripts and module top-level await.
+Optional async scripts and external resources do not attest startup. Pending
+evaluation or a transient transfer error cannot promote a candidate. A
+deterministic startup exception retires that document, quarantines only the
+matching staged digest and tries one installed stable, previous or bundled
+version. A failed fallback stops there. A newer explicit request takes priority.
+
 A native diagnostic observer receives a single-use attempt ticket before
 candidate evaluation. Keep it private. A trusted process supervisor may
 report the same ticket on the next launch only with independent evidence

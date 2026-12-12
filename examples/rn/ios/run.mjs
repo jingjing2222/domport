@@ -71,6 +71,16 @@ export async function ios({ sha, standard, work, out, app, sourceBytes, bundle, 
     }
     return { device: pin.model + ' ' + device, osBuild: pin.build, sdk: pin.os, dependencies,
       binarySha256: digest(readFileSync(join(installed, 'DomportRN.debug.dylib'))), package: app }
+  } catch (error) {
+    if (recovery && attempted) {
+      for (const name of ['trace.jsonl', 'launches.jsonl']) {
+        try {
+          const data = sim('get_app_container', app, 'data')
+          copyFileSync(join(data, 'Documents', name), join(out, 'failure-' + name))
+        } catch {}
+      }
+    }
+    throw error
   } finally {
     if (!existing) {
       try { sim('shutdown') } finally { sim('delete') }

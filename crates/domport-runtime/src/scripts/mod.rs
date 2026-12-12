@@ -135,6 +135,8 @@ pub struct Scripts {
     realm: RefCell<Realm>,
     queues: RefCell<Queues>,
     trace: RefCell<VecDeque<Trace>>,
+    startup: RefCell<HashSet<NodeId>>,
+    startup_failed: Cell<bool>,
     serial: Cell<u64>,
     epoch: Instant,
     closed: Cell<bool>,
@@ -162,6 +164,8 @@ impl Scripts {
             owner: owner.clone(),
             queues: Default::default(),
             trace: Default::default(),
+            startup: Default::default(),
+            startup_failed: Cell::new(false),
             serial: Cell::new(0),
             epoch: Instant::now(),
             closed: Cell::new(false),
@@ -182,7 +186,31 @@ impl Scripts {
     pub fn take_trace(&self) -> Vec<Trace> {
         self.trace.borrow_mut().drain(..).collect()
     }
+    /// Native initialization waits for the evaluation result of required
+    /// modules, including top-level await. HTML load ordering stays unchanged.
+    pub(crate) fn startup_result(&self) -> Option<bool> {
+        if self.startup_failed.get() {
+            Some(false)
+        } else {
+            self.startup.borrow().is_empty().then_some(true)
+        }
+    }
     fn note(&self, node: NodeId, queue: Queue, stage: Stage) {
+        // Transfer and permission failures do not establish either successful
+        // evaluation or a deterministic failure of the signed application.
+        let failed = matches!(
+            stage,
+            Stage::Exception(_)
+                | Stage::Failed(
+                    Failure::Policy(PortError::Exception(_)) | Failure::Decode | Failure::Mime
+                )
+        );
+        if failed || matches!(stage, Stage::Finished) {
+            let tracked = self.startup.borrow_mut().remove(&node);
+            if tracked && failed {
+                self.startup_failed.set(true);
+            }
+        }
         let Some(vm) = self.realm.borrow().vm.upgrade() else {
             return;
         };
@@ -363,6 +391,16 @@ impl Scripts {
                 source,
                 url: base.to_string(),
             });
+        }
+        if point.is_some() && matches!(queue, Queue::Blocking | Queue::Deferred) {
+            let source = external
+                .then(|| base.join(attr(&attrs, "src")).ok())
+                .flatten();
+            if (!external || source.is_some())
+                && self.realm.borrow().policy.startup_script(source.as_ref())
+            {
+                self.startup.borrow_mut().insert(node);
+            }
         }
         let mut resources = resources.try_borrow_mut().map_err(|_| PortError::Busy)?;
         let mut q = self.queues.borrow_mut();
@@ -797,6 +835,8 @@ impl ScriptPort for Scripts {
         });
         prior.resources.borrow_mut().close();
         self.queues.replace(Queues::default());
+        self.startup.borrow_mut().clear();
+        self.startup_failed.set(false);
         Ok(streaming::Replacement { vm, request })
     }
 }

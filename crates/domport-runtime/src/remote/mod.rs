@@ -592,6 +592,40 @@ impl Controller {
             ResponsePart::Failed(_) | ResponsePart::Cancelled => Err(PortError::Io),
         }
     }
+    fn reject_startup(&mut self) -> PortResult<()> {
+        let current = self.current.as_mut().ok_or(PortError::Closed)?;
+        let binding = current.client.installed.clone().ok_or(PortError::Invalid)?;
+        binding.fail_startup()?;
+        current.complete = true;
+        current.client.cancel_all();
+        let request = current.request;
+        let url = current.url.clone();
+        self.notify(request, Kind::Failed, url, 0);
+        if self.pending.as_ref().is_some_and(|p| p.id == request) {
+            self.pending = None;
+        }
+        // An intervening host request always has priority.
+        if self.pending.is_some() || self.opening.is_some() || self.restoring.is_some() {
+            return Ok(());
+        }
+        self.retry_app = Some(binding.package.lease.manifest().app.clone());
+        if binding.package.lease.role() != crate::versions::Role::Staged {
+            return Ok(());
+        }
+        let owner = DocumentId {
+            surface: self.surface,
+            generation: self.generation_id()?,
+        };
+        let selection = match binding.fallback(owner) {
+            Err(PortError::NotFound) => return Ok(()),
+            other => other?,
+        };
+        let input = selection.entry()?;
+        let next = self.request_id()?;
+        self.start_installed(next, owner, selection, input, true, vec![])?;
+        self.retry_app = None;
+        Ok(())
+    }
     fn advance(
         &mut self,
         viewport: Viewport,
@@ -649,6 +683,9 @@ impl Controller {
             return Ok(true);
         }
         if let Some(doc) = &mut self.current {
+            if doc.client.installed.as_ref().is_some_and(|b| b.failed()) {
+                return Ok(work);
+            }
             let before = doc.page.identity();
             work |= doc.page.pump(self.now)?;
             if doc.page.identity() != before {
@@ -668,6 +705,20 @@ impl Controller {
                 self.notify(request, Kind::Commit, url, status);
                 return Ok(true);
             }
+            if let Some(binding) = &doc.client.installed
+                && binding.is_initial()
+            {
+                match doc.page.startup_result() {
+                    Some(false) => {
+                        self.reject_startup()?;
+                        return Ok(true);
+                    }
+                    Some(true) if doc.page.complete() => {
+                        binding.signal(LaunchSignal::Initialized, false)?
+                    }
+                    _ => (),
+                }
+            }
             if let Some(nav) = doc.client.take_navigation()? {
                 self.start(nav, true)?;
                 return Ok(true);
@@ -684,9 +735,6 @@ impl Controller {
                 self.notify(request, Kind::Fragment, href, 0);
             } else if doc.page.complete() && !doc.complete {
                 doc.complete = true;
-                if let Some(binding) = &doc.client.installed {
-                    binding.signal(LaunchSignal::Initialized, false)?
-                }
                 let (request, url, status) = (doc.request, doc.url.clone(), doc.status);
                 self.notify(request, Kind::Complete, url, status);
             }

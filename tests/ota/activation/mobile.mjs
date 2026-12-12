@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { generate } from '../store/generate.mjs'
+import { entries } from './entry.mjs'
 
 const cwd=fileURLToPath(new URL('../../../',import.meta.url))
 function invoke(tool,args,timeout=90000) {
@@ -45,6 +46,7 @@ export async function mobile(platform) {
   let created=false
   try {
     await generate(root)
+    await entries(join(root,'loader'))
     if(android) {
       adb('shell','mkdir',remote)
       created=true
@@ -62,6 +64,9 @@ export async function mobile(platform) {
       console.log(platform,line)
       return JSON.parse(line.slice(tag.length+1))
     }
+    const launches=run('loader','loader')
+    assert.deepEqual(launches,[['block',2,1,2],['defer',2,1,2],['inline',2,1,2],['module',2,1,2],
+      ['async',1,0,5],['pending',1,0,8],['bundled',2,1,1],['empty',1,1,0],['broken-stable',2,2,0]])
     const ordinary=run('normal','ordinary')
     const actions=ordinary.map(v=>v.action)
     for(const type of ['splash','closed','background','startupFailed','quarantined','promoted','superseded']) {
