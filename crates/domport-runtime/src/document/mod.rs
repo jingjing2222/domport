@@ -103,6 +103,7 @@ impl Surface {
     fn stage(
         &mut self,
         create: fn(DocumentId, Viewport) -> PortResult<Document>,
+        admit: impl FnOnce(DocumentId) -> PortResult<DocumentPolicy>,
         prepare: impl FnOnce(&mut Active) -> PortResult<()>,
     ) -> PortResult<Generation> {
         // Never recycle the ID of an unsuccessful candidate. Pending tasks
@@ -119,15 +120,21 @@ impl Surface {
             },
             self.viewport,
         )?;
-        let policy = DocumentPolicy::local(document.identity())?;
-        policy.attach(document.identity())?;
+        let policy = admit(document.identity())?;
+        let vm = Rc::new(Vm::with_budget(
+            document,
+            Default::default(),
+            policy.budget().clone(),
+        )?);
+        policy.attach(&vm)?;
         let mut candidate = Active {
             policy,
-            vm: Rc::new(Vm::new(document)?),
+            vm,
             loader: None,
             dispose: Vec::new(),
         };
         prepare(&mut candidate)?;
+        candidate.policy.require_live()?;
         self.current = Some(candidate);
         Ok(generation)
     }
@@ -138,13 +145,8 @@ impl Surface {
         admit: impl FnOnce(DocumentId) -> PortResult<DocumentPolicy>,
         prepare: impl FnOnce(&Rc<Vm<Document>>, &DocumentPolicy) -> PortResult<()>,
     ) -> PortResult<Generation> {
-        self.stage(Document::new, |candidate| {
-            let id = candidate.vm.identity();
-            let policy = admit(id)?;
-            policy.attach(id)?;
-            candidate.policy = policy;
-            prepare(&candidate.vm, &candidate.policy)?;
-            candidate.policy.require_live()
+        self.stage(Document::new, admit, |candidate| {
+            prepare(&candidate.vm, &candidate.policy)
         })
     }
 
@@ -153,14 +155,16 @@ impl Surface {
         &mut self,
         source: impl FnOnce(&Rc<Vm<Document>>) -> PortResult<()>,
     ) -> PortResult<Generation> {
-        self.stage(Document::new, |candidate| source(&candidate.vm))
+        self.stage(Document::new, DocumentPolicy::local, |candidate| {
+            source(&candidate.vm)
+        })
     }
     pub fn load_script(&mut self, source: &str, url: &str) -> PortResult<Generation> {
         let filename = if url.is_empty() { "document.js" } else { url };
         if filename.contains('\0') {
             return Err(PortError::Invalid);
         }
-        self.stage(Document::new, |candidate| {
+        self.stage(Document::new, DocumentPolicy::local, |candidate| {
             let _bytes = candidate
                 .policy
                 .budget()
@@ -169,7 +173,7 @@ impl Surface {
         })
     }
     pub fn load_html(&mut self, bytes: &[u8], url: &str) -> PortResult<Generation> {
-        self.stage(Document::empty, |candidate| {
+        self.stage(Document::empty, DocumentPolicy::local, |candidate| {
             let _bytes = candidate
                 .policy
                 .budget()

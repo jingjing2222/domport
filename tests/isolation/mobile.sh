@@ -23,6 +23,6 @@ adb -s "$ANDROID_SERIAL" push "$out/aarch64-linux-android/debug/examples/isolati
 adb -s "$ANDROID_SERIAL" shell chmod 700 "$remote/isolation-probe"
 adb -s "$ANDROID_SERIAL" shell "$remote/isolation-probe" | tee "$work/android"
 for os in ios android; do
-  printf "$os %s\n" admission ordinary realm lifetime partitions limits > "$work/expected"
+  printf "$os %s\n" admission ordinary realm lifetime partitions limits frames dom_limits > "$work/expected"
   diff -u "$work/expected" "$work/$os"
 done

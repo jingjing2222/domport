@@ -6,7 +6,9 @@ pub use budget::{Budget, Quotas, Reservation, Resource};
 use crate::{
     contract::{DocumentId, Method, PolicyPort, PortError, PortResult, Principal, ReleaseLease},
     extensions::{Host, MethodKey, generated},
+    vm::Vm,
 };
+use domport_core::dom::Document;
 use sha2::{Digest, Sha256};
 use std::{
     cell::{Cell, RefCell},
@@ -168,7 +170,7 @@ struct Authority {
     principal: Principal,
     lease: Option<ReleaseLease>,
     live: Cell<bool>,
-    attached: Cell<bool>,
+    attached: RefCell<Option<Weak<Vm<Document>>>>,
     bound: Cell<bool>,
     depth: Cell<u8>,
     children: RefCell<Vec<Weak<Authority>>>,
@@ -214,7 +216,7 @@ impl DocumentPolicy {
             lease,
             enabled: RefCell::new(enabled),
             live: Cell::new(true),
-            attached: Cell::new(false),
+            attached: RefCell::new(None),
             bound: Cell::new(false),
             depth: Cell::new(0),
             children: RefCell::new(Vec::new()),
@@ -326,11 +328,13 @@ impl DocumentPolicy {
             Err(PortError::Stale)
         }
     }
-    pub(crate) fn attach(&self, id: DocumentId) -> PortResult<()> {
+    pub(crate) fn attach(&self, vm: &Rc<Vm<Document>>) -> PortResult<()> {
         self.require_live()?;
-        if id != self.id() || self.0.attached.replace(true) {
+        let mut slot = self.0.attached.borrow_mut();
+        if vm.identity() != self.id() || slot.is_some() {
             return Err(PortError::Stale);
         }
+        *slot = Some(Rc::downgrade(vm));
         Ok(())
     }
     pub fn close(&self) {
@@ -441,6 +445,14 @@ impl Authority {
             return;
         }
         self.budget.close();
+        if let Some(vm) = self
+            .attached
+            .borrow_mut()
+            .take()
+            .and_then(|owner| owner.upgrade())
+        {
+            vm.revoke();
+        }
         self.enabled.borrow_mut().clear();
         for child in self
             .children

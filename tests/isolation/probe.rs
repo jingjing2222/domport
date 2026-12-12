@@ -7,6 +7,8 @@ fn main() -> domport_runtime::contract::PortResult<()> {
         ("lifetime", cases::lifetime),
         ("partitions", cases::partitions),
         ("limits", cases::limits),
+        ("frames", cases::frames),
+        ("dom_limits", cases::dom_limits),
     ] {
         run()?;
         println!("{} {name}", std::env::consts::OS);

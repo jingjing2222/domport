@@ -1,7 +1,11 @@
 //! Native work is outside QuickJS's heap. Account it explicitly until its
 //! response buffer, request or worker is dropped, including error paths.
 use crate::contract::{PortError, PortResult};
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Resource {
@@ -41,7 +45,7 @@ impl Quotas {
 
 struct Ledger {
     maximum: Quotas,
-    remaining: Cell<Quotas>,
+    remaining: Arc<Mutex<Quotas>>,
     frames: Cell<usize>,
 }
 #[derive(Clone)]
@@ -52,7 +56,7 @@ pub struct Budget {
 }
 #[must_use = "hold this reservation until the resource is released"]
 pub struct Reservation {
-    ledger: Rc<Ledger>,
+    remaining: Arc<Mutex<Quotas>>,
     resource: Resource,
     amount: u64,
 }
@@ -61,7 +65,7 @@ impl Budget {
         Self {
             ledger: Rc::new(Ledger {
                 maximum: limits,
-                remaining: Cell::new(limits),
+                remaining: Arc::new(Mutex::new(limits)),
                 frames: Cell::new(0),
             }),
             closed: Rc::new(Cell::new(false)),
@@ -72,18 +76,25 @@ impl Budget {
         self.ledger.maximum
     }
     pub fn available(&self) -> Quotas {
-        self.ledger.remaining.get()
+        *self
+            .ledger
+            .remaining
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
     pub fn reserve(&self, resource: Resource, amount: u64) -> PortResult<Reservation> {
         if self.closed.get() {
             return Err(PortError::Stale);
         }
-        let mut remaining = self.ledger.remaining.get();
+        let mut remaining = self
+            .ledger
+            .remaining
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let slot = remaining.get(resource);
         *slot = slot.checked_sub(amount).ok_or(PortError::Quota)?;
-        self.ledger.remaining.set(remaining);
         Ok(Reservation {
-            ledger: self.ledger.clone(),
+            remaining: self.ledger.remaining.clone(),
             resource,
             amount,
         })
@@ -111,8 +122,7 @@ impl Budget {
 }
 impl Drop for Reservation {
     fn drop(&mut self) {
-        let mut remaining = self.ledger.remaining.get();
+        let mut remaining = self.remaining.lock().unwrap_or_else(|e| e.into_inner());
         *remaining.get(self.resource) += self.amount;
-        self.ledger.remaining.set(remaining);
     }
 }

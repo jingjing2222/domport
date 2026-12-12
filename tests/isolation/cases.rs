@@ -429,3 +429,139 @@ pub fn limits() -> PortResult<()> {
     }
     Ok(())
 }
+
+#[cfg_attr(test, test)]
+pub fn frames() -> PortResult<()> {
+    let root = DocumentPolicy::web(id(1), ORIGIN, "alice")?;
+    let first = root.child(id(2), ORIGIN)?;
+    let second = root.child(id(3), ORIGIN)?;
+    let mut page = Surface::new(33, VP)?;
+    page.replace_with_policy(
+        |doc| first.child(doc, ORIGIN),
+        |vm, _| {
+            vm.set_script_base("https://app.example/")?;
+            vm.register_worker(
+                "https://app.example/w.js",
+                "self.onmessage = e => postMessage(e.data)",
+            )?;
+            Ok(())
+        },
+    )?;
+    let held = page.vm()?;
+    let cap = root.budget().limits().workers;
+    let permit = second.budget().reserve(Resource::Workers, cap - 1)?;
+    held.execute("globalThis.worker = new Worker('w.js')")?;
+    assert_eq!(root.budget().available().workers, 0);
+    assert!(held.execute("new Worker('w.js')").is_err());
+    drop(permit);
+    first.close();
+    assert!(held.execute("globalThis.bad = 1").is_err());
+    assert_eq!(page.policy().err(), Some(PortError::Stale));
+    let first = root.child(id(2), ORIGIN)?;
+    let frames: Vec<_> = (4..130)
+        .map(|n| first.child(id(n), ORIGIN))
+        .collect::<PortResult<_>>()?;
+    assert_eq!(second.child(id(130), ORIGIN).err(), Some(PortError::Quota));
+    let bytes = root.budget().limits().bytes;
+    let lease = first.budget().reserve(Resource::ResponseBytes, bytes)?;
+    assert_eq!(
+        frames[0].budget().reserve(Resource::ResponseBytes, 1).err(),
+        Some(PortError::Quota)
+    );
+    assert_eq!(
+        second.budget().reserve(Resource::ResponseBytes, 1).err(),
+        Some(PortError::Quota)
+    );
+    first.close();
+    assert!(
+        frames
+            .iter()
+            .all(|p| p.require_live() == Err(PortError::Stale))
+    );
+    // Closing a frame does not magically free response buffers still held by the host.
+    assert_eq!(root.budget().available().bytes, 0);
+    drop(lease);
+    let next = second.child(id(130), ORIGIN)?;
+    let allocation = next.budget().reserve(Resource::ResponseBytes, bytes)?;
+    drop(allocation);
+    // The child VM is already revoked. Its worker releases the permit only on
+    // actual thread exit, which is asynchronous relative to the caller.
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while root.budget().available().workers != cap && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(root.budget().available(), root.budget().limits());
+    Ok(())
+}
+
+#[cfg_attr(test, test)]
+pub fn dom_limits() -> PortResult<()> {
+    use domport_core::dom::DomLimits;
+    let mut d = Document::new(id(1), VP)?;
+    let root = d.body()?;
+    let a = d.create_element("a")?;
+    let b = d.create_element("b")?;
+    let txt = d.create_text("ok")?;
+    d.insert_before(root, a, None)?;
+    d.insert_before(root, b, None)?;
+    d.insert_before(a, txt, None)?;
+    d.take_mutations();
+    d.restrict(DomLimits {
+        nodes: 7,
+        attributes: 1,
+        strings: 24,
+        records: 1,
+        journal: 96,
+    })?;
+    assert_eq!(d.create_fragment(), Err(PortError::Quota));
+    assert_eq!(d.insert_before(b, txt, None), Err(PortError::Quota));
+    assert_eq!(d.parent(txt)?, Some(a));
+    assert!(d.children(b)?.is_empty() && d.mutations().is_empty());
+    d.set_attribute_ns(a, "urn:a", "p:x", Some("1"))?;
+    d.take_mutations();
+    assert_eq!(
+        d.set_attribute_ns(a, "urn:b", "p:x", Some("2")),
+        Err(PortError::Quota)
+    );
+    assert_eq!(d.set_attribute(a, "id", Some("2")), Err(PortError::Quota));
+    assert_eq!(d.attribute_ns(a, "urn:a", "x")?, Some("1"));
+    d.set_attribute_ns(a, "urn:a", "x", None)?;
+    d.take_mutations();
+    assert_eq!(d.set_text(txt, &"x".repeat(32)), Err(PortError::Quota));
+    assert_eq!(d.text_content(txt)?, "ok");
+    assert_eq!(
+        d.set_style_property(a, "color", "rgb(50, 60, 70)", ""),
+        Err(PortError::Quota)
+    );
+    assert!(d.inline_style(a).is_none());
+    d.set_attribute(a, "id", Some("go"))?;
+    assert_eq!(d.set_text(txt, "change"), Err(PortError::Quota));
+    assert_eq!(d.text_content(txt)?, "ok");
+    d.take_mutations();
+    d.set_text(txt, "next")?;
+    assert_eq!(d.text_content(txt)?, "next");
+    assert_eq!(d.restrict(DomLimits::default()), Err(PortError::Invalid));
+    let mut observed = Document::new(id(2), VP)?;
+    observed.restrict(DomLimits {
+        records: 8,
+        journal: 128,
+        ..DomLimits::default()
+    })?;
+    let vm = Vm::new(observed)?;
+    vm.execute(
+        r#"
+      const target = document.body
+      const observer = new MutationObserver(()=>{})
+      observer.observe(target, {attributes:true, attributeOldValue:true})
+      for (let i=0; i<100; i++) target.setAttribute('id', String(i))
+      const batch = observer.takeRecords()
+      if (batch.length !== 100 || batch[99].oldValue !== '98' || target.id !== '99')
+        throw Error('observer checkpoint lost records')
+    "#,
+    )?;
+    vm.with_document(|d| {
+        assert!(d.mutations().len() < 8);
+        Ok(())
+    })?;
+    Ok(())
+}
