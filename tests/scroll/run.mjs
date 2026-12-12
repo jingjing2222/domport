@@ -105,7 +105,7 @@ if (platform === 'ios') {
         assert(!/WKWebView|UIWebView/.test(readFileSync(join(path, row.exportedFileName), 'utf8')))
       }
       const colors = stickyPixels(image('first'), image('final'), 3 * (16 + 120), 3 * (125 + 20))
-      const overflow = overflowPixels(image('first'), 16, 125, 3)
+      const overflow = overflowPixels(image('first'), 3 * 16, 3 * 125, 3)
       return { names, device, stickyPixels: colors, overflow, ...verify(JSON.parse(readFileSync(trace))) }
     } catch (error) {
       try {
