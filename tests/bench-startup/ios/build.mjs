@@ -80,6 +80,8 @@ export function build({ work, assets, sha, physical, appId, schedule, unsigned =
       filter: file => !['.build', '.swiftpm', 'xcuserdata', 'DomportCore.xcframework'].includes(basename(file)) })
   }
   const ios = join(work, 'platforms/ios')
+  // Stage test-only pointer timing in the disposable SDK copy.
+  scenes?.instrument?.(ios)
   const sample = join(work, 'examples/ios')
   const framework = join(ios, 'Runtime/DomportCore.xcframework')
   const archive = join(targetDir, target, 'release/libdomport.a')
