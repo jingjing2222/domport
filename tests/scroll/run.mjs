@@ -13,8 +13,8 @@ const { values } = parseArgs({ options: Object.fromEntries(
   ['out', 'sha', 'platform', 'stage', 'base', 'head'].map(name => [name, { type: 'string' }])) })
 const { out, sha, stage, platform } = values
 const source = 'tests/scroll/assets/fixture.js'
-const script = readFileSync(source)
-const digest = createHash('sha256').update(script).digest('hex')
+const sourceBytes = readFileSync(source)
+const digest = createHash('sha256').update(sourceBytes).digest('hex')
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim()
 assert.equal(sha, git('rev-parse', 'HEAD'))
 assert.equal(git('status', '--porcelain', '--untracked-files=no'), '', 'Dirty tracked source')
@@ -32,7 +32,7 @@ for (const test of ['mobile_fixture_uses_inverse_coordinates_and_reports_native_
 
 function verify(trace) {
   writeFileSync(join(out, 'host.log'), host)
-  writeFileSync(join(out, 'fixture.js'), script)
+  writeFileSync(join(out, 'fixture.js'), sourceBytes)
   assert.equal(trace.sha, sha)
   assert.equal(trace.digest, digest)
   assert.equal(trace.error, '')
@@ -91,7 +91,7 @@ if (platform === 'ios') {
     try {
       const { names, device } = test('scroll', ['testNestedNativeMomentum'], 'RuntimeUITests/testNestedNativeMomentum')
       const app = sim('get_app_container', application, 'app')
-      assert(script.equals(readFileSync(join(app, 'render.js'))))
+      assert(sourceBytes.equals(readFileSync(join(app, 'render.js'))))
       const trace = join(sim('get_app_container', application, 'data'), 'Documents/scroll.json')
       copyFileSync(trace, join(out, 'scroll.json'))
       const path = join(out, 'scroll-attachments')
