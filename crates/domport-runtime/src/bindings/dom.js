@@ -122,27 +122,27 @@
       if (!state) throw new TypeError('Event expected')
       if (state.dispatching) throw new DOMException('Event is already being dispatched', 'InvalidStateError')
       if (ids.has(this)) {
-        const [path, keys] = port.path(id(this), state.type)
-        return dispatch(path.map(wrap), event, false, keys)
+        const path = port.path(id(this), state.type)
+        return dispatch(path.map(wrap), event, false)
       }
-      return dispatch(this === document ? [this, globalThis] : [this], event, false, [])
+      return dispatch(this === document ? [this, globalThis] : [this], event, false)
     }
   }
-  function dispatch(path, event, trusted, keys) {
+  function dispatch(path, event, trusted) {
     const e = events.get(event)
     if (ids.has(path.at(-1)) && path.at(-1) === document.body && !path.includes(document)) path.push(document)
     if (path.at(-1) === document) path.push(globalThis)
-    const active = new Set(keys)
     Object.assign(e, { trusted, target: path[0], path, dispatching: true })
     function invoke(target, capture, phase) {
       if (e.stop) return
       e.phase = phase
       e.currentTarget = target
+      // Freeze listeners per invocation. Registration on a later ancestor
+      // is visible during bubbling, even if the path itself is already fixed.
       const list = listeners.get(target)?.slice() ?? []
       for (const entry of list) {
         if (e.immediate) break
         if (entry.removed || entry.type !== e.type || entry.capture !== capture) continue
-        if (ids.has(target) && !active.has(entry.key)) continue
         if (entry.once) remove(target, entry)
         e.passive = entry.passive
         try {
@@ -191,7 +191,12 @@
       const siblings = this.parentNode?.childNodes
       return siblings?.[siblings.indexOf(this) + step] ?? null
     }
-    get isConnected() { return this === document || document.body.contains(this) }
+    get isConnected() {
+      for (let node = this; node; node = node.parentNode) {
+        if (node === document || (!ids.has(document) && node === document.body)) return true
+      }
+      return false
+    }
     get nodeValue() { return this === document ? null : port.data(id(this)) ?? null }
     set nodeValue(value) { if ([3, 8].includes(this.nodeType)) port.setText(id(this), String(value ?? '')) }
     get textContent() {
@@ -285,8 +290,12 @@
   class Document extends Node {
     get defaultView() { return globalThis }
     get body() { return wrap(port.body()) }
-    get documentElement() { return this.body.parentElement ?? this.body }
-    get childNodes() { return [this.documentElement] }
+    get documentElement() { return this.childNodes.find(child => child.nodeType === 1) ?? null }
+    get head() { return this.documentElement?.children.find(child => child.localName === 'head') ?? null }
+    get childNodes() {
+      if (ids.has(this)) return port.children(id(this)).map(wrap)
+      return this.body ? [this.body] : []
+    }
     createElement(name) {
       if (!arguments.length) throw new TypeError('Tag name required')
       return wrap(port.create(String(name)))
@@ -294,7 +303,7 @@
     createTextNode(value) { return wrap(port.text(String(value))) }
     getElementById(value) {
       const key = String(value)
-      if (!key) return null
+      if (!key || !this.documentElement) return null
       const stack = [this.documentElement]
       while (stack.length) {
         const current = stack.pop()
@@ -305,6 +314,11 @@
     }
   }
   const document = new Document(token)
+  const root = port.document()
+  if (root) {
+    ids.set(document, root)
+    wrappers.set(root, document)
+  }
   const window = globalThis
   Object.assign(window, {
     window, self: window, EventTarget, Event, CustomEvent, MouseEvent, DOMException,
@@ -323,9 +337,9 @@
   for (const key of ['addEventListener', 'removeEventListener', 'dispatchEvent']) {
     window[key] = EventTarget.prototype[key].bind(window)
   }
-  return function trustedClick(path, keys, clientX, clientY, timeStamp) {
+  return function trustedClick(path, clientX, clientY, timeStamp) {
     const event = new MouseEvent('click', { clientX, clientY, bubbles: true, cancelable: true, composed: true, detail: 1 })
     events.get(event).timeStamp = timeStamp
-    return dispatch(path.map(wrap), event, true, keys)
+    return dispatch(path.map(wrap), event, true)
   }
 })

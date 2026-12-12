@@ -27,7 +27,11 @@ pub(crate) fn install<'js>(
             })?)?;
         }}
     }
-    bind!("body", |d| d.body());
+    bind!("document", |d| Ok(d.root_document_node().unwrap_or(0)));
+    bind!("body", |d| match d.body() {
+        Err(PortError::NotFound) => Ok(0),
+        result => result,
+    });
     bind!("create", |d, name: String| d.create_element(&name));
     bind!("text", |d, value: String| d.create_text(&value));
     bind!("insert", |d, parent: u64, id: u64, before: u64| d
@@ -101,11 +105,7 @@ pub(crate) fn install<'js>(
     bind!("unlisten", |d, id: u64, kind: String, listener: u64| d
         .remove_listener(id, &kind, listener));
     bind!("path", |d, id: u64, kind: String| {
-        let path = d.event_path(id, &kind)?;
-        Ok(vec![
-            path.nodes,
-            path.listeners.into_iter().map(|l| l.id).collect(),
-        ])
+        Ok(d.event_path(id, &kind)?.nodes)
     });
     port.set(
         "report",

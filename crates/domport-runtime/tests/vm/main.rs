@@ -2,28 +2,26 @@ use domport_runtime::{
     contract::{doubles::DocumentDouble, *},
     vm::{Limits, Vm},
 };
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::time::Duration;
 
 const FIXTURE: &str = include_str!("../../../../contracts/fixtures/render.js");
 fn tap() -> Tap {
     serde_json::from_str(include_str!("../../../../contracts/fixtures/input.json")).unwrap()
 }
-fn make() -> (Rc<RefCell<DocumentDouble>>, Vm) {
-    let doc = Rc::new(RefCell::new(DocumentDouble::default()));
-    let vm = Vm::new(doc.clone()).unwrap();
-    (doc, vm)
+fn make() -> Vm<DocumentDouble> {
+    Vm::new(DocumentDouble::default()).unwrap()
 }
 #[test]
 fn real_vm_exercises_the_frozen_fixture_and_variants() -> PortResult<()> {
     for (first, second) in [(300, 200), (177, 91), (917, 32)] {
-        let (d, mut vm) = make();
+        let mut vm = make();
         let script = FIXTURE
             .replace("300", &first.to_string())
             .replace("200", &second.to_string());
         vm.execute(&script)?;
-        assert_eq!(d.borrow_mut().offset_width(2)?, first);
-        assert_eq!(d.borrow().writes.len(), 5);
-        assert_eq!(d.borrow().listeners.len(), 1);
+        assert_eq!(vm.with_document(|d| d.offset_width(2))?, first);
+        assert_eq!(vm.with_document(|d| Ok(d.writes.len()))?, 5);
+        assert_eq!(vm.with_document(|d| Ok(d.listeners.len()))?, 1);
         assert!(vm.eval::<bool>("document.body.firstChild === document.body.childNodes[0] && document.body === document.body && document.body.firstChild.style === document.body.firstChild.style")?);
         assert_eq!(
             vm.eval::<String>("document.body.firstChild.style.backgroundColor")?,
@@ -31,24 +29,21 @@ fn real_vm_exercises_the_frozen_fixture_and_variants() -> PortResult<()> {
         );
         vm.collect_garbage()?;
         assert!(vm.click(tap())?);
-        assert_eq!(d.borrow_mut().offset_width(2)?, second);
-        assert_eq!(d.borrow().writes.len(), 6);
+        assert_eq!(vm.with_document(|d| d.offset_width(2))?, second);
+        assert_eq!(vm.with_document(|d| Ok(d.writes.len()))?, 6);
         assert!(vm.take_diagnostics().is_empty());
-        vm.close()?;
-        vm.close()?;
+        vm.close();
+        vm.close();
         assert_eq!(vm.click(tap()), Err(PortError::Closed));
         assert_eq!(vm.execute("throw 1"), Err(PortError::Closed));
-        assert!(d.borrow().listeners.is_empty());
-        assert_eq!(Rc::strong_count(&d), 2);
-        drop(vm);
-        assert_eq!(Rc::strong_count(&d), 1);
+        assert_eq!(vm.with_document(|d| d.body()), Err(PortError::Closed));
     }
     Ok(())
 }
 
 #[test]
 fn identity_style_and_geometry_are_synchronous() -> PortResult<()> {
-    let (d, vm) = make();
+    let vm = make();
     vm.execute(r#"
       const box = document.createElement('section')
       const before = document.createTextNode('한글')
@@ -66,13 +61,13 @@ fn identity_style_and_geometry_are_synchronous() -> PortResult<()> {
       document.body.appendChild(box)
       if (document.body.lastChild!==box || box.ownerDocument!==document || !box.isConnected) throw Error('append')
     "#)?;
-    assert_eq!(d.borrow_mut().offset_width(2)?, 220);
+    assert_eq!(vm.with_document(|d| d.offset_width(2))?, 220);
     assert!(vm.eval::<bool>("window === self && self === globalThis && box instanceof HTMLElement && typeof port === 'undefined'")?);
     Ok(())
 }
 #[test]
 fn listener_order_duplicates_reentrancy_and_default_action() -> PortResult<()> {
-    let (_, vm) = make();
+    let vm = make();
     vm.execute(r#"
         const box=document.body.appendChild(document.createElement('div'))
         let log=[]
@@ -109,7 +104,7 @@ fn listener_order_duplicates_reentrancy_and_default_action() -> PortResult<()> {
 }
 #[test]
 fn promises_exceptions_and_passive_synthetic_events() -> PortResult<()> {
-    let (_, vm) = make();
+    let vm = make();
     vm.execute(
         r#"
         let order=[]
@@ -145,7 +140,7 @@ fn promises_exceptions_and_passive_synthetic_events() -> PortResult<()> {
 }
 #[test]
 fn stale_click_and_shutdown_do_not_cross_realms() -> PortResult<()> {
-    let (d, vm) = make();
+    let vm = make();
     vm.execute(FIXTURE)?;
     for bad in [
         Tap {
@@ -163,15 +158,17 @@ fn stale_click_and_shutdown_do_not_cross_realms() -> PortResult<()> {
     ] {
         assert_eq!(vm.click(bad), Err(PortError::Stale));
     }
-    assert_eq!(d.borrow().writes.len(), 5);
-    d.borrow_mut().id.generation = 2;
+    assert_eq!(vm.with_document(|d| Ok(d.writes.len()))?, 5);
+    vm.with_document(|d| {
+        d.id.generation = 2;
+        Ok(())
+    })?;
     assert_eq!(
         vm.execute("document.body.style.width='500px'"),
         Err(PortError::Stale)
     );
     drop(vm);
-    assert!(!d.borrow().closed);
-    let (_, next) = make();
+    let next = make();
     assert!(
         next.eval::<bool>("typeof box === 'undefined' && document.body.childNodes.length===0")?
     );
@@ -179,7 +176,7 @@ fn stale_click_and_shutdown_do_not_cross_realms() -> PortResult<()> {
 }
 #[test]
 fn interrupt_runaway_script_and_recover() -> PortResult<()> {
-    let doc = Rc::new(RefCell::new(DocumentDouble::default()));
+    let doc = DocumentDouble::default();
     let vm = Vm::with_limits(
         doc,
         Limits {
@@ -192,28 +189,34 @@ fn interrupt_runaway_script_and_recover() -> PortResult<()> {
     Ok(())
 }
 #[test]
-fn close_can_be_retried_without_losing_the_realm() -> PortResult<()> {
-    let (d, mut vm) = make();
+fn nested_document_access_is_rejected_before_entering_js() -> PortResult<()> {
+    let mut vm = make();
     vm.execute(FIXTURE)?;
-    let borrowed = d.borrow();
-    assert_eq!(vm.close(), Err(PortError::Busy));
-    drop(borrowed);
+    vm.with_document(|_| {
+        assert_eq!(vm.execute("throw 1"), Err(PortError::Busy));
+        assert_eq!(vm.with_document(|d| d.body()), Err(PortError::Busy));
+        Ok(())
+    })?;
     assert!(vm.click(tap())?);
-    vm.close()?;
-    assert!(d.borrow().closed);
+    vm.close();
     Ok(())
 }
 #[test]
-fn repeated_realm_gc_does_not_keep_document_ports_alive() -> PortResult<()> {
-    for _ in 0..32 {
-        let (d, vm) = make();
-        let weak = Rc::downgrade(&d);
-        vm.execute(FIXTURE)?;
-        vm.execute("document.body.addEventListener('click', ()=>document.body.firstChild)")?;
-        vm.collect_garbage()?;
-        drop(d);
-        drop(vm);
-        assert!(weak.upgrade().is_none());
-    }
+fn new_ancestor_listener_runs_during_bubbling_on_the_original_path() -> PortResult<()> {
+    let vm = make();
+    vm.execute(
+        r#"
+        const child=document.body.appendChild(document.createElement("a"))
+        const events=[]
+        child.addEventListener("click",()=>{
+            events.push("target")
+            child.addEventListener("click",()=>events.push("too-early"))
+            document.body.addEventListener("click",()=>events.push("bubble"))
+            child.remove()
+        })
+    "#,
+    )?;
+    vm.click(tap())?;
+    assert_eq!(vm.eval::<String>("events.join('/')")?, "target/bubble");
     Ok(())
 }

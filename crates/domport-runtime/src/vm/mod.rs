@@ -32,9 +32,9 @@ struct Realm {
     runtime: Runtime,
     budget: TurnBudget,
 }
-pub struct Vm {
+pub struct Vm<D: DocumentPort + 'static> {
     realm: Option<Realm>,
-    document: SharedDocument,
+    document: Rc<RefCell<D>>,
     id: DocumentId,
     diagnostics: Rc<RefCell<Vec<String>>>,
 }
@@ -42,15 +42,13 @@ fn exception(error: impl std::fmt::Display) -> PortError {
     PortError::Exception(error.to_string())
 }
 
-impl Vm {
-    pub fn new(document: SharedDocument) -> PortResult<Self> {
+impl<D: DocumentPort + 'static> Vm<D> {
+    pub fn new(document: D) -> PortResult<Self> {
         Self::with_limits(document, Limits::default())
     }
-    pub fn with_limits(document: SharedDocument, limits: Limits) -> PortResult<Self> {
-        let id = document
-            .try_borrow()
-            .map_err(|_| PortError::Busy)?
-            .identity();
+    pub fn with_limits(document: D, limits: Limits) -> PortResult<Self> {
+        let id = document.identity();
+        let document = Rc::new(RefCell::new(document));
         if id.surface == 0
             || id.generation == 0
             || limits.heap_bytes == 0
@@ -154,32 +152,56 @@ impl Vm {
             .click(tap)?;
         self.turn(|ctx| {
             let deliver = realm.dispatch.clone().restore(ctx)?;
-            deliver.call((
-                path.nodes,
-                path.listeners.into_iter().map(|l| l.id).collect::<Vec<_>>(),
-                tap.x,
-                tap.y,
-                tap.monotonic_ns as f64 / 1e6,
-            ))
+            deliver.call((path.nodes, tap.x, tap.y, tap.monotonic_ns as f64 / 1e6))
         })
     }
-    pub fn close(&mut self) -> PortResult<()> {
+    /// Keep the RefCell and its guards private. The caller cannot retain a
+    /// borrow past this call, including when the VM is about to be dropped.
+    pub fn with_document<T>(&self, access: impl FnOnce(&mut D) -> PortResult<T>) -> PortResult<T> {
         if self.realm.is_none() {
-            return Ok(());
+            return Err(PortError::Closed);
         }
-        let mut doc = self
+        let mut document = self
             .document
             .try_borrow_mut()
             .map_err(|_| PortError::Busy)?;
-        self.realm.take();
-        if doc.identity() == self.id {
-            doc.close();
+        if document.identity() != self.id {
+            return Err(PortError::Stale);
         }
-        Ok(())
+        access(&mut document)
+    }
+    pub fn close(&mut self) {
+        if self.realm.take().is_some() {
+            // No borrow from with_document can overlap this exclusive call.
+            self.document.borrow_mut().close();
+        }
     }
 }
-impl Drop for Vm {
+impl<D: DocumentPort + 'static> Drop for Vm<D> {
     fn drop(&mut self) {
-        let _ = self.close();
+        self.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contract::doubles::DocumentDouble;
+
+    #[test]
+    fn drop_always_closes_the_document_and_releases_handlers() -> PortResult<()> {
+        for _ in 0..32 {
+            let vm = Vm::new(DocumentDouble::default())?;
+            vm.execute("document.body.addEventListener('click', ()=>document.body.firstChild)")?;
+            vm.collect_garbage()?;
+            // Only this private unit test can observe the allocation after Drop.
+            let document = vm.document.clone();
+            assert_eq!(document.borrow().listeners.len(), 1);
+            drop(vm);
+            assert!(document.borrow().closed);
+            assert!(document.borrow().listeners.is_empty());
+            assert_eq!(Rc::strong_count(&document), 1);
+        }
+        Ok(())
     }
 }
