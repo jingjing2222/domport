@@ -26,6 +26,11 @@ checks post-close isolation. It replays the observed registration table and
 call IDs into the separate P00 contract double. It also compiles an optimized
 arm64 iOS device object and checks that the probe implementation is absent.
 
+The Swift test writes `extension-events.jsonl` once inside its isolated build
+directory. The verifier reads every row in order and checks for missing,
+repeated and truncated observations. This keeps system diagnostics from
+interrupting the event stream in Xcode's combined console output.
+
 The output includes `extension.xcresult`, `extension.log`,
 `extension-trace.json`, installed contracts in `domport.provides.json`, the
 original script and manifest, per-criterion observations and `proof.json`

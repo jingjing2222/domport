@@ -52,7 +52,7 @@ withSimulator('P11', context => {
   const generated = readFileSync('generated/extensions/ios/DomportExtensions.swift')
   const source = readFileSync(join(project, 'platforms/ios/Extensions/DomportExtensions.swift'))
   assert(source.equals(generated), 'A different registry was compiled')
-  json(join(project, 'native-run.json'), { sha, runner })
+  json(join(project, 'native-run.json'), { sha, runner, capture: 'extensions' })
   for (const file of ['app.js', 'domport.requires.json']) {
     copyFileSync(join(project, 'examples/web/assets/extensions', file), join(out, file))
   }
@@ -63,7 +63,19 @@ withSimulator('P11', context => {
     'revokeCancelsPendingCallsAndSuppressesLateReplies',
     'replacementIsolatesOrdinaryScriptsFromNativeProviders'
   ])
-  const events = decode(readFileSync(join(out, 'extension.log'), 'utf8'), device, context)
+  const trace = join(out, 'extension-events.jsonl')
+  copyFileSync(join(project, 'extension-events.jsonl'), trace)
+  const raw = readFileSync(trace, 'utf8')
+  const events = decode(raw, device, context)
+  // Reproduce the lost cancel event from the hosted revoke scenario.
+  // Reject a genuine omission, a repeated record and partial writes.
+  const lines = raw.split('\n')
+  const cancel = events.findIndex(row => row.type === 'cancel' && row.data.scenario === 'revoke')
+  assert(cancel > 0)
+  for (const broken of [lines.toSpliced(cancel, 1).join('\n'),
+    lines.toSpliced(cancel, 0, lines[cancel]).join('\n'), raw.slice(0, -1)]) {
+    assert.throws(() => decode(broken, device, context))
+  }
   json(join(out, 'extension-trace.json'), events)
   const registrations = verifyScenarios(events, readFileSync(join(out, 'domport.requires.json')), out)
   validateRegistration(registrations, context)
@@ -72,6 +84,6 @@ withSimulator('P11', context => {
   console.log('UIKit generated dispatch', proof.input.sha256, events.length, 'observations')
   return {
     device: device.modelName, osBuild: proof.osBuild, abi: device.architecture, generated: digest(generated), deviceObject,
-    tests: names, trace: proof.trace.path, proof: 'proof.json', physicalObservation: proof.physicalObservation
+    tests: names, rawTrace: { path: 'extension-events.jsonl', sha256: digest(raw) }, trace: proof.trace.path, proof: 'proof.json', physicalObservation: proof.physicalObservation
   }
 })

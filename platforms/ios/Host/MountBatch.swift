@@ -19,6 +19,7 @@ struct ViewProperties: Equatable, Sendable {
     var text: String?
     var image: UInt64?
     var transform: CGAffineTransform?
+    var clipping: UInt8?
 }
 
 enum MountOperation: Sendable {
@@ -38,7 +39,7 @@ struct MountBatch: Sendable {
     let operations: [MountOperation]
 
     /// Decode while the input is borrowed. No pointer into the buffer escapes.
-    static func decode(_ data: Data, layout: Bool = false) throws -> Self {
+    static func decode(_ data: Data, layout: Bool = false, clipping: Bool = false) throws -> Self {
         try data.withUnsafeBytes { bytes in
             var cursor = Cursor(bytes: bytes)
             guard try cursor.read(UInt32.self) == 0x314D5044 else { throw MountError.malformed }
@@ -59,7 +60,8 @@ struct MountBatch: Sendable {
                     guard let kind = ViewKind(rawValue: try cursor.read(UInt8.self)) else {
                         throw MountError.malformed
                     }
-                    let props = try cursor.properties(layout: layout)
+                    let props = try cursor.properties(layout: layout, clipping: clipping)
+                    if props.clipping != nil && kind != .box { throw MountError.malformed }
                     if let key = props.image, key == 0 || kind != .image { throw MountError.malformed }
                     operations.append(.create(id, kind, props))
                 case 2, 4:
@@ -69,7 +71,7 @@ struct MountBatch: Sendable {
                     operations.append(tag == 2
                         ? .insert(id, parent: parent, index: index)
                         : .move(id, parent: parent, index: index))
-                case 3: operations.append(.update(id, try cursor.properties(layout: layout)))
+                case 3: operations.append(.update(id, try cursor.properties(layout: layout, clipping: clipping)))
                 case 5: operations.append(.remove(id))
                 case 6: operations.append(.destroy(id))
                 default: throw MountError.malformed
@@ -101,9 +103,10 @@ private struct Cursor {
         return CGFloat(value)
     }
 
-    mutating func properties(layout: Bool) throws -> ViewProperties {
+    mutating func properties(layout: Bool, clipping: Bool) throws -> ViewProperties {
         let mask = try read(UInt8.self)
-        guard mask & ~(layout ? 31 : 7) == 0 else { throw MountError.malformed }
+        let allowed: UInt8 = (layout ? 31 : 7) | (layout && clipping ? 64 : 0)
+        guard mask & ~allowed == 0 else { throw MountError.malformed }
         var props = ViewProperties()
         if mask & 1 != 0 {
             let x = try coordinate()
@@ -130,6 +133,11 @@ private struct Cursor {
         if mask & 16 != 0 {
             props.transform = try CGAffineTransform(a: coordinate(), b: coordinate(), c: coordinate(),
                                                     d: coordinate(), tx: coordinate(), ty: coordinate())
+        }
+        if mask & 64 != 0 {
+            let axes = try read(UInt8.self)
+            guard axes <= 3 else { throw MountError.malformed }
+            props.clipping = axes
         }
         return props
     }

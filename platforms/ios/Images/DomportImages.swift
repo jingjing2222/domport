@@ -50,13 +50,14 @@ enum DomportImages {
 
     #if canImport(DomportImageCore)
     static func register(handle: UInt64) -> Int32 {
-        dp_enable_layout(handle, DpImageBackend(context: nil, inspect: { _, input, out in
+        let status = dp_enable_layout(handle, DpImageBackend(context: nil, inspect: { _, input, out in
             guard let start = input.data, let out, input.len <= DomportImages.maxBytes,
                   let (w,h) = DomportImages.size(Data(bytes: start, count: input.len))
                   else { return DP_INVALID }
             out.pointee = DpImageSize(width: UInt32(w), height: UInt32(h))
             return Int32(DP_OK)
         }))
+        return status == DP_OK ? dp_enable_clipping(handle) : status
     }
 
     static func resolve(handle: UInt64, generation: UInt64, key: UInt64) -> DomportImage? {

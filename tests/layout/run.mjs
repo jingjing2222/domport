@@ -28,7 +28,7 @@ if (values.platform === 'ios') {
     assert.equal(digest(readFileSync(join(bundle, 'variant.js'))), fixture)
     const binary = join(bundle, 'DomportPlayground.debug.dylib')
     const symbols = xc('nm', '-gj', binary).split('\n')
-    for (const symbol of ['dp_enable_layout', 'dp_image_bytes', 'dp_resize', 'dp_click']) {
+    for (const symbol of ['dp_enable_layout', 'dp_enable_clipping', 'dp_image_bytes', 'dp_resize', 'dp_click']) {
       assert(symbols.includes('_' + symbol), 'Missing linked symbol ' + symbol)
     }
     copyFileSync(source, join(out, 'layout.html'))

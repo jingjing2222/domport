@@ -32,6 +32,7 @@ internal class MountTree(val surface: Long, val generation: Long) {
                 pixel(it.y + it.height, scale)
             }
             if (props.text != null) require(kind == ViewKind.TEXT || kind == ViewKind.EDITOR || kind == ViewKind.BUTTON)
+            if (props.clipping != null) require(kind == ViewKind.BOX)
             if (props.image != null) require(kind == ViewKind.IMAGE)
         }
         // A valid local position may overflow when nested below a moved
