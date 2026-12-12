@@ -249,15 +249,32 @@ impl Document {
         {
             return Err(PortError::Syntax);
         }
-        let id = self.allocate(NodeKind::Element(name.into()))?;
-        if namespace != "http://www.w3.org/1999/xhtml" {
-            self.parser_namespace(id, namespace);
-        }
-        Ok(id)
+        self.allocate_element(name, namespace, false)
     }
 
-    pub(crate) fn parser_namespace(&mut self, id: NodeId, ns: &str) {
-        self.tree.computed.set_namespace(id, ns)
+    /// Charge the name and every retained foreign namespace together. The
+    /// parser keeps its own metadata copy in addition to the style map.
+    /// Reject before publishing an ID, even for detached JS-created nodes.
+    pub(crate) fn allocate_element(
+        &mut self,
+        name: &str,
+        namespace: &str,
+        parser: bool,
+    ) -> PortResult<NodeId> {
+        let foreign = namespace != "http://www.w3.org/1999/xhtml";
+        let extra = if foreign {
+            namespace
+                .len()
+                .checked_mul(1 + usize::from(parser))
+                .ok_or(PortError::Quota)?
+        } else {
+            0
+        };
+        let id = self.allocate_with_extra(NodeKind::Element(name.into()), extra)?;
+        if foreign {
+            self.tree.computed.set_namespace(id, namespace)
+        }
+        Ok(id)
     }
 
     pub(crate) fn parser_quirks(&mut self, mode: selectors::context::QuirksMode) {
