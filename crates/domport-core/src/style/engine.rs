@@ -95,6 +95,13 @@ impl StyleEngine {
             self.rebuild = true
         }
     }
+    pub(crate) fn is_html_element(&self, id: NodeId) -> bool {
+        self.options
+            .namespaces
+            .get(&id)
+            .is_none_or(|ns| ns == "http://www.w3.org/1999/xhtml")
+    }
+
     pub fn set_namespace(&mut self, id: NodeId, namespace: &str) {
         if self
             .options
@@ -108,6 +115,9 @@ impl StyleEngine {
                 self.rebuild = true
             }
         }
+    }
+    pub(crate) fn control_state(&self, id: NodeId) -> Option<bool> {
+        self.options.states.get(&id)?.get("checked").copied()
     }
     pub fn set_state(&mut self, id: NodeId, state: &str, value: Option<bool>) {
         let states = self.options.states.entry(id).or_default();
@@ -374,6 +384,7 @@ impl StyleEngine {
                     name,
                     old_value,
                     value,
+                    ..
                 } => {
                     if old_value == value {
                         continue;
