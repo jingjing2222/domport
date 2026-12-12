@@ -115,7 +115,10 @@ export async function withGateway(upstream, use) {
       const target = new URL(req.url, upstream.url)
       assert.equal(target.origin, new URL(upstream.url).origin)
       const dynamic = req.method === 'POST' || /\/(?:wp-json|wp-admin)\/|\/wp-login\.php/.test(target.pathname)
-      const auth = dynamic ? [req.headers['x-wp-nonce'], (req.headers.cookie ?? '').split(/;\s*/).sort()] : []
+      // Ordinary GET responses can carry a signed-in reader and fresh
+      // nonces. The cookie order also matters for duplicate names on
+      // different paths. Keep the full context private to this tape.
+      const auth = [req.headers.cookie, req.headers.authorization, req.headers['x-wp-nonce']]
       // Preload and import can complete in either order. Conditional requests
       // must never consume the body's slot, nor a cold request receive a 304.
       // Keep the original validators in memory only, beside the private tape.
@@ -131,10 +134,14 @@ export async function withGateway(upstream, use) {
         // A preload can race the module loader. Permit a second read of a
         // previously captured immutable resource, never a dynamic or POST reply.
         if (!response && records && !dynamic && req.method === 'GET' &&
-            /\/wp-(content|includes)\/.*\.(m?js|css|woff2?|png|svg|jpe?g)$/.test(target.pathname) &&
+            /^\/(?:wp\/|blog\/)?wp-(content|includes)\/.*\.(m?js|css|woff2?|png|svg|jpe?g)$/.test(target.pathname) &&
+            !req.headers.authorization &&
             records.every(r => r.status === records[0].status &&
               (r.status === 200 || (conditional && r.status === 304 && !r.body.length)) &&
-              !r.headers['set-cookie'] && r.headers.etag === records[0].headers.etag &&
+              !r.headers['set-cookie'] && !r.headers.location &&
+              !/\b(private|no-store)\b/i.test(r.headers['cache-control'] ?? '') &&
+              (r.headers.vary ?? '').split(',').every(v => !v.trim() || v.trim().toLowerCase() === 'accept-encoding') &&
+              r.headers.etag === records[0].headers.etag &&
               r.headers['last-modified'] === records[0].headers['last-modified'] &&
               r.body.equals(records[0].body))) {
           response = records[0]
