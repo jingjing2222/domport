@@ -1,0 +1,230 @@
+//! Form properties and :checked read the same state. Setting a property never
+//! writes the corresponding content attribute or emits an attribute mutation.
+use super::*;
+
+impl Document {
+    fn tag_is(&self, id: NodeId, tag: &str) -> bool {
+        matches!(&self.tree.nodes[&id].kind, NodeKind::Element(name) if name == tag)
+            && self.tree.computed.is_html_element(id)
+    }
+    fn owner_select(&self, id: NodeId) -> Option<NodeId> {
+        let parent = self.tree.nodes[&id].parent?;
+        if self.tag_is(parent, "select") {
+            Some(parent)
+        } else if self.tag_is(parent, "optgroup") {
+            self.tree.nodes[&parent]
+                .parent
+                .filter(|&p| self.tag_is(p, "select"))
+        } else {
+            None
+        }
+    }
+    fn options(&self, id: NodeId) -> Vec<NodeId> {
+        let mut options = Vec::new();
+        for &child in &self.tree.nodes[&id].children {
+            if self.tag_is(child, "option") {
+                options.push(child);
+            } else if self.tag_is(child, "optgroup") {
+                options.extend(
+                    self.tree.nodes[&child]
+                        .children
+                        .iter()
+                        .copied()
+                        .filter(|&entry| self.tag_is(entry, "option")),
+                );
+            }
+        }
+        options
+    }
+    fn checked(&self, id: NodeId) -> bool {
+        self.tree.computed.control_state(id).unwrap_or_else(|| {
+            let attr = if self.tag_is(id, "option") {
+                "selected"
+            } else {
+                "checked"
+            };
+            self.tree.nodes[&id].attributes.contains_key(attr)
+        })
+    }
+    pub fn control_checked(&self, id: NodeId) -> PortResult<bool> {
+        self.require_element(id)?;
+        Ok(self.checked(id))
+    }
+    fn assign_checked(&mut self, id: NodeId, value: bool) {
+        self.tree.computed.set_state(id, "checked", Some(value));
+        self.render_dirty = true;
+    }
+    fn single_selection(&mut self, select: NodeId, prefer: Option<NodeId>) {
+        let attrs = &self.tree.nodes[&select].attributes;
+        if attrs.contains_key("multiple") {
+            return;
+        }
+        let options = self.options(select);
+        let winner = prefer
+            .filter(|p| options.contains(p) && self.checked(*p))
+            .or_else(|| options.iter().rev().copied().find(|&id| self.checked(id)))
+            .or_else(|| {
+                if attrs
+                    .get("size")
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+                    .unwrap_or(0)
+                    > 1
+                {
+                    return None;
+                }
+                options.iter().copied().find(|&id| {
+                    let node = &self.tree.nodes[&id];
+                    !node.attributes.contains_key("disabled")
+                        && !node.parent.is_some_and(|p| {
+                            self.tag_is(p, "optgroup")
+                                && self.tree.nodes[&p].attributes.contains_key("disabled")
+                        })
+                })
+            });
+        for option in options {
+            let chosen = Some(option) == winner;
+            if self.checked(option) != chosen {
+                self.assign_checked(option, chosen);
+            }
+        }
+    }
+    fn clear_radios(&mut self, id: NodeId) {
+        let attrs = &self.tree.nodes[&id].attributes;
+        let Some(name) = attrs.get("name").filter(|n| !n.is_empty()) else {
+            return;
+        };
+        if !attrs
+            .get("type")
+            .is_some_and(|t| t.eq_ignore_ascii_case("radio"))
+        {
+            return;
+        }
+        let form = |node| self.tree.ancestors(node).find(|&p| self.tag_is(p, "form"));
+        let root = self.tree.ancestors(id).last().unwrap_or(id);
+        let peers = self
+            .tree
+            .nodes
+            .iter()
+            .filter_map(|(&other, node)| {
+                let a = &node.attributes;
+                (other != id
+                    && self.tag_is(other, "input")
+                    && a.get("name") == Some(name)
+                    && a.get("type")
+                        .is_some_and(|t| t.eq_ignore_ascii_case("radio"))
+                    && a.get("form") == attrs.get("form")
+                    && form(other) == form(id)
+                    && self.tree.ancestors(other).last() == Some(root)
+                    && self.checked(other))
+                .then_some(other)
+            })
+            .collect::<Vec<_>>();
+        for other in peers {
+            self.assign_checked(other, false);
+        }
+    }
+    pub fn set_control_checked(&mut self, id: NodeId, value: bool) -> PortResult<()> {
+        self.require_element(id)?;
+        self.tree.dirty_controls.insert(id);
+        self.assign_checked(id, value);
+        if self.tag_is(id, "option") {
+            if let Some(select) = self.owner_select(id) {
+                self.single_selection(select, value.then_some(id));
+            }
+        } else if value && self.tag_is(id, "input") {
+            self.clear_radios(id);
+        }
+        Ok(())
+    }
+    pub fn select_index(&mut self, select: NodeId, index: i32) -> PortResult<()> {
+        self.require_element(select)?;
+        if !self.tag_is(select, "select") {
+            return Err(PortError::Invalid);
+        }
+        for (i, option) in self.options(select).into_iter().enumerate() {
+            let selected = i32::try_from(i) == Ok(index);
+            if selected {
+                self.tree.dirty_controls.insert(option);
+            }
+            self.assign_checked(option, selected);
+        }
+        Ok(())
+    }
+    pub(super) fn update_controls(&mut self, target: NodeId, kind: &MutationKind) {
+        match kind {
+            MutationKind::Attributes {
+                namespace: None,
+                name,
+                value,
+                ..
+            } if name == "selected"
+                && self.tag_is(target, "option")
+                && !self.tree.dirty_controls.contains(&target) =>
+            {
+                self.assign_checked(target, value.is_some());
+                if let Some(select) = self.owner_select(target) {
+                    self.single_selection(select, Some(target));
+                }
+            }
+            MutationKind::Attributes {
+                namespace: None,
+                name,
+                value,
+                ..
+            } if name == "checked"
+                && self.tag_is(target, "input")
+                && !self.tree.dirty_controls.contains(&target) =>
+            {
+                self.assign_checked(target, value.is_some());
+                if value.is_some() {
+                    self.clear_radios(target);
+                }
+            }
+            MutationKind::Attributes {
+                namespace: None,
+                name,
+                ..
+            } if matches!(name.as_str(), "multiple" | "size") && self.tag_is(target, "select") => {
+                // Changing a multiple listbox to a single select keeps its first
+                // selected option, even when a later option was selected too.
+                let keep = if name == "multiple" {
+                    self.options(target)
+                        .into_iter()
+                        .find(|&id| self.checked(id))
+                } else {
+                    None
+                };
+                self.single_selection(target, keep);
+            }
+            MutationKind::ChildList { added, removed, .. } => {
+                if added
+                    .iter()
+                    .chain(removed)
+                    .any(|&id| self.tag_is(id, "option") || self.tag_is(id, "optgroup"))
+                {
+                    let select = if self.tag_is(target, "select") {
+                        Some(target)
+                    } else if self.tag_is(target, "optgroup") {
+                        self.owner_select(target)
+                    } else {
+                        None
+                    };
+                    if let Some(select) = select {
+                        let prefer = added
+                            .iter()
+                            .rev()
+                            .copied()
+                            .find(|&id| self.tag_is(id, "option") && self.checked(id));
+                        self.single_selection(select, prefer);
+                    }
+                }
+                for &node in added {
+                    if self.tag_is(node, "input") && self.checked(node) {
+                        self.clear_radios(node);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}

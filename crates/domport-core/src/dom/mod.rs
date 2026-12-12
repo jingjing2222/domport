@@ -2,6 +2,7 @@
 //! Node handles are scoped by DocumentId. A detached subtree still has the same
 //! DOM identities, attributes and listeners, even if its views were destroyed.
 mod attributes;
+mod controls;
 mod tree;
 pub use tree::TextAppend;
 
@@ -58,6 +59,7 @@ pub enum MutationKind {
 #[derive(Default)]
 pub(crate) struct Tree {
     pub nodes: HashMap<NodeId, NodeSnapshot>,
+    dirty_controls: std::collections::HashSet<NodeId>,
     attribute_order: HashMap<NodeId, Vec<attributes::Entry>>,
     styles: HashMap<NodeId, Declarations>,
     computed: StyleEngine,
@@ -381,10 +383,12 @@ impl Document {
     }
 
     fn record(&mut self, target: NodeId, kind: MutationKind) {
-        if matches!(&kind,MutationKind::Attributes{name,..} if matches!(name.as_str(),"src"|"srcset"|"sizes"))
+        if matches!(&kind, MutationKind::Attributes { namespace: None, name, .. }
+            if matches!(name.as_str(), "src" | "srcset" | "sizes"))
         {
             self.images.invalidate(target)
         }
+        self.update_controls(target, &kind);
         self.sequence += 1;
         self.mutations.push(Mutation {
             sequence: self.sequence,
