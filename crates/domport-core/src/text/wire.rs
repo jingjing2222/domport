@@ -8,6 +8,7 @@ pub struct Request {
     pub bytes: Vec<u8>,
     ends: Vec<u32>,
     revision: u64,
+    typography: bool,
 }
 
 fn put_string(out: &mut Vec<u8>, value: &str) {
@@ -61,6 +62,7 @@ impl Request {
             bytes,
             ends,
             revision: p.font_revision,
+            typography: style.is_some(),
         })
     }
 
@@ -69,9 +71,11 @@ impl Request {
             return Err(PortError::Quota);
         }
         let mut data = Reader(input);
-        if data.take(4)? != b"DPL1" {
-            return Err(PortError::Incompatible);
-        }
+        let has_metrics = match data.take(4)? {
+            b"DPL1" => false,
+            b"DPL2" if self.typography => true,
+            _ => return Err(PortError::Incompatible),
+        };
         if data.u64()? != self.revision {
             return Err(PortError::Stale);
         }
@@ -80,6 +84,7 @@ impl Request {
             return Err(PortError::Invalid);
         }
         let mut lines = vec![];
+        let mut font_extents = vec![];
         let mut line_clusters = vec![];
         let mut clusters = vec![];
         let mut glyphs = vec![];
@@ -104,6 +109,22 @@ impl Request {
                 return Err(PortError::Invalid);
             }
             prev_y = Some(frame.y);
+            if has_metrics {
+                let top = data.float()?;
+                let bottom = data.float()?;
+                let baseline_y = baseline - frame.y;
+                if top < 0.
+                    || bottom < 0.
+                    || top > baseline_y
+                    || bottom > frame.height - baseline_y
+                    || top + bottom >= frame.height
+                {
+                    return Err(PortError::Invalid);
+                }
+                // Retain distances from the baseline. CSS line-height can
+                // change the line box later without scaling the typeface.
+                font_extents.push([baseline_y - top, frame.height - baseline_y - bottom]);
+            }
             let n = data.u32()? as usize;
             if n > self.ends.len() - clusters.len() || n == 0 && index + 1 < count {
                 return Err(PortError::Invalid);
@@ -177,6 +198,7 @@ impl Request {
         }
         Ok(ParagraphLayout {
             lines,
+            font_extents,
             line_clusters,
             clusters,
             glyphs,

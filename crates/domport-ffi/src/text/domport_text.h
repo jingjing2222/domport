@@ -28,7 +28,9 @@ DpStatus dp_set_text_backend(DpHandle handle, DpTextBackend backend);
 
 /* Opt in to DPT2 requests. After the RTL word the host reads a packed u16
  * weight (1..1000) and u8 italic (0 or 1), then the usual family, locale,
- * text and cluster boundaries. The response remains DPL1. This registration
+ * text and cluster boundaries. Return DPL1 or DPL2. DPL2 inserts two little-
+ * endian f32 values after each baseline, before the cluster count, giving
+ * top and bottom leading in CSS pixels. See tests/text/README.md. This registration
  * has the same synchronous lifetime rules as dp_set_text_backend. */
 DpStatus dp_set_text_backend_v2(DpHandle handle, DpTextBackend backend);
 

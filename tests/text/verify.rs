@@ -270,6 +270,16 @@ fn main() -> PortResult<()> {
     );
     assert_eq!(styled_port.stats().backend_calls, 3);
     assert!(Rc::ptr_eq(&regular, &styled_port.layout(&p)?));
+    p.text = "Ridge 한👨‍👩‍👧‍👦אב\nMixed runs".into();
+    let mixed = styled_port.layout(&p)?;
+    check("dpt2-mixed-lines", &p, &mixed)?;
+    for (index, line) in mixed.lines.iter().enumerate() {
+        if let Some(bounds) = mixed.font_bounds(index) {
+            assert!(bounds.height > 0. && bounds.y >= line.frame.y);
+            assert!(bounds.y <= line.baseline && line.baseline <= bounds.y + bounds.height);
+            assert!(bounds.y + bounds.height <= line.frame.y + line.frame.height + 0.001);
+        }
+    }
     println!(
         "PASS real backend UTF-16 clusters, selections, carets, hits, family, font revision and width changes {:?}",
         port.stats()

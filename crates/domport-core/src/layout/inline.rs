@@ -178,6 +178,78 @@ impl Lines {
 }
 
 impl Engine {
+    /// A non-replaced inline's own box wraps the native font metrics,
+    /// while its parent still advances by complete CSS line boxes. Walk
+    /// inner spans first so nested inline tags inherit the same edges.
+    pub(super) fn inline_bounds(
+        &mut self,
+        tree: &Tree,
+        plan: &[Plan],
+        lines: &Lines,
+    ) -> PortResult<()> {
+        let mut spans = vec![false; plan.len()];
+        for (index, node) in plan.iter().enumerate().rev() {
+            if lines.member[index].is_none()
+                || node.children.is_empty()
+                || tree.style(node.id, "display") != "inline"
+            {
+                continue;
+            }
+            let mut top = f32::INFINITY;
+            let mut bottom = f32::NEG_INFINITY;
+            for &i in &node.children {
+                let child = &plan[i];
+                if child.parent != Some(node.id)
+                    || matches!(child.style.position, Position::Absolute | Position::Fixed)
+                {
+                    continue;
+                }
+                let item = &self.boxes[&child.id];
+                if let Some(text) = &item.paragraph
+                    && text.font_bounds(0).is_some()
+                {
+                    for line in 0..text.lines.len() {
+                        if let Some(bounds) = text.font_bounds(line) {
+                            top = top.min(item.frame.y + bounds.y);
+                            bottom = bottom.max(item.frame.y + bounds.y + bounds.height);
+                        }
+                    }
+                } else if spans[i] {
+                    top = top.min(item.frame.y);
+                    bottom = bottom.max(item.frame.y + item.frame.height);
+                }
+            }
+            if bottom <= top {
+                continue;
+            }
+            let layout = self.layout.layout(self.keys[&node.id]).map_err(internal)?;
+            top -= layout.padding.top + layout.border.top;
+            bottom += layout.padding.bottom + layout.border.bottom;
+            let item = self.boxes.get_mut(&node.id).unwrap();
+            let dy = top - item.frame.y;
+            let height = bottom - top;
+            item.frame.y = top;
+            item.frame.height = height;
+            item.local.y += dy;
+            item.local.height = height;
+            item.client[1] = height - layout.border.top - layout.border.bottom;
+            item.extent[1] = item.client[1] + layout.scroll_height();
+            spans[index] = true;
+            if let Some(style) = tree.css(node.id) {
+                item.matrix = Affine::for_style(style, item.local);
+            }
+            // The children keep their natural line positions in the parent
+            // formatting context, including when the leading is negative.
+            for &i in &node.children {
+                let child = self.boxes.get_mut(&plan[i].id).unwrap();
+                if child.parent == Some(node.id) {
+                    child.local.y -= dy;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// An empty inline contributes an insertion position to its current
     /// line. Taffy's block fallback would put it below the preceding atom.
     pub(super) fn inline_markers(&mut self, tree: &Tree) {

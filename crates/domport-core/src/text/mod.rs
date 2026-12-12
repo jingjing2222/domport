@@ -47,6 +47,7 @@ pub struct ParagraphLayout {
     pub font_revision: u64,
     pub utf16_length: u32,
     line_clusters: Vec<Range<usize>>,
+    font_extents: Vec<[f32; 2]>,
 }
 impl ParagraphLayout {
     pub fn height(&self) -> f32 {
@@ -60,6 +61,17 @@ impl ParagraphLayout {
     }
     pub fn clusters_on_line(&self, index: usize) -> Option<&[Cluster]> {
         self.clusters.get(self.line_clusters.get(index)?.clone())
+    }
+    /// Font box in paragraph-local CSS pixels, excluding the leading above
+    /// and below this line. Legacy backends supply only the full line box.
+    pub fn font_bounds(&self, index: usize) -> Option<Frame> {
+        let [ascent, descent] = *self.font_extents.get(index)?;
+        let line = self.lines.get(index)?;
+        Some(Frame {
+            y: line.baseline - ascent,
+            height: ascent + descent,
+            ..line.frame
+        })
     }
     pub fn cluster_at(&self, offset: u32) -> Option<&Cluster> {
         let index = self
@@ -201,8 +213,8 @@ impl NativeTextBackend {
     pub fn new(measure: impl Fn(&[u8]) -> PortResult<Vec<u8>> + 'static) -> Self {
         Self(Rc::new(measure), false)
     }
-    /// Register a DPT2 reader. Reply bytes and callback lifetime are the
-    /// same as for DPT1, including after document replacement.
+    /// Register a DPT2 reader accepting DPL1 or DPL2 replies. Callback
+    /// lifetime remains the same after document replacement.
     pub fn with_typography(measure: impl Fn(&[u8]) -> PortResult<Vec<u8>> + 'static) -> Self {
         Self(Rc::new(measure), true)
     }
@@ -302,6 +314,7 @@ impl NativeTextPort {
         let weight = bytes.len()
             + request.bytes.len()
             + result.lines.len() * size_of::<LineFragment>()
+            + result.font_extents.len() * size_of::<[f32; 2]>()
             + result.clusters.len() * size_of::<Cluster>()
             + result.utf16_length as usize * size_of::<f32>();
         const LIMIT: usize = 8 << 20;

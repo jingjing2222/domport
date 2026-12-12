@@ -518,7 +518,8 @@ impl Engine {
         self.boxes.clear();
         self.extended = inputs.images.enabled();
         self.native_scroll = inputs.native_scroll;
-        for (index, p) in plan.into_iter().enumerate().skip(1) {
+        let mut has_metrics = false;
+        for (index, p) in plan.iter().enumerate().skip(1) {
             let id = p.id;
             let key = self.keys[&id];
             let layout = *self.layout.layout(key).map_err(internal)?;
@@ -600,6 +601,9 @@ impl Engine {
                 Some(content) => content.shape(layout.content_box_width(), inputs.text)?,
                 None => None,
             };
+            has_metrics |= paragraph
+                .as_ref()
+                .is_some_and(|p| p.font_bounds(0).is_some());
             let image = inputs.images.intrinsic(id).map(|(key, _)| key);
             let inherited = css.or_else(|| tree.nodes[&id].parent.and_then(|p| tree.css(p)));
             self.boxes.insert(
@@ -623,6 +627,9 @@ impl Engine {
                     ..Default::default()
                 },
             );
+        }
+        if has_metrics {
+            self.inline_bounds(tree, &plan, &lines)?;
         }
         self.inline_markers(tree);
         self.svg_text(tree)?;
