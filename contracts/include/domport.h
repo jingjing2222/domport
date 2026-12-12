@@ -36,6 +36,10 @@ typedef struct DpBuffer {
     size_t len;
     uint64_t token;
 } DpBuffer;
+typedef struct DpWidthRead {
+    uint64_t node_id, sequence;
+    int32_t width;
+} DpWidthRead;
 typedef struct DpClick {
     uint64_t surface_id, generation, revision, view_id;
     float x, y;
@@ -59,6 +63,10 @@ DpStatus dp_cancel(DpHandle handle, uint64_t request);
 DpStatus dp_flush(DpHandle handle, DpBuffer *out);
 DpStatus dp_ack(DpHandle handle, uint64_t generation, uint64_t revision, uint8_t applied);
 DpStatus dp_click(DpHandle handle, DpClick event);
+/* Observation only. Read the latest JS offsetWidth result for this generation.
+ * Does not trigger layout, run JS or read the current native frame. DP_EMPTY
+ * means there has been no such read. Sequence numbers start at one. */
+DpStatus dp_last_width_read(DpHandle handle, uint64_t generation, DpWidthRead *out);
 DpStatus dp_release_buffer(uint64_t token);
 DpStatus dp_close(DpHandle handle);
 #ifdef __cplusplus
