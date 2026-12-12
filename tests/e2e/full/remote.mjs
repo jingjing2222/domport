@@ -106,15 +106,24 @@ function collectSuite(settings,id) {
   if (!shared.includes(id) || !settings.sharedOut || settings.verifyOnly) {
     confined(out,dir)
   }
-  const args=[file,'--stage',stage,'--platform',platform,'--sha',sha,'--out',dir]
-  if (id==='S08' && stage==='integration') args.push('--paired')
-  record.command=['node',...args.map(arg=>arg===dir?relative(out,dir):arg)]
   const result=join(dir,'result.json')
+  // Accept earlier direct development captures only when explicitly imported.
+  // Every fresh website run and every full-stage proof must use the public CLI.
+  const directSite=id==='S08' && stage==='integration' && settings.siteOut && existsSync(result) &&
+    !existsSync(join(dir,'sites-cli.json'))
+  const throughCLI=id==='S08' && !directSite
+  const args=throughCLI
+    ? ['packages/cli/bin.mjs','sites','--stage',stage,'--target',platform,'--sha',sha,'--output',dir,'--paired']
+    : [file,'--stage',stage,'--platform',platform,'--sha',sha,'--out',dir]
+  if (directSite) args.push('--paired')
+  record.command=['node',...args.map(arg=>arg===dir?relative(out,dir):arg)]
   let executed=false,exit
   if (!existsSync(result)) {
     if (settings.verifyOnly) return {...record,status:'NOT RUN',reason:'Unexecuted suite'}
     if (existsSync(dir)) return {...record,status:'NOT RUN',reason:'Incomplete suite directory'}
     if (!existsSync(join(root,file))) return {...record,status:'NOT RUN',reason:'Missing suite entry'}
+    if (throughCLI && !existsSync(join(root,'packages/cli/sites.js')))
+      return {...record,status:'NOT RUN',reason:'Missing website CLI'}
     const reason=checkTarget(id,platform)
     if (reason) return {...record,status:'BLOCKED',reason}
     mkdirSync(dirname(dir),{recursive:true})
@@ -252,6 +261,14 @@ function collectSuite(settings,id) {
     if (id==='S08') {
       assert.equal(runnerResult.smoke,false)
       assert.equal(data.smoke,false,'Hosted smoke cannot pass acceptance')
+      if (throughCLI) {
+        record.cli=attach('sites-cli.json')
+        const receipt=proofFile(out,record.cli)
+        assert.deepEqual(receipt,{protocol:1,command:'sites',platform,sha,stage,paired:true,driver:file,
+          cliSHA256:digest(readFileSync(join(root,'packages/cli/sites.js'))),
+          driverSHA256:digest(readFileSync(join(root,file))),
+          resultSHA256:record.result.sha256,evidenceSHA256:record.evidence.sha256})
+      }
     }
   }
   return {...record,status:'PASS'}

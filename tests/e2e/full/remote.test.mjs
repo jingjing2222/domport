@@ -26,6 +26,8 @@ test('unexecuted stages stay explicit and verification starts no device or brows
   const {wordpress,loadingOrder}=await remote(settings)
   assert.equal(wordpress.status,'NOT RUN')
   assert.equal(loadingOrder.status,'NOT RUN')
+  assert.deepEqual(loadingOrder.sources.S08.command,['node','packages/cli/bin.mjs','sites','--stage',stage,
+    '--target','ios','--sha',sha,'--output',join('remote','suites','S08'),'--paired'])
   assert.deepEqual(Object.keys(wordpress.cases),matrix.wordpressCases)
   for(const site of Object.values(wordpress.cases))
     for(const mode of matrix.wordpressModes) assert.equal(site.modes[mode].status,'NOT RUN')
@@ -89,4 +91,19 @@ test('a partial run is not retried or mistaken for an existing pass',async t=>{
   assert.equal(first.wordpress.status,'NOT RUN')
   assert.deepEqual(readdirSync(join(settings.out,'remote','suites')).sort(),['S05','S06','S07','S08'])
   assert.deepEqual(readdirSync(join(settings.out,'remote','shared')).sort(),['S02','S03','S04'])
+})
+
+test('a full-stage site receipt must bind the CLI to the measured evidence',async t=>{
+  const {settings}=fixture(t)
+  const dir=join(settings.out,'remote','suites','S08')
+  const identity={sha,stage,platform:'ios',smoke:false}
+  save(join(dir,'result.json'),{...identity,status:'PASS',evidence:'observations.json'})
+  save(join(dir,'observations.json'),identity)
+  for(const forged of [false,true]){
+    if (forged) save(join(dir,'sites-cli.json'),{protocol:1,sha,stage,platform:'ios',command:'sites'})
+    const checks=await remote(settings)
+    assert.equal(checks.wordpress.sources.S08.status,'FAIL')
+    assert.equal(checks.loadingOrder.sources.S08.status,'FAIL')
+    assert(!existsSync(join(settings.out,'remote','index.json')))
+  }
 })
