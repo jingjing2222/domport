@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ko-KR"><head>
+<style id="theme">
+:root {
+  --wp--preset--spacing--40: 8px;
+  --wp--preset--color--contrast: #234;
+  --saved: var(--wp--preset--spacing--40);
+  font-size: 18px;
+}
+body { color: var(--wp--preset--color--contrast); font-family: "Noto Sans KR", sans-serif; }
+:where(.wp-site-blocks) > :is(section,aside) { padding: var(--wp--preset--spacing--40); }
+section.cards { display: flex; gap: var(--wp--preset--spacing--40); }
+.card { width: calc(var(--wp--preset--spacing--40) * 12); height: 40px; }
+.card:first-child { padding-left: 3px; }
+.card:last-child { padding-right: 1rem; }
+.card:nth-child(2n of .card) { margin-top: 3px; }
+.card:has(+ .selected) { margin-bottom: 6px; }
+.card.selected { width: 120px; }
+.card.selected + .card { height: 54px; }
+.card.selected ~ .card .label { font-weight: bold; }
+.cards:has(> .card .flag) > .card .label { color: red; }
+.cards:has(> .flag) + aside { width: 64px; }
+.label:not(:empty) { text-align: center; }
+.label:empty { text-align: right; }
+[data-kind="featured" i]::before { content: "추천"; color: blue; }
+@media screen and (min-width: 600px) { .cards { display: grid; grid-template-columns: repeat(3, 1fr); } }
+</style>
+</head><body><main class="wp-site-blocks">
+<section id="cards" class="cards">
+ <article id="a" class="card"><span class="label">첫 번째</span></article>
+ <article id="b" class="card" data-kind="Featured"><span class="label">둘</span></article>
+ <article id="c" class="card"><span class="label">셋</span></article>
+</section>
+<aside id="sidebar"><p id="standalone">Hello</p></aside>
+</main></body></html>
