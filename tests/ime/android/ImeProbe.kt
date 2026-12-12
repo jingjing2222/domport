@@ -56,8 +56,8 @@ private class ImeProbe(val activity: Activity, val host: DomportView, val status
                 setPhase("Finished")
             }
         }
-        (host.parent as ViewGroup).addView(reference, 2, ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT)
+        (host.parent as ViewGroup).addView(reference, 2, android.widget.LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         runtime.loadScriptForTesting(script)
         if (!automated) { baselineDone = true; ready(); return }
         host.post {

@@ -35,9 +35,9 @@ for (const target of [field, area]) {
       } else if (value === '한가a') {
         // A second native edit is made in the same UI turn. This reply
         // carries an older native sequence and must never reach the editor.
-        const start = performance.now()
-        while (performance.now() - start < 125) {}
-        lagMs = performance.now() - start
+        const start = Date.now()
+        while (Date.now() - start < 125) {}
+        lagMs = Date.now() - start
         target.value = 'obsolete reply'
       } else {
         target.value = value
