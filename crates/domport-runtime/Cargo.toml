@@ -61,3 +61,11 @@ path = "../../tests/isolation/main.rs"
 [[example]]
 name = "isolation-probe"
 path = "../../tests/isolation/probe.rs"
+
+[[test]]
+name = "data"
+path = "../../tests/data/main.rs"
+
+[[example]]
+name = "data-probe"
+path = "../../tests/data/probe.rs"
