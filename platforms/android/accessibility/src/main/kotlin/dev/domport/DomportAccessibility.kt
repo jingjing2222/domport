@@ -31,6 +31,7 @@ internal class DomportAccessibility(private val host: DomportView, private val r
     private var hovering: Int? = null
     val focusedNode: Long? get() = rows[focused]?.node
     val installed get() = plan != null
+    val hasEntries get() = order.isNotEmpty()
     fun traversal() = order.toList()
 
     fun clear() {

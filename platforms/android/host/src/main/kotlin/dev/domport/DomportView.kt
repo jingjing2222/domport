@@ -100,7 +100,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         val provider = semantics
         if (provider != null && provider.installed) {
             // Preserve native host-supplied descriptions on nonsemantic views.
-            if (provider.traversal().isNotEmpty() || views.values.none { it.contentDescription != null }) return provider
+            if (provider.hasEntries || views.values.none { it.contentDescription != null }) return provider
         }
         return super.getAccessibilityNodeProvider()
     }

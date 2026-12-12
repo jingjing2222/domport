@@ -150,7 +150,9 @@ pub struct Editors {
 }
 
 impl Editors {
-    pub(crate) fn revision(&self) -> u64 { self.serial }
+    pub(crate) fn revision(&self) -> u64 {
+        self.serial
+    }
 
     fn ensure(&mut self, doc: &Document, id: NodeId) -> PortResult<bool> {
         let Some(config) = config(doc, id)? else {
