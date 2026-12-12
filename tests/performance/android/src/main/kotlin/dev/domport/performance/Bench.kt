@@ -83,7 +83,7 @@ internal class Driver(private val activity: Activity) {
 
     fun setup(ready: (Int) -> Unit) = enqueue({
         check(path.mkdir())
-        val eligible = Regex("""(plan|views|web)\.json|ca\.pem|blobs/[0-9a-f]{64}|local/[a-z0-9-]+\.html""")
+        val eligible = Regex("""(plan|views|web|calibration)\.json|ca\.pem|blobs/[0-9a-f]{64}|local/[a-z0-9-]+\.html""")
         for (prefix in listOf("", "blobs", "local")) {
             for (item in activity.assets.list(prefix).orEmpty()) {
                 val name = if (prefix == "") item else "$prefix/$item"
@@ -95,6 +95,7 @@ internal class Driver(private val activity: Activity) {
                 }
             }
         }
+        check(plan.optBoolean("calibration") == File(path,"calibration.json").isFile)
         send("ready", record("count" to plan.getJSONArray("trials").length(), "sha" to sha, "emptyRoot" to true))
     }) { ready(it.getInt("position")) }
 

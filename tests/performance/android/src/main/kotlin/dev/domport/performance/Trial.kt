@@ -3,6 +3,7 @@ package dev.domport.performance
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.os.BatteryManager
+import android.os.Build
 import android.os.PowerManager
 import android.view.MotionEvent
 import android.view.View
@@ -35,6 +36,9 @@ internal class Trial(
     private val host = trial.getString("host")
     private val view = prepared.getJSONObject("view")
     private val web = trial.getString("source") == "web"
+    private val collectors = prepared.optJSONObject("calibration")
+    private val calibration = collectors?.let { JSONObject() }
+    private val scripts = collectors?.let { JSONObject() }
     private val emptyIcons = AtomicInteger()
     private val scrolling = trial.getString("scene") == "scroll-200ms"
     private val scale = root.resources.displayMetrics.density
@@ -44,6 +48,7 @@ internal class Trial(
     private val captures = record("quantized" to true, "method" to "PixelCopy.window")
     private val memory = record("metric" to "pss")
     private val environment = record("observed" to observed,
+        "model" to Build.MODEL,"osBuild" to Build.FINGERPRINT,
         "viewport" to array(kotlin.math.round(root.width/scale).toInt(),kotlin.math.round(root.height/scale).toInt()),
         "scale" to scale,"textScale" to activity.resources.configuration.fontScale,
         "power" to if (activity.getSystemService(BatteryManager::class.java).isCharging) "charging" else "battery",
@@ -289,25 +294,64 @@ internal class Trial(
                 stage("entry",entered,body)
                 root.postDelayed(::settle,((body+5_000_000_000L-now()+999_999L)/1_000_000L).coerceAtLeast(0))
             }
-            driver.enqueue({
-                if (web) Bench.invoke("bodyVisible","index" to index) else record()
-            }) {
-                if (active===document) {
-                    if (document is NativeScene && !ready) {
-                        document.showFrame("before")
-                        ready = true
+            capture(document,"first") {
+                driver.enqueue({
+                    if (web) Bench.invoke("bodyVisible","index" to index) else record()
+                }) {
+                    if (active===document) {
+                        if (document is NativeScene && !ready) {
+                            document.showFrame("before")
+                            ready = true
+                        }
+                        displayed = true
+                        gate()
                     }
-                    displayed = true
-                    gate()
                 }
             }
         }
+    }
+
+    // The collector only exists in a separate cold WebView calibration APK.
+    // A null response means the required visual state has not arrived yet.
+    // The normal trial deadline remains in force during these observations.
+    private fun capture(document: View, phase: String, next: () -> Unit) {
+        val collectors = this.collectors
+        if (collectors == null || (phase == "first" && !view.has("first"))) return next()
+        if (document !is WebView || priming || !collectors.has(phase) || calibration!!.has(phase))
+            return fail("Unexpected calibration phase")
+        val expression = collectors.getString(phase)
+        scripts!!.put(phase, digest(expression.toByteArray(Charsets.UTF_8)))
+        fun inspect() {
+            if (closed || active !== document) return
+            document.evaluateJavascript(expression) { raw ->
+                if (closed || active !== document) return@evaluateJavascript
+                if (raw == null || raw == "null") {
+                    root.postOnAnimation { inspect() }
+                    return@evaluateJavascript
+                }
+                val observed = runCatching {
+                    require(raw.length <= 4 * 1024 * 1024)
+                    JSONObject(raw).apply {
+                        getJSONObject("marker")
+                        getJSONArray("items")
+                        if (phase == "before") getJSONObject("tap").getJSONArray("rect")
+                    }
+                }.getOrNull() ?: return@evaluateJavascript fail("Invalid calibration observation")
+                calibration.put(phase,observed)
+                next()
+            }
+        }
+        inspect()
     }
 
     private fun gate() {
         val document = active ?: return
         if (closed || !ready || !displayed || interactive) return
         interactive = true
+        capture(document,"before") { waitForControl(document) }
+    }
+
+    private fun waitForControl(document: View) {
         display.waitFor(document,view.getJSONObject("tap"),body,if (priming) "primer" else "control") { control ->
             if (priming) {
                 driver.enqueue({
@@ -322,7 +366,11 @@ internal class Trial(
                 captures.put("control",control)
                 inspectFonts(document,typography) {
                     armed = true
-                    driver.enqueue({ driver.send("tap",record("index" to index)) }) {}
+                    val request = record("index" to index)
+                    calibration?.let {
+                        request.put("rect",it.getJSONObject("before").getJSONObject("tap").getJSONArray("rect"))
+                    }
+                    driver.enqueue({ driver.send("tap",request) }) {}
                 }
             }
         }
@@ -370,7 +418,9 @@ internal class Trial(
                     gesture()
                 }
             }
-            inspectFonts(document,typography) { glyphsCaptured=true; done() }
+            capture(document,"after") {
+                inspectFonts(document,typography) { glyphsCaptured=true; done() }
+            }
         }
     }
 
@@ -515,6 +565,7 @@ internal class Trial(
             "stages" to stages,"counters" to counters,"unavailable" to unavailable,
             "jank" to display.jank,"lostInput" to if (taps==1 && replied) 0 else 1)
         if (reason!=null) row.put("reason",reason)
+        if (calibration != null) row.put("calibration",calibration).put("calibrationScripts",scripts)
         if (api.length()>0) row.put("api",api)
         if (scrolling) row.put("scroll",scroll.put("observations",events))
         close()

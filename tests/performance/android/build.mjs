@@ -34,6 +34,17 @@ function installAssets({assets,schedule,work,nonce,sha}) {
   put('plan.json',JSON.stringify({...schedule,sha}))
   if(schedule.trials.length){
     const views=JSON.parse(copy('views.json'))
+    if(schedule.calibration===true){
+      const privateFile=join(assets,'calibration.json')
+      assert.equal(lstatSync(privateFile).mode&0o077,0)
+      const collectors=JSON.parse(copy('calibration.json'))
+      for(const trial of schedule.trials){
+        const phases=trial.scene==='streaming'?['after','before','first']:['after','before']
+        const expressions=collectors[trial.key]
+        assert.deepEqual(Object.keys(expressions).sort(),phases)
+        for(const phase of phases)assert(typeof expressions[phase]==='string'&&expressions[phase].length>0)
+      }
+    }
     const names=new Set()
     for(const trial of schedule.trials) {
       assert.equal(views[trial.key].payloadSHA256,trial.payloadSHA256)
@@ -100,6 +111,7 @@ export async function build({assets,schedule=viewOnly(),work,out,appId,sha,nonce
   assert.match(xml,/E: profileable[\s\S]*android:shell[^\n]*=(?:true|0xffffffff)\s/)
   tool('apksigner',['verify',artifact])
   const list=execFileSync('unzip',['-Z1',artifact],{encoding:'utf8'}).trim().split(/\r?\n/)
+  assert.equal(list.includes('assets/calibration.json'),schedule.calibration===true)
   const member=(path,maxBuffer)=>{
     assert.equal(list.filter(n=>n===path).length,1)
     return execFileSync('unzip',['-p',artifact,path],{maxBuffer,timeout:90000})

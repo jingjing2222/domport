@@ -12,6 +12,10 @@ The Release APK uses a fresh application ID, an ephemeral private sandbox and a 
 
 ## Observations
 
+The separate calibration pass launches each remote scene once in a fresh system WebView. It archives the visible hierarchy, tap rectangle, display bounds, platform and font observations, and the digest of each executed collector. The streaming collector runs before release of the tail. The observed control location drives the real device tap. Collector source code stays in the private calibration APK. The release builder checks that measured APKs contain no collector file. Calibration rows cannot be reused as performance samples.
+
+For local documents the WebView disables network loads. The browser may request an implicit site icon. Only an exact same-origin GET of an uncaptured `/favicon.ico` receives an empty in-process 204 response. The trial records the count separately. Captured icon routes use the regular replay server.
+
 Each row starts a new process and a clean profile. A warm row completes the same page once, releases its priming view and retains that profile. Actual presentation comes from Window PixelCopy. Label, geometry and color observations use Android widgets or a read-only WebView inspection. Body and tap response each retain their sampling interval. The driver scans solid color edges and compares the same physical region on either side of a tap. When a solid box shrinks, it includes the previous bounds. The nine-image case retains individual visible image crops by digest.
 
 The launcher injects input only after verifying the foreground process, display and component. The activity records both touch contacts and their dispatch times. A swipe records a stream of PixelCopy strip hashes during the measured blocking interval. The standalone native control remains responsive without a script. The browser records its clock mapping and the Domport observer measures the actual synchronous pointer call.

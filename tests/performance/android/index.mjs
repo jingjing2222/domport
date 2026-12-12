@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { target } from '../../conformance/target.mjs'
+import { canonical } from '../web/visual.mjs'
 import { build, digest } from './build.mjs'
 import { withDevice, device } from './control.mjs'
 
@@ -86,7 +87,7 @@ export function controlGesture(bounds,rect,task) {
   return ['swipe',...point(x+w/2,y+h*.75),...point(x+w/2,y+h*.25),200]
 }
 
-function validateSchedule({sha,stage,physical,viewport,schedule}) {
+export function validateSchedule({sha,stage,physical,viewport,schedule}) {
   assert.equal(schedule.protocol,1)
   assert.equal(schedule.sha,sha)
   assert.equal(schedule.stage,stage)
@@ -94,6 +95,15 @@ function validateSchedule({sha,stage,physical,viewport,schedule}) {
   assert.equal(schedule.physical,physical)
   assert.deepEqual(schedule.viewport,viewport)
   assert(schedule.trials?.length)
+  if(Object.hasOwn(schedule,'calibration'))assert.equal(typeof schedule.calibration,'boolean')
+  if(schedule.calibration){
+    assert.equal(schedule.cell,0)
+    assert.equal(new Set(schedule.trials.map(t=>t.key)).size,schedule.trials.length)
+    schedule.trials.forEach((trial,index)=>{
+      assert.deepEqual([trial.index,trial.host,trial.source,trial.warmup,trial.cache],
+        [index,'webview','web',false,'cold-reset'])
+    })
+  }
   const ids=new Set()
   for(const t of schedule.trials){
     assert(Number.isSafeInteger(t.index)&&t.index>=0&&!ids.has(t.index))
@@ -112,11 +122,14 @@ export async function runAndroid(opts) {
   const {out,sha,assets,schedule,viewport,onTrial}=opts
   validateSchedule(opts)
   const views=JSON.parse(readFileSync(join(assets,'views.json')))
+  const templates=Object.fromEntries(schedule.trials.map(({key})=>[key,digest(canonical(views[key].view))]))
+  assert.deepEqual(schedule.templates,templates,'Android reference view changed before packaging')
   const path=join(out,name)
   let count=0
   const identity=await launch(opts,async (execute,{binary,archive})=>{
     writeFileSync(path,line({protocol:1,sha,binary,archive,platform:'android',physical:schedule.physical,
-      stage:schedule.stage,cell:schedule.cell,viewport}),{flag:'wx',mode:0o600})
+      stage:schedule.stage,cell:schedule.cell,viewport,templates,
+      ...(schedule.calibration?{calibration:true}:{})}),{flag:'wx',mode:0o600})
     for(const trial of schedule.trials){
       const controls={},tapRect=views[trial.key].view.tap.rect
       let row
@@ -139,7 +152,8 @@ export async function runAndroid(opts) {
           }
           if(op==='tap'||op==='scroll'){
             assert(controls.idle&&!controls[op]&&(op==='tap'||trial.scene==='scroll-200ms'&&controls.tap))
-            const rect=op==='tap'?tapRect:views[trial.key].view.scroll.rect
+            assert.equal(Object.hasOwn(data,'rect'),schedule.calibration===true)
+            const rect=schedule.calibration?data.rect:op==='tap'?tapRect:views[trial.key].view.scroll.rect
             const gesture=controlGesture(controls.bounds,rect,op)
             controls[op]={rect,gesture}
             io.input(pid,gesture)
@@ -314,8 +328,18 @@ export function verifyAndroid({out,record,rows,schedule}) {
   const [header,...samples]=source.toString('utf8').slice(0,-1).split('\n').map(s=>JSON.parse(s))
   assert.match(record.archive,hash)
   assert.match(record.binary,hash)
+  const templates=record.templates??schedule.templates
+  if(schedule.physical||schedule.calibration)assert(templates)
+  if(schedule.calibration)validateSchedule({sha:schedule.sha,stage:schedule.stage,physical:schedule.physical,
+    viewport:schedule.viewport,schedule})
+  if(templates){
+    assert.deepEqual(Object.keys(templates).sort(),[...new Set(schedule.trials.map(t=>t.key))].sort())
+    for(const id of Object.values(templates))assert.match(id,hash)
+    if(schedule.templates)assert.deepEqual(schedule.templates,templates)
+  }
   assert.deepEqual(header,{protocol:1,sha:schedule.sha,binary:record.binary,archive:record.archive,
-    platform:'android',physical:schedule.physical,stage:schedule.stage,cell:schedule.cell,viewport:schedule.viewport})
+    platform:'android',physical:schedule.physical,stage:schedule.stage,cell:schedule.cell,viewport:schedule.viewport,
+    ...(templates?{templates}:{}),...(schedule.calibration?{calibration:true}:{})})
   assert.equal(samples.length,rows.length)
   assert.equal(samples.length,schedule.trials.length)
   assert.equal(samples.length,record.count)
@@ -323,7 +347,20 @@ export function verifyAndroid({out,record,rows,schedule}) {
     assert.deepEqual(row,rows[i])
     assert.deepEqual(row.trial,schedule.trials[i])
     assert.equal(row.sha,schedule.sha)
-    if(row.status==='PASS')corroborate(row,controls,schedule.viewport)
+    if(!schedule.calibration){
+      assert(!Object.hasOwn(row,'calibration')&&!Object.hasOwn(row,'calibrationScripts'))
+    }
+    if(row.status==='PASS'){
+      if(schedule.calibration){
+        const phases=row.trial.scene==='streaming'?['after','before','first']:['after','before']
+        assert.deepEqual(Object.keys(row.calibration).sort(),phases)
+        assert.deepEqual(Object.keys(row.calibrationScripts).sort(),phases)
+        for(const phase of phases)assert.match(row.calibrationScripts[phase],hash)
+        assert.deepEqual(controls.tap.rect,row.calibration.before.tap.rect)
+        assert.deepEqual(row.observed,controls.bounds)
+      }
+      corroborate(row,controls,schedule.viewport)
+    }
     else assert(row.status==='FAIL'&&row.reason)
     return row
   })

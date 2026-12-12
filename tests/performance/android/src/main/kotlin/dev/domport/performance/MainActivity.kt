@@ -122,6 +122,13 @@ class MainActivity : Activity() {
                 check(digest(source.readBytes()) == hash)
                 record("file" to name, "payloadSHA256" to hash)
             }
+            if (driver.plan.optBoolean("calibration")) {
+                check(trial.getString("host") == "webview" && trial.getString("source") == "web")
+                check(trial.getString("cache") == "cold-reset" && !trial.getBoolean("warmup"))
+                check(trial.getInt("cell") == 0 && position == index)
+                val collectors = JSONObject(File(driver.path, "calibration.json").readText())
+                prepared.put("calibration", collectors.getJSONObject(trial.getString("key")))
+            }
             prepared.put("view", descriptor.getJSONObject("view"))
         }) { prepared ->
             val run = Trial(this, root, driver, trial, observed, prepared, ::finish)

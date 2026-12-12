@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { mkdtempSync, writeFileSync, rmSync, appendFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { viewportOf, controlGesture, verifyAndroid } from './index.mjs'
+import { viewportOf, controlGesture, validateSchedule, verifyAndroid } from './index.mjs'
 import { device, focused, processSample } from './control.mjs'
 import { digest } from './build.mjs'
 
@@ -15,6 +15,16 @@ const key='dev.domport.performance.r'+('ab'.repeat(16))
 const sha='a'.repeat(40),hash='f'.repeat(64),archive='b'.repeat(64)
 const trial={index:914,cell:4,host:'native',scene:'render',source:'local',cache:'cold-reset',payloadSHA256:hash}
 const schedule={protocol:1,sha,platform:'android',physical:false,stage:'integration',cell:4,viewport,trials:[trial]}
+
+test('calibration accepts only one cold WebView launch per remote input',()=>{
+  const item={...trial,index:0,cell:0,host:'webview',source:'web',warmup:false,hz:60,key:'streaming',scene:'streaming'}
+  const check=(trials,options={})=>validateSchedule({...schedule,schedule:{...schedule,cell:0,calibration:true,trials,...options}})
+  check([item,{...item,index:1,scene:'react-tooltip',key:'react-tooltip'}])
+  for(const override of [{index:1},{host:'native'},{host:'domport'},{cache:'warm-primed'},
+    {cell:1},{source:'local'},{warmup:true}])assert.throws(()=>check([{...item,...override}]))
+  assert.throws(()=>check([item,{...item,index:1}]))
+  assert.throws(()=>check([item],{calibration:'true'}))
+})
 
 test('WebView blocks local network access and only suppresses the exact unauthored icon',()=>{
   const out=mkdtempSync(join(tmpdir(),'dp-web-access-'))
@@ -104,6 +114,8 @@ test('offline verification binds global indices, input, image change, bounds and
       s=>{s.controls.idle={...s.controls.idle,self:48}},
       s=>{s.controls.tap.gesture[1]++},
       s=>{s.row.contacts.pop()},
+      s=>{s.row.calibration={before:{}}},
+      s=>{s.row.calibrationScripts={before:hash}},
       s=>{s.row.display.after.pixelBounds[2]=500},
       s=>{s.row.counters.presentedFrames=s.row.counters.vsyncs},
       s=>{s.row.windowFrames[0].dropped=1},

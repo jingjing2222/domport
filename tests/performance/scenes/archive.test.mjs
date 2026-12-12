@@ -84,10 +84,10 @@ test('a complete archive of failed launches stays failed and cannot be promoted'
     const { cell, trials } = plan
     const header = { ...identity, cell, viewport, protocol: 1, binary: digest('app'), archive: digest('core') }
     const rows = trials.map(trial => ({ trial, sha: identity.sha, status: 'FAIL', reason: 'Launch failed' }))
-    const captured = json(header)+rows.map(row => json({row,controls:{}})).join('')
     const key = trials[0].key, cert = localKeys.includes(key) ? null : tls(cell)
     const verdict = analyzeCell(rows, plan, scenes[key], cert)
     const templates = { [key]: digest(canonical(scenes[key].view)) }
+    const captured = json({...header,templates})+rows.map(row => json({row,controls:{}})).join('')
     const entry = { cell, count: rows.length, binary: header.binary, archive: header.archive, tls: cert, templates,
       plan: put(base,'schedule.json',{ ...plan, templates }), trials: put(base,'trials.jsonl',rows.map(json).join('')),
       sources: put(base,'android-samples.jsonl',captured), analysis: put(base,'analysis.json',verdict) }
