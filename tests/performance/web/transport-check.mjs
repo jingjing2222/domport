@@ -41,6 +41,11 @@ function badReceipts(scene, trial, valid) {
   reject(r => { r.payloadSHA256 = '0'.repeat(64) })
   reject(r => { r.measured.bodyVisibleNs = null })
   reject(r => { r.apiDelayMs++ })
+  for (const phase of ['prime', 'measured']) {
+    if (valid[phase]?.firstChunkNs != null) reject(r => {
+      r[phase].bodyVisibleNs = String(BigInt(r[phase].firstChunkNs) - 1n)
+    })
+  }
   if (valid.requests.length) {
     reject(r => { r.requests[0].bytes++ })
     reject(r => { r.requests[0].lastAtMs++ })
@@ -80,7 +85,7 @@ async function visit(browser, prepared, scene) {
     await invoke({ op: 'bodyVisible', index: trial.index + 1 }, -2)
     await invoke({ op: 'primeComplete', index: trial.index }, -2)
     await assert.rejects(exchange(init.url), { code: /CERT|UNABLE_TO_VERIFY/ })
-    if (scene.scene === 'streaming') await invoke({ op: 'bodyVisible' }, -2)
+    await invoke({ op: 'bodyVisible' }, -2)
     const visible = () => op('bodyVisible')
     const view = await inspect(browser, viewport, scene.scene, init.url, route => {
       assert.ok(new URL(route.request().url()).origin === init.origin)
@@ -165,6 +170,7 @@ try {
       await assert.rejects(exchange(init.url, readFileSync(join(prepared.assets, 'ca.pem'))),
         { code: /CERT|UNABLE_TO_VERIFY/ })
       for (const prime of [true, false]) {
+        await invoke({ op: 'bodyVisible', index: start.trial.index }, -2)
         const response = await exchange(init.url, init.ca)
         assert.equal(response.status, 200)
         await invoke({ op: 'bodyVisible' })

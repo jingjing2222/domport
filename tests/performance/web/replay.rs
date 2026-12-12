@@ -416,7 +416,7 @@ impl Hub {
         if state.phase.visible.is_some() {
             return Err("duplicate body");
         }
-        if !self.fixture.native && self.fixture.stream && state.phase.prefix.is_none() {
+        if !self.fixture.native && state.phase.prefix.is_none() {
             return Err("body before first chunk");
         }
         let ns = self.ns();

@@ -94,7 +94,9 @@ operation after initialization should include `index` to guard stale events.
    that display and `primeComplete` after it settles. Do not tap the prime.
 3. Start the measured entry with the same profile. Send
    `{"op":"bodyVisible","index":1}` on the first independently verified
-   presented content. This opens the active stream gate. Wait for the
+   presented content. The server rejects this event on either web host
+   until it has flushed the first body bytes of the current document.
+   When the response is streamed, the event releases the tail. Wait for the
    page to become interactive, perform the physical tap and measure through
    the presented response. Native peers read the prepared frames without
    fetching a document and still mark content, prime and action events.

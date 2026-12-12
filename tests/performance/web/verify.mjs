@@ -101,7 +101,7 @@ export function verifyWebTrial(scene, trial, trace, identity) {
     } else {
       assert.equal(entries[0].firstFlushNs, phase.firstChunkNs)
       assert.equal(entries[0].flushNs, phase.entryFlushedNs)
-      assert.ok(ns(entries[0].requestNs) <= visible)
+      assert.ok(ns(phase.firstChunkNs) <= visible, 'Content declared visible before first body bytes')
     }
     if (!native && streaming) {
       const release = ns(phase.tailReleaseNs, 'gate release')
