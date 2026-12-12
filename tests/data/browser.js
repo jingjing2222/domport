@@ -88,5 +88,20 @@
   let rejected=false
   try{await cache.addAll(['/api?id=3','/status'])}catch{rejected=true}
   assert(rejected&&!await cache.match('/api?id=3'),'atomic addAll')
+  const sw=navigator.serviceWorker
+  let blocked=false
+  try {await sw.register(other+'/sw.js')}catch(e){blocked=true}
+  assert(blocked,'remote service worker')
+  const reg=await sw.register('/sw.js')
+  assert(reg.scope===location.origin+'/'&&(await sw.ready).active.scriptURL.endsWith('/sw.js'),'activation')
+  assert(await (await fetch('/intercept')).text()==='worker response','respondWith')
+  assert(await (await fetch('/proxy')).text()==='online:8','worker fetch')
+  assert(await (await fetch('/api?id=9')).text()==='online:9','fallback')
+  let rejectedResponse=false
+  try{await fetch('/fail')}catch{rejectedResponse=true}
+  assert(rejectedResponse,'rejected interception must not fall through')
+  let bad=false
+  try{await sw.register('/bad-sw.js')}catch(e){bad=true}
+  assert(bad&&(await sw.getRegistration()).active.scriptURL.endsWith('/sw.js'),'keep last worker')
   return 'ok'
 })().then(value=>globalThis.result=value,e=>globalThis.result=String(e)+' '+e.stack)

@@ -6,6 +6,7 @@ mod cache;
 mod cookies;
 mod exchange;
 mod security;
+mod service;
 mod transport;
 
 use crate::{
@@ -106,6 +107,7 @@ impl Profile {
         let web = bindings::State::new(policy.id(), source.clone());
         Ok(Client {
             web,
+            service: service::Manager::default(),
             policy,
             profile: self.clone(),
             source,
@@ -121,6 +123,7 @@ impl Profile {
 
 pub struct Client {
     web: bindings::State,
+    service: service::Manager,
     profile: Profile,
     policy: DocumentPolicy,
     source: Url,
@@ -228,7 +231,8 @@ impl Client {
     }
     pub fn cancel_all(&self) {
         self.pending.borrow_mut().clear();
-        self.web.clear()
+        self.web.clear();
+        self.service.clear()
     }
     pub fn pending(&self) -> usize {
         self.pending.borrow().len()
