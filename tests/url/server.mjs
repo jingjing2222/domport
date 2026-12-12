@@ -28,6 +28,7 @@ export async function withServer(run, {holdNext=false}={}) {
     const {ca,tls}=await identity(dir)
     const logs=[]
     let failed=false
+    const truncated=new Set()
     server=createServer(tls,async (req,res)=>{
       const chunks=[]
       try{
@@ -73,6 +74,13 @@ export async function withServer(run, {holdNext=false}={}) {
           case '/slow':return setTimeout(()=>{if(!res.destroyed)page(html('Stale'))},900)
           case '/no-content':res.writeHead(204);return res.end()
           case '/download':res.writeHead(200,{'content-disposition':'attachment; filename="note.html"','content-type':'text/html'});return res.end(html('Download'))
+          case '/interrupted':
+          case '/interrupted-state':
+            if(truncated.has(path))return page(html('Body recovered'))
+            truncated.add(path)
+            res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','content-length':4096})
+            res.write('<!doctype html><html><body>Partial')
+            return setTimeout(()=>res.destroy(),80)
           case '/fail-once':if(!failed){failed=true;return res.destroy()}return page(html('Recovered'))
           case '/blocked-script':res.setHeader('content-security-policy',"script-src 'none'");return page(home)
           case '/missing':return page(html('Missing'),404)

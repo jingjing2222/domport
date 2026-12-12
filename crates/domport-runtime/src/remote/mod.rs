@@ -68,8 +68,15 @@ enum Initiator {
     Host,
     History,
     PageQueue,
+    Retry { from_page: bool },
+}
+struct FailedNavigation {
+    input: Navigation,
+    target: Option<EntryKey>,
+    from_page: bool,
 }
 struct Pending {
+    from_page: bool,
     id: RequestId,
     owner: DocumentPolicy,
     client: Client,
@@ -111,7 +118,7 @@ pub(crate) struct Controller {
     pending: Option<Pending>,
     current: Option<Committed>,
     settings: Option<Settings>,
-    retry: Option<(Navigation, Option<EntryKey>)>,
+    retry: Option<FailedNavigation>,
     events: VecDeque<Observation>,
     pub(crate) now: u64,
 }
@@ -255,17 +262,17 @@ impl Controller {
         self.start(request, true)
     }
     pub fn retry(&mut self) -> PortResult<RequestId> {
-        let input = match &self.retry {
-            Some((input, target)) => {
-                let mut request = input.clone();
-                if let Some(key) = target {
+        let (input, from_page) = match &self.retry {
+            Some(failure) => {
+                let mut request = failure.input.clone();
+                if let Some(key) = &failure.target {
                     request.action = self.history()?.resolve(key)?;
                 }
-                request
+                (request, failure.from_page)
             }
-            None => self.history()?.traversal(0)?,
+            None => (self.history()?.traversal(0)?, true),
         };
-        self.start(input, true)
+        self.admit(input, Initiator::Retry { from_page })
     }
     fn observe_local_navigation(&mut self) -> PortResult<bool> {
         if !self
@@ -306,7 +313,11 @@ impl Controller {
         )
     }
     fn admit(&mut self, mut input: Navigation, initiator: Initiator) -> PortResult<RequestId> {
-        let from_page = initiator != Initiator::Host;
+        let from_page = match initiator {
+            Initiator::Host => false,
+            Initiator::History | Initiator::PageQueue => true,
+            Initiator::Retry { from_page } => from_page,
+        };
         self.observe_local_navigation()?;
         if self.events.len() > 256 {
             return Err(PortError::Quota);
@@ -317,7 +328,11 @@ impl Controller {
         let id = self.request_id()?;
         let mut history = self.history()?;
         let mut local = false;
-        if let Some(c) = &self.current {
+        // Retrying a failed body always needs a new response, even when
+        // pushState has since moved the cursor within the partial document.
+        if !matches!(initiator, Initiator::Retry { .. })
+            && let Some(c) = &self.current
+        {
             let owner = c.page.identity();
             let current = history.current().ok_or(PortError::Closed)?;
             if input.same_document(current) {
@@ -402,6 +417,7 @@ impl Controller {
         self.retry = None;
         self.notify(id, Kind::Start, input.url.to_string(), 0);
         self.pending = Some(Pending {
+            from_page,
             id,
             owner: policy,
             client,
@@ -458,6 +474,9 @@ impl Controller {
         };
         let effective = pending.client.effective_navigation(pending.id, action)?;
         history.commit(id, effective.clone(), &url)?;
+        // A truncated body after this point must retry the committed
+        // entry. Keep the original action on provisional failures.
+        let committed_target = history.pin(&Action::Reload)?;
         client.restore_history(history)?;
         let host = Host {
             viewport,
@@ -488,6 +507,7 @@ impl Controller {
             dispose: vec![],
         });
         pending.input = effective;
+        pending.target = committed_target;
         pending.committed = true;
         self.notify(pending.id, Kind::Commit, url, status);
         Ok(true)
@@ -572,7 +592,11 @@ impl Controller {
                     }
                 }
                 Err(_) => {
-                    self.retry = Some((pending.input.clone(), pending.target.clone()));
+                    self.retry = Some(FailedNavigation {
+                        input: pending.input.clone(),
+                        target: pending.target.clone(),
+                        from_page: pending.from_page,
+                    });
                     self.notify(pending.id, Kind::Failed, pending.input.url.to_string(), 0);
                     if pending.committed
                         && let Some(c) = &mut self.current
