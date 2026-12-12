@@ -18,9 +18,23 @@ flate2.workspace = true
 brotli.workspace = true
 base64.workspace = true
 encoding_rs.workspace = true
+unicode-normalization = "0.1.25"
+hmac = "0.12.1"
+libc = "0.2"
+
+# Network I/O runs outside the QuickJS/document and UI threads. Follow
+# redirects manually so every hop receives a fresh security decision.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots","gzip","brotli","deflate","stream"] }
+tokio = { version = "1", features = ["rt-multi-thread","sync","net","time","macros"] }
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+httpdate = "1"
+cookie = "0.18"
+psl = "2"
+percent-encoding = "2"
 
 [dev-dependencies]
 domport-core = { workspace = true, features = ["test-ports"] }
+tempfile = "3.27.0"
 
 [[test]]
 name = "vm"
@@ -33,3 +47,43 @@ path = "tests/vm/probe.rs"
 [[example]]
 name = "bundle-probe"
 path = "../../tests/bundle/probe.rs"
+
+[[test]]
+name = "webidl"
+path = "../../tests/webidl/main.rs"
+
+[[example]]
+name = "webidl-probe"
+path = "../../tests/webidl/probe.rs"
+
+[[test]]
+name = "isolation"
+path = "../../tests/isolation/main.rs"
+
+[[example]]
+name = "isolation-probe"
+path = "../../tests/isolation/probe.rs"
+
+[[test]]
+name = "data"
+path = "../../tests/data/main.rs"
+
+[[example]]
+name = "data-probe"
+path = "../../tests/data/probe.rs"
+
+[[test]]
+name = "version-store"
+path = "../../tests/ota/store/main.rs"
+
+[[example]]
+name = "version-probe"
+path = "../../tests/ota/store/probe.rs"
+
+[[test]]
+name = "update-client"
+path = "../../tests/ota/update/main.rs"
+
+[[example]]
+name = "update-probe"
+path = "../../tests/ota/update/probe.rs"

@@ -14,6 +14,10 @@ let features = ["Host", "Runtime", "Extensions", "Text", "Images", "Scroll", "Ed
 let tests = ["HostTests", "RuntimeTests", "ExtensionTests"].filter(exists)
 let binary = "Runtime/DomportCore.xcframework"
 let linked = exists(binary)
+let scripts = ["Runtime/build-xcframework.sh", "RuntimeTests/run.mjs", "RuntimeTests/README.md",
+               "RuntimeTests/App", "RuntimeTests/simulator.mjs", "RuntimeTests/verify.mjs",
+               "ExtensionTests/run.mjs", "ExtensionTests/verify.mjs", "ExtensionTests/verify_registry.rs",
+               "ExtensionTests/README.md"].filter(exists)
 let package = Package(
     name: "Domport",
     platforms: [.iOS(.v16)],
@@ -21,8 +25,8 @@ let package = Package(
     targets: [
         .target(name: "Domport",
                 dependencies: linked ? ["DomportCore"] : [],
-                path: ".", exclude: tests + (linked ? [binary] : []), sources: features),
+                path: ".", exclude: tests + scripts + (linked ? [binary] : []), sources: features),
         .testTarget(name: "DomportTests", dependencies: ["Domport"],
-                    path: ".", exclude: features, sources: tests)
+                    path: ".", exclude: features + scripts, sources: tests)
     ] + (linked ? [.binaryTarget(name: "DomportCore", path: binary)] : [])
 )

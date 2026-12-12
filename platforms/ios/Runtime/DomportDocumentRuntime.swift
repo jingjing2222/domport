@@ -1,0 +1,155 @@
+#if canImport(UIKit) && canImport(DomportCore)
+import DomportCore
+import UIKit
+
+/// Diagnostics follow document and UIKit operations without claiming a
+/// presented frame. The observer always runs on the main actor.
+public enum RuntimeEvent: Sendable {
+    case started(documentThread: UInt32)
+    case committed(generation: UInt64)
+    case widthRead(generation: UInt64, viewId: UInt64, sequence: UInt64, width: Int32)
+    case released(generation: UInt64, byteCount: Int)
+    case mounted(generation: UInt64, revision: UInt64, byteCount: Int)
+    case acknowledged(generation: UInt64, revision: UInt64, applied: Bool)
+    case deliveredTap(NativeTap)
+    case staleTap(NativeTap)
+    case idle(generation: UInt64)
+    case failed(generation: UInt64, operation: String, status: Int32)
+    case closed(status: Int32)
+}
+
+/// A single-use adapter for one surface. The document thread starts when the
+/// first real viewport arrives. No synchronous UI-to-document wait is needed.
+@MainActor public final class DomportDocumentRuntime: DomportRuntime {
+    public var onEvent: ((RuntimeEvent) -> Void)?
+    private weak var host: DomportView?
+    private let inbox = DocumentInbox()
+    private lazy var nativeDispatch = NativeDispatch(inbox: inbox)
+    private var attached = false
+    private var started = false
+    private var disposed = false
+
+    public init() {}
+    deinit { inbox.stop() }
+
+    public func attach(to host: DomportView, extensions: (any DomportExtensionPort)?) {
+        precondition(!attached, "A document runtime belongs to exactly one surface")
+        attached = true
+        self.host = host
+        nativeDispatch.provider = extensions as? any DomportTrustedExtensions
+    }
+
+    public func enqueue(_ request: HostRequest) throws {
+        try requireHost()
+        switch request {
+        case .load(let document):
+            inbox.send(.load(document, kind: DP_HTML))
+        default:
+            throw HostFailure(generation: host?.generation ?? 0, code: "domport.runtime.unsupported")
+        }
+    }
+
+    /// Explicit trusted test input. Production documents enter through load,
+    /// with app and URL sources using their respective host policies.
+    public func loadTestScript(_ script: LocalDocument) throws {
+        try requireHost()
+        inbox.send(.load(script, kind: DP_SCRIPT))
+    }
+
+    /// Explicit entry for a bundled, host-trusted test app only. Never provide
+    /// downloaded content or an identity, registration or policy from a page.
+    public func loadTrustedTestApp(script: Data, requirements: Data,
+                                   identity: TrustedTestIdentity) throws {
+        try requireHost()
+        inbox.send(.trusted(nativeDispatch.input(script: script, requirements: requirements, identity: identity)))
+    }
+
+    /// Notify the document after a host policy or OS permission change.
+    public func refreshAccess(_ method: RuntimeMethod) {
+        guard !disposed, let host, !host.isDisposed else { return }
+        nativeDispatch.refresh(method, generation: host.generation)
+    }
+
+    private func requireHost() throws {
+        guard !disposed, let host, !host.isDisposed else { throw MountError.disposed }
+    }
+
+    public func resize(_ viewport: HostViewport) {
+        guard !disposed, let host else { return }
+        if started {
+            inbox.send(.resize(viewport))
+        } else {
+            started = true
+            inbox.start(surface: host.surfaceId, viewport: viewport) { [weak self] output in
+                self?.receive(output)
+            }
+        }
+    }
+
+    public func click(_ tap: NativeTap) {
+        guard !disposed else { return }
+        inbox.send(.tap(tap))
+    }
+
+    /// Ask the document to check for an outstanding diff at a frame boundary.
+    public func requestFrame() {
+        guard !disposed else { return }
+        inbox.send(.frame)
+    }
+
+    private func receive(_ output: DocumentOutput) {
+        if case .event(.closed(let status)) = output {
+            disposed = true
+            onEvent?(.closed(status: status))
+            onEvent = nil
+            return
+        }
+        guard !disposed, let host, !host.isDisposed else { return }
+        switch output {
+        case .trust(let trust):
+            nativeDispatch.replace(with: trust)
+        case .request(let call):
+            nativeDispatch.dispatch(call, host: host)
+        case .event(let event):
+            switch event {
+            case .committed(let generation):
+                do { try host.commit(generation: generation) }
+                catch { reject("commit", host: host); return }
+            case let .failed(generation, operation, status):
+                host.report(HostFailure(generation: generation, code: "domport.\(operation).\(status)"))
+            default:
+                break
+            }
+            onEvent?(event)
+        case let .batch(generation, batch, images, byteCount):
+            let previous = host.revision
+            do {
+                guard generation == host.generation else { throw MountError.stale }
+                let revision = try host.apply(batch, images: images)
+                inbox.send(.ack(generation: generation, revision: revision, applied: true))
+                if !disposed {
+                    onEvent?(.mounted(generation: generation, revision: revision, byteCount: byteCount))
+                }
+            } catch {
+                inbox.send(.ack(generation: generation, revision: previous, applied: false))
+                if generation == host.generation { reject("apply", host: host) }
+            }
+        }
+    }
+
+    private func reject(_ operation: String, host: DomportView) {
+        host.report(HostFailure(generation: host.generation, code: "domport.\(operation).rejected"))
+        onEvent?(.failed(generation: host.generation, operation: operation, status: DP_INVALID))
+    }
+
+    public func dispose() {
+        guard !disposed else { return }
+        disposed = true
+        nativeDispatch.replace(with: nil)
+        nativeDispatch.provider = nil
+        host = nil
+        inbox.stop()
+        if !started { onEvent = nil }
+    }
+}
+#endif

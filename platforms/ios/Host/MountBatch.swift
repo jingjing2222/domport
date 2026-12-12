@@ -9,17 +9,20 @@ public enum MountError: Error, Equatable, Sendable {
     case disposed
 }
 
-enum ViewKind: UInt8 {
+enum ViewKind: UInt8, Sendable {
     case box = 1, text, image, editor, button, scroll
 }
 
-struct ViewProperties: Equatable {
+struct ViewProperties: Equatable, Sendable {
     var frame: CGRect?
     var background: UInt32?
     var text: String?
+    var image: UInt64?
+    var transform: CGAffineTransform?
+    var clipping: UInt8?
 }
 
-enum MountOperation {
+enum MountOperation: Sendable {
     case create(UInt64, ViewKind, ViewProperties)
     case insert(UInt64, parent: UInt64, index: Int)
     case update(UInt64, ViewProperties)
@@ -28,7 +31,7 @@ enum MountOperation {
     case destroy(UInt64)
 }
 
-struct MountBatch {
+struct MountBatch: Sendable {
     let surface: UInt64
     let generation: UInt64
     let base: UInt64
@@ -36,7 +39,7 @@ struct MountBatch {
     let operations: [MountOperation]
 
     /// Decode while the input is borrowed. No pointer into the buffer escapes.
-    static func decode(_ data: Data) throws -> Self {
+    static func decode(_ data: Data, layout: Bool = false, clipping: Bool = false) throws -> Self {
         try data.withUnsafeBytes { bytes in
             var cursor = Cursor(bytes: bytes)
             guard try cursor.read(UInt32.self) == 0x314D5044 else { throw MountError.malformed }
@@ -57,7 +60,10 @@ struct MountBatch {
                     guard let kind = ViewKind(rawValue: try cursor.read(UInt8.self)) else {
                         throw MountError.malformed
                     }
-                    operations.append(.create(id, kind, try cursor.properties()))
+                    let props = try cursor.properties(layout: layout, clipping: clipping)
+                    if props.clipping != nil && kind != .box { throw MountError.malformed }
+                    if let key = props.image, key == 0 || kind != .image { throw MountError.malformed }
+                    operations.append(.create(id, kind, props))
                 case 2, 4:
                     let parent = try cursor.read(UInt64.self)
                     let index = Int(try cursor.read(UInt32.self))
@@ -65,7 +71,7 @@ struct MountBatch {
                     operations.append(tag == 2
                         ? .insert(id, parent: parent, index: index)
                         : .move(id, parent: parent, index: index))
-                case 3: operations.append(.update(id, try cursor.properties()))
+                case 3: operations.append(.update(id, try cursor.properties(layout: layout, clipping: clipping)))
                 case 5: operations.append(.remove(id))
                 case 6: operations.append(.destroy(id))
                 default: throw MountError.malformed
@@ -97,9 +103,10 @@ private struct Cursor {
         return CGFloat(value)
     }
 
-    mutating func properties() throws -> ViewProperties {
+    mutating func properties(layout: Bool, clipping: Bool) throws -> ViewProperties {
         let mask = try read(UInt8.self)
-        guard mask & ~7 == 0 else { throw MountError.malformed }
+        let allowed: UInt8 = (layout ? 31 : 7) | (layout && clipping ? 64 : 0)
+        guard mask & ~allowed == 0 else { throw MountError.malformed }
         var props = ViewProperties()
         if mask & 1 != 0 {
             let x = try coordinate()
@@ -117,6 +124,20 @@ private struct Cursor {
             else { throw MountError.malformed }
             offset += length
             props.text = text
+        }
+        if mask & 8 != 0 {
+            let key = try read(UInt64.self)
+            guard key <= UInt64(Int64.max) else { throw MountError.malformed }
+            props.image = key
+        }
+        if mask & 16 != 0 {
+            props.transform = try CGAffineTransform(a: coordinate(), b: coordinate(), c: coordinate(),
+                                                    d: coordinate(), tx: coordinate(), ty: coordinate())
+        }
+        if mask & 64 != 0 {
+            let axes = try read(UInt8.self)
+            guard axes <= 3 else { throw MountError.malformed }
+            props.clipping = axes
         }
         return props
     }

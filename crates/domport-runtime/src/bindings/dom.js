@@ -5,10 +5,10 @@
   const token = Symbol()
   const ids = new WeakMap()
   const wrappers = new Map()
-  const styles = new WeakMap()
   const listeners = new WeakMap()
   const events = new WeakMap()
-  const handlers = new WeakMap()
+  const targets = new WeakSet()
+  const api = { id, wrap, report, ids, events, targets, dispatch, token }
   let nextListener = 1
 
   function id(node) {
@@ -21,7 +21,7 @@
     if (wrappers.has(handle)) return wrappers.get(handle)
     const kind = port.kind(handle)
     if (kind === 9) return document
-    const node = kind === 1 ? new HTMLElement(token)
+    const node = api.factory ? api.factory(handle, kind) : kind === 1 ? new HTMLElement(token)
       : kind === 3 ? new Text(token)
       : new Node(token)
     ids.set(node, handle)
@@ -66,23 +66,41 @@
       const e = events.get(this)
       e.immediate = e.stop = true
     }
+    initEvent(type, bubbles = false, cancelable = false) {
+      const e = events.get(this)
+      if (!e.dispatching) Object.assign(e, { type, bubbles, cancelable, trusted: false, target: null,
+        uninitialized: false, canceled: false, stop: false, immediate: false })
+    }
     composedPath() { return events.get(this).path.slice() }
   }
   for (const [i, key] of ['NONE', 'CAPTURING_PHASE', 'AT_TARGET', 'BUBBLING_PHASE'].entries()) {
     for (const target of [Event, Event.prototype]) Object.defineProperty(target, key, { value: i })
   }
   class CustomEvent extends Event {
-    constructor(type, init) { super(type, init); this.detail = init?.detail ?? null }
+    constructor(type, init) { super(type, init); events.get(this).detail = init?.detail ?? null }
+    get detail() { return events.get(this).detail }
+    initCustomEvent(type, bubbles, cancelable, detail) {
+      if (events.get(this).dispatching) return
+      this.initEvent(type, bubbles, cancelable)
+      events.get(this).detail = detail
+    }
   }
   class MouseEvent extends Event {
     constructor(type, init = {}) {
       super(type, init)
-      this.clientX = this.x = Number(init?.clientX ?? 0)
-      this.clientY = this.y = Number(init?.clientY ?? 0)
-      this.button = Number(init?.button ?? 0)
-      this.buttons = Number(init?.buttons ?? 0)
+      events.get(this).clientX = Number(init?.clientX ?? 0)
+      events.get(this).clientY = Number(init?.clientY ?? 0)
+      events.get(this).button = Number(init?.button ?? 0)
+      events.get(this).buttons = Number(init?.buttons ?? 0)
       this.detail = Number(init?.detail ?? 0)
+      for (const name of ['ctrlKey','altKey','shiftKey','metaKey']) this[name] = !!init?.[name]
     }
+    get clientX() { return events.get(this).clientX }
+    get clientY() { return events.get(this).clientY }
+    get x() { return this.clientX }
+    get y() { return this.clientY }
+    get button() { return events.get(this).button }
+    get buttons() { return events.get(this).buttons }
   }
   function remove(target, record) {
     if (record.removed) return
@@ -90,9 +108,10 @@
     const list = listeners.get(target)
     if (ids.has(target)) port.unlisten(id(target), record.type, record.key)
     list.splice(list.indexOf(record), 1)
-    if (record.signal) record.signal.removeEventListener('abort', record.abort)
+    record.forgetAbort?.()
   }
   class EventTarget {
+    constructor() { targets.add(this) }
     addEventListener(type, callback, options) {
       if (callback == null) return
       if (typeof callback !== 'function' && typeof callback !== 'object') throw new TypeError('Listener expected')
@@ -106,10 +125,7 @@
       if (ids.has(this)) port.listen(id(this), type, record.key, capture, once, passive)
       list.push(record)
       listeners.set(this, list)
-      if (signal) {
-        record.abort = () => remove(this, record)
-        signal.addEventListener('abort', record.abort, { once: true })
-      }
+      if (signal) record.forgetAbort = api.onAbort(signal, () => remove(this, record))
     }
     removeEventListener(type, callback, options) {
       type = String(type)
@@ -120,7 +136,7 @@
     dispatchEvent(event) {
       const state = events.get(event)
       if (!state) throw new TypeError('Event expected')
-      if (state.dispatching) throw new DOMException('Event is already being dispatched', 'InvalidStateError')
+      if (state.dispatching || state.uninitialized) throw new DOMException('Event is already being dispatched', 'InvalidStateError')
       if (ids.has(this)) {
         const path = port.path(id(this), state.type)
         return dispatch(path.map(wrap), event, false)
@@ -130,8 +146,8 @@
   }
   function dispatch(path, event, trusted) {
     const e = events.get(event)
-    if (ids.has(path.at(-1)) && path.at(-1) === document.body && !path.includes(document)) path.push(document)
-    if (path.at(-1) === document) path.push(globalThis)
+    if (!ids.has(document) && ids.has(path.at(-1)) && path.at(-1) === document.body && !path.includes(document)) path.push(document)
+    if (path.at(-1) === document && e.type !== 'load') path.push(globalThis)
     Object.assign(e, { trusted, target: path[0], path, dispatching: true })
     function invoke(target, capture, phase) {
       if (e.stop) return
@@ -172,8 +188,9 @@
     get nodeType() { return this === document ? 9 : port.kind(id(this)) }
     get nodeName() {
       if (this === document) return '#document'
-      const name = port.name(id(this))
-      return this.nodeType === 1 ? name.toUpperCase() : name
+      if (this.nodeType !== 1) return port.name(id(this))
+      const name = this.prefix ? this.prefix + ':' + this.localName : this.localName
+      return this.namespaceURI === 'http://www.w3.org/1999/xhtml' ? name.replace(/[a-z]/g, c => c.toUpperCase()) : name
     }
     get ownerDocument() { return this === document ? null : document }
     get parentNode() { return this === document ? null : wrap(port.parent(id(this))) }
@@ -202,7 +219,7 @@
     get textContent() {
       if (this.nodeType === 9) return null
       if ([3, 8].includes(this.nodeType)) return this.nodeValue
-      return this.childNodes.filter(n => n.nodeType !== 8).map(n => n.textContent).join('')
+      return Array.from(this.childNodes).filter(n => n.nodeType !== 8).map(n => n.textContent).join('')
     }
     set textContent(value) { if (this !== document) port.setText(id(this), String(value ?? '')) }
     appendChild(child) { return this.insertBefore(child, null) }
@@ -227,28 +244,8 @@
     set data(value) { this.nodeValue = value }
     get length() { return this.data.length }
   }
-  function cssName(key) { return key.replace(/[A-Z]/g, ch => '-' + ch.toLowerCase()) }
-  function inlineStyle(node) {
-    const handle = id(node)
-    const methods = {
-      getPropertyValue(name) { return port.style(handle, String(name)) },
-      setProperty(name, value) { port.setStyle(handle, String(name), String(value ?? '')) },
-      removeProperty(name) { const old = this.getPropertyValue(name); this.setProperty(name, ''); return old },
-      get cssText() { return node.getAttribute('style') ?? '' },
-      set cssText(value) { node.setAttribute('style', value) }
-    }
-    return new Proxy(methods, {
-      get(obj, key) {
-        if (typeof key !== 'string' || key in obj) return obj[key]
-        return obj.getPropertyValue(cssName(key))
-      },
-      set(obj, key, value) {
-        if (typeof key !== 'string' || key in obj) return Reflect.set(obj, key, value)
-        obj.setProperty(cssName(key), value)
-        return true
-      }
-    })
-  }
+  const attributeName = (element, name) => element.namespaceURI === 'http://www.w3.org/1999/xhtml'
+    ? String(name).replace(/[A-Z]/g, c => c.toLowerCase()) : String(name)
   class Element extends Node {
     get localName() { return port.name(id(this)) }
     get tagName() { return this.nodeName }
@@ -257,34 +254,15 @@
     set id(value) { this.setAttribute('id', value) }
     get className() { return this.getAttribute('class') ?? '' }
     set className(value) { this.setAttribute('class', value) }
-    getAttribute(name) { return port.attribute(id(this), String(name).toLowerCase()) ?? null }
+    getAttribute(name) { return port.attribute(id(this), attributeName(this, name)) ?? null }
     hasAttribute(name) { return this.getAttribute(name) !== null }
     getAttributeNames() { return port.attributes(id(this)) }
-    setAttribute(name, value) { port.setAttribute(id(this), String(name).toLowerCase(), String(value)) }
-    removeAttribute(name) { port.setAttribute(id(this), String(name).toLowerCase(), null) }
-    getBoundingClientRect() {
-      const [x, y, width, height] = port.frame(id(this))
-      return { x, y, width, height, left: x, top: y, right: x + width, bottom: y + height }
-    }
+    setAttribute(name, value) { port.setAttribute(id(this), attributeName(this, name), String(value)) }
+    removeAttribute(name) { port.setAttribute(id(this), attributeName(this, name), null) }
   }
   class HTMLElement extends Element {
-    get style() {
-      if (!styles.has(this)) styles.set(this, inlineStyle(this))
-      return styles.get(this)
-    }
-    set style(value) { this.style.cssText = value }
     get offsetWidth() { return port.width(id(this)) }
     get offsetHeight() { return Math.round(port.frame(id(this))[3]) }
-    get onclick() { return handlers.get(this)?.value ?? null }
-    set onclick(value) {
-      const previous = handlers.get(this)
-      if (previous) this.removeEventListener('click', previous.run)
-      handlers.delete(this)
-      if (typeof value !== 'function') return
-      const run = event => { if (value.call(this, event) === false) event.preventDefault() }
-      handlers.set(this, { value, run })
-      this.addEventListener('click', run)
-    }
     click() { this.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true })) }
   }
   class Document extends Node {
@@ -308,7 +286,7 @@
       while (stack.length) {
         const current = stack.pop()
         if (current.id === key) return current
-        for (const child of current.children.reverse()) stack.push(child)
+        for (const child of Array.from(current.children).reverse()) stack.push(child)
       }
       return null
     }
@@ -320,6 +298,7 @@
     wrappers.set(root, document)
   }
   const window = globalThis
+  targets.add(window)
   Object.assign(window, {
     window, self: window, EventTarget, Event, CustomEvent, MouseEvent, DOMException,
     Node, Text, Element, HTMLElement, Document, document,
@@ -337,9 +316,10 @@
   for (const key of ['addEventListener', 'removeEventListener', 'dispatchEvent']) {
     window[key] = EventTarget.prototype[key].bind(window)
   }
-  return function trustedClick(path, clientX, clientY, timeStamp) {
+  api.click = function trustedClick(path, clientX, clientY, timeStamp) {
     const event = new MouseEvent('click', { clientX, clientY, bubbles: true, cancelable: true, composed: true, detail: 1 })
     events.get(event).timeStamp = timeStamp
     return dispatch(path.map(wrap), event, true)
   }
+  return api
 })
