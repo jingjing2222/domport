@@ -177,15 +177,63 @@ fn browser_controls_use_platform_metrics_and_yield_to_ordinary_author_selectors(
              return [c.fontSize,c.lineHeight,c.boxSizing,c.borderTopWidth,c.paddingLeft].join('/')
           })"#,
         )?;
+        let padding = if os == "ios" { "11px" } else { "6px" };
         assert_eq!(
             out[0],
-            format!("{font}/normal/border-box/{button_border}/6px")
+            format!("{font}/normal/border-box/{button_border}/{padding}")
         );
         assert!(out[1].starts_with(&format!("{font}/normal/content-box/")));
         assert!(out[2].starts_with(&format!("{font}/normal/border-box/")));
         assert_eq!(out[3], "18px/27px/content-box/0px/5px");
         assert!(out[4].starts_with("21px/34px/"));
     }
+    Ok(())
+}
+
+#[test]
+fn ios_native_chrome_yields_to_styled_surfaces_and_authored_dimensions() -> PortResult<()> {
+    let mut f = Fixture::new(URL)?;
+    let vm = f.page.vm()?;
+    vm.with_document(|doc| realm::platform_defaults(doc, "ios"))?;
+    f.feed(
+        r#"<!doctype html><body>
+        <button id=a>Plain</button><button style="background:transparent">Transparent</button>
+        <input type=submit value=Submit><input type=button disabled value=Disabled>
+        <button style="border:0; padding-left:17px">Borderless</button>
+        <button style="appearance:none;min-height:41px">Custom</button>
+        <button style="font-size:22px;color:inherit">Larger</button>
+        <select><option>Default</option></select>
+        <input type=checkbox><input type=radio>
+        "#,
+        true,
+    )?;
+    let observed = vm.eval::<Vec<String>>(r#"
+        Array.from(document.querySelectorAll('button,input,select'), el=>{
+          const c=getComputedStyle(el);
+          return [c.paddingLeft,c.paddingRight,c.minHeight,c.borderTopWidth].map(parseFloat).map(Math.round).join('/');
+        })"#)?;
+    assert_eq!(
+        observed,
+        [
+            "11/11/20/1",
+            "6/6/0/1",
+            "11/11/20/1",
+            "11/11/20/1",
+            "17/6/0/0",
+            "6/6/41/1",
+            "22/22/40/1",
+            "5/5/20/1",
+            "0/0/16/0",
+            "0/0/16/0"
+        ]
+    );
+    assert_eq!(vm.eval::<String>("const target=document.getElementById('a');target.style.backgroundColor='red'; getComputedStyle(target).paddingRight")?, "6px");
+    assert_eq!(
+        vm.eval::<String>(
+            "target.style.removeProperty('background-color'); getComputedStyle(target).paddingRight"
+        )?,
+        "11px"
+    );
     Ok(())
 }
 

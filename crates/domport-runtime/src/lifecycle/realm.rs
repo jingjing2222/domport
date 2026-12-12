@@ -21,20 +21,26 @@ pub(super) fn platform_defaults(doc: &mut Document, os: &str) -> PortResult<()> 
         }
         "ios" => {
             "button, input, select, textarea { font: 11px system-ui }
-             input, textarea { padding: 2px 5px; border: 1px inset }
-             button, input[type=button i], input[type=reset i], input[type=submit i] {
-                box-sizing: border-box; padding: 0 6px 1px; border: 1px outset
+             textarea, input:where(:not([type=button i],[type=reset i],[type=submit i],[type=radio i],[type=checkbox i])) {
+                padding: 2px 5px; border: 1px solid rgba(60,60,67,.6); background-color: white
              }
-             select, input[type=search i] { box-sizing: border-box }
-             button, input[type=button i], input[type=reset i], select {
-                     appearance: auto; color: #000
-                  }
-                  input[type=submit i] { color: #fff }
-                  input:disabled, textarea:disabled { color: #575757 }
-                  button:disabled, select:disabled, input[type=button i]:disabled,
-                  input[type=reset i]:disabled, input[type=submit i]:disabled {
-                      color: rgba(60, 60, 67, 0.298)
-                  }"
+             textarea { white-space: pre-wrap }
+             input[type=search i] { box-sizing: border-box; background-color: #eeeeef; border-color: white }
+             input[type=checkbox i], input[type=radio i] {
+                box-sizing: border-box; min-width:16px; min-height:16px; margin:3px 2px
+             }
+             button, input[type=button i], input[type=reset i], input[type=submit i], select {
+                appearance: auto; color: #000; background-color: #e9e9ea;
+                box-sizing: border-box; border: 1px solid white
+             }
+             input[type=button i], input[type=reset i], input[type=submit i], select { white-space: pre }
+             select { padding: 0 5px; min-height: 1.8181818em }
+             input[type=submit i] { color: #fff; background-color:#0088ff }
+             input:disabled, textarea:disabled { color: #575757 }
+             button:disabled, select:disabled, input[type=button i]:disabled,
+             input[type=reset i]:disabled, input[type=submit i]:disabled {
+                color: rgba(60, 60, 67, 0.298); background-color: #eeeeef
+             }"
         }
         _ => return Ok(()),
     };
