@@ -23,7 +23,7 @@ const remove = path => rmSync(path, { recursive: true, force: true })
 const scratch = () => mkdtempSync(join(tmpdir(), 'domport-startup-'))
 const save = (file, value) => writeFileSync(file, JSON.stringify(value) + '\n', { mode: 0o600, flag: 'wx' })
 
-async function simulation({ appId, runnerId, artifact }, execute) {
+export async function simulation({ appId, runnerId, artifact }, execute) {
   const ctl = (...args) => cli('xcrun', 'simctl', ...args)
   const selected = process.env.DOMPORT_SIMULATOR
   const model = 'com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro'
@@ -57,7 +57,7 @@ async function simulation({ appId, runnerId, artifact }, execute) {
 // The UI test runner has its own signed application ID in addition to the
 // app that the shared device session installs. Check that exact ID before
 // starting Xcode, and remove only our own runner on exit.
-async function phone({ artifact, appId, runnerId, sha }, execute) {
+export async function phone({ artifact, appId, runnerId, sha }, execute) {
   assert.equal(runnerId, applicationId(appId) + '.uitests.xctrunner')
   return withPhysicalApp({ platform:'ios', appId, artifact, sha }, async session => {
     const device = process.env.DOMPORT_IOS_DEVICE
@@ -91,7 +91,7 @@ async function phone({ artifact, appId, runnerId, sha }, execute) {
   })
 }
 
-function launched(work, xctestrun, destination, timeout) {
+export function launched(work, xctestrun, destination, timeout) {
   const task = spawn('xcodebuild', ['test-without-building', '-xctestrun', xctestrun,
     '-destination', destination, '-parallel-testing-enabled', 'NO', '-test-timeouts-enabled', 'NO',
     '-resultBundlePath', join(work, 'Private.xcresult'), '-only-testing:DomportUITests/StartupTests/testAll'],

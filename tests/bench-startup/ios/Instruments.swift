@@ -3,23 +3,6 @@ import WebKit
 import MachO
 import os.signpost
 
-@_silgen_name("dp_bench")
-private func dpBench(_ request: UnsafePointer<CChar>, _ dest: UnsafeMutablePointer<CChar>, _ size: Int) -> Int32
-
-// All helper operations occur outside the timed interval. The helper is only
-// linked into this benchmark and never exports credentials to the test runner.
-func callProbe(_ request: JSONRow) throws -> JSONRow {
-    let data = try JSONSerialization.data(withJSONObject: request)
-    var bytes = [CChar](repeating: 0, count: 256 * 1024)
-    let status = String(decoding: data, as: UTF8.self).withCString { pointer in
-        bytes.withUnsafeMutableBufferPointer { dpBench(pointer, $0.baseAddress!, $0.count) }
-    }
-    guard status == 0, let end = bytes.firstIndex(of: 0) else { throw ProbeError.preparation }
-    let value = try bytes.withUnsafeBytes { try JSONSerialization.jsonObject(with: Data($0.prefix(end))) }
-    guard let reply = value as? JSONRow else { throw ProbeError.protocolError }
-    return reply
-}
-
 private func footprint() -> UInt64? {
     var info = task_vm_info_data_t()
     var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)

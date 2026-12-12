@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cells, plan } from '../plan.mjs'
+import { stageInputs } from './build.mjs'
 import { checkClock, checkRows, runIOS } from './index.mjs'
 
 const sha = 'c'.repeat(40)
@@ -70,4 +71,22 @@ test('a partial or substituted presentation cannot be considered a completed sam
   sample.display.before.edge[1] = '#ffffff'
   sample.clock.settled = '5000000019'
   assert.throws(capture, {code:'ERR_ASSERTION'})
+})
+
+test('both benchmark drivers stage exact isolated inputs and reject links or path escapes', t => {
+  const root = mkdtempSync(join(tmpdir(), 'ios-bench-stage-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const assets = join(root, 'assets')
+  const staged = join(root, 'target')
+  mkdirSync(join(assets, 'local'), { recursive: true })
+  writeFileSync(join(assets, 'plan.json'), '{}')
+  writeFileSync(join(assets, 'local/scene.html'), '<p>안녕하세요</p>')
+  stageInputs(assets, staged, ['plan.json', 'local/scene.html'])
+  for (const file of ['plan.json', 'local/scene.html']) {
+    assert.deepEqual(readFileSync(join(staged, file)), readFileSync(join(assets, file)))
+  }
+  symlinkSync(join(assets, 'plan.json'), join(assets, 'link'))
+  for (const source of [['../outside'], ['/external'], ['link'], ['plan.json', 'plan.json'], []]) {
+    assert.throws(() => stageInputs(assets, staged, source))
+  }
 })

@@ -1,6 +1,23 @@
 import Domport
 import Security
 
+@_silgen_name("dp_bench")
+private func dpBench(_ request: UnsafePointer<CChar>, _ dest: UnsafeMutablePointer<CChar>, _ size: Int) -> Int32
+
+// All helper operations occur outside the timed interval. The helper is only
+// linked into this benchmark and never exports credentials to the test runner.
+func callProbe(_ request: JSONRow) throws -> JSONRow {
+    let data = try JSONSerialization.data(withJSONObject: request)
+    var bytes = [CChar](repeating: 0, count: 256 * 1024)
+    let status = String(decoding: data, as: UTF8.self).withCString { pointer in
+        bytes.withUnsafeMutableBufferPointer { dpBench(pointer, $0.baseAddress!, $0.count) }
+    }
+    guard status == 0, let end = bytes.firstIndex(of: 0) else { throw ProbeError.preparation }
+    let value = try bytes.withUnsafeBytes { try JSONSerialization.jsonObject(with: Data($0.prefix(end))) }
+    guard let reply = value as? JSONRow else { throw ProbeError.protocolError }
+    return reply
+}
+
 // A new instance owns each entry, even when reusing the same primed URL
 // profile. Helpers and certificates never enter the loaded page's globals.
 @MainActor final class Scene: NSObject, WKNavigationDelegate {

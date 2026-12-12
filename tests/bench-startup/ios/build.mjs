@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { closeSync, copyFileSync, cpSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
-import { basename, join, resolve } from 'node:path'
+import { closeSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { iosSigning } from '../../e2e/full/devices/index.mjs'
 import { applicationId } from '../../e2e/full/devices/identity.mjs'
@@ -27,6 +27,10 @@ function headers(work) {
     DomportRemoteCore: [src + 'remote/domport_remote.h'],
     DomportAppCore: [src + 'sources/domport_sources.h']
   }
+  for (const name of ['pointer','forms','accessibility']) {
+    const path = src + name + '/domport_' + name + '.h'
+    if (existsSync(join(root, path))) columns.DomportCore.push(path)
+  }
   const include = join(work, 'headers')
   mkdirSync(include)
   const modules = []
@@ -38,9 +42,20 @@ function headers(work) {
   return include
 }
 
+export function stageInputs(assets, staged, required) {
+  assert(required.length > 0 && new Set(required).size === required.length)
+  for (const file of required) {
+    assert(/^[A-Za-z0-9][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9][A-Za-z0-9_.-]*)*$/.test(file),
+      'Expected a relative benchmark input')
+    assert.equal(realpathSync(join(assets, file)), join(realpathSync(assets), file), 'Linked benchmark input')
+    mkdirSync(dirname(join(staged, file)), { recursive: true })
+    copyFileSync(join(assets, file), join(staged, file))
+  }
+}
+
 // All project changes are confined to this private, ephemeral build root.
 // App signing logs and private loopback credentials do not enter the export.
-export function build({ work, assets, sha, physical, appId, schedule, unsigned = false }) {
+export function build({ work, assets, sha, physical, appId, schedule, unsigned = false, scenes = null }) {
   applicationId(appId)
   assert.equal(schedule.sha, sha)
   assert.equal(schedule.platform, 'ios')
@@ -56,7 +71,8 @@ export function build({ work, assets, sha, physical, appId, schedule, unsigned =
       assert.equal(run.status, 0, 'Startup build failed during ' + tool)
     } finally { closeSync(log) }
   }
-  invoke(root, 'cargo', ['build', '--locked', '--release', '--features', 'startup-probe,remote-test-ca',
+  const feature = scenes ? 'web-scene,remote-test-ca' : 'startup-probe,remote-test-ca'
+  invoke(root, 'cargo', ['build', '--locked', '--release', '--features', feature,
     '-p', 'domport-ffi', '--target', target])
   for (const dir of ['platforms/ios', 'examples/ios', 'contracts/fixtures',
     'generated/extensions/ios', 'examples/web/assets/extensions']) {
@@ -72,9 +88,12 @@ export function build({ work, assets, sha, physical, appId, schedule, unsigned =
   const project = join(sample, 'DomportPlayground.xcodeproj')
   writeFileSync(join(sample, 'App/Playground.swift'), '')
   writeFileSync(join(sample, 'UITests/MountTests.swift'), '')
-  writeFileSync(join(app, 'RuntimePlayground.swift'), swift('Wire', 'Instruments', 'Scene', 'Controller'))
-  writeFileSync(join(app, 'RuntimeUITests.swift'), swift('Wire', 'StartupTests')
-    .replaceAll('__BUILD_SHA__', sha).replaceAll('__TRIAL_COUNT__', String(schedule.trials.length)))
+  const application = scenes ? scenes.app : swift('Scene', 'Controller')
+  const ui = scenes ? scenes.ui : swift('StartupTests')
+  assert(typeof application === 'string' && application && typeof ui === 'string' && ui)
+  writeFileSync(join(app, 'RuntimePlayground.swift'), swift('Wire', 'Instruments') + '\n' + application)
+  writeFileSync(join(app, 'RuntimeUITests.swift'), swift('Wire') + '\n' +
+    ui.replaceAll('__BUILD_SHA__', sha).replaceAll('__TRIAL_COUNT__', String(schedule.trials.length)))
   edit(join(sample, 'App/Info.plist'), data => data.replace('<key>UILaunchScreen</key>',
     '<key>CADisableMinimumFrameDurationOnPhone</key><true/>\n  <key>UILaunchScreen</key>'))
   edit(join(project, 'project.pbxproj'), data => data.replaceAll('dev.domport.playground', appId)
@@ -89,9 +108,9 @@ export function build({ work, assets, sha, physical, appId, schedule, unsigned =
   if (physical && process.env.DOMPORT_IOS_INSTRUMENTS_DIR) {
     writeFileSync(join(staged, 'capture.enabled'), '1')
   }
-  const required = ['plan.json','config.json','server.json','stable.dpc',
+  const required = scenes ? scenes.files : ['plan.json','config.json','server.json','stable.dpc',
     ...[1,2,3,4].flatMap(v => ['v' + v + '.dpk', 'card' + v + '.html'])]
-  for (const file of required) copyFileSync(join(assets, file), join(staged, file))
+  stageInputs(assets, staged, required)
 
   const derived = join(work, 'derived')
   const destination = physical ? 'generic/platform=iOS' : 'generic/platform=iOS Simulator'
