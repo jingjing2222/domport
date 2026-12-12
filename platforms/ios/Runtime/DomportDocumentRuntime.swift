@@ -39,7 +39,7 @@ public enum RuntimeEvent: Sendable {
         inbox.send(.remote(.configure(data)))
     }
 #endif
-#if canImport(DomportAppCore)
+#if canImport(DomportAppCore) && canImport(DomportRemoteCore)
     private var apps: AppRegistration?
 
     /// Supply native registration data before the first open. Host trust
@@ -71,7 +71,7 @@ public enum RuntimeEvent: Sendable {
     public func enqueue(_ request: HostRequest) throws {
         try requireHost()
         switch request {
-#if canImport(DomportAppCore)
+#if canImport(DomportAppCore) && canImport(DomportRemoteCore)
         case .open(let appId):
             guard let apps else {
                 throw HostFailure(generation: host?.generation ?? 0, code: "domport.app.unknown")
@@ -214,7 +214,7 @@ public enum RuntimeEvent: Sendable {
             catch { reject("input", host: host) }
         case let .processed(generation, sample):
             if generation == host.generation { host.onScrollObservation?(sample) }
-#if canImport(DomportAppCore)
+#if canImport(DomportAppCore) && canImport(DomportRemoteCore)
         case .registrationFailed(let name): apps?.failed(name)
 #endif
         case let .cachedViews(generation, park, restore):
@@ -266,7 +266,7 @@ public enum RuntimeEvent: Sendable {
     private func schedulePresentation(_ host: DomportView) {
         presentation.schedule(host) { [weak self, weak host] event in
             guard let self, let host, !self.disposed, event.generation == host.generation else { return }
-#if canImport(DomportAppCore)
+#if canImport(DomportAppCore) && canImport(DomportRemoteCore)
             if self.apps != nil { self.inbox.send(.app(.presented(event))) }
 #endif
             host.contentPresented(event)
@@ -282,7 +282,7 @@ public enum RuntimeEvent: Sendable {
         guard !disposed else { return }
         disposed = true
         presentation.stop()
-#if canImport(DomportAppCore)
+#if canImport(DomportAppCore) && canImport(DomportRemoteCore)
         apps = nil
 #endif
 #if canImport(DomportRemoteCore)

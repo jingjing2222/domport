@@ -1,4 +1,4 @@
-#if canImport(UIKit) && canImport(DomportAppCore)
+#if canImport(UIKit) && canImport(DomportCore) && canImport(DomportAppCore) && canImport(DomportRemoteCore)
 import DomportAppCore
 import DomportCore
 import UIKit
@@ -20,10 +20,12 @@ import UIKit
 
     func register(_ data: Data) throws {
         guard data.count <= 128 << 10, let value = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let origin = value["origin"] as? String, let account = value["account"] as? String,
               let name = value["app"] as? String, !name.isEmpty, names.insert(name).inserted else {
             throw HostFailure(generation: host?.generation ?? 0, code: "domport.app.registration")
         }
-        inbox.send(.app(.register(name, data)))
+        let owner = TrustedTestIdentity(app: name, origin: origin, account: account)
+        inbox.send(.app(.register(owner, data)))
     }
 
     func failed(_ name: String) { names.remove(name) }
@@ -45,10 +47,26 @@ import UIKit
 /// Application commands are serialized with input, load, ACK and shutdown.
 /// A renderer-supplied callback or a JS promise cannot enter this queue.
 enum AppCommand: Sendable {
-    case register(String, Data)
+    case register(TrustedTestIdentity, Data)
     case open(String)
     case presented(HostEvent)
     case background(UInt64)
+
+    /// Query Rust for this exact committed VM. A URL, a queued open or a
+    /// matching origin alone cannot establish an installed grant.
+    static func owner(_ handle: DpHandle, generation: UInt64) -> (DpStatus, String?) {
+        var buffer = DpBuffer()
+        let result = dp_app_extension_owner(handle, generation, &buffer)
+        guard result == DP_OK else { return (result, nil) }
+        guard buffer.token != 0 else { return (DP_INVALID, nil) }
+        let name: String?
+        if let data = buffer.data, (1...128).contains(buffer.len) {
+            name = String(bytes: UnsafeBufferPointer(start: data, count: buffer.len), encoding: .utf8)
+        } else { name = nil }
+        let released = dp_release_buffer(buffer.token)
+        guard released == DP_OK else { return (released, nil) }
+        return (name == nil ? DP_INVALID : DP_OK, name)
+    }
 
     func perform(_ handle: DpHandle) -> DpStatus {
         switch self {

@@ -28,6 +28,22 @@ export function verify(trace, site, platform) {
   assert.deepEqual(nav(4).map(row => row.request),requests)
   assert.equal(nav(9)[0].request,requests[1])
   for (const type of ['frame','mount','tap']) assert.deepEqual(field(type,'generation'), generations)
+  const native = of('native')
+  assert.deepEqual(native.map(row=>row.generation),generations.slice(1,3))
+  for (const [index,row] of native.entries()) {
+    assert.equal(row.main,true)
+    assert.equal(row.document,row.generation)
+    const tap = of('tap')[index+1]
+    const edited = of('ready')[2*(index+1)+1]
+    assert(trace.indexOf(tap)<trace.indexOf(row) && trace.indexOf(row)<trace.indexOf(edited))
+    if (platform==='ios') {
+      assert.equal(row.api,'UISelectionFeedbackGenerator.selectionChanged')
+      assert(Number.isSafeInteger(row.request) && row.request>0)
+    } else {
+      assert.equal(row.api,'View.performHapticFeedback')
+      assert(row.invoked && row.performed && row.outcome==='ok')
+    }
+  }
   const widths = [300,180,180,240]
   assert.deepEqual(field('width','width'), widths.flatMap(w => [w,w-50]))
   assert.deepEqual(field('width','read'), widths.flatMap(() => [1,2]))

@@ -8,6 +8,7 @@ import org.json.JSONObject
 
 internal object AppNative {
     @JvmStatic external fun command(handle: Long, open: Boolean, payload: ByteArray): Int
+    @JvmStatic external fun owner(handle: Long, generation: Long, outcome: IntArray): ByteArray?
     @JvmStatic external fun presented(handle: Long, generation: Long, revision: Long, ns: Long): Int
     @JvmStatic external fun background(handle: Long, generation: Long): Int
 }
@@ -22,11 +23,27 @@ internal class AppRegistration(view: DomportView, private val background: (Long)
 
     init { application.registerActivityLifecycleCallbacks(this) }
 
-    fun register(data: ByteArray): String {
+    fun register(data: ByteArray): TrustedExtensionHost {
         require(data.size in 1..(128 shl 10))
-        val name = JSONObject(data.decodeToString(throwOnInvalidSequence = true)).get("app")
-        require(name is String && name.isNotEmpty() && names.add(name)) { "Invalid native registration" }
-        return name
+        val config = JSONObject(data.decodeToString(throwOnInvalidSequence = true))
+        val methods = config.getJSONArray("registrations")
+        val registrations = List(methods.length()) { index ->
+            val entry = methods.getJSONObject(index)
+            val operation = ExtensionOperation.entries.singleOrNull {
+                it.capability == entry.getString("capability") && entry.getInt("id") == 1
+            } ?: throw IllegalArgumentException("Unknown method")
+            val access = when (entry.getString("access")) {
+                "allowed" -> ExtensionAccess.ALLOWED
+                "permissionDenied" -> ExtensionAccess.PERMISSION_DENIED
+                "policyDenied" -> ExtensionAccess.POLICY_DENIED
+                else -> throw IllegalArgumentException("Unknown access")
+            }
+            RegisteredExtension(operation, access, entry.getInt("major"), entry.getInt("minor"))
+        }
+        val principal = TrustedExtensionHost(config.getString("app"), config.getString("origin"),
+            config.getString("account"), registrations)
+        require(principal.app.isNotEmpty() && names.add(principal.app)) { "Invalid native registration" }
+        return principal
     }
     fun failed(name: String) { names.remove(name) }
     fun accepts(name: String) = name in names
