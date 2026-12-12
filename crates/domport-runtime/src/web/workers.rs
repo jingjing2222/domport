@@ -149,6 +149,11 @@ struct Job {
 
 impl Job {
     fn run(mut self) -> Result<(), String> {
+        #[cfg(all(
+            feature = "framework-fixtures",
+            any(target_os = "ios", target_os = "android")
+        ))]
+        crate::web_integration::stack::verify("worker", 2 * 1024 * 1024)?;
         let runtime = Runtime::new().map_err(|e| e.to_string())?;
         runtime.set_memory_limit(32 * 1024 * 1024);
         runtime.set_max_stack_size(384 * 1024);
@@ -264,6 +269,7 @@ pub(super) fn install<'js>(
                 let terminal = Terminal::default();
                 let final_state = terminal.clone();
                 let thread = thread::Builder::new()
+                    .stack_size(2 * 1024 * 1024)
                     .name(format!("domport-worker-{id}"))
                     .spawn(move || {
                         let _permit = permit;

@@ -25,7 +25,10 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             heap_bytes: 128 * 1024 * 1024,
-            stack_bytes: 384 * 1024,
+            // The production React DOM layout effect fixture crosses 480 KiB
+            // with debug QuickJS on arm64. Keep a bounded JS stack and use
+            // larger host document threads for Rust, text and adapter frames.
+            stack_bytes: 768 * 1024,
             turn_timeout: Duration::from_secs(5),
         }
     }
