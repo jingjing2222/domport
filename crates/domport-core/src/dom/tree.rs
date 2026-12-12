@@ -269,6 +269,7 @@ impl Document {
                 );
                 for child in &removed {
                     self.tree.nodes.get_mut(child).unwrap().parent = None;
+                    self.images.discard_subtree(&self.tree, *child);
                 }
                 for child in &added {
                     self.tree.nodes.get_mut(child).unwrap().parent = Some(id);
@@ -352,6 +353,11 @@ impl Document {
             );
         } else if let Some(old) = source.parent {
             self.detach(old, child)?;
+            // A connected move preserves the image and outstanding fetch.
+            // Entering a detached fragment retires them like removeChild.
+            if self.images.enabled() && !self.is_connected(parent)? {
+                self.images.discard_subtree(&self.tree, child);
+            }
         }
         let children = &mut self.tree.nodes.get_mut(&parent).unwrap().children;
         let index = before.map_or(children.len(), |sibling| {

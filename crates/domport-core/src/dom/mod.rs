@@ -2,6 +2,7 @@
 //! Node handles are scoped by DocumentId. A detached subtree still has the same
 //! DOM identities, attributes and listeners, even if its views were destroyed.
 mod attributes;
+mod controls;
 mod tree;
 pub use tree::TextAppend;
 
@@ -58,6 +59,7 @@ pub enum MutationKind {
 #[derive(Default)]
 pub(crate) struct Tree {
     pub nodes: HashMap<NodeId, NodeSnapshot>,
+    dirty_controls: std::collections::HashSet<NodeId>,
     attribute_order: HashMap<NodeId, Vec<attributes::Entry>>,
     styles: HashMap<NodeId, Declarations>,
     computed: StyleEngine,
@@ -204,6 +206,9 @@ impl Document {
     pub fn begin_image(&mut self, node: NodeId) -> PortResult<ImageRequest> {
         if !matches!(&self.node_ref(node)?.kind, NodeKind::Element(tag) if tag=="img") {
             return Err(PortError::Invalid);
+        }
+        if !self.is_connected(node)? {
+            return Err(PortError::Stale);
         }
         let source = self
             .attribute(node, "src")?
@@ -378,10 +383,12 @@ impl Document {
     }
 
     fn record(&mut self, target: NodeId, kind: MutationKind) {
-        if matches!(&kind,MutationKind::Attributes{name,..} if matches!(name.as_str(),"src"|"srcset"|"sizes"))
+        if matches!(&kind, MutationKind::Attributes { namespace: None, name, .. }
+            if matches!(name.as_str(), "src" | "srcset" | "sizes"))
         {
             self.images.invalidate(target)
         }
+        self.update_controls(target, &kind);
         self.sequence += 1;
         self.mutations.push(Mutation {
             sequence: self.sequence,
@@ -567,7 +574,9 @@ impl DocumentPort for Document {
     }
 
     fn remove_child(&mut self, parent: NodeId, child: NodeId) -> PortResult<()> {
-        self.detach(parent, child)
+        self.detach(parent, child)?;
+        self.images.discard_subtree(&self.tree, child);
+        Ok(())
     }
 
     fn set_attribute(&mut self, node: NodeId, name: &str, value: Option<&str>) -> PortResult<()> {

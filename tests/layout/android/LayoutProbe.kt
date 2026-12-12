@@ -93,7 +93,7 @@ private class LayoutProbe(val activity: Activity, val host: DomportView, val sta
             "geometry index " + i + " on " + host.width + "x" + host.height + " " + css
         }
         check(bitmap.width == expected[10] && bitmap.height == expected[11])
-        check(line.height >= 39 * density && line.text == "one two three four five six")
+        check(abs(line.height / density - 60) < 1f && line.text == "one two three four five six")
         val mode = if (landscape) "landscape" else "portrait"
         val pos = IntArray(2)
         flex.getLocationOnScreen(pos)

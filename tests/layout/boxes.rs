@@ -222,6 +222,38 @@ fn native_scrolling_keeps_mount_coordinates_and_exposes_resolved_sticky_geometry
 }
 
 #[test]
+fn detached_subtrees_cancel_requests_and_retire_decoded_image_keys() -> PortResult<()> {
+    let backend = ImageBackend::new(|_| ImageSize::checked(42, 30));
+    let mut doc = parse(
+        "<!doctype html><main id=group><img id=pic src='asset.png'></main><aside id=other></aside>",
+    )?;
+    doc.set_image_backend(Some(&backend))?;
+    let [group, pic, other] = ["group", "pic", "other"].map(|s| find(&doc, s));
+    let root = doc.body()?;
+    let previous = doc.begin_image(pic)?;
+    doc.remove_child(root, group)?;
+    assert_eq!(doc.begin_image(pic), Err(PortError::Stale));
+    doc.append_child(root, group)?;
+    assert_eq!(doc.finish_image(&previous, &[1]), Err(PortError::Stale));
+    let request = doc.begin_image(pic)?;
+    doc.append_child(other, group)?;
+    doc.finish_image(&request, &[1])?;
+    let batch = doc.flush()?.unwrap();
+    let key = batch
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            MountOp::Create { initial, .. } => initial.image,
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(doc.image_bytes(key)?.as_ref(), &[1]);
+    doc.set_text(other, "")?;
+    assert_eq!(doc.image_bytes(key), Err(PortError::Stale));
+    Ok(())
+}
+
+#[test]
 fn deep_native_grid_tree_preserves_every_descendant() -> PortResult<()> {
     let mut doc = Document::new(ID, VP)?;
     let mut parent = doc.body()?;
@@ -320,5 +352,36 @@ fn native_text_stays_on_the_document_stack_and_line_fragments_follow_grid_reflow
     assert_eq!(wide.lines.len(), 1);
     approx(wide.lines[0].frame, [0., 0., 40., 24.]);
     assert_eq!(doc.frame(block)?.height, 24.);
+    Ok(())
+}
+
+#[test]
+fn named_grid_areas_and_incremental_style_changes_match_full_layout() -> PortResult<()> {
+    let page = |mode: &str| {
+        parse(&format!(
+            r#"<!doctype html><style>
+        #grid {{ display:grid; grid-template:"head head" 24px "nav body" 70px / 64px 1fr; gap:4px; }}
+        #grid.wide {{ grid-template-columns:100px 1fr }}
+        #content {{ grid-area:body }}
+        #nav {{ grid-area:nav }} #head {{ grid-area:head }}
+        </style><section id=grid class='{mode}'><div id=content></div><div id=nav></div><div id=head></div></section>"#
+        ))
+    };
+    let mut doc = page("")?;
+    let [grid, head, nav, body] = ["grid", "head", "nav", "content"].map(|n| find(&doc, n));
+    approx(doc.frame(head)?, [0., 0., 360., 24.]);
+    approx(doc.frame(nav)?, [0., 28., 64., 70.]);
+    approx(doc.frame(body)?, [68., 28., 292., 70.]);
+    doc.set_attribute(grid, "class", Some("wide"))?;
+    let mut fresh = page("wide")?;
+    for node in [grid, head, nav, body] {
+        assert_eq!(doc.frame(node)?, fresh.frame(node)?);
+    }
+    approx(doc.frame(body)?, [104., 28., 256., 70.]);
+    let before = doc.layout_stats();
+    for _ in 0..20 {
+        assert_eq!(doc.offset_width(body)?, 256);
+    }
+    assert_eq!(doc.layout_stats(), before);
     Ok(())
 }

@@ -54,6 +54,7 @@ fn expect(vm: &Vm<Document>, expected: &str) -> PortResult<()> {
 #[cfg_attr(test, test)]
 pub fn bindings() -> PortResult<()> {
     let vm = page()?;
+    vm.execute(include_str!("control-cases.js"))?;
     vm.execute(r#"
       const body = document.body
       const live = body.childNodes
