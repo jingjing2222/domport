@@ -4,7 +4,7 @@
 // the harness is available. This does not change tests or assertions.
 (() => {
   const state = {started: false, complete: false, subtests: [], errors: []}
-  const result = ({name, status, message, stack}) => ({name, status, message, stack})
+  const result = ({name, status, message, stack}) => ({name, status, message:message ?? null, stack})
   const snapshot = () => JSON.stringify(state)
   Object.defineProperties(globalThis, {
     __dp_wpt_snapshot: {value: snapshot},

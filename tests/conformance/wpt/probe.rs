@@ -129,6 +129,7 @@ fn execute(suite: &Suite, case: &Case, out: &mut Value) -> PortResult<()> {
             );
         }
         collect(&surface, out)?;
+        out["diagnostics"] = json!(surface.vm()?.take_diagnostics());
     }
     if let Some(message) = reason {
         out["failure"] = json!(message);
@@ -152,12 +153,15 @@ fn run(suite: &Suite, case: &Case) -> Value {
     out["elapsedMs"] = json!(started.elapsed().as_millis());
     if out["failure"].is_null()
         && out["complete"] == true
+        && out["started"] == true
+        && out["configured"] == true
         && out["harness"]["status"] == 0
         && out["subtests"].as_array().is_some_and(|tests| {
+            let mut names = std::collections::HashSet::new();
             !tests.is_empty()
-                && tests
-                    .iter()
-                    .all(|test| test["status"] == 0 && test["name"].is_string())
+                && tests.iter().all(|test| {
+                    test["status"] == 0 && test["name"].as_str().is_some_and(|s| names.insert(s))
+                })
         })
     {
         out["status"] = json!("PASS");
