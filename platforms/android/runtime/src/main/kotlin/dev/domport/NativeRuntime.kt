@@ -432,9 +432,16 @@ class NativeRuntime(
         whenReady {
             val next = slot.getAndSet(null) ?: return@whenReady
             val tap = next.hit
+            // A measurement host can correlate a synchronous down handler
+            // with native scroll frames. Production surfaces read no clocks.
+            val begin = if (observe != null && next.phase == 1) System.nanoTime() else null
             val status = ScrollNative.pointer(handle, tap.surfaceId, tap.generation, tap.revision, tap.viewId,
                 tap.x, tap.y, tap.monotonicNs, next.pointer, next.phase, next.device, next.buttons,
                 next.pressure, next.width, next.height)
+            if (begin != null && status == OK) {
+                val end = System.nanoTime()
+                report("pointer-down", tap.generation, "startNs" to begin, "durationNs" to end - begin)
+            }
             if (status == OK) afterTurn() else if (status != STALE) error(status, "pointer")
         }
     }
