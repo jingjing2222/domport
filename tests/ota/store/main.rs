@@ -598,3 +598,44 @@ fn installing_a_newer_bundled_default_invalidates_an_older_candidate() {
     check_execution(&candidate, 2);
     check_execution(&next.pin().unwrap(), 5);
 }
+
+#[test]
+fn admission_and_caches_use_the_immutable_release_held_by_each_document() {
+    use domport_runtime::{
+        contract::{DocumentId, PortError},
+        policy::ApplicationPolicy,
+    };
+    let path = tempdir().unwrap();
+    let store = installed(path.path());
+    let policy =
+        ApplicationPolicy::new("catalog", "stable", "https://catalog.test", "reader").unwrap();
+    let first = store.pin().unwrap();
+    let p = policy
+        .admit(
+            DocumentId {
+                surface: 7,
+                generation: 1,
+            },
+            &first.identity(),
+            "reader",
+        )
+        .unwrap();
+    let next = update(&store, 2);
+    let newer = policy
+        .admit(
+            DocumentId {
+                surface: 7,
+                generation: 2,
+            },
+            &next.identity(),
+            "reader",
+        )
+        .unwrap();
+    assert_eq!(p.storage().unwrap(), newer.storage().unwrap());
+    assert_ne!(p.cache().unwrap(), newer.cache().unwrap());
+    assert_eq!(p.check_lease(&next.identity()), Err(PortError::Denied));
+    newer.check_lease(&next.identity()).unwrap();
+    p.close();
+    assert_eq!(p.check_lease(&first.identity()), Err(PortError::Stale));
+    newer.require_live().unwrap();
+}
