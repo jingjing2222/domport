@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# For ephemeral GitHub-hosted VMs only. Local users call run.mjs directly.
+set -euo pipefail
+[[ "${GITHUB_ACTIONS:-}" == true && -d "${RUNNER_TEMP:?}" ]] || exit 2
+mode="${1:?fast or integration}"
+platform="${2:-shared}"
+case "$mode-$platform" in
+    fast-shared|integration-ios|integration-android) ;;
+    *) echo "Invalid hosted check" >&2; exit 2 ;;
+esac
+out="$RUNNER_TEMP/domport"
+mkdir "$out"
+exec > >(tee "$out/hosted.log") 2>&1
+echo "Preparing $mode $platform on $RUNNER_OS $RUNNER_ARCH for $DOMPORT_SHA"
+[[ "$(git rev-parse HEAD)" == "$DOMPORT_SHA" ]]
+export RUNNER="github-$RUNNER_OS-$RUNNER_ARCH"
+export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+export RUSTUP_TOOLCHAIN=1.96.1
+npm install --prefix "$RUNNER_TEMP/manager" --ignore-scripts --no-audit --no-fund pnpm@11.17.0
+export PATH="$RUNNER_TEMP/manager/node_modules/.bin:$PATH"
+rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt --no-self-update
+if [[ "$RUNNER_OS" == Linux ]]; then
+    for lib in /usr/lib/llvm-*/lib/libclang.so* /usr/lib/llvm-*/lib/libclang-[0-9]*.so*; do
+        if [[ -e "$lib" ]]; then
+            LIBCLANG_PATH="$(dirname "$lib")"
+            export LIBCLANG_PATH
+            break
+        fi
+    done
+fi
+
+emulator_pid=
+cleanup() {
+    if [[ -n "$emulator_pid" ]]; then
+        adb -s "$ANDROID_SERIAL" emu kill >/dev/null 2>&1 || kill "$emulator_pid" || true
+        wait "$emulator_pid" || true
+    fi
+}
+trap cleanup EXIT
+
+case "$platform" in
+    ios)
+        rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+        dev=/Applications/Xcode_26.6.app/Contents/Developer
+        if [[ ! -d "$dev" ]]; then dev="$(xcode-select --print-path)"; fi
+        export DEVELOPER_DIR="$dev"
+        export LIBCLANG_PATH="$dev/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+        export IPHONEOS_DEPLOYMENT_TARGET=16.0
+        device_sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+        simulator_sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+        export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios="--target=arm64-apple-ios16.0 -isysroot $device_sdk"
+        export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim="--target=arm64-apple-ios16.0-simulator -isysroot $simulator_sdk"
+        ;;
+    android)
+        rustup target add aarch64-linux-android
+        export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$PATH"
+        sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
+        ndk="$ANDROID_HOME/ndk/27.1.12297006/toolchains/llvm/prebuilt/linux-x86_64"
+        export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ndk/bin/aarch64-linux-android24-clang"
+        export CC_aarch64_linux_android="$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
+        export AR_aarch64_linux_android="$ndk/bin/llvm-ar"
+        export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--target=aarch64-linux-android24 --sysroot=$ndk/sysroot"
+        # No KVM permission changes. This x86_64 smoke device is never eligible for final evidence.
+        if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+            image='system-images;android-36;google_apis;x86_64'
+            sdkmanager emulator "$image"
+            export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+            mkdir "$ANDROID_AVD_HOME"
+            avdmanager create avd --name domport --package "$image" --device pixel_6 <<<no
+            export ANDROID_SERIAL=emulator-5584
+            emulator -avd domport -port 5584 -no-window -no-boot-anim -no-audio \
+                -no-snapshot -gpu swiftshader_indirect >"$out/emulator.log" 2>&1 &
+            emulator_pid=$!
+            timeout 180 adb -s "$ANDROID_SERIAL" wait-for-device
+            # shellcheck disable=SC2016 # Expand the property on the emulator.
+            timeout 180 adb -s "$ANDROID_SERIAL" shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
+        fi
+        ;;
+esac
+
+args=("$mode" --sha "$DOMPORT_SHA" --out "$out/checks")
+if [[ "$mode" == integration ]]; then args+=(--platform "$platform"); fi
+node scripts/ci/run.mjs "${args[@]}"
+
+# Service checks run on compatible hosts separately from product results.
+if [[ "$platform" == ios ]]; then
+    export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/references"
+    pnpm exec playwright install --only-shell chromium webkit
+    node scripts/ci/run.mjs services --service references --sha "$DOMPORT_SHA" --out "$out/references"
+elif [[ "$platform" == android ]]; then
+    node scripts/ci/run.mjs services --service wordpress --sha "$DOMPORT_SHA" --out "$out/wordpress"
+fi

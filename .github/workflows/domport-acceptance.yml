@@ -1,0 +1,73 @@
+name: Domport acceptance
+on:
+  pull_request:
+    branches: [integration/domport, main]
+    types: [opened, reopened, synchronize, ready_for_review]
+  merge_group:
+    branches: [main]
+    types: [checks_requested]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  acceptance:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository &&
+       ((github.head_ref == 'dp/w13-acceptance' && github.base_ref == 'integration/domport') ||
+        (github.head_ref == 'integration/domport' && github.base_ref == 'main')))
+    name: domport / acceptance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      STAGE: ${{ github.event_name == 'push' && 'main' || github.base_ref == 'integration/domport' && 'w13' || 'candidate' }}
+      SHA: ${{ github.base_ref == 'integration/domport' && github.event.pull_request.head.sha || github.sha }}
+      BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ env.SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24.18.0'
+          package-manager-cache: false
+      - name: Resolve the same-repository capture to one immutable commit
+        id: proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$SHA" ]]
+          ref="refs/heads/domport-evidence/$STAGE/$SHA"
+          echo "Stage $STAGE for $SHA" >> "$GITHUB_STEP_SUMMARY"
+          remote="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          proof="$(git ls-remote --refs "$remote" "$ref" | cut -f1)"
+          if [[ ! "$proof" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "BLOCKED pending reviewed hardware evidence at $ref" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 2
+          fi
+          echo "sha=$proof" >> "$GITHUB_OUTPUT"
+          echo "Capture commit $proof" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            head="$(git ls-remote --refs "$remote" refs/heads/integration/domport | cut -f1)"
+            [[ "$head" =~ ^[0-9a-f]{40}$ ]]
+            echo "HEAD_SHA=$head" >> "$GITHUB_ENV"
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ steps.proof.outputs.sha }}
+          path: approved-capture
+          persist-credentials: false
+      - name: Verify both physical runs and every recorded proof offline
+        shell: bash
+        env:
+          PROOF_SHA: ${{ steps.proof.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$(git -C approved-capture rev-parse HEAD)" == "$PROOF_SHA" ]]
+          args=(--stage "$STAGE" --sha "$SHA" --capture approved-capture)
+          if [[ "$STAGE" == candidate ]]; then args+=(--base "$BASE" --head "$HEAD_SHA"); fi
+          node scripts/ci/gate.mjs "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
