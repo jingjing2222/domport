@@ -102,6 +102,24 @@ export function validateRender(events) {
   assert.equal(idle.data.batches, 0)
 }
 
+const hostedModel = 'Hosted Pixel 6 x86_64'
+function hostedAndroid(stage, osBuild) {
+  // The Linux integration job launches an API 36 Google APIs AVD. It
+  // exercises the SDK and is never an acceptance or hardware runner.
+  return stage === 'integration' && process.env.GITHUB_ACTIONS === 'true' &&
+    process.env.RUNNER === 'github-Linux-X64' &&
+    /^google\/sdk_gphone64_x86_64\/emu64xa?:16\/[\w.-]+\/\d+:userdebug\/dev-keys$/.test(osBuild)
+}
+export function androidImage({stage, abi, osBuild, screen, density}) {
+  const pinned = runners.android.avdImages.find(pin => pin.abi === abi && pin.fingerprint === osBuild)
+  const pin = pinned ?? (abi === 'x86_64' && hostedAndroid(stage, osBuild) ? {
+    abi, fingerprint:osBuild, api:36, os:'16', model:hostedModel, screen:'1080x2400', dpi:420, smoke:true
+  } : null)
+  assert.ok(pin && screen.endsWith(pin.screen) && density.endsWith(' ' + pin.dpi),
+    'Unexpected Android image, screen or density ' + JSON.stringify({stage,abi,osBuild,screen,density}))
+  return pin
+}
+
 function validateDevice(proof) {
   const { platform, physical, device, osBuild, adapter, check } = proof
   assert.equal(typeof physical, 'boolean', 'Missing device class')
@@ -120,7 +138,9 @@ function validateDevice(proof) {
     assert.ok(osBuild.includes(pin.build), 'Simulator build mismatch')
   } else {
     assert.ok(runners.android.avdImages.some(pin =>
-      pin.model === device && osBuild === pin.fingerprint), 'Emulator build mismatch')
+      pin.model === device && osBuild === pin.fingerprint) ||
+      (device === hostedModel && hostedAndroid(proof.stage, osBuild) && proof.runner === process.env.RUNNER),
+    'Emulator build mismatch')
   }
 }
 
