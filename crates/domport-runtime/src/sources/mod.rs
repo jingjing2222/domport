@@ -14,7 +14,7 @@ use crate::{
     vm::Vm,
 };
 use domport_core::dom::Document;
-pub(crate) use package::{Bound, Selection};
+pub(crate) use package::{Bound, Selection, static_asset};
 pub use startup::StartupGate;
 use std::{
     cell::{Cell, RefCell},
@@ -103,7 +103,7 @@ impl Application {
     }
     fn pin(self: &Rc<Self>, doc: DocumentId) -> PortResult<Selection> {
         let lease = self.gate.pin(doc)?;
-        Selection::new(self.clone(), lease)
+        Selection::new(self.clone(), doc, lease)
     }
 }
 #[derive(Default)]
