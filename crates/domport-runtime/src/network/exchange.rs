@@ -88,6 +88,8 @@ pub(super) struct Exchange {
     r: Resource,
     opts: Options,
     url: Url,
+    referrer_source: Url,
+    cache_epoch: Option<u64>,
     redirects: u8,
     tainted: bool,
     cors: bool,
@@ -157,6 +159,8 @@ impl Exchange {
             r,
             opts,
             url,
+            referrer_source: c.document_url()?,
+            cache_epoch: None,
             redirects: 0,
             tainted: false,
             cors: false,
@@ -264,7 +268,7 @@ impl Exchange {
             h.push(("origin".into(), self.origin(c).into()));
         }
         if c.areas.is_some()
-            && let Some(v) = referrer(&c.source, &self.url, &self.opts.referrer_policy)
+            && let Some(v) = referrer(&self.referrer_source, &self.url, &self.opts.referrer_policy)
         {
             h.push(("referer".into(), v))
         }
@@ -336,7 +340,8 @@ impl Exchange {
             })
             && let Some(areas) = &c.areas
         {
-            let key = cache::key(&self.r, self.url.as_str(), &self.effective);
+            let key = cache::key(&self.r, &self.url, &self.effective);
+            self.cache_epoch = areas.http.http_epoch().ok();
             self.cache_key = Some(key.clone());
             if mode != "reload"
                 && let Some(mut cached) = cache::Entry::load(&areas.http, &key)
@@ -436,6 +441,18 @@ impl Exchange {
                 return Err("CORS preflight".into());
             }
             return self.send(c);
+        }
+        // Process unsafe methods before redirect rewriting, even when the
+        // original request was no-store or its response is opaque to JS.
+        if (200..400).contains(&status)
+            && !self.from_cache
+            && !matches!(
+                self.r.request.method.as_str(),
+                "GET" | "HEAD" | "OPTIONS" | "TRACE"
+            )
+            && let Some(areas) = &c.areas
+        {
+            cache::invalidate(&areas.http, &self.url, &h).map_err(|_| "cache invalidation")?;
         }
         if self.cookies && !self.from_cache {
             let jar = c.jar(&self.url).map_err(|_| "cookie store")?;
@@ -569,8 +586,9 @@ impl Exchange {
         }
         if let (Some(entry), Some(key), Some(areas)) =
             (self.storing.take(), &self.cache_key, &c.areas)
+            && let Some(epoch) = self.cache_epoch
         {
-            entry.save(&areas.http, key)
+            entry.save(&areas.http, key, epoch)
         }
         self.ready.push_back(ResponsePart::End);
         Ok(())
