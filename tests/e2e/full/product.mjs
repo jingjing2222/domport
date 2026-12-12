@@ -88,9 +88,9 @@ export function build(options) {
   const input = ref(out, 'P14/native/render.js')
   assert.equal(input.sha256, fixtures['render.js'])
   const supporting = {
-    P00: ['toolchain', 'rust', 'workspace', 'mobile-link', 'sdk-build', 'P01', 'P02', 'P14'],
-    P03: ['generation', 'mobile-link'], P07: ['mobile-link', 'P08'],
-    P13: ['P14', 'P15'], W05: ['generation']
+    P00: ['toolchain', 'rust', 'workspace', 'mobile-link', 'sdk-build', 'arm64', 'P01', 'P02', 'P14'],
+    P02: ['arm64'], P03: ['generation', 'mobile-link'], P07: ['mobile-link', 'arm64', 'P08'],
+    P08: ['arm64'], P13: ['arm64', 'P14', 'P15'], W05: ['generation', 'arm64']
   }
   return aggregate(options, 'build', { input, subject: capture,
     dependencies: row => [row.order, ...(supporting[row.order] ?? [])] })

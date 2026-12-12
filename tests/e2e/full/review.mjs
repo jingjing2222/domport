@@ -65,18 +65,21 @@ export function verifyExecution(out, summary, expected) {
 }
 
 export async function reviewPair(locations, expected) {
-  const roots = {}
+  const roots = {}, probes = {}
   for (const platform of matrix.platforms) {
     const key = { ...expected, platform }
     assert.equal(checkout(key, false), expected.tree)
     const out = roots[platform] = resolve(locations[platform], 'execution')
     const summary = read(out, 'run.json')
     verifyExecution(out, summary, key)
+    probes[platform] = summary.steps.find(row => row.id === 'arm64').details.parity
     const report = read(out, 'result.json')
     validateMatrix(out, report, key)
     const derived = await assemble({ out, summary, review: true })
     assert.deepEqual(JSON.parse(JSON.stringify(derived)), report, platform + ' evidence changed')
   }
+  assert.match(probes.ios, /^[0-9a-f]{64}$/)
+  assert.equal(probes.ios, probes.android, 'Different ARM64 bundles, snapshots or signed resource inventories')
   const paired = id => Object.fromEntries(matrix.platforms.map(platform => [platform, join(roots[platform], id)]))
   const p14 = paired('P14')
   const result = render(p14.ios, p14.android, expected.sha)

@@ -11,6 +11,7 @@ import { runScenes } from '../../performance/scenes/archive.mjs'
 import { inspectDevice } from './devices/index.mjs'
 import { Unavailable } from './devices/identity.mjs'
 import { interaction } from './interaction/index.mjs'
+import { verifyArm64 } from './arm64.mjs'
 import { assemble } from './matrix.mjs'
 import { worst } from './partial.mjs'
 import { attach } from './receipts.mjs'
@@ -71,8 +72,15 @@ async function execute(run, key) {
     return { repeated: 2, diff: 'clean' }
   })
   const environment = await nativePrerequisites(run)
+  const ready = platform === 'ios' ? environment?.pinnedSimulator : environment?.pinnedEmulator
+  if (ready) {
+    await run.step('arm64', platform, async ({ exec }) => {
+      await exec(['bash', 'tests/e2e/full/arm64.sh', platform, join(out, 'arm64')])
+      return verifyArm64(out, platform)
+    })
+  } else run.unavailable('arm64', 'Pinned virtual target unavailable', 'BLOCKED', true)
   for (const task of direct(platform)) {
-    if (task.scope !== 'shared' && !(platform === 'ios' ? environment?.pinnedSimulator : environment?.pinnedEmulator)) {
+    if (task.scope !== 'shared' && !ready) {
       run.unavailable(task.id, 'Pinned virtual target unavailable', 'BLOCKED', true)
     } else await invokeTask(run, task, true)
   }

@@ -5,7 +5,7 @@ import { git } from '../../harness/log.mjs'
 
 export const mobileSuites = ['S02', 'S03', 'S04', 'S05', 'S06', 'S07', 'S08']
 export const hardware = ['interaction', 'counters', 'O06', 'scenes']
-export const setup = ['toolchain', 'rust', 'workspace', 'generation', 'environment', 'mobile-link', 'sdk-build']
+export const setup = ['toolchain', 'rust', 'workspace', 'generation', 'environment', 'mobile-link', 'sdk-build', 'arm64']
 
 // The website entry runs all seven constituent suites in one execution
 // tree. The startup driver owns O06. Do not spend a second run on either.

@@ -26,7 +26,7 @@ test('typed code generators and iOS replay must run every command in order', () 
   const replay = expectedCommands(summary, { id: 'P04' })
   assert.equal(replay[1][1], 'examples/ios/check-replay.mjs')
   assert.throws(() => checkCommands('', summary, { id: 'P04', commands: replay.slice(0, 1) }), /sequence/)
-  for (const id of ['rust', 'workspace', 'mobile-link', 'sdk-build', 'toolchain', 'P06']) {
+  for (const id of ['rust', 'workspace', 'mobile-link', 'sdk-build', 'arm64', 'toolchain', 'P06']) {
     for (const platform of ['ios', 'android']) {
       assert.throws(() => checkCommands('', { ...summary, platform }, { id, commands: [] }))
     }

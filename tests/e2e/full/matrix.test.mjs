@@ -33,6 +33,8 @@ test('the two full schedules cover every underlying work order once and use the 
     assert.deepEqual(schedule.slice(-7), ['remote', 'wpt', 'test262', ...hardware])
     assert(!schedule.includes('S08'))
     assert(!schedule.includes('W13'))
+    assert.equal(schedule.filter(id => id === 'arm64').length, 1)
+    assert(schedule.indexOf('arm64') > schedule.indexOf('mobile-link'))
   }
   assert.deepEqual([...seen].sort(), tasks.filter(t => t.scope !== 'full').map(t => t.id).sort())
   assert.equal(seen.size, 42)

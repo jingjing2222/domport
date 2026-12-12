@@ -26,6 +26,7 @@ export function expectedCommands(summary, row) {
   const dir = join(root, id)
   if (Object.hasOwn(shared, id)) return shared[id]
   if (id === 'environment' || id === 'remote' || hardware.includes(id)) return []
+  if (id === 'arm64') return [['bash', 'tests/e2e/full/arm64.sh', platform, dir]]
   if (id === 'mobile-link') {
     const targets = ios ? ['--target', 'aarch64-apple-ios', '--target', 'aarch64-apple-ios-sim']
       : ['--target', 'aarch64-linux-android']
