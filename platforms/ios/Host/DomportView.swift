@@ -1,0 +1,263 @@
+#if canImport(UIKit)
+import UIKit
+
+/// One document surface. The document engine owns semantics and CSS geometry.
+/// This view owns the last successfully applied UIKit transaction.
+@MainActor public final class DomportView: UIView, DocumentHost, UIGestureRecognizerDelegate {
+    public let surfaceId: UInt64
+    public private(set) var generation: UInt64 = 0
+    public var revision: UInt64 { tree.revision }
+    public private(set) var creationCount = 0
+    public private(set) var isDisposed = false
+    public var onFirstMount: ((HostEvent) -> Void)?
+    public var onFirstContentPresented: ((HostEvent) -> Void)?
+    public var onError: ((HostFailure) -> Void)?
+    public var onTap: ((NativeTap) -> Void)?
+
+    private var runtime: (any DomportRuntime)?
+    private var extensions: (any DomportExtensionPort)?
+    private var tree = MountTree()
+    private var views: [UInt64: UIView] = [:]
+    private var ids: [ObjectIdentifier: UInt64] = [:]
+    private var lastViewport: HostViewport?
+    private var presented = false
+    private var touchTarget: (id: UInt64, generation: UInt64, revision: UInt64)?
+
+    public init(surfaceId: UInt64, runtime: (any DomportRuntime)? = nil,
+                extensions: (any DomportExtensionPort)? = nil) {
+        precondition(surfaceId != 0, "Surface zero is reserved")
+        self.surfaceId = surfaceId
+        self.runtime = runtime
+        self.extensions = extensions
+        super.init(frame: .zero)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+        tap.delegate = self
+        tap.cancelsTouchesInView = false
+        addGestureRecognizer(tap)
+        runtime?.attach(to: self, extensions: extensions)
+    }
+
+    @available(*, unavailable)
+    public required init?(coder: NSCoder) { fatalError("Use init(surfaceId:runtime:extensions:)") }
+
+    public func open(_ appId: String) throws { try request(.open(appId)) }
+    public func loadURL(_ url: URL) throws { try request(.navigate(url)) }
+    public func load(_ document: LocalDocument) throws { try request(.load(document)) }
+    public func back() throws { try request(.back) }
+    public func forward() throws { try request(.forward) }
+    public func retry() throws { try request(.retry) }
+    public func cancel() throws { try request(.cancel) }
+
+    private func request(_ request: HostRequest) throws {
+        guard !isDisposed else { throw MountError.disposed }
+        guard let runtime else {
+            throw HostFailure(generation: generation, code: "domport.host.unsupported")
+        }
+        try runtime.enqueue(request)
+    }
+
+    /// Call only after a replacement has committed. Pending navigation keeps
+    /// the old tree interactive.
+    public func commit(generation next: UInt64) throws {
+        guard !isDisposed else { throw MountError.disposed }
+        guard next > generation else { throw MountError.stale }
+        let previous = generation
+        generation = next
+        clearDocument()
+        if previous != 0 { extensions?.close(generation: previous) }
+    }
+
+    private func clearDocument() {
+        touchTarget = nil
+        for view in views.values { view.removeFromSuperview() }
+        views.removeAll()
+        ids.removeAll()
+        tree = MountTree()
+        creationCount = 0
+        presented = false
+        backgroundColor = nil
+    }
+
+    public func dispose() {
+        guard !isDisposed else { return }
+        isDisposed = true
+        if generation != 0 { extensions?.close(generation: generation) }
+        runtime?.dispose()
+        runtime = nil
+        extensions = nil
+        clearDocument()
+        onTap = nil
+        onFirstMount = nil
+        onFirstContentPresented = nil
+        onError = nil
+    }
+
+    public func mountedView(id: UInt64) -> UIView? {
+        if isDisposed || generation == 0 { return nil }
+        return id == 1 ? self : views[id]
+    }
+
+    @discardableResult
+    public func apply(_ data: Data) throws -> UInt64 {
+        guard !isDisposed else { throw MountError.disposed }
+        let batch = try MountBatch.decode(data)
+        // Validation and topology planning are complete before touching UIKit.
+        try tree.accept(batch, surface: surfaceId, generation: generation)
+        UIView.performWithoutAnimation {
+            var geometry = Set<UInt64>()
+            for operation in batch.operations {
+                switch operation {
+                case let .create(id, kind, props):
+                    let view = makeView(kind)
+                    views[id] = view
+                    ids[ObjectIdentifier(view)] = id
+                    creationCount += 1
+                    configure(view, props)
+                    geometry.insert(id)
+                case let .insert(id, parent, index), let .move(id, parent, index):
+                    let view = views[id]!
+                    view.removeFromSuperview()
+                    mountedView(id: parent)!.insertSubview(view, at: index)
+                    geometry.insert(id)
+                case let .update(id, props):
+                    configure(mountedView(id: id)!, props)
+                    if props.frame != nil { geometry.insert(id) }
+                case let .remove(id):
+                    views[id]!.removeFromSuperview()
+                case let .destroy(id):
+                    let released = views.removeValue(forKey: id)!
+                    ids.removeValue(forKey: ObjectIdentifier(released))
+                }
+            }
+            align(geometry)
+        }
+        if batch.base == 0 {
+            onFirstMount?(HostEvent(surfaceId: surfaceId, generation: generation, revision: batch.revision,
+                                    monotonicNs: DispatchTime.now().uptimeNanoseconds))
+        }
+        return batch.revision
+    }
+
+    /// A presentation observer must supply independent evidence of visible body
+    /// content. Applying a buffer is insufficient to trigger this callback.
+    public func contentPresented(_ event: HostEvent) {
+        guard !isDisposed, !presented, event.surfaceId == surfaceId,
+              event.generation == generation, event.revision > 0, event.revision <= revision else { return }
+        presented = true
+        onFirstContentPresented?(event)
+    }
+
+    public func report(_ failure: HostFailure) {
+        guard !isDisposed, failure.generation == generation else { return }
+        onError?(failure)
+    }
+
+    private func makeView(_ kind: ViewKind) -> UIView {
+        let view: UIView
+        switch kind {
+        case .box: view = UIView()
+        case .text:
+            let label = UILabel()
+            label.numberOfLines = 0
+            view = label
+        case .image: view = UIImageView()
+        case .editor: view = UITextField()
+        case .button: view = UIButton(type: .custom)
+        case .scroll: view = UIScrollView()
+        }
+        view.isUserInteractionEnabled = true
+        return view
+    }
+
+    private func configure(_ view: UIView, _ patch: ViewProperties) {
+        if let rgba = patch.background {
+            func channel(_ shift: Int) -> CGFloat { CGFloat((rgba >> shift) & 255) / 255 }
+            view.backgroundColor = UIColor(red: channel(24), green: channel(16),
+                                           blue: channel(8), alpha: channel(0))
+        }
+        if let text = patch.text {
+            switch view {
+            case let label as UILabel: label.text = text
+            case let button as UIButton: button.setTitle(text, for: .normal)
+            case let editor as UITextField: editor.text = text
+            default: view.accessibilityLabel = text
+            }
+        }
+    }
+
+    private var displayScale: CGFloat { max(1, window?.screen.scale ?? traitCollection.displayScale) }
+
+    private func align(_ changed: Set<UInt64>) {
+        // A fractional parent offset affects descendants' absolute edge rounding.
+        var pending: [(UInt64, CGPoint)] = []
+        let scale = displayScale
+        for id in changed {
+            var ancestor = tree.nodes[id]?.parent
+            var origin = CGPoint.zero
+            while let parent = ancestor, !changed.contains(parent), let node = tree.nodes[parent] {
+                origin.x += node.frame.origin.x
+                origin.y += node.frame.origin.y
+                ancestor = node.parent
+            }
+            if ancestor == nil { pending.append((id, origin)) }
+        }
+        while let (id, parent) = pending.popLast() {
+            guard let node = tree.nodes[id] else { continue }
+            if let view = views[id] {
+                let frame = MountTree.aligned(node.frame, parent: parent, scale: scale)
+                if view.frame != frame { view.frame = frame }
+            }
+            let origin = CGPoint(x: parent.x + node.frame.origin.x, y: parent.y + node.frame.origin.y)
+            for child in node.children { pending.append((child, origin)) }
+        }
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        guard !isDisposed, bounds.width > 0, bounds.height > 0 else { return }
+        let viewport = HostViewport(size: bounds.size, scale: displayScale, safeArea: safeAreaInsets)
+        guard viewport != lastViewport else { return }
+        if lastViewport?.scale != viewport.scale { align([1]) }
+        lastViewport = viewport
+        runtime?.resize(viewport)
+    }
+
+    public override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        setNeedsLayout()
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        setNeedsLayout()
+    }
+
+    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        touchTarget = nil
+        guard !isDisposed, revision > 0 else { return false }
+        var current = touch.view
+        while let view = current {
+            if let id = ids[ObjectIdentifier(view)] {
+                touchTarget = (id, generation, revision)
+                return true
+            }
+            if view === self { break }
+            current = view.superview
+        }
+        return false
+    }
+
+    @objc private func tapped(_ sender: UITapGestureRecognizer) {
+        guard sender.state == .ended, !isDisposed, let target = touchTarget,
+              target.generation == generation, target.revision == revision,
+              views[target.id]?.isDescendant(of: self) == true else { return }
+        touchTarget = nil
+        let point = sender.location(in: self)
+        let tap = NativeTap(surfaceId: surfaceId, generation: generation, revision: revision,
+                            viewId: target.id, x: Float(point.x), y: Float(point.y),
+                            monotonicNs: DispatchTime.now().uptimeNanoseconds)
+        runtime?.click(tap)
+        onTap?(tap)
+    }
+}
+#endif
