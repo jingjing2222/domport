@@ -2,7 +2,10 @@
 //! and leaves the current document and its outstanding ACK intact.
 use crate::{contract::*, loader::HtmlLoader, vm::Vm};
 use domport_core::dom::Document;
-use std::rc::Rc;
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    rc::Rc,
+};
 
 struct Active {
     vm: Rc<Vm<Document>>,
@@ -12,9 +15,11 @@ struct Active {
 
 impl Drop for Active {
     fn drop(&mut self) {
-        // Drop persistent extension JS values before their runtime.
+        self.vm.mark_revoked();
+        // A host cleanup failure must neither revive an old realm nor
+        // prevent other registrations releasing their persistent JS values.
         for dispose in self.dispose.drain(..).rev() {
-            dispose();
+            let _ = catch_unwind(AssertUnwindSafe(dispose));
         }
         if let Some(loader) = self.loader.as_mut() {
             loader.cancel(self.vm.identity());

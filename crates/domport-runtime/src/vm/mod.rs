@@ -197,10 +197,15 @@ impl<D: DocumentPort + 'static> Vm<D> {
         }
         result
     }
-    /// Invalidate retained references synchronously. If an engine callback
-    /// is still borrowing the VM, finish teardown on its return.
-    pub(crate) fn revoke(&self) {
+    /// Stop entry before running any external disposers. Persistent JS
+    /// values can still be dropped while their runtime is alive.
+    pub(crate) fn mark_revoked(&self) {
         self.revoked.set(true);
+    }
+    /// If an engine callback is still borrowing the VM, finish teardown on
+    /// its return. Closing an already-closed VM is idempotent.
+    pub(crate) fn revoke(&self) {
+        self.mark_revoked();
         if let (Ok(mut realm), Ok(mut document)) =
             (self.realm.try_borrow_mut(), self.document.try_borrow_mut())
             && realm.take().is_some()

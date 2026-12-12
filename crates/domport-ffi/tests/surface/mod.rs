@@ -353,3 +353,31 @@ fn replacement_during_an_engine_borrow_revokes_retained_vm() -> PortResult<()> {
     assert_eq!(dp_close(h), OK);
     Ok(())
 }
+
+#[test]
+fn disposal_marks_realm_closed_before_every_callback_even_if_another_panics() -> PortResult<()> {
+    let h = create();
+    load(h, SCRIPT);
+    let seen = Rc::new(Cell::new(false));
+    let old = with_surface(h, |surface| {
+        let old = surface.vm()?;
+        let report = seen.clone();
+        let observing = old.clone();
+        surface.on_dispose(move || {
+            report.set(matches!(
+                observing.execute("globalThis.late=true"),
+                Err(PortError::Closed)
+            ));
+        })?;
+        surface.on_dispose(|| panic!("isolated failed cleanup"))?;
+        Ok(old)
+    })?;
+    let next = load(h, SCRIPT);
+    assert!(seen.get());
+    assert_eq!(old.eval::<i32>("1"), Err(PortError::Closed));
+    let batch = flush(h);
+    assert_eq!(dp_ack(h, next, 1, 1), OK);
+    assert_eq!(dp_release_buffer(batch.token), OK);
+    assert_eq!(dp_close(h), OK);
+    Ok(())
+}
