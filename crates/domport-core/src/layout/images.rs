@@ -91,6 +91,19 @@ impl Images {
             self.used -= ready.data.len();
         }
     }
+    pub fn discard_subtree(&mut self, tree: &crate::dom::Tree, root: NodeId) {
+        if self.slots.is_empty() {
+            return;
+        }
+        let mut pending = vec![root];
+        while let Some(node) = pending.pop() {
+            self.invalidate(node);
+            if self.slots.is_empty() {
+                break;
+            }
+            pending.extend(tree.nodes[&node].children.iter().copied());
+        }
+    }
     pub fn begin(
         &mut self,
         document: DocumentId,
@@ -103,7 +116,11 @@ impl Images {
         if source.len() > MAX_IMAGE_BYTES * 2 {
             return Err(PortError::Quota);
         }
-        self.next = self.next.checked_add(1).ok_or(PortError::Quota)?;
+        // JNI uses signed Long keys. Never issue a key the host must reject.
+        if self.next >= i64::MAX as u64 {
+            return Err(PortError::Quota);
+        }
+        self.next += 1;
         self.invalidate(node);
         let request = ImageRequest {
             document,

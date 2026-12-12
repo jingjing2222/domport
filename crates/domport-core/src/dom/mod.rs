@@ -202,6 +202,9 @@ impl Document {
         if !matches!(&self.node_ref(node)?.kind, NodeKind::Element(tag) if tag=="img") {
             return Err(PortError::Invalid);
         }
+        if !self.is_connected(node)? {
+            return Err(PortError::Stale);
+        }
         let source = self
             .attribute(node, "src")?
             .ok_or(PortError::NotFound)?
@@ -554,7 +557,9 @@ impl DocumentPort for Document {
     }
 
     fn remove_child(&mut self, parent: NodeId, child: NodeId) -> PortResult<()> {
-        self.detach(parent, child)
+        self.detach(parent, child)?;
+        self.images.discard_subtree(&self.tree, child);
+        Ok(())
     }
 
     fn set_attribute(&mut self, node: NodeId, name: &str, value: Option<&str>) -> PortResult<()> {
