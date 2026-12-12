@@ -1,0 +1,124 @@
+# Matched web scenes
+
+`prepareWeb({ out, sha, stage, platform, viewport })` prepares two production
+framework builds, two document navigations and six independently seeded
+WordPress deployments. It does not measure or certify a physical trial.
+`platform` is `ios` or `android`. The viewport is the common safe-area CSS
+rectangle `{ width, height, scale }`, using whole width and height in CSS
+pixels and the actual device scale. Capture the device's exact font files,
+display scale, text settings and effective viewport on each peer.
+
+Preparation uses the pinned macOS arm64 Playwright engines, locked npm
+packages, OpenSSL, Docker and S06 images and site inputs. WebKit supplies
+the iOS control layout and Chromium the Android control layout. These
+descriptors are preparation inputs. Actual physical WebView and native
+renderer observations, including field and text bounds, colors, image and
+font hashes, must match. A reference layout cannot substitute for a device.
+
+## Private installation
+
+The returned `assets` directory contains `web.json`, `ca.pem`, `views.json`
+and `blobs/<sha256>`. Copy it only into the test application sandbox on the
+selected device. Call `dispose()` in `finally` after the device has its copy.
+Erase the device copy after the run. No raw response bodies, nonce-bearing
+HTML, leaf key, HTTP header values or query values belong in reports.
+`out/web-scenes.json` is the separate descriptor for the evidence archive.
+The TLS origin uses the captured loopback port. A collision blocks the trial.
+The test-only CA applies exclusively to this run. The private leaf expires
+after one day. Before each cell call `renewWebIdentity({ assets, manifest })`
+on the original preparation. Install the returned private copy. It has
+identical payload and view digests, a fresh leaf and CA, and its own
+`dispose()` handle. Archive `identity` with the cell, dispose that copy
+afterward and retain the original only until all cells are prepared. There
+is no network or HTTP fallback.
+
+Read `scenes[trial.scene]` or `scenes['wordpress/' + trial.site]` from the
+public manifest. On-device `views.json` contains the same map. Each `view`
+describes its `viewport`, `body` marker, `tap` marker and `before` and `after`
+frames. Streaming adds `first` before the gate opens. Each frame includes
+`items` in paint order for the visible document and nested weather frame,
+with kind `box`, `text` or `image`, CSS `rect` as [x, y, width, height],
+foreground `color` and `background` as #rrggbbaa, borders in TRBL order,
+direction, alignment, font family, size, weight, italic and line heights.
+Image items name their digest. `fonts` contains the captured network font
+digests. For system or fallback families use the actual OS font digests.
+The peer must present content outside the tap area, with the same clipped
+geometry, and perform the same single tap at the center of `view.tap.rect`.
+Validate both marker text or pixels and presented change in `after.marker`.
+
+## Shared payloads
+
+* `react-tooltip` serves W06 `react-client` and `vue-hydration` serves
+  `vue-hydrate`. The unmodified entry point imports its production module.
+  The button changes from **Count 0** to **Count 1**. Its measured width
+  shrinks and the tooltip moves and changes to **Step 1**. A dynamic import
+  starts a POST from the handler. The response echoes the single byte `1`.
+  The native peer performs the same asynchronous POST to `actionURL` when
+  tapped. Capture its actual timestamps. The tooltip never waits on this
+  API. There is zero artificial API delay.
+* `plain-mpa` uses S06 **Hill walks** and its **Ridge** link. Measure the
+  next document through the visible paragraph **Follow the fence.**
+* `streaming` preserves the S06 first chunk, **Clear skies • 맑음**, byte
+  for byte. Only this performance composition adds the ordinary S06 Ridge
+  link just before the original closing body tag in the second chunk. It
+  keeps the rest of the tail unchanged. The descriptor binds the original
+  response, first chunk, original tail, added link and final bytes to
+  separate SHA-256 digests. No viewport, app script, style or marker is
+  injected. The three hosts share the composed bytes. Disable wide viewport
+  scaling on the physical WebView. The network never releases the tail
+  until the first body pixels have been presented.
+* `wordpress` uses the six S06 theme/layout combinations. Capture only the
+  anonymous page and same-origin GET dependency graph, verifying every
+  response against its live/replay pair. Preserve origin, response bytes,
+  headers and ordered chunk boundaries. The server-rendered counter starts
+  at **0**. Wait until WordPress Interactivity enables **Take one step**.
+  Tap once and confirm **1**. No additional API request or delay belongs
+  to this action. S08 supplies the independent live URL and login proofs.
+
+## Device protocol
+
+Enable only the FFI feature `web-scene` in the test application.
+`dp_web_scene(request, dest, 262144)` takes NUL-terminated JSON and writes a
+NUL-terminated result into a separate buffer. Require return code 0. Each
+operation after initialization should include `index` to guard stale events.
+
+1. Call `{"op":"init","assets":"/private/app/path","trial":{"index":1,"cell":0,"host":"webview","round":0,"warmup":true,"scene":"streaming","cache":"cold-reset","network":"tail-held","hz":60}}`
+   before timing. Host values are `native`, `webview` and `domport`.
+   WordPress adds `site`, for example `classic-blog`. Other scenes use
+   `loopback`. Supply `sha`, `stage` and `platform` alongside `trial` and
+   `trial.payloadSHA256` from the descriptor to guard installation identity.
+   The response contains `url`, `ca`, `origin`, `scene`, `key`,
+   `payloadSHA256`, `actionURL`, `apiDelayMs` and `waitsForAPI`.
+2. Begin each trial with a clean profile. For `warm-primed`, load the same
+   document once in this profile before timing. Send `bodyVisible` after
+   that display and `primeComplete` after it settles. Do not tap the prime.
+3. Start the measured entry with the same profile. Send
+   `{"op":"bodyVisible","index":1}` on the first independently verified
+   presented content. This opens the active stream gate. Wait for the
+   page to become interactive, perform the physical tap and measure through
+   the presented response. Native peers read the prepared frames without
+   fetching a document and still mark content, prime and action events.
+4. Wait for the interaction's requests and memory observation to settle.
+   Call `{"op":"finish","index":1}` exactly once even on failure. Require
+   `complete === true` and pass the result to
+   `verifyWebTrial(scene, trial, trace)`. The server uses monotonic
+   nanoseconds since initialization and records only digests, phase,
+   request/flush stamps, gate order and byte counts. Use the physical
+   host clock for end-to-end display metrics. No failed sample can be
+   replaced or dropped.
+
+## Rehearsal
+
+From the repository root with P00 tools and dependencies installed, run
+
+```sh
+cargo test --locked -p domport-ffi --features web-scene web_scene::host -- --nocapture
+DOMPORT_WEB_SCENE_WP=1 DOMPORT_WEB_SCENE_OS=ios cargo test --locked -p domport-ffi --features web-scene web_scene::host -- --nocapture
+DOMPORT_WEB_SCENE_WP=1 DOMPORT_WEB_SCENE_OS=android cargo test --locked -p domport-ffi --features web-scene web_scene::host -- --nocapture
+```
+
+The first command exercises the framework and document controls, real
+loopback TLS, streaming, stale events and altered traces. The explicit
+WordPress flag adds Docker-backed deployments and all six dependency
+graphs. These checks do not start without the feature. `rehearseWeb`
+writes `web-rehearsal.json`, which cannot serve as a physical result.

@@ -168,7 +168,8 @@ impl Response {
             return Err("incomplete schedule");
         }
         let receipt = json!({"method":method,"status":200,"routeSHA256":named,"bytes":body.len(),"sha256":sha,
-            "headersSHA256":record["headersSHA256"],"scheduleSHA256":record["scheduleSHA256"]});
+            "headersSHA256":record["headersSHA256"],"scheduleSHA256":record["scheduleSHA256"],
+            "chunks":parts.len(),"lastAtMs":last.as_millis()});
         Ok(Self {
             header: header.into_bytes(),
             parts,
@@ -189,6 +190,9 @@ struct Fixture {
     detail: bool,
     stream: bool,
     payload: String,
+    origin_digest: String,
+    ca_digest: String,
+    leaf_digest: String,
     tls: Arc<ServerConfig>,
     routes: BTreeMap<String, Response>,
 }
@@ -263,6 +267,12 @@ impl Fixture {
             return Err("private origin");
         }
         let entry = string(data, "entry")?.to_owned();
+        let origin_digest = canonical(json!({"origin":origin,"entry":entry}));
+        if data["originSHA256"] != origin_digest
+            || (!trial["originSHA256"].is_null() && trial["originSHA256"] != origin_digest)
+        {
+            return Err("origin digest");
+        }
         let action = match scene {
             "react-tooltip" | "vue-hydration" => Some(format!("{entry}action")),
             _ => None,
@@ -312,6 +322,8 @@ impl Fixture {
                 .decode(string(&config, "certificate")?)
                 .map_err(|_| "certificate")?,
         );
+        let leaf_digest = digest(cert.as_ref());
+        let ca_digest = digest(ca.as_bytes());
         let private = PrivatePkcs8KeyDer::from(
             STANDARD
                 .decode(string(&config, "key")?)
@@ -329,6 +341,7 @@ impl Fixture {
             .with_single_cert(vec![cert], private.into())
             .map_err(|_| "TLS identity")?;
         let result = json!({"url":format!("{origin}{entry}"),"ca":ca,"origin":origin,"index":index,"key":key,
+            "originSHA256":origin_digest,"leafSHA256":leaf_digest,"caSHA256":ca_digest,
             "scene":scene,"payloadSHA256":payload,"network":network,"apiDelayMs":0,"waitsForAPI":false,
             "actionURL":action.as_ref().map(|a| format!("{origin}{a}")) });
         Ok((
@@ -343,6 +356,9 @@ impl Fixture {
                 detail,
                 stream,
                 payload,
+                origin_digest,
+                ca_digest,
+                leaf_digest,
                 tls: Arc::new(tls),
                 routes,
             },
@@ -464,6 +480,7 @@ impl Hub {
         };
         Ok(
             json!({"index":self.fixture.index, "key":self.fixture.key, "payloadSHA256":self.fixture.payload,
+            "originSHA256":self.fixture.origin_digest,"leafSHA256":self.fixture.leaf_digest,"caSHA256":self.fixture.ca_digest,
             "complete":error.is_none(),"error":error,"prime":state.prime,"measured":state.phase.receipt(),
             "requests":state.traces,"apiDelayMs":0,"waitsForAPI":false,"finishNs":self.ns().to_string()}),
         )
@@ -555,10 +572,30 @@ impl Hub {
 
 // Read only one bounded HTTP/1.x request from each authenticated connection.
 // No cookie, query value, Authorization header or raw POST is logged.
-fn request(io: &mut StreamOwned<ServerConnection, TcpStream>, host: &str) -> Result<String> {
+fn request(
+    io: &mut StreamOwned<ServerConnection, TcpStream>,
+    host: &str,
+) -> Result<Option<String>> {
     let mut reader = BufReader::new(io.take(32768));
     let mut line = String::new();
-    reader.read_line(&mut line).map_err(|_| "request line")?;
+    match reader.read_line(&mut line) {
+        Ok(0) => return Ok(None),
+        Err(e)
+            if line.is_empty()
+                && matches!(
+                    e.kind(),
+                    std::io::ErrorKind::UnexpectedEof
+                        | std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::WouldBlock
+                ) =>
+        {
+            return Ok(None);
+        }
+        Err(_) => return Err("request line"),
+        Ok(_) => {}
+    }
     let mut pieces = line.split_ascii_whitespace();
     let method = pieces.next().ok_or("method")?.to_owned();
     let target = pieces.next().ok_or("path")?.to_owned();
@@ -609,7 +646,7 @@ fn request(io: &mut StreamOwned<ServerConnection, TcpStream>, host: &str) -> Res
             return Err("action count");
         }
     }
-    Ok(format!("{method} {target}"))
+    Ok(Some(format!("{method} {target}")))
 }
 
 fn serve(socket: TcpStream, hub: &Hub) -> Result<()> {
@@ -633,7 +670,9 @@ fn serve(socket: TcpStream, hub: &Hub) -> Result<()> {
             return Ok(());
         }
     }
-    let key = request(&mut io, &hub.fixture.host)?;
+    let Some(key) = request(&mut io, &hub.fixture.host)? else {
+        return Ok(());
+    };
     hub.transmit(&key, &mut io)?;
     io.conn.send_close_notify();
     let _ = io.flush();
@@ -641,7 +680,7 @@ fn serve(socket: TcpStream, hub: &Hub) -> Result<()> {
 }
 
 struct Worker {
-    socket: TcpStream,
+    socket: Arc<TcpStream>,
     join: JoinHandle<()>,
 }
 
@@ -669,12 +708,18 @@ fn dispatch(listener: TcpListener, hub: Arc<Hub>) {
             hub.error("connection clone");
             continue;
         };
+        let control = Arc::new(control);
+        let closed = control.clone();
         let session = hub.clone();
         let worker = thread::Builder::new()
             .name("private TLS response".to_string())
             .stack_size(1024 * 1024)
             .spawn(move || {
-                if let Err(reason) = serve(socket, &session) {
+                let outcome = serve(socket, &session);
+                // The dispatcher retains a cancellation descriptor until
+                // another accept. A refused request must close immediately.
+                let _ = closed.shutdown(Shutdown::Both);
+                if let Err(reason) = outcome {
                     session.error(reason);
                 }
             });
@@ -819,3 +864,7 @@ pub unsafe extern "C" fn dp_web_scene(
     }
     code
 }
+
+#[cfg(test)]
+#[path = "host.rs"]
+mod host;
