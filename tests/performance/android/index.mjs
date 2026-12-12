@@ -25,7 +25,9 @@ export function viewportOf(observed) {
   const [l,t,r,b]=insets
   const width=Math.floor((bounds[0]-l-r)/scale),height=Math.floor((bounds[1]-t-b)/scale)
   assert(width>=200&&height>=200)
-  const occupied=[Math.round(width*scale),Math.round(height*scale)]
+  // Android WebView rounds fractional density-independent bounds upward.
+  // Round physical edges inward for all actors, leaving the remainder outside.
+  const occupied=[Math.floor(width*scale),Math.floor(height*scale)]
   assert.deepEqual(observed.content,occupied)
   assert.deepEqual(observed.remainder,[bounds[0]-l-r-occupied[0],bounds[1]-t-b-occupied[1]])
   return {width,height,scale}
@@ -183,7 +185,9 @@ export async function runAndroid(opts) {
 
 function corroborate(row,controls,viewport) {
   assert.deepEqual(viewportOf(controls.bounds),viewport)
+  assert.deepEqual(row.observed,controls.bounds)
   assert.deepEqual(row.environment.observed,controls.bounds)
+  assert.deepEqual(row.environment.content,controls.bounds.content)
   for(const key of ['idle','settled']){
     const measurement=controls[key]
     assert.deepEqual(row.memory[key],measurement)
@@ -357,7 +361,6 @@ export function verifyAndroid({out,record,rows,schedule}) {
         assert.deepEqual(Object.keys(row.calibrationScripts).sort(),phases)
         for(const phase of phases)assert.match(row.calibrationScripts[phase],hash)
         assert.deepEqual(controls.tap.rect,row.calibration.before.tap.rect)
-        assert.deepEqual(row.observed,controls.bounds)
       }
       corroborate(row,controls,schedule.viewport)
     }

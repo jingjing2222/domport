@@ -9,7 +9,7 @@ import { viewportOf, controlGesture, validateSchedule, verifyAndroid } from './i
 import { device, focused, processSample } from './control.mjs'
 import { digest } from './build.mjs'
 
-const observed={bounds:[1080,2424],insets:[0,85,0,185],content:[1079,2153],remainder:[1,1],scale:2.625}
+const observed={bounds:[1080,2424],insets:[0,85,0,185],content:[1078,2152],remainder:[2,2],scale:2.625}
 const viewport={width:411,height:820,scale:2.625}
 const key='dev.domport.performance.r'+('ab'.repeat(16))
 const sha='a'.repeat(40),hash='f'.repeat(64),archive='b'.repeat(64)
@@ -48,6 +48,17 @@ test('viewport rounds only after subtracting both cutouts and insets',()=>{
   assert(y1>y2)
 })
 
+test('fractional physical edges never add a CSS pixel to the common viewport',()=>{
+  const actual={bounds:[1080,2424],insets:[0,142,0,63],content:[1078,2218],remainder:[2,1],scale:2.625}
+  const measured=viewportOf(actual)
+  assert.deepEqual(measured,{width:411,height:845,scale:2.625})
+  assert.deepEqual(actual.content.map(pixels=>Math.ceil(pixels/actual.scale)),[411,845])
+  // A prior Pixel 9 capture occupied 1079 px, causing WebView innerWidth=412.
+  assert.throws(()=>viewportOf({...actual,content:[1079,2218],remainder:[1,1]}))
+  const integer={bounds:[1080,2400],insets:[0,81,0,120],content:[1080,2199],remainder:[0,0],scale:3}
+  assert.deepEqual(viewportOf(integer),{width:360,height:733,scale:3})
+})
+
 test('exact focused display and fresh test package guard physical input',()=>{
   const activity='dev.domport.performance.MainActivity'
   const sample=(id=key,d=0)=>'Display: mDisplayId='+d+'\n mCurrentFocus=Window{1ad u0 '+id+'/'+activity+'}\n'
@@ -79,8 +90,8 @@ function receipt(){
     text:'',rect:[0,0,300,48],pixelBounds:[0,0,788,126],ink:20,samples:1})
   const sample=processSample({first:[],last:[],self:987,children:[],host:'native',key:'idle'})
   const controls={bounds:observed,idle:sample,settled:sample,tap:{rect:[0,0,300,48],gesture:['tap',394,148]}}
-  const row={trial,sha,status:'PASS',cleanProfile:true,payloadSHA256:hash,tap:{x:150,y:24},
-    environment:{scale:2.625,viewport:[411,820],observed,faces:[],fonts:[],glyphs:[]},
+  const row={trial,sha,status:'PASS',cleanProfile:true,payloadSHA256:hash,tap:{x:150,y:24},observed,
+    environment:{scale:2.625,viewport:[411,820],observed,content:[...observed.content],faces:[],fonts:[],glyphs:[]},
     memory:{metric:'pss',idle:sample,settled:sample},display:{method:'PixelCopy.window',
       before:point('5','10',hash),after:point('20','30',archive),change:{before:hash,after:archive}},
     contacts:[{phase:'down',hardwareNs:'12',dispatchNs:'13',x:150,y:24},{phase:'up',hardwareNs:'15',dispatchNs:'16',x:150,y:24}],
@@ -114,6 +125,8 @@ test('offline verification binds global indices, input, image change, bounds and
       s=>{s.controls.idle={...s.controls.idle,self:48}},
       s=>{s.controls.tap.gesture[1]++},
       s=>{s.row.contacts.pop()},
+      s=>{s.row.observed={...s.row.observed,content:[1079,2152]}},
+      s=>{s.row.environment.content[1]++},
       s=>{s.row.calibration={before:{}}},
       s=>{s.row.calibrationScripts={before:hash}},
       s=>{s.row.display.after.pixelBounds[2]=500},

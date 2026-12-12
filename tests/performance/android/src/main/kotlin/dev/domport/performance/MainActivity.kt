@@ -13,7 +13,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import kotlin.math.floor
-import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
     private lateinit var root: FrameLayout
@@ -43,8 +42,10 @@ class MainActivity : Activity() {
                     val scale = resources.displayMetrics.density.toDouble()
                     val width = safe.width - margins.left - margins.right
                     val height = safe.height - margins.top - margins.bottom
-                    val x = (floor(width / scale) * scale).roundToInt()
-                    val y = (floor(height / scale) * scale).roundToInt()
+                    // Keep the same inner physical rectangle for all actors.
+                    // A rounded-up pixel can make WebView add a full CSS pixel.
+                    val x = floor(floor(width / scale) * scale).toInt()
+                    val y = floor(floor(height / scale) * scale).toInt()
                     root.layoutParams = FrameLayout.LayoutParams(x, y)
                     val deadline = now()+5_000_000_000L
                     fun measured(position: Int) {

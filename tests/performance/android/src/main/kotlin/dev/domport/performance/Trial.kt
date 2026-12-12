@@ -548,6 +548,7 @@ internal class Trial(
         if (closed) return
         clock.put("periods",display.periods).put("expectedPeriods",display.expectedPeriods)
         environment.put("webview",WebView.getCurrentWebViewPackage()?.versionName ?: JSONObject.NULL)
+        active?.let { environment.put("content",array(it.width,it.height)) }
         typography.report(environment)
         val counters = record("presentedFrames" to display.windowFrames.length(),"vsyncs" to display.frames)
         if (host=="webview") counters.put("unrequestedIcons",emptyIcons.get())

@@ -14,7 +14,7 @@ import { analyzeCell } from './verify.mjs'
 const identity = { sha: 'c'.repeat(40), stage: 'integration', platform: 'android', physical: false }
 const viewport = { width: 411, height: 820, scale: 2.625 }
 const observed = { bounds: [1080,2424], insets: [0,85,0,185],
-  content: [1079,2153], remainder: [1,1], scale: 2.625 }
+  content: [1078,2152], remainder: [2,2], scale: 2.625 }
 const matrix = key => JSON.parse(readFileSync(new URL('../../../contracts/matrix/'+key+'.json',import.meta.url)))
 const tls = n => ({ caSHA256: digest('ca'+n), leafSHA256: digest('leaf'+n),
   notBefore: '2026-01-01T00:00:00Z', notAfter: '2026-01-02T00:00:00Z' })
