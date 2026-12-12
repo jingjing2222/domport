@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname,join } from 'node:path'
 import test from 'node:test'
 import { matrix } from '../../harness/evidence.mjs'
-import { remote,verifyEventHistory,verifyFrameLinks,verifyRemotePair,verifyScriptComparison } from './remote.mjs'
+import { remote,verifyEventHistory,verifyFrameLinks,verifyIndependentCapture,verifyRemotePair,verifyScriptComparison } from './remote.mjs'
 
 const sha=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()
 const stage='w13'
@@ -193,4 +193,131 @@ test('a native activation belongs to exactly one observed count change',()=>{
     events[2].timeNs='14'
     frames[1].eventCount=3
   })
+})
+
+function controlFrames(platform,states) {
+  const events=[]
+  let clock=0
+  const frames=states.map(([label,nodes,generation=1],i)=>{
+    const push=e=>events.push({...e,generation,timeNs:String(++clock)})
+    push({type:'present'})
+    const frame={label,eventCount:events.length,timeNs:String(++clock),page:{
+      revision:i+1,generation,complete:true,nodes,webViews:0,viewCount:10,viewport:{scale:2.625},
+      policy:{realm:'Web',installed:false,grants:0,dispatched:0}
+    }}
+    const id=states[i][3]
+    if(id) push({type:platform==='ios'?'activate':'tap',id})
+    return frame
+  })
+  return {frames,events}
+}
+
+function checkChanges(name,source,platform,changes,screen) {
+  verifyIndependentCapture(name,source,platform,screen)
+  for(const change of changes) {
+    const altered=structuredClone(source)
+    change(altered)
+    assert.throws(()=>verifyIndependentCapture(name,altered,platform,screen),String(change))
+  }
+}
+
+test('archive checks both native geometry units and one framework action per count after hydration',()=>{
+  for(const platform of ['ios','android']) {
+    const unit=platform==='ios'?1:2.625
+    const nodes=i=>({
+      '#root #note':{id:1,native:{attached:true,handle:10,text:'preserved',focused:true}},
+      '#action':{id:2,text:'Count '+i,class:i%2?'narrow':'wide',
+        native:{attached:true,handle:11,x:0,w:unit*(i%2?176:224)}},
+      '#hint':{text:'Step '+i,native:{x:unit*(i%2?136:184),w:40*unit}}
+    })
+    const data=controlFrames(platform,[['initial',nodes(0)],['input',nodes(0)],
+      ['count-0',nodes(0),1,2],['count-1',nodes(1),1,2],['count-2',nodes(2)]])
+    data.frames[0].page.complete=data.frames[1].page.complete=false
+    data.loads=['index.html','entry.mjs','app.mjs','action.mjs'].map(path=>({method:'GET',path}))
+    data.loads.push(...['1','2'].map(body=>({method:'POST',path:'action',body})))
+    checkChanges('vue-hydrate',data,platform,[
+      c=>{c.frames[2].page.nodes['#root #note'].native.focused=false},
+      c=>{c.frames[1].page.nodes['#root #note'].native.text='replacement'},
+      c=>{c.frames[0].page.nodes['#action'].native.handle++},
+      c=>{c.frames[3].page.nodes['#action'].native.w+=10},
+      c=>{c.frames[4].page.nodes['#hint'].native.x+=10},
+      c=>{c.events[3].generation++},
+      c=>{c.events[3].type=platform==='android'?'activate':'tap'},
+      c=>{c.frames[2].eventCount++},
+      c=>{c.loads.push(c.loads.at(-1))}
+    ])
+  }
+})
+
+test('archive checks the live valid image alongside decode failures and one native action',()=>{
+  const state='checksum=error|good=load|payload=error|checksum:true:0:0|good:true:1:1|payload:true:0:0'
+  const nodes=text=>({
+    '#continue':{id:8,text,native:{visible:true}},
+    '#state':{text:state},
+    '#good':{id:5,native:{attached:true,handle:7,visible:true}}
+  })
+  const data=controlFrames('android',[['image-events',nodes('Continue'),1,8],['sibling',nodes('Done')]])
+  data.state=state
+  data.requests=['/checksum.png','/good.png','/payload.png']
+  checkChanges('images',data,'android',[
+    c=>{c.frames[1].page.nodes['#state'].text='good=load'},
+    c=>{c.frames[0].page.nodes['#good'].native.visible=false},
+    c=>{c.frames[1].page.nodes['#good'].native.handle++},
+    c=>{c.requests.pop()},
+    c=>{c.events[1].id=5},
+    c=>{c.frames[1].page.policy.dispatched++}
+  ])
+})
+
+// The independent one-color image contains exactly 32 × 32 marker pixels.
+test('archive checks link destinations, back navigation and the actual held-stream pixels',()=>{
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKklEQVR4nGNQKfShKWIYtWDUglELRi0YtWDUglELRi0YtWDUglELhooFAOvQhC6d1KYnAAAAAElFTkSuQmCC','base64')
+  const url='http://127.0.0.1:24810/'
+  const address=(path,fragment='')=>({origin:new URL(url).origin,path,fragment,query:[]})
+  const ridge='/paths/ridge.html',home=address('/'),article=address(ridge),detail=address(ridge,'detail')
+  const link=link=>({id:3,link,native:{visible:true}})
+  const marker=()=>({id:12,text:'Clear skies • 맑음',native:{visible:true,handle:31,attached:true}})
+  const data=controlFrames('ios',[
+    ['index',{a:link(article),h1:{text:'Hill walks'}},1,3],
+    ['details',{a:link(detail),'#detail':{text:'Follow the fence.'}},2,3],
+    ['fragment',{},2],['back-fragment',{},2],['back-index',{button:{id:4}},3,4],
+    ['saved',{h1:{text:'Saved'}},4],['early',{'#early':marker()},5],
+    ['eof',{'#early':marker(),'#tail':{text:'Outlook updated'}},5]
+  ])
+  for(const [i,at] of [home,article,detail,article,home,address('/saved')].entries())
+    data.frames[i].page.address=structuredClone(at)
+  data.frames[0].page.traces={scripts:[]}
+  data.frames[6].page.complete=false
+  data.url=url
+  data.pixels=1024
+  data.timeline=['chunk','visible','eof'].map((event,i)=>({event,ns:String(i+1)}))
+  data.requests=[['POST','/visit']]
+  checkChanges('plain',data,'ios',[
+    c=>{c.frames[2].page.address.fragment=''},
+    c=>{c.frames[3].page.address.fragment='detail'},
+    c=>{c.frames[4].page.address.path='/saved'},
+    c=>{c.frames[6].page.complete=true},
+    c=>{c.frames[7].page.nodes['#early'].native.handle++},
+    c=>{c.timeline[1].ns='4'},
+    c=>{c.pixels++}
+  ],png)
+  assert.throws(()=>verifyIndependentCapture('plain',data,'ios',png.subarray(0,38)))
+  // The Android callback can name the rendered text child of the link.
+  const android=structuredClone(data)
+  for(const e of android.events) if(e.type==='activate') e.type='tap'
+  for(const [index,kind] of [[0,1],[1,3]]) {
+    const {page,eventCount}=android.frames[index]
+    page.accessibility=[{clickable:true,named:true,editable:false}]
+    const tap=android.events[eventCount]
+    tap.id=13
+    android.events.splice(eventCount+1,0,{...tap,type:'navigation',kind})
+    for(const frame of android.frames.slice(index+1)) frame.eventCount++
+  }
+  checkChanges('plain',android,'android',[
+    c=>{c.events[2].kind=3},
+    c=>{c.events[5].kind=1},
+    c=>{c.frames[1].page.nodes.a.native.visible=false},
+    c=>{c.frames[1].page.accessibility=[]}
+  ],png)
+
 })

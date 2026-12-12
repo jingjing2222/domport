@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { dirname,isAbsolute,join,relative,resolve,sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { artifact,digest,fullStages,matrix,runners,validateProof } from '../../harness/evidence.mjs'
+import { colorCount } from '../../sites/plain/frame.mjs'
 import { verifyHTTP,verifyWalk } from '../wordpress/verify.mjs'
 import { scenarios } from '../../ordering/probes.mjs'
 import { check as checkScriptOrder } from '../../script-order/reference.mjs'
@@ -259,6 +260,7 @@ function collectSuite(settings,id) {
         assert(probe.pixels>1000)
         const frame=record.plain[engine]=attach(probe.frame.path)
         assert.equal(frame.sha256,probe.frame.sha256)
+        assert.equal(colorCount(artifact(out,frame.path),[36,113,76]),probe.pixels)
       }
     }
     if (id==='S07') {
@@ -544,11 +546,9 @@ function loadingOrder(settings,records,siteData) {
   exact(scenarios,reference.comparisons)
   const images=ref(out,join(site.directory,'controls',platform+'-images','images.json'))
   const damaged=proofFile(out,images)
-  assert.equal(damaged.state,'checksum=error|good=load|payload=error|checksum:true:0:0|good:true:1:1|payload:true:0:0')
-  assert.deepEqual(damaged.requests,['/checksum.png','/good.png','/payload.png'])
+  verifyIndependentCapture('images',damaged,platform)
   const pixels=ref(out,join(site.directory,'controls',platform+'-images','image.png'))
   assert.equal(artifact(out,pixels.path).readUInt32BE(),0x89504e47)
-  assert.deepEqual(damaged.frames.map(row=>row.label),['image-events','sibling'])
   const input=store(out,'remote/ordering/probes.mjs',readFileSync(join(root,'tests/ordering/probes.mjs')),settings.verifyOnly)
   const adapter=expectedAdapter(platform)
   const source=proofFile(join(out,site.directory),siteData.wordpress.find(row=>row.adapter===adapter).proof)
@@ -655,19 +655,178 @@ function cell(settings,records,observations,build,ids) {
 }
 
 
+const firstPage=(frames,label)=>{
+  const matches=frames.filter(frame=>frame.label===label)
+  assert.equal(matches.length,1)
+  return matches[0].page
+}
+
+function unchanged(before,after,selector) {
+  const node=before.nodes[selector],next=after.nodes[selector]
+  assert(node.native.attached && next.native.attached)
+  assert.equal(node.id,next.id)
+  assert.equal(node.native.handle,next.native.handle)
+}
+
+// A recorded count or final URL alone does not establish which native
+// control changed the state. Attribute each action to the preceding frame.
+function actions(capture,platform,expected) {
+  const {frames,events}=capture
+  verifyEventHistory(frames,events,false)
+  const kind=platform==='ios'?'activate':'tap'
+  let focused=false
+  const actual=events.flatMap((e,i)=>{
+    if (e.type!=='activate' && e.type!=='tap') return []
+    assert.equal(e.type,kind)
+    const frame=frames.findLast(f=>f.eventCount<=i)
+    assert.equal(frame.page.generation,e.generation)
+    assert(i<frames.at(-1).eventCount)
+    const selector=Object.entries(frame.page.nodes).find(([,node])=>node && node.id===e.id)?.[0]
+    // Android hit-tests the text child of an anchor. Its ID is outside
+    // the selector inventory. Bind that hit to the matching native link,
+    // navigation disposition and destination before the next observation.
+    if(!selector && platform==='android' && ['index','details'].includes(frame.label)) {
+      const next=frames[frames.indexOf(frame)+1]
+      assert(Number.isSafeInteger(e.id) && e.id>0 && frame.page.nodes.a.native.visible)
+      assert(frame.page.accessibility.some(item=>item.clickable && item.named && !item.editable))
+      assert.deepEqual(next.page.address,frame.page.nodes.a.link)
+      assert(events.slice(i+1,next.eventCount).some(event=>event.type==='navigation' &&
+        event.generation===e.generation && event.kind===(frame.label==='index'?1:3)))
+      return [[frame.label,'a']]
+    }
+    assert(selector)
+    // Focusing a field can be skipped when it already has focus.
+    if(selector==='input' || selector==='#root #note') {
+      assert(!focused && ['back-index','initial','count-0'].includes(frame.label))
+      focused=true
+      return []
+    }
+    return [[frame.label,selector]]
+  })
+  assert.deepEqual(actual,expected)
+}
+
+export function verifyIndependentCapture(name,capture,platform,screen) {
+  assert(['ios','android'].includes(platform))
+  const {frames,events}=capture
+  assert(!events.some(e=>e.type==='error'))
+  for(const {page,eventCount,label} of frames) {
+    assert.equal(page.webViews,0)
+    assert.deepEqual(page.policy,{realm:'Web',installed:false,grants:0,dispatched:0})
+    assert(page.revision>0 && page.viewCount>1)
+    if(label!=='initial' || !name.endsWith('-client')) {
+      assert(events.slice(0,eventCount).some(e=>e.type==='present' && e.generation===page.generation))
+    }
+  }
+  const labels=frames.map(f=>f.label)
+  const at=label=>firstPage(frames,label)
+  if(name==='scroll') {
+    assert.equal(platform,'android')
+    assert.deepEqual(labels,['near','far','near-again'])
+    assert.deepEqual(capture.before,capture.after)
+    assert(capture.before.batches>0)
+    const near=at('near'),far=at('far'),restored=at('near-again')
+    assert(far.nodes['#top'].native.y<near.nodes['#top'].native.y)
+    for(const id of ['#top','#end']) {
+      unchanged(near,far,id)
+      unchanged(near,restored,id)
+      assert.equal(near.nodes[id].native.visible,id==='#top')
+      assert.equal(far.nodes[id].native.visible,id==='#end')
+      assert.equal(restored.nodes[id].native.visible,id==='#top')
+      for(const axis of ['w','h']) assert.equal(near.nodes[id].native[axis],restored.nodes[id].native[axis])
+    }
+    verifyEventHistory(frames,events,false)
+    return
+  }
+  if(name==='images') {
+    assert.deepEqual(labels,['image-events','sibling'])
+    const before=at('image-events'),after=at('sibling')
+    assert.equal(capture.state,'checksum=error|good=load|payload=error|checksum:true:0:0|good:true:1:1|payload:true:0:0')
+    assert.deepEqual(capture.requests,['/checksum.png','/good.png','/payload.png'])
+    assert(before.complete && before.nodes['#continue'].native.visible && before.nodes['#good'].native.visible)
+    assert.equal(before.nodes['#continue'].text,'Continue')
+    assert.equal(after.nodes['#continue'].text,'Done')
+    for(const page of [before,after]) assert.equal(page.nodes['#state'].text,capture.state)
+    unchanged(before,after,'#good')
+    actions(capture,platform,[['image-events','#continue']])
+    return
+  }
+  if(name==='plain') {
+    assert.deepEqual(labels,['index','details','fragment','back-fragment','back-index','saved','early','eof'])
+    const index=at('index'),detail=at('details'),early=at('early'),done=at('eof')
+    const base=new URL(capture.url)
+    const ridge='/paths/ridge.html'
+    const address=(path,fragment='')=>({origin:base.origin,path,fragment,query:[]})
+    assert.equal(index.nodes.h1.text,'Hill walks')
+    assert.deepEqual(index.traces.scripts,[])
+    assert.deepEqual(index.nodes.a.link,address(ridge))
+    assert.deepEqual(detail.nodes.a.link,address(ridge,'detail'))
+    assert.equal(detail.nodes['#detail'].text,'Follow the fence.')
+    for(const label of ['details','fragment','back-fragment']) {
+      const page=at(label)
+      assert.deepEqual(page.address,address(ridge,label==='fragment'?'detail':''))
+      assert.equal(page.generation,detail.generation)
+    }
+    assert.deepEqual(index.address,address('/'))
+    assert.deepEqual(at('back-index').address,index.address)
+    assert.deepEqual(at('saved').address,address('/saved'))
+    assert.equal(at('saved').nodes.h1.text,'Saved')
+    assert.deepEqual(capture.requests.filter(r=>r[0]==='POST'),[['POST','/visit']])
+    actions(capture,platform,[['index','a'],['details','a'],['back-index','button']])
+    assert.deepEqual(capture.timeline.map(e=>e.event),['chunk','visible','eof'])
+    const [start,present,end]=capture.timeline.map(e=>BigInt(e.ns))
+    assert(start<present && present<=end)
+    assert(!early.complete && !early.nodes['#tail'] && done.complete)
+    assert.equal(early.generation,done.generation)
+    assert(early.nodes['#early'].native.visible)
+    assert.equal(early.nodes['#early'].text,'Clear skies • 맑음')
+    assert.equal(done.nodes['#tail'].text,'Outlook updated')
+    unchanged(early,done,'#early')
+    assert(capture.pixels>1000)
+    assert.equal(colorCount(screen,[36,113,76],16),capture.pixels)
+    return
+  }
+  assert(/^(react|vue)-(client|hydrate)$/.test(name))
+  const hydrate=name.endsWith('-hydrate')
+  assert.deepEqual(labels,['initial',...(hydrate?['input','count-0']:['count-0','input']),'count-1','count-2'])
+  const pending=at('initial'),first=at('count-0'),input=at('input')
+  const field='#root #note'
+  assert(!pending.complete)
+  assert.equal(input.nodes[field].native.text,'preserved')
+  unchanged(first,input,field)
+  if(hydrate) {
+    unchanged(pending,first,'#action')
+    unchanged(pending,first,field)
+    assert(!input.complete && input.nodes[field].native.focused && first.nodes[field].native.focused)
+  } else {
+    assert(!pending.nodes['#action'])
+    assert.equal(pending.nodes['#root'].text,'')
+  }
+  actions(capture,platform,[[hydrate?'count-0':'input','#action'],['count-1','#action']])
+  assert.deepEqual(capture.loads.filter(r=>r.method==='POST').map(r=>[r.path,r.body]),[['action','1'],['action','2']])
+  assert.deepEqual(capture.loads.filter(r=>r.method==='GET').map(r=>r.path).sort(),
+    ['action.mjs','app.mjs','entry.mjs','index.html'])
+  for (const i of [0,1,2]) {
+    const state=at('count-'+i)
+    assert(state.complete)
+    assert.equal(state.generation,pending.generation)
+    assert.equal(state.nodes['#action'].text,'Count '+i)
+    assert.equal(state.nodes['#action'].class,i%2?'narrow':'wide')
+    assert.equal(state.nodes['#hint'].text,'Step '+i)
+    unchanged(first,state,'#action')
+    unchanged(first,state,field)
+    if(i || hydrate) assert.equal(state.nodes[field].native.text,'preserved')
+    // UIKit reports geometry in points. Android NativeRuntime reports pixels.
+    const scale=platform==='ios'?1:state.viewport.scale
+    const button=state.nodes['#action'].native,hint=state.nodes['#hint'].native
+    assert(Math.abs(button.w/scale-(i%2?176:224))<=1)
+    assert(Math.abs((button.x+button.w-hint.x-hint.w)/scale)<=1)
+  }
+}
+
 function controls(settings,record,routes) {
   const {platform,out}=settings
   const files={}
-  const page=(frames,label)=>{
-    const matches=frames.filter(frame=>frame.label===label)
-    assert.equal(matches.length,1)
-    return matches[0].page
-  }
-  const unchanged=(before,after,selector)=>{
-    const node=before.nodes[selector],next=after.nodes[selector]
-    assert.equal(node.id,next.id)
-    assert.equal(node.native.handle,next.native.handle)
-  }
   const screen=path=>{
     const bytes=artifact(out,path)
     assert.equal(bytes.readUInt32BE(),0x89504e47)
@@ -681,61 +840,16 @@ function controls(settings,record,routes) {
       const trace=ref(out,join(dir,name+'.json'))
       const capture=proofFile(out,trace)
       host[name]={trace,screen:screen(join(dir,image+'.png'))}
-      assert(!capture.events.some(e=>e.type==='error'))
-      for(const {page} of capture.frames) {
-        assert.equal(page.webViews,0)
-        assert.deepEqual(page.policy,{realm:'Web',installed:false,grants:0,dispatched:0})
-      }
+      verifyIndependentCapture(name,capture,platform,name==='plain'?artifact(out,host[name].screen.path):undefined)
       return capture
     }
     const plain=load('plain','first')
     assert.equal(plain.url,routes.plain)
     assert.equal(plain.stream,routes.stream)
-    assert.deepEqual(plain.timeline.map(e=>e.event),['chunk','visible','eof'])
-    assert.deepEqual(plain.requests.filter(r=>r[0]==='POST'),[['POST','/visit']])
-    assert(plain.pixels>1000)
-    const early=page(plain.frames,'early'),done=page(plain.frames,'eof')
-    assert(!early.complete && !early.nodes['#tail'] && done.complete)
-    assert.equal(early.nodes['#early'].text,'Clear skies • 맑음')
-    assert.equal(done.nodes['#tail'].text,'Outlook updated')
-    unchanged(early,done,'#early')
-    for (const [name,url] of Object.entries(routes.frameworks)) {
-      const {frames,loads,url:observed}=load(name)
-      assert.equal(observed,url)
-      assert.deepEqual(loads.filter(r=>r.method==='POST').map(r=>[r.path,r.body]),[['action','1'],['action','2']])
-      assert.deepEqual(loads.filter(r=>r.method==='GET').map(r=>r.path).sort(),
-        ['action.mjs','app.mjs','entry.mjs','index.html'])
-      const first=page(frames,'count-0')
-      const field='#root #note'
-      const input=page(frames,'input').nodes[field].native.text
-      assert(input)
-      if(name.endsWith('-hydrate')) {
-        const pending=page(frames,'initial')
-        unchanged(pending,first,'#action')
-        unchanged(pending,first,field)
-        assert.equal(first.nodes[field].native.text,input)
-        assert(first.nodes[field].native.focused)
-      }
-      for (const i of [0,1,2]) {
-        const state=page(frames,'count-'+i)
-        assert.equal(state.nodes['#action'].text,'Count '+i)
-        assert.equal(state.nodes['#hint'].text,'Step '+i)
-        unchanged(first,state,'#action')
-        unchanged(first,state,field)
-        if(i) assert.equal(state.nodes[field].native.text,input)
-      }
-    }
+    for (const [name,url] of Object.entries(routes.frameworks)) assert.equal(load(name).url,url)
     if(platform==='android') {
       const scroll=load('scroll','scrolled')
-      assert.deepEqual(scroll.after,scroll.before)
-      assert(scroll.before.batches>0)
       if(kind==='rn') assert(scroll.before.layoutPasses>0)
-      const near=page(scroll.frames,'near'),far=page(scroll.frames,'far')
-      assert(far.nodes['#top'].native.y<near.nodes['#top'].native.y)
-      for(const id of ['#top','#end']) {
-        unchanged(near,far,id)
-        unchanged(near,page(scroll.frames,'near-again'),id)
-      }
     }
   }
   return files
