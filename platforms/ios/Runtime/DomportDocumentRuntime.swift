@@ -36,6 +36,18 @@ public enum RuntimeEvent: Sendable {
         inbox.send(.remote(.configure(data)))
     }
 #endif
+#if canImport(DomportAppCore)
+    private var apps: AppRegistration?
+
+    /// Supply native registration data before the first open. Host trust
+    /// configuration must never be read from a page or JS request.
+    public func registerApp(configJSON: Data) throws {
+        try requireHost()
+        guard let host else { throw MountError.disposed }
+        if apps == nil { apps = AppRegistration(host: host, inbox: inbox) }
+        try apps?.register(configJSON)
+    }
+#endif
     private weak var host: DomportView?
     private let inbox = DocumentInbox()
     private lazy var nativeDispatch = NativeDispatch(inbox: inbox)
@@ -56,6 +68,13 @@ public enum RuntimeEvent: Sendable {
     public func enqueue(_ request: HostRequest) throws {
         try requireHost()
         switch request {
+#if canImport(DomportAppCore)
+        case .open(let appId):
+            guard let apps else {
+                throw HostFailure(generation: host?.generation ?? 0, code: "domport.app.unknown")
+            }
+            try apps.open(appId)
+#endif
         case .load(let document):
             inbox.send(.load(document, kind: DP_HTML))
 #if canImport(DomportRemoteCore)
@@ -65,8 +84,10 @@ public enum RuntimeEvent: Sendable {
         case .retry: inbox.send(.remote(.retry))
         case .cancel: inbox.send(.remote(.cancel))
 #endif
+#if !canImport(DomportAppCore) || !canImport(DomportRemoteCore)
         default:
             throw HostFailure(generation: host?.generation ?? 0, code: "domport.runtime.unsupported")
+#endif
         }
     }
 
@@ -127,6 +148,9 @@ public enum RuntimeEvent: Sendable {
         }
         guard !disposed, let host, !host.isDisposed else { return }
         switch output {
+#if canImport(DomportAppCore)
+        case .registrationFailed(let name): apps?.failed(name)
+#endif
         case let .cachedViews(generation, park, restore):
             cachedViews = (generation, park, restore)
 #if canImport(DomportRemoteCore)
@@ -146,7 +170,7 @@ public enum RuntimeEvent: Sendable {
                     try host.commit(generation: generation, park: transition?.park ?? 0,
                                     restore: transition?.restore ?? 0)
                     if let transition, transition.restore != 0 {
-                        presentation.schedule(host) { [weak host] event in host?.contentPresented(event) }
+                        schedulePresentation(host)
                     }
                 }
                 catch { reject("commit", host: host); return }
@@ -162,9 +186,7 @@ public enum RuntimeEvent: Sendable {
                 guard generation == host.generation else { throw MountError.stale }
                 let revision = try host.apply(batch, images: images)
                 inbox.send(.ack(generation: generation, revision: revision, applied: true))
-                presentation.schedule(host) { [weak host] event in
-                    host?.contentPresented(event)
-                }
+                schedulePresentation(host)
                 if !disposed {
                     onEvent?(.mounted(generation: generation, revision: revision, byteCount: byteCount))
                 }
@@ -172,6 +194,16 @@ public enum RuntimeEvent: Sendable {
                 inbox.send(.ack(generation: generation, revision: previous, applied: false))
                 if generation == host.generation { reject("apply", host: host) }
             }
+        }
+    }
+
+    private func schedulePresentation(_ host: DomportView) {
+        presentation.schedule(host) { [weak self, weak host] event in
+            guard let self, let host, !self.disposed, event.generation == host.generation else { return }
+#if canImport(DomportAppCore)
+            if self.apps != nil { self.inbox.send(.app(.presented(event))) }
+#endif
+            host.contentPresented(event)
         }
     }
 
@@ -184,6 +216,9 @@ public enum RuntimeEvent: Sendable {
         guard !disposed else { return }
         disposed = true
         presentation.stop()
+#if canImport(DomportAppCore)
+        apps = nil
+#endif
 #if canImport(DomportRemoteCore)
         onNavigation = nil
 #endif

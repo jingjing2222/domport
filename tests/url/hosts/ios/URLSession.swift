@@ -177,6 +177,7 @@ final class RuntimePlaygroundController: UIViewController, DomportTrustedExtensi
         case .download: preserved("download")
         case .failed: preserved("failed")
         case .start: break
+        case .downloading: fail(CocoaError(.fileReadCorruptFile))
         }
     }
     func access(to method: RuntimeMethod, for identity: TrustedTestIdentity) -> RuntimeAccess {

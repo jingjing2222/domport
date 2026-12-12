@@ -7,7 +7,7 @@ import DomportRemoteCore
 /// new generation. All callbacks are delivered on the main actor.
 public struct DomportNavigation: Sendable {
     public enum Kind: UInt32, Sendable {
-        case start = 1, commit, fragment, complete, noContent, download, failed, cancelled
+        case start = 1, commit, fragment, complete, noContent, download, failed, cancelled, downloading
     }
     public let request: UInt64
     public let generation: UInt64
@@ -38,6 +38,7 @@ enum RemoteCommand: Sendable {
 /// Owned by Session on the document thread. Never wait for a network result.
 struct RemoteNavigation {
     private var configured: Bool?
+    private var fromApp = false
     private var activeRequest: UInt64?
     private(set) var wake: Date?
 
@@ -53,14 +54,15 @@ struct RemoteNavigation {
             configured = status == DP_OK
             return status
         }
-        if configured == nil {
+        if case .navigate = command { fromApp = false }
+        if configured == nil && !fromApp {
             let path = URL.applicationSupportDirectory.appendingPathComponent("Domport/Remote").path
             guard let profile = try? RemoteCommand.profile(directory: path, account: "default",
                                                            testRootPEM: nil, scripting: true) else { return DP_INVALID }
             let status = send(.configure(profile), handle: handle)
             guard status == DP_OK else { return status }
         }
-        guard configured == true else { return DP_DENIED }
+        guard configured == true || fromApp else { return DP_DENIED }
         var request: UInt64 = 0
         let status: DpStatus
         switch command {
@@ -76,11 +78,17 @@ struct RemoteNavigation {
         return status
     }
 
+    mutating func startedApp() {
+        fromApp = true
+        wake = .distantPast
+    }
+
     mutating func pollAfterInput() {
-        if configured == true { wake = .distantPast }
+        if configured == true || fromApp { wake = .distantPast }
     }
 
     mutating func replaced() {
+        fromApp = false
         activeRequest = nil
         wake = nil
     }
@@ -105,9 +113,9 @@ struct RemoteNavigation {
         else if raw.active != 0 { wake = Date(timeIntervalSinceNow: 1.0 / 60) }
         guard raw.kind != 0 else { return (DP_OK, nil) }
         guard let kind = DomportNavigation.Kind(rawValue: raw.kind) else { return (DP_INVALID, nil) }
-        if kind == .start { activeRequest = raw.request }
+        if kind == .start || kind == .downloading { activeRequest = raw.request }
         if let request = activeRequest, request != raw.request { return (DP_OK, nil) }
-        if kind != .start && kind != .commit { activeRequest = nil }
+        if kind != .start && kind != .commit && kind != .downloading { activeRequest = nil }
         return (DP_OK, DomportNavigation(request: raw.request, generation: raw.generation, kind: kind,
                                          httpStatus: Int(raw.http_status), url: url,
                                          park: views.park, restore: views.restore))

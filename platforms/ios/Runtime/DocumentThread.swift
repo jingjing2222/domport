@@ -14,6 +14,9 @@ enum DocumentCommand: Sendable {
     case tap(NativeTap)
     case ack(generation: UInt64, revision: UInt64, applied: Bool)
     case frame
+#if canImport(DomportAppCore)
+    case app(AppCommand)
+#endif
 #if canImport(DomportRemoteCore)
     case remote(RemoteCommand)
     case remoteTick
@@ -25,6 +28,9 @@ enum DocumentOutput: Sendable {
     case trust(DocumentTrust?)
     case request(RuntimeCall)
     case event(RuntimeEvent)
+#if canImport(DomportAppCore)
+    case registrationFailed(String)
+#endif
     case batch(generation: UInt64, batch: MountBatch, images: [UInt64: DomportImage], byteCount: Int)
 #if canImport(DomportRemoteCore)
     case navigation(DomportNavigation)
@@ -144,6 +150,21 @@ private struct Session {
 
     mutating func perform(_ command: DocumentCommand) {
         switch command {
+#if canImport(DomportAppCore)
+        case .app(let app):
+            let result = app.perform(handle)
+            switch app {
+            case .register(let name, _):
+                if result != DP_OK { deliver(.registrationFailed(name)) }
+                guard check(result, "registerApp") else { return }
+            case .open:
+                guard check(result, "open") else { return }
+                navigation.startedApp()
+            case .background, .presented:
+                guard result != DP_STALE && result != DP_EMPTY,
+                      check(result, "appLifecycle") else { return }
+            }
+#endif
 #if canImport(DomportRemoteCore)
         case .remote(let request):
             guard check(navigation.send(request, handle: handle), "navigation") else { return }
@@ -231,7 +252,7 @@ private struct Session {
                     deliver(.cachedViews(generation: event.generation, park: event.park, restore: event.restore))
                     commit(event.generation, trusted: nil)
                 }
-                if event.generation == 0 || event.generation == generation || event.kind == .start {
+                if event.generation == 0 || event.generation == generation || event.kind == .start || event.kind == .downloading {
                     deliver(.navigation(event))
                 }
             }

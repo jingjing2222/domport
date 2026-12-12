@@ -11,7 +11,7 @@ data class DomportNavigation(
 ) {
     enum class Kind(val wire: Int) {
         START(1), COMMIT(2), FRAGMENT(3), COMPLETE(4), NO_CONTENT(5),
-        DOWNLOAD(6), FAILED(7), CANCELLED(8)
+        DOWNLOAD(6), FAILED(7), CANCELLED(8), DOWNLOADING(9)
     }
 }
 
@@ -32,6 +32,7 @@ internal class RemoteNavigation(
     private val continuation = Runnable { step() }
     private var activeRequest: Long? = null
     private var configured: Boolean? = null
+    private var fromApp = false
 
     fun configure(directory: String, account: String, testRootPEM: ByteArray?, scripting: Boolean) {
         val payload = JSONObject().apply {
@@ -46,8 +47,9 @@ internal class RemoteNavigation(
     }
 
     fun navigate(request: HostRequest, defaultDirectory: () -> String) {
-        if (configured == null) configure(defaultDirectory(), "default", null, true)
-        if (configured != true) return
+        if (request is HostRequest.Navigate) fromApp = false
+        if (configured == null && !fromApp) configure(defaultDirectory(), "default", null, true)
+        if (configured != true && !fromApp) return
         val op = when (request) {
             is HostRequest.Navigate -> 1
             HostRequest.Back -> 2
@@ -61,13 +63,19 @@ internal class RemoteNavigation(
         if (status == 0) step() else failure(status)
     }
 
+    fun startedApp() {
+        fromApp = true
+        step()
+    }
+
     fun pollAfterInput(): Boolean {
-        if (configured != true) return false
+        if (configured != true && !fromApp) return false
         step()
         return true
     }
 
     fun replaced() {
+        fromApp = false
         worker.removeCallbacks(continuation)
         activeRequest = null
     }
@@ -84,11 +92,12 @@ internal class RemoteNavigation(
             if (fields[3] != 0L) {
                 val kind = DomportNavigation.Kind.entries.firstOrNull { it.wire == fields[3].toInt() }
                     ?: run { failure(-9); return }
-                if (kind == DomportNavigation.Kind.START) activeRequest = fields[1]
+                val beginning = kind == DomportNavigation.Kind.START || kind == DomportNavigation.Kind.DOWNLOADING
+                if (beginning) activeRequest = fields[1]
                 if (activeRequest == null || activeRequest == fields[1]) {
                     receive(DomportNavigation(fields[1], fields[2], kind, fields[4].toInt(),
                         bytes?.decodeToString(throwOnInvalidSequence = true).orEmpty(), fields[7], fields[8]))
-                    if (kind != DomportNavigation.Kind.START && kind != DomportNavigation.Kind.COMMIT) {
+                    if (!beginning && kind != DomportNavigation.Kind.COMMIT) {
                         activeRequest = null
                     }
                 }

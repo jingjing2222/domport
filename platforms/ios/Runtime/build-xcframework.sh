@@ -22,6 +22,8 @@ cp crates/domport-ffi/src/images/domport_images.h "$headers/"
 echo 'module DomportImageCore { header "domport_images.h" export * }' >> "$headers/module.modulemap"
 cp crates/domport-ffi/src/remote/domport_remote.h "$headers/"
 echo 'module DomportRemoteCore { header "domport_remote.h" export * }' >> "$headers/module.modulemap"
+cp crates/domport-ffi/src/sources/domport_sources.h "$headers/"
+echo 'module DomportAppCore { header "domport_sources.h" export * }' >> "$headers/module.modulemap"
 features=()
 if [[ "${DOMPORT_REMOTE_TEST_CA:-0}" == "1" ]]; then
     features=(--features remote-test-ca)
