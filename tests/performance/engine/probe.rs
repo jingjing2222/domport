@@ -262,7 +262,7 @@ fn framework_session(id: u64, index: usize, source: &str, hydrate: bool) -> Port
         last = current;
     }
     Ok(json!({
-        "index":index,"warmup":index < WARMUPS,"surface":id,
+        "index":index,"warmup":index < WARMUPS,"surface":id,"generation":generation,
         "boot":boot,"mount":initial,"hydration":hydration,"digest":input_digest,
         "initial":first["report"],"actions":actions,"report":last["report"]
     }))

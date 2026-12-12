@@ -116,6 +116,8 @@ function geometry(suite, summary, grid) {
 function framework(suite, summary, digest, hydration) {
   samples(suite, (row,i)=>{
     assert.equal(row.surface,(hydration ? 6 : 5) + 2*i)
+    // Each sample loads its first document on a fresh surface.
+    assert.equal(row.generation,1)
     assert.equal(row.digest,digest)
     const target = row.warmup ? null : summary.counters
     add(row.boot,target,true)

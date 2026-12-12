@@ -22,6 +22,8 @@ for (const [name,breakReport] of Object.entries({
   idleMount: r => r.block.rows[40].full.mount.idle.mounts++,
   missingBinding: r => r.grid.rows[100].incremental.write.bindingCalls=0,
   missingAllocations: r => delete r.block.rows[15].incremental.write.allocations,
+  missingGeneration: r => delete r.react.rows[5].generation,
+  staleGeneration: r => r.vue.rows[53].generation++,
   lostCommit: r => r.react.rows[21].actions[0].frameworkCommits--,
   missingClick: r => r.vue.rows[72].report.clicks.pop(),
   failedRequest: r => r.vue.rows[51].report.errors.push('Quota'),
