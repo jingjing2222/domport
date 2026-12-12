@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname,join } from 'node:path'
 import test from 'node:test'
 import { matrix } from '../../harness/evidence.mjs'
-import { remote,verifyRemotePair } from './remote.mjs'
+import { remote,verifyRemotePair,verifyScriptComparison } from './remote.mjs'
 
 const sha=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()
 const stage='w13'
@@ -105,5 +105,34 @@ test('a full-stage site receipt must bind the CLI to the measured evidence',asyn
     assert.equal(checks.wordpress.sources.S08.status,'FAIL')
     assert.equal(checks.loadingOrder.sources.S08.status,'FAIL')
     assert(!existsSync(join(settings.out,'remote','index.json')))
+  }
+})
+
+
+// Validator-only controls. Keep async scripts unordered unless a real resource
+// barrier or an execution requirement establishes the dependency.
+test('script review rejects shuffled events, changed assets and inverted HTTP barriers',()=>{
+  const events=['loading','config','classic:123px:false:classic.js','classic-microtask','error:missing',
+    'recovered','write-start','written','write-end','dynamic-inline:sync','after-dynamic-inline',
+    'insert:first.js:false','insert:last.js:false','insert:natural.js:true','interactive','natural',
+    'A:interactive','A-microtask','module:true','B','resumed','DCL','dynamic-A','dynamic-B','complete','load']
+  const finished=['index.html','between.mjs','classic.js','held.css','missing.js','b.js',
+    'last.js','a.js','first.js','natural.js']
+  const references=['chromium','webkit'].map((engine,i)=>({engine,version:['160.0.8195.19','27.2'][i],
+    sha256:'7189dd28ea93888880c037e2542467b2dfaaa67bf1eedc6f26f19157b2d6431a',
+    events:[...events],finished:[...finished]}))
+  const valid={domport:[...events],references}
+  references[1].events.splice(16,0,...references[1].events.splice(15,1))
+  verifyScriptComparison(valid,events)
+  for(const corrupt of [
+    record=>record.references[0].events.reverse(),
+    record=>record.references[0].sha256='0'.repeat(64),
+    record=>record.references[1].finished.reverse(),
+    record=>record.references[1].finished.push('held.css'),
+    record=>record.domport.reverse()
+  ]) {
+    const changed=structuredClone(valid)
+    corrupt(changed)
+    assert.throws(()=>verifyScriptComparison(changed,changed.domport))
   }
 })

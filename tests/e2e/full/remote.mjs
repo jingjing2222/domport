@@ -6,6 +6,7 @@ import { dirname,isAbsolute,join,relative,resolve,sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { artifact,digest,fullStages,matrix,runners,validateProof } from '../../harness/evidence.mjs'
 import { scenarios } from '../../ordering/probes.mjs'
+import { check as checkScriptOrder } from '../../script-order/reference.mjs'
 import { negativeChecks,validate } from '../../ordering/validate.mjs'
 
 const root=fileURLToPath(new URL('../../../',import.meta.url))
@@ -94,6 +95,27 @@ function checkTarget(id,platform) {
       spawnSync('docker',['info'],{timeout:30000,stdio:'ignore'}).status!==0) return 'WordPress requires Docker'
 }
 
+// Exercise the same partial order during archive review. Independent downloads
+// can finish in a different order, but each held response has a fixed barrier.
+export function verifyScriptComparison(comparison,observed) {
+  assert.deepEqual(comparison.domport,observed)
+  checkScriptOrder(observed)
+  const source=digest(Buffer.concat(['reference.html','assets.json'].map(file=>
+    readFileSync(join(root,'tests/script-order',file)))))
+  assert.deepEqual(comparison.references.map(r=>r.engine),['chromium','webkit'])
+  for(const browser of comparison.references) {
+    assert.equal(browser.version,browsers.engines[browser.engine].version)
+    assert.equal(browser.sha256,source,'Script fixture changed')
+    checkScriptOrder(browser.events)
+    assert.deepEqual(browser.events.toSorted(),observed.toSorted())
+    const {finished}=browser
+    for(const [first,last] of [['classic.js','held.css'],['b.js','a.js'],['last.js','first.js']]) {
+      for(const file of [first,last]) assert.equal(finished.filter(name=>name===file).length,1,'Missing or repeated '+file)
+      assert(finished.indexOf(first)<finished.indexOf(last),'Invalid HTTP barrier '+first+' before '+last)
+    }
+  }
+}
+
 // Each suite owns a unique directory. Resume only complete receipts matching
 // this build. A partial run cannot silently turn into another attempt.
 function collectSuite(settings,id) {
@@ -177,13 +199,7 @@ function collectSuite(settings,id) {
       assert.match(log,/Live HTTP module graph, strict-dynamic CSP, SRI refusal/)
       record.comparison=attach('comparison.json')
       const comparison=proofFile(out,record.comparison)
-      assert.deepEqual(comparison.domport,JSON.parse(log.match(/S04 differential (.+)/)[1]))
-      assert.deepEqual(comparison.references.map(r=>r.engine),['chromium','webkit'])
-      for (const browser of comparison.references) {
-        assert.equal(browser.version,browsers.engines[browser.engine].version)
-        assert.deepEqual([...browser.events].sort(),[...comparison.domport].sort())
-        assert.match(browser.sha256,/^[a-f0-9]{64}$/)
-      }
+      verifyScriptComparison(comparison,JSON.parse(log.match(/S04 differential (.+)/)[1]))
     }
     // The shared Rust suites predate stage- and platform-bound receipts.
     // Only the process that ran them can bind their log to this stage.
