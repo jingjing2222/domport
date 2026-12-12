@@ -94,6 +94,15 @@ test('each engine must show every text and image intersecting its own measured v
   const actual = { ...desktop, documentScale:1, visualViewport:{width:411.04,height:845.3}, fonts:[],
     content:[label,picture,{...link,rect:[8,855,96,18]}],items:[label,picture].map(draw) }
   assert.equal(observedFrame(actual,desktop,viewport,[]).items.length,2)
+  const faces = ['Trail Sans','Manrope'].map(family => ({
+    family, bytes: 2048, sha256: digest(family), format: 'woff2'
+  }))
+  observedFrame({...actual,fonts:faces.toReversed()},desktop,viewport,faces)
+  for (const fonts of [faces.slice(0,1),[...faces,faces[0]],
+    [faces[0],{...faces[1],family:faces[0].family}],
+    [faces[1],{...faces[0],sha256:faces[1].sha256}]]) {
+    assert.throws(() => observedFrame({...actual,fonts},desktop,viewport,faces))
+  }
   const wrapped = { ...actual, content:[
     {...label,text:'Step ',rect:[10,10,40,18]}, {...label,text:'1',rect:[10,28,10,18]},picture,link] }
   wrapped.items = wrapped.content.map(draw)

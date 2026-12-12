@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { withReferenceBrowsers } from '../../harness/services.mjs'
 import { exchange } from '../../sites/wordpress/gateway.mjs'
 import { digest, inspect } from './visual.mjs'
-import { installCalibration } from './calibration.mjs'
+import { installCalibration, observedFrame } from './calibration.mjs'
 import { rehearseWeb, renewWebIdentity, verifyWebTrial, webKeys } from './index.mjs'
 
 const root = dirname(fileURLToPath(import.meta.url))
@@ -78,6 +78,7 @@ async function visit(browser, prepared, scene, expressions) {
   const start = command(prepared.assets, scene, 'webview', 'cold-reset')
   const { trial } = start
   const init = await invoke(start)
+  let trace
   const op = name => invoke({ op: name, index: trial.index })
   try {
     assert.equal(init.payloadSHA256, scene.payloadSHA256)
@@ -92,15 +93,13 @@ async function visit(browser, prepared, scene, expressions) {
     const observe = async (page, phase, reference) => {
       const captured = await page.evaluate(expressions[phase])
       assert.ok(captured, 'Unready calibration state in ' + phase)
-      assert.deepEqual(captured.marker, reference.marker)
-      assert.deepEqual(captured.tap, reference.tap)
-      assert.deepEqual(captured.viewport, reference.viewport)
-      assert.deepEqual(captured.items, scene.view[phase].items)
-      assert.deepEqual(captured.content, scene.view[phase].content)
-      assert.deepEqual(captured.fonts, scene.view.fonts)
-      assert.equal(captured.documentScale, 1)
-      assert.ok(captured.visualViewport.width > 0 && captured.visualViewport.height > 0)
       assert.ok(!JSON.stringify(captured).includes(init.origin))
+      // A stylesheet lists faces in declaration order. The TLS capture records
+      // them in network order. Compare complete face identities as on-device.
+      const frame = observedFrame(captured, scene.view[phase], viewport, scene.view.fonts)
+      assert.deepEqual(frame.marker, reference.marker)
+      assert.deepEqual(frame.tap, reference.tap)
+      assert.deepEqual(frame, scene.view[phase])
       observations.push(phase)
     }
     const view = await inspect(browser, viewport, scene.scene, init.url, route => {
@@ -112,11 +111,11 @@ async function visit(browser, prepared, scene, expressions) {
     assert.equal(view.after.marker.text, scene.view.after.marker.text)
     await invoke({ op: 'bodyVisible' }, -2)
   } finally {
-    const trace = await op('finish')
-    assert.ok(trace.complete, trace.error)
-    verifyWebTrial(scene, trial, trace, prepared.identity)
-    badReceipts(scene, trial, trace)
+    trace = await op('finish')
   }
+  assert.ok(trace.complete, trace.error)
+  verifyWebTrial(scene, trial, trace, prepared.identity)
+  badReceipts(scene, trial, trace)
 }
 
 // Native controls use prepared views, including a preload pass with no input.
