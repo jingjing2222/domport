@@ -54,15 +54,19 @@ struct RemoteNavigation {
             configured = status == DP_OK
             return status
         }
-        if case .navigate = command { fromApp = false }
-        if configured == nil && !fromApp {
+        // Keep app polling and cancellation live until an ordinary URL
+        // has actually been admitted. Never reuse app trust for its URL.
+        let needsProfile: Bool
+        if case .navigate = command { needsProfile = true }
+        else { needsProfile = !fromApp }
+        if configured == nil && needsProfile {
             let path = URL.applicationSupportDirectory.appendingPathComponent("Domport/Remote").path
             guard let profile = try? RemoteCommand.profile(directory: path, account: "default",
                                                            testRootPEM: nil, scripting: true) else { return DP_INVALID }
             let status = send(.configure(profile), handle: handle)
             guard status == DP_OK else { return status }
         }
-        guard configured == true || fromApp else { return DP_DENIED }
+        guard !needsProfile || configured == true else { return DP_DENIED }
         var request: UInt64 = 0
         let status: DpStatus
         switch command {
@@ -74,7 +78,10 @@ struct RemoteNavigation {
         case .cancel: status = dp_cancel(handle, 0)
         case .configure: return DP_INVALID
         }
-        if status == DP_OK { wake = .distantPast }
+        if status == DP_OK {
+            if case .navigate = command { fromApp = false }
+            wake = .distantPast
+        }
         return status
     }
 

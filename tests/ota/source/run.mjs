@@ -33,6 +33,7 @@ try {
   const log=read('parity.log').toString()
   for(const match of ['bundled entry and ordered lifecycle','exact lease, dynamic GET and POST',
     'pinned nested document and child without grants','ordinary URL DOM and script parity',
+    'first URL supersedes pending app, older fragment preserves app opening',
     'cancel, replacement, disposal and signing key rotation'])assert(log.includes('PASS '+match),match)
   assert.match(log,/test result: ok\. [1-9]\d* passed; 0 failed; 0 ignored;/)
   const args=['tests/ota/source/hosts/run.mjs']

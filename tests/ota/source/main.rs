@@ -32,15 +32,18 @@ impl Site {
     fn profile(&self, name: &str) -> PortResult<Profile> {
         Profile::new(Database::memory()?, name)?.with_root(self.ca.as_bytes())
     }
-    fn surface(&self) -> PortResult<Surface> {
-        let mut surface = Surface::new(
+    fn unconfigured(&self) -> PortResult<Surface> {
+        Surface::new(
             41,
             Viewport {
                 width: 360.,
                 height: 720.,
                 scale: 2.,
             },
-        )?;
+        )
+    }
+    fn surface(&self) -> PortResult<Surface> {
+        let mut surface = self.unconfigured()?;
         surface.configure_remote(Settings {
             profile: self.profile("ordinary")?,
             account: "isolation".into(),
@@ -252,6 +255,15 @@ fn exercise(site: &Site) -> PortResult<()> {
       !Object.hasOwn(globalThis,'__dp_install_method') &&
       typeof __dp_domport_ios_probe_v1_m1==='undefined'"
     )?);
+    let generation = surface.generation().unwrap();
+    assert_eq!(
+        surface.app_extension_owner(generation)?.as_deref(),
+        Some("catalog")
+    );
+    assert_eq!(
+        surface.app_extension_owner(generation + 1),
+        Err(PortError::Stale)
+    );
     let grants = surface.app_extensions().unwrap();
     vm.execute("ask()")?;
     let job = grants.next()?.expect("generated client dispatched");
@@ -322,6 +334,14 @@ fn exercise(site: &Site) -> PortResult<()> {
     until(&mut surface, Kind::Complete)?;
     assert_eq!(surface.policy()?.realm(), Realm::Web);
     assert!(surface.app_lease().is_none() && surface.app_extensions().is_none());
+    assert_eq!(
+        surface.app_extension_owner(generation),
+        Err(PortError::Stale)
+    );
+    assert_eq!(
+        surface.app_extension_owner(surface.generation().unwrap())?,
+        None
+    );
     assert_eq!(snapshot(&surface)?, installed);
     render(&surface, false)?;
     let web = surface.vm()?;
@@ -333,6 +353,51 @@ fn exercise(site: &Site) -> PortResult<()> {
     drop(surface);
     gate.balanced(4);
     eprintln!("PASS ordinary URL DOM and script parity, no extension or storage privilege");
+
+    // On the first host loadURL, the signed app may still be waiting for
+    // its own document head. This is the first configuration of the web
+    // profile. The app's pending response never uses this profile.
+    let mut fresh = site.unconfigured()?;
+    fresh.register_app(Application::new(
+        store.clone(),
+        "isolation".into(),
+        None,
+        site.profile("separate")?,
+        None,
+    )?)?;
+    let old = fresh.open_app("catalog")?;
+    assert_eq!(until(&mut fresh, Kind::Start)?.request, old);
+    fresh
+        .configure_remote(Settings {
+            profile: site.profile("independent")?,
+            account: "default".into(),
+            scripting: true,
+        })
+        .expect("an installed transfer must not lock the independent web profile");
+    let next = fresh.load_url(&loaded.url)?;
+    assert_eq!(
+        fresh.configure_remote(Settings {
+            profile: site.profile("not-admitted")?,
+            account: "default".into(),
+            scripting: false,
+        }),
+        Err(PortError::Busy)
+    );
+    assert_eq!(until(&mut fresh, Kind::Cancelled)?.request, old);
+    assert_eq!(until(&mut fresh, Kind::Complete)?.request, next);
+    assert_eq!(fresh.policy()?.realm(), Realm::Web);
+    assert!(fresh.app_lease().is_none() && fresh.app_extensions().is_none());
+
+    // Observe the older synchronous fragment before admitting the newer
+    // host command. A stale notification must not cancel the new opening.
+    fresh.vm()?.execute("location.hash='#old'")?;
+    let replacement = fresh.open_app("catalog")?;
+    assert_eq!(step(&mut fresh)?.kind, Kind::Fragment);
+    assert_eq!(until(&mut fresh, Kind::Complete)?.request, replacement);
+    let id = fresh.generation().unwrap();
+    assert_eq!(fresh.app_extension_owner(id)?.as_deref(), Some("catalog"));
+    drop(fresh);
+    eprintln!("PASS first URL supersedes pending app, older fragment preserves app opening");
 
     let mut surface = site.surface()?;
     let gate = Gate::new(store.clone(), None);
@@ -413,7 +478,9 @@ fn installed_and_ordinary_sources() {
         "/app/dep.js",
         "/app/deferred.js",
     ] {
-        expected.push(("GET", file));
+        // Both ordinary entries fetch every file once, even when the
+        // requested URL also exists in a verified package.
+        expected.extend([("GET", file); 2]);
     }
     expected.sort_unstable();
     assert_eq!(paths, expected);

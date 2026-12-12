@@ -47,9 +47,11 @@ internal class RemoteNavigation(
     }
 
     fun navigate(request: HostRequest, defaultDirectory: () -> String) {
-        if (request is HostRequest.Navigate) fromApp = false
-        if (configured == null && !fromApp) configure(defaultDirectory(), "default", null, true)
-        if (configured != true && !fromApp) return
+        // Admission can fail. Keep the active app cancellable without
+        // granting any explicit URL the app's private profile.
+        val needsProfile = request is HostRequest.Navigate || !fromApp
+        if (configured == null && needsProfile) configure(defaultDirectory(), "default", null, true)
+        if (configured != true && needsProfile) return
         val op = when (request) {
             is HostRequest.Navigate -> 1
             HostRequest.Back -> 2
@@ -60,7 +62,10 @@ internal class RemoteNavigation(
         }
         val bytes = (request as? HostRequest.Navigate)?.url?.toASCIIString()?.encodeToByteArray()
         val status = RemoteNative.command(handle, op, bytes)
-        if (status == 0) step() else failure(status)
+        if (status == 0) {
+            if (request is HostRequest.Navigate) fromApp = false
+            step()
+        } else failure(status)
     }
 
     fun startedApp() {

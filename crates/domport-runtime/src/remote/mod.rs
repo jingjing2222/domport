@@ -189,7 +189,14 @@ impl Controller {
         }
     }
     pub fn configure(&mut self, settings: Settings) -> PortResult<()> {
-        if self.pending.is_some() || self.restoring.is_some() {
+        // The first explicit URL can interrupt an installed document while
+        // it is opening. Its signed transfer owns a separate pinned profile.
+        // Never swap an in-use Web profile, including on a cached restore.
+        if self.restoring.is_some()
+            || self.pending.as_ref().is_some_and(|pending| {
+                pending.client.installed.is_none() || self.settings.is_some()
+            })
+        {
             return Err(PortError::Busy);
         }
         if self.current.is_some()
@@ -350,6 +357,9 @@ impl Controller {
         self.current.as_ref()?.client.installed.as_ref()
     }
     pub fn open_app(&mut self, app_id: &str) -> PortResult<RequestId> {
+        // Drain a synchronous location change before admitting this request.
+        // Otherwise the older fragment could retire the new opening.
+        self.observe_local_navigation()?;
         if self.events.len() > 256 {
             return Err(PortError::Quota);
         }

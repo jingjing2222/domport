@@ -2,6 +2,7 @@
 //! or select its own trust roots, keys, permissions or store directory.
 use crate::{
     abi::*,
+    buffers,
     surface::{bytes, check_out, guard, guarded_status, with_surface, write_out},
 };
 use domport_runtime::{
@@ -44,6 +45,29 @@ pub unsafe extern "C" fn dp_open_app(handle: DpHandle, app: DpBytes, out: *mut u
         unsafe { write_out(out, request) }
     })
 }
+/// # Safety
+/// Pass distinct, aligned, writable storage for one DpBuffer. A DP_OK
+/// result owns its token until the host calls dp_release_buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dp_app_extension_owner(
+    handle: DpHandle,
+    generation: u64,
+    out: *mut DpBuffer,
+) -> DpStatus {
+    guarded_status(|| {
+        check_out(out)?;
+        let owner = with_surface(handle, |surface| surface.app_extension_owner(generation))?;
+        let (status, result) = match owner {
+            Some(id) => (DP_OK, buffers::retain(id.into_bytes())?),
+            None => (DP_EMPTY, DpBuffer::default()),
+        };
+        unsafe { write_out(out, result)? };
+        Ok(status as DpStatus)
+    })
+}
+const _: unsafe extern "C" fn(DpHandle, u64, *mut DpBuffer) -> DpStatus =
+    crate::abi::dp_app_extension_owner;
+
 fn signal(handle: DpHandle, generation: u64, signal: LaunchSignal, body: bool) -> DpStatus {
     guarded_status(|| {
         with_surface(handle, |s| {

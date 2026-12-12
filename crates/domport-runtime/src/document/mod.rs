@@ -116,6 +116,20 @@ impl Surface {
     pub fn app_extensions(&self) -> Option<Rc<crate::extensions::ExtensionSession>> {
         self.remote.borrow().installed()?.extensions()
     }
+    /// Bind provider lookup to the live signed lease and VM. A URL, an
+    /// in-flight app request or a previous registration cannot grant access.
+    pub fn app_extension_owner(&self, generation: Generation) -> PortResult<Option<String>> {
+        if self.generation() != Some(generation) {
+            return Err(PortError::Stale);
+        }
+        let Some(session) = self.app_extensions() else {
+            return Ok(None);
+        };
+        if session.identity() != self.vm()?.identity() {
+            return Err(PortError::Stale);
+        }
+        Ok(Some(self.app_lease().ok_or(PortError::Stale)?.app))
+    }
     pub fn app_lease(&self) -> Option<ReleaseLease> {
         self.remote
             .borrow()
