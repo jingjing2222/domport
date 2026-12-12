@@ -6,6 +6,7 @@ mod install;
 mod lease;
 use crate::extensions::{Registration, Target};
 pub use format::{Asset, Manifest, PACKAGE_LIMIT, Schema};
+pub(crate) use format::{decode, hash, valid_digest};
 pub use install::{Expected, InstallEvent, InstallMode};
 pub use lease::Lease;
 use serde::{Deserialize, Serialize};

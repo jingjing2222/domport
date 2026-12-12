@@ -21,6 +21,8 @@ encoding_rs.workspace = true
 unicode-normalization = "0.1.25"
 hmac = "0.12.1"
 libc = "0.2"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots","gzip","brotli","deflate","stream"] }
+tokio = { version = "1", features = ["rt-multi-thread","sync","net","time","macros"] }
 
 [dev-dependencies]
 domport-core = { workspace = true, features = ["test-ports"] }
@@ -61,3 +63,11 @@ path = "../../tests/ota/store/main.rs"
 [[example]]
 name = "version-probe"
 path = "../../tests/ota/store/probe.rs"
+
+[[test]]
+name = "update-client"
+path = "../../tests/ota/update/main.rs"
+
+[[example]]
+name = "update-probe"
+path = "../../tests/ota/update/probe.rs"
