@@ -31,3 +31,20 @@ Store nanoseconds as decimal strings on one monotonic OS timebase. Preserve inte
 * For `scroll-200ms`, after the first tap and visible reply, use the W07 native mechanism to exercise scrolling during blocked JS. Record the overlapping interval as `scroll={start,end,frames,offsetBefore,offsetAfter}` in nanoseconds and CSS px. Compare motion on the same scrollable scene. Native peers keep the UI available throughout the same interval. Retain the W07 blocked-script receipt separately.
 
 An unavailable measurement blocks acceptance. A device that fails a case retains the failure and all collected measurements. Among the 13 performance workloads the startup suite provides ready-local and URL. These cells cover the six local scenes, two framework scenes, MPA, streaming and all six WordPress variants. Each physical series has five warmups and 100 measured rounds under the frozen rotation and refresh settings.
+
+## Recording and verification
+
+Start in a clean checkout with the pinned build tools, local HTTPS sites, lockfile dependencies and both reference browsers available. Use a fresh absolute output directory. The physical target selection and signing configuration are shared with the interaction runner. This example runs all 32 rehearsal cells on the isolated Android emulator. An iOS rehearsal uses the same command with the iOS platform.
+
+```sh
+sha=$(git rev-parse HEAD)
+out=$(mktemp -d)/scenes
+node tests/performance/scenes/run.mjs --stage integration --sha "$sha" --platform android --out "$out"
+node tests/performance/scenes/run.mjs --review --stage integration --sha "$sha" --platform android --out "$out"
+```
+
+For a measured run select the corresponding physical platform, exact SHA, stage and output path. The w13, candidate and main stages always require a handset. Use the same arguments for offline review, adding `--review`. Rehearsals never issue an acceptance pass. Exit code 2 means a measurement or acceptance prerequisite was unavailable. Exit code 1 includes a failed measurement, loss to a baseline or inconsistent evidence.
+
+Read the per-cell trial journals together with the original native sources. Each cell has a separate plan, host and runtime digests, and a computed analysis. The final receipt binds the source index and the report. Offline review rechecks the pinned workload order, device, observed viewport, reference engines, response graphs, private server identities, file digests, all native records, warmups, controls, and quantile intervals. It needs no connected device. Each TLS identity belongs to one web cell and its private key never enters the report.
+
+A failed cell remains in the report. An interrupted run keeps the completed records and all received rows in its output directory. Preserve that directory for diagnosis. Use a fresh directory and a complete new run if the build or measured series changes. Do not splice rows or repeat selected trials to obtain a pass.
