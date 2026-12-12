@@ -56,6 +56,9 @@ pub fn bindings() -> PortResult<()> {
     let vm = page()?;
     vm.execute(include_str!("control-cases.js"))?;
     vm.execute(r#"
+      const detail = new Number(7), error = new TypeError('oops', {cause:detail})
+      const copyError = structuredClone([error,detail,error])
+      check(copyError[0] === copyError[2] && copyError[0].cause === copyError[1], 'Error identity and cause')
       const body = document.body
       const live = body.childNodes
       check(window instanceof Window && window instanceof EventTarget, 'global inheritance')
@@ -381,8 +384,12 @@ pub fn scheduling() -> PortResult<()> {
     vm.execute(r#"
       function log(value) {trace.push(value);Promise.resolve().then(() => trace.push(value+' job'))}
       const channel = new MessageChannel()
-      channel.port1.onmessage = e => log(e.data.msg)
+      channel.port1.onmessage = e => {
+        check(e.data.box instanceof Number && e.data.box.valueOf()===7 && e.data.alias===e.data.box,'boxed port')
+        log(e.data.msg)
+      }
       const payload = {msg:'posted'}
+      payload.box = payload.alias = new Number(7)
       channel.port2.postMessage(payload)
       payload.msg = 'changed'
       const canceled = setTimeout(() => trace.push('wrong'), 0)
@@ -558,8 +565,9 @@ pub fn workers() -> PortResult<()> {
           typeof port !== 'undefined' || typeof __dp_domport_haptics_v1_m1 !== 'undefined') throw Error('grant leak')
       self.onmessage = event => {
         if (event.data.self !== event.data) throw Error('lost reference')
+        if (!(event.data.box instanceof Boolean) || !event.data.box.valueOf()) throw Error('boxed input')
         event.data.bytes[0] += 1
-        queueMicrotask(() => postMessage([event.data.bytes, event.data.map.get('hello'), name]))
+        queueMicrotask(() => postMessage([event.data.bytes, event.data.map.get('hello'), name, event.data.box]))
       }
     "#)?;
     vm.register_module("https://fixture.test/app/value.js", "export const n = 6")?;
@@ -591,8 +599,10 @@ pub fn workers() -> PortResult<()> {
       const worker = new Worker('./process.js', {name:'copy'})
       const input = { bytes:new Uint8Array([41]), map:new Map([['hello','world']]) }
       input.self = input
+      input.box = new Boolean(true)
       worker.onmessage = e => {
         check(e.data[0] instanceof Uint8Array && e.data[0][0] === 42 && input.bytes[0] === 3, 'copy')
+        check(e.data[3] instanceof Boolean && e.data[3].valueOf()===true,'boxed worker round trip')
         trace.push(e.data[1]+' '+e.data[2])
         worker.terminate()
       }

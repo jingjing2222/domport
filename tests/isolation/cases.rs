@@ -292,6 +292,20 @@ pub fn lifetime() -> PortResult<()> {
     let callback = old.callback();
     let child = old.child(id(12), ORIGIN)?;
     let grandchild = child.child(id(13), "https://other.example")?;
+    let opaque = child.opaque_child(id(14))?;
+    assert_eq!(opaque.principal().origin, "null");
+    assert!(!opaque.principal().top_level && opaque.principal().app.is_none());
+    assert_eq!(opaque.storage(), Err(PortError::Denied));
+    assert_eq!(opaque.cache(), Err(PortError::Denied));
+    assert_eq!(opaque.check_lease(&lease()), Err(PortError::Denied));
+    assert_eq!(
+        opaque.check_script("http://app.example/x.js", b""),
+        Err(PortError::Denied)
+    );
+    assert_eq!(
+        opaque.callback().check(&child.opaque_child(id(15))?),
+        Err(PortError::Stale)
+    );
     let mut candidate = None;
     assert_eq!(
         surface.replace_with_policy(
@@ -316,7 +330,7 @@ pub fn lifetime() -> PortResult<()> {
     old.require_live()?;
     assert_eq!(surface.load_script("globalThis.value=8", ORIGIN)?, 4);
     let active = surface.policy()?;
-    for retired in [&old, &child, &grandchild] {
+    for retired in [&old, &child, &grandchild, &opaque] {
         assert_eq!(retired.require_live(), Err(PortError::Stale));
         assert_eq!(retired.callback().check(&active), Err(PortError::Stale));
         assert_eq!(
