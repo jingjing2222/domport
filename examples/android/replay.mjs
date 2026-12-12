@@ -1,3 +1,4 @@
+import { foreground, wakeEmulator } from './window.mjs'
 import { execFileSync } from 'node:child_process'
 import { writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -31,11 +32,8 @@ async function read(count) {
   }
   throw new Error('Missing provisional observations at step ' + count)
 }
-function capture(step) {
-  adb('shell', 'uiautomator', 'dump', tmp)
-  const xml = net('exec-out', 'cat', tmp)
-  save(step + '.xml', xml)
-  assert(xml.includes('package="' + pkg + '"'), 'App is not foreground')
+async function capture(step) {
+  const xml = await foreground(net, pkg, tmp, save, step)
   assert(!xml.includes('WebView'))
   const png = adb('exec-out', 'screencap', '-p')
   assert.equal(png.readUInt32BE(), 0x89504e47)
@@ -56,22 +54,23 @@ const installed = net('shell', 'pm', 'list', 'packages', pkg).split(/\r?\n/)
 if (installed.includes('package:' + pkg)) adb('uninstall', pkg)
 try {
   assert.match(net('install', '-t', apk), /Success/)
+  wakeEmulator(net)
   save('launch.txt', net('shell', 'am', 'start', '-W', '-n', pkg + '/dev.domport.example.MainActivity',
     '--es', 'buildSha', sha, '--es', 'runner', process.env.RUNNER ?? 'local-arm64'))
   const [created] = await read(1)
-  const before = capture('created')
+  const before = await capture('created')
   const [x, y, right, bottom] = bounds(before, /content-desc="Provisional blue view"/)
   assert.deepEqual([right - x, bottom - y], [created.data.widthPx, created.data.heightPx])
   const input = JSON.parse(readFileSync('contracts/fixtures/input.json'))
   tap(x + input.x * created.data.density, y + input.y * created.data.density)
   const updated = (await read(3))[2]
-  const after = capture('updated')
+  const after = await capture('updated')
   const [u, v, r, b] = bounds(after, /content-desc="Provisional blue view"/)
   assert.deepEqual([r - u, b - v], [updated.data.widthPx, updated.data.heightPx])
   const [l, t, w, h] = bounds(after, /text="dispose"/i)
   tap((l + w) / 2, (t + h) / 2)
   const rows = await read(4)
-  assert(!capture('disposed').includes('Provisional blue view'))
+  assert(!(await capture('disposed')).includes('Provisional blue view'))
   verify(rows, sha)
   // Exercise the Android posted-click queue separately from the UI tap.
   adb('shell', 'am', 'start', '-S', '-W', '-n', pkg + '/dev.domport.example.MainActivity', '--ez', 'testStaleRoot', 'true')

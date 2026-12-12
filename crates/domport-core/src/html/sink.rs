@@ -100,8 +100,12 @@ fn attribute_name(attr: &Attribute) -> String {
 fn add_attrs(doc: &mut Document, id: NodeId, attrs: Vec<Attribute>) -> PortResult<()> {
     for attr in attrs {
         let name = attribute_name(&attr);
-        if !doc.node_ref(id)?.attributes.contains_key(&name) {
-            doc.parsed_attribute(id, name, attr.value.to_string())?;
+        let ns = attr.name.ns.as_ref();
+        if doc
+            .attribute_ns(id, ns, attr.name.local.as_ref())?
+            .is_none()
+        {
+            doc.set_attribute_ns(id, ns, &name, Some(&attr.value))?;
         }
     }
     Ok(())
@@ -157,7 +161,7 @@ impl<A: DomAccess> TreeSink for Sink<A> {
 
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> Handle {
         let id = self.apply(|doc| {
-            let id = doc.allocate(NodeKind::Element(name.local.to_string()))?;
+            let id = doc.allocate_element(&name.local, &name.ns, true)?;
             add_attrs(doc, id, attrs)?;
             let mut metadata = self.metadata.borrow_mut();
             if flags.template {
@@ -228,6 +232,17 @@ impl<A: DomAccess> TreeSink for Sink<A> {
 
     fn set_quirks_mode(&self, mode: QuirksMode) {
         self.metadata.borrow_mut().quirks = Some(mode);
+        self.apply(|doc| {
+            if doc.document_node() == self.root {
+                use selectors::context::QuirksMode as CssMode;
+                doc.parser_quirks(match mode {
+                    QuirksMode::Quirks => CssMode::Quirks,
+                    QuirksMode::LimitedQuirks => CssMode::LimitedQuirks,
+                    QuirksMode::NoQuirks => CssMode::NoQuirks,
+                });
+            }
+            Ok(())
+        });
     }
     fn add_attrs_if_missing(&self, target: &Handle, attrs: Vec<Attribute>) {
         self.apply(|doc| add_attrs(doc, target.id, attrs));

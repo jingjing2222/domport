@@ -33,3 +33,19 @@ path = "tests/vm/probe.rs"
 [[example]]
 name = "bundle-probe"
 path = "../../tests/bundle/probe.rs"
+
+[[test]]
+name = "webidl"
+path = "../../tests/webidl/main.rs"
+
+[[example]]
+name = "webidl-probe"
+path = "../../tests/webidl/probe.rs"
+
+[[test]]
+name = "isolation"
+path = "../../tests/isolation/main.rs"
+
+[[example]]
+name = "isolation-probe"
+path = "../../tests/isolation/probe.rs"
