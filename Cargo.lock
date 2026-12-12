@@ -340,6 +340,7 @@ dependencies = [
  "ed25519-dalek",
  "encoding_rs",
  "flate2",
+ "libc",
  "rquickjs",
  "serde",
  "serde_json",

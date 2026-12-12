@@ -1,6 +1,8 @@
 //! Framework fixture transport and inspections. This entire module is
 //! omitted from host libraries unless explicitly built for framework tests.
 #![cfg(feature = "framework-fixtures")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub mod stack;
 mod transport;
 
 use crate::{

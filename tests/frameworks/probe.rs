@@ -1,6 +1,11 @@
 //! Exercise the same staged documents and observations as the mobile hosts.
 //! The platform tests independently drive real taps on native views.
-use domport_runtime::{contract::*, document::Surface};
+use domport_core::dom::Document;
+use domport_runtime::{
+    contract::*,
+    document::Surface,
+    vm::{Limits, Vm},
+};
 use serde_json::Value;
 use std::{env, fs, path::Path};
 
@@ -81,7 +86,11 @@ fn run(root: &Path, name: &str, index: usize) -> PortResult<()> {
     Ok(())
 }
 
-fn main() -> PortResult<()> {
+fn examine() -> PortResult<()> {
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    domport_runtime::web_integration::stack::verify("document", 4 * 1024 * 1024)
+        .map_err(PortError::Exception)?;
+    recursion()?;
     let directory = env::args_os().nth(1).unwrap();
     for (index, name) in ["react-client", "react-hydrate", "vue-client", "vue-hydrate"]
         .iter()
@@ -90,4 +99,66 @@ fn main() -> PortResult<()> {
         run(Path::new(&directory), name, index)?;
     }
     Ok(())
+}
+
+fn recursion() -> PortResult<()> {
+    assert_eq!(Limits::default().stack_bytes, 768 * 1024);
+    let vm = Vm::new(Document::new(
+        DocumentId {
+            surface: 1,
+            generation: 1,
+        },
+        Viewport {
+            width: 390.,
+            height: 844.,
+            scale: 2.,
+        },
+    )?)?;
+    vm.set_script_base("https://fixture.invalid/")?;
+    let recursive = "(function dive(n){ return 1 + dive(n + 1) })(0)";
+    let error = vm.execute(recursive).unwrap_err();
+    assert!(
+        matches!(error, PortError::Exception(ref msg) if msg.to_lowercase().contains("stack")),
+        "{error:?}"
+    );
+    assert_eq!(vm.eval::<i32>("6 * 7")?, 42);
+    vm.register_worker(
+        "https://fixture.invalid/check.js",
+        &format!(
+            r#"
+        let limit = 'unbounded'
+        try {{ {recursive} }}
+        catch (error) {{ if (/stack/i.test(error.message)) limit = 'bounded' }}
+        onmessage = event => postMessage(limit + ':' + (event.data * 7))
+    "#
+        ),
+    )?;
+    vm.execute(
+        r#"
+        let reply = ''
+        const worker = new Worker('./check.js')
+        worker.onmessage = e => { reply = e.data; worker.terminate() }
+        worker.onerror = e => { reply = 'error: ' + e.message }
+        worker.postMessage(6)
+    "#,
+    )?;
+    let start = std::time::Instant::now();
+    while start.elapsed().as_secs() < 5 && vm.eval::<bool>("reply === ''")? {
+        vm.run_tasks(start.elapsed().as_nanos() as u64)?;
+        std::thread::yield_now();
+    }
+    assert_eq!(vm.eval::<String>("reply")?, "bounded:42");
+    assert!(vm.take_diagnostics().is_empty());
+    eprintln!("document and worker recursion stopped; both recovered");
+    Ok(())
+}
+
+fn main() -> PortResult<()> {
+    std::thread::Builder::new()
+        .name("framework-document".to_owned())
+        .stack_size(4 * 1024 * 1024)
+        .spawn(examine)
+        .map_err(|_| PortError::Io)?
+        .join()
+        .expect("document probe panicked")
 }

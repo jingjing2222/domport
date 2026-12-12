@@ -7,7 +7,10 @@ publish.workspace = true
 
 
 [features]
-framework-fixtures = []
+framework-fixtures = ["dep:libc"]
+
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+libc = { version = "0.2", optional = true }
 
 [dependencies]
 domport-core.workspace = true
