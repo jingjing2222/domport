@@ -212,15 +212,22 @@
     func marker(_ descriptor: JSONRow, ready: Bool) async throws -> JSONRow {
         let end = now() + 18_000_000_000
         let expected = cleaned(descriptor["text"] as? String ?? "")
+        let probe = MountedMarker()
+        var last: JSONRow?
         while now() < end {
             guard let control = container, !failed, board?.failure != true else { throw ProbeError.lifecycle }
             if !ready || complete {
                 let measured: JSONRow?
                 if web != nil {
                     measured = try await webMarker(descriptor, requireEnabled: ready)
-                } else {
+                } else if peer.page != nil {
                     measured = try markerIn(control, matching: descriptor)
-                }
+                } else if let dom, let runtime {
+                    measured = try await probe.read(dom, runtime, descriptor)
+                } else if let board {
+                    measured = try boardMarker(board, descriptor, tap: ready)
+                } else { throw ProbeError.lifecycle }
+                last = measured
                 if let measured, let text = measured["text"] as? String, cleaned(text) == expected,
                    !expected.isEmpty || measured["background"] as? String == descriptor["background"] as? String {
                     let observed = try frameOf(measured["rect"])
@@ -230,7 +237,24 @@
             }
             try await Task.sleep(for: .milliseconds(6))
         }
+        var failure = probe.details
+        failure["kind"] = "markerMismatch"
+        failure["reason"] = probe.fault
+        failure["target"] = descriptor["rect"]
+        failure["tap"] = ready
+        if let last {
+            failure["last"] = last["rect"]
+            failure["lastSHA256"] = fingerprint(Data((last["text"] as? String ?? "").utf8))
+        }
+        events.append(failure)
         throw ProbeError.deadline
+    }
+
+    func confirm(_ reading: JSONRow) throws {
+        guard let dom, peer.page == nil else { return }
+        guard let scope = reading["scope"] as? JSONRow, let element = scope["element"] as? JSONRow,
+              dom.generation == element["generation"] as? UInt64,
+              dom.revision == element["revision"] as? UInt64 else { throw ProbeError.display }
     }
 
     func visible() throws {

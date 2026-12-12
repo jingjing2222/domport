@@ -167,6 +167,7 @@
                                                    "origin": absolute(0,0), "scale": scale, "start": String(start)])
             guard let evidence = reply["marker"] as? JSONRow, let stamp = evidence["latestNs"] as? String,
                   let latest = UInt64(stamp), start < latest, latest <= now() else { throw ProbeError.display }
+            try scene.confirm(live)
             return (reply, latest)
         }
         let sid = UInt64(peer.index)*2 + 1
@@ -233,6 +234,7 @@
         let hit = try frameOf(tap["rect"])
         try await scene.fonts()
         guard CGRect(origin: .zero, size: frame.size).contains(hit) else { throw ProbeError.input }
+        try scene.confirm(tap)
         output["tap"] = ["x": hit.midX, "y": hit.midY]
         window.onContact = { [weak self] touch in
             guard let self else { return }
@@ -242,7 +244,12 @@
         }
         let pictures = try await scene.imageFrames()
         let commandProof = try await command(socket, ["op": "tap", "point": absolute(hit.midX,hit.midY),
-                                                     "images": pictures, "origin": absolute(0,0), "scale": scale])
+                                                     "images": pictures, "origin": absolute(0,0), "scale": scale,
+                                                     "marker": tap])
+        if tap["scope"] != nil {
+            guard let actual = commandProof["tapMarker"] as? JSONRow else { throw ProbeError.input }
+            output["tapMarker"] = actual
+        }
         if !pictures.isEmpty {
             guard let images = commandProof["images"] as? [JSONRow], images.count == pictures.count
             else { throw ProbeError.display }

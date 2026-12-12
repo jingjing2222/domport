@@ -66,15 +66,24 @@ function inputs(source, assets, schedule) {
   return [...files, ...selected]
 }
 
-// Run only on the temporary SDK copy. The shipping target has no benchmark
-// clocks. Correlate the exact document-thread pointerdown call with the
-// independently sampled UIScrollView positions on the UI thread.
+// Only the disposable SDK can request a revision-bound scene observation.
+// The shipping target has neither this diagnostic API nor benchmark clocks.
 export function instrument(ios) {
   const file = join(ios,'Runtime/DocumentThread.swift')
   const before = readFileSync(file,'utf8')
   const call = 'let status = dp_pointer(handle, sample)'
   assert.equal(before.split(call).length,2)
-  writeFileSync(file,before.replace(call,[
+  const runtime = join(ios,'Runtime/DomportDocumentRuntime.swift')
+  const source = readFileSync(runtime,'utf8')
+  const command = 'enum DocumentCommand: Sendable {'
+  const dispatch = 'switch command {'
+  for (const tag of [command, dispatch]) assert.equal(before.split(tag).length,2)
+  assert(!source.includes('SceneReading'))
+  const observed = before
+    .replace(command, command+'\n    case scene(SceneReading)')
+    .replace(dispatch, dispatch+'\n        case .scene(let observation):\n            observation.read(handle)\n            return')
+  writeFileSync(runtime,source+'\n'+swift('Observer'))
+  writeFileSync(file,observed.replace(call,[
     'let pointerStart = DispatchTime.now().uptimeNanoseconds',call,
     'let elapsed = DispatchTime.now().uptimeNanoseconds - pointerStart',
     'if status == DP_OK && pointer.phase == DP_POINTER_DOWN {',
@@ -91,7 +100,7 @@ export function prepareBuild({ work, assets: source, schedule, unsigned = false,
   const files = inputs(source, assets, schedule)
   const probe = !schedule.trials.length
   const scenes = { files, instrument, app: probe ? swift('Geometry','Viewport') :
-    swift('Geometry','Fonts','Peer','Native','Host','Controller'),
+    swift('Geometry','Fonts','Peer','Native','Scope','Host','Controller'),
     ui: probe ? swift('ViewportTest') : swift('Pixels','UITests') }
   const built = build({ work, assets, schedule, appId, physical: schedule.physical, sha: schedule.sha, unsigned, scenes })
   return { ...built, appId, sha:schedule.sha }

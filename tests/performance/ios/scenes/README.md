@@ -48,6 +48,17 @@ A missing, ambiguous or mismatched file remains explicitly unverified.
 Canvas pixels and fallback candidate strings are used only in process.
 When a web font is loaded, both its original and decoded hashes are kept.
 
+For web scenes, the temporary SDK reads a selector against the exact
+acknowledged generation and revision. The selector identifies views in
+the mounted UIKit tree. The harness reads the attached labels and button
+titles, includes their visible bounds and colors, and checks each cropped
+region for ink in the same OS screenshot as its enclosing marker. The
+pre-tap screenshot receives the same checks. Generated list labels and
+text in child frames still draw and have separate pixel evidence. Their
+text is excluded from the enclosing element's authored text. A stale,
+detached, ambiguous or incomplete subtree fails the measurement. The
+observer and header are absent from shipping and standalone startup builds.
+
 Every row is copied from the sandbox before calling the shared collector.
 The source index binds those immutable bytes to the build, cell and observed
 viewport. Replay checks each copy and the timing and identity evidence,

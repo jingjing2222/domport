@@ -93,8 +93,10 @@ func cleaned(_ text: String) -> String { text.split(whereSeparator: \.isWhitespa
         } catch { failure = true }
     }
 
-    private func box(_ item: JSONRow, frame: CGRect) throws -> UIView {
-        let box = UIView(frame: frame)
+    private func box(_ item: JSONRow, frame: CGRect, provenance: PaintOrigin?) throws -> UIView {
+        let box = PaintedBox(frame: frame)
+        box.provenance = provenance
+        if provenance != nil { box.foreground = try colorOf(item["color"]) }
         box.backgroundColor = try colorOf(item["background"])
         box.layer.cornerRadius = CGFloat(truncating: item["radius"] as? NSNumber ?? 0)
         let borders = item["borders"] as? [JSONRow] ?? []
@@ -122,13 +124,15 @@ func cleaned(_ text: String) -> String { text.split(whereSeparator: \.isWhitespa
         let scroll = peer.view["scroll"] as? JSONRow
         let clip = try scroll.map { try frameOf($0["rect"]) }
         for child in subviews { child.removeFromSuperview() }
-        for item in items {
+        for (index, item) in items.enumerated() {
+            let source = peer.page == nil ? try PaintOrigin(item, at: index) : nil
             let r = try frameOf(item["rect"])
             if let clip, r.minY >= clip.minY && r.minX >= clip.minX && r.maxX <= clip.maxX { continue }
             let node: UIView
             switch item["kind"] as? String {
             case "text":
-                let label = UILabel(frame: r)
+                let label = PaintedLabel(frame: r)
+                label.provenance = source
                 label.font = peer.fonts.font(item)
                 label.textColor = try colorOf(item["color"])
                 label.semanticContentAttribute = item["direction"] as? String == "rtl" ? .forceRightToLeft : .forceLeftToRight
@@ -140,7 +144,7 @@ func cleaned(_ text: String) -> String { text.split(whereSeparator: \.isWhitespa
                 } else { label.text = text }
                 node = label
             case "box":
-                node = try box(item, frame: r)
+                node = try box(item, frame: r, provenance: source)
             case "image":
                 guard let digest = item["sha256"] as? String,
                       let image = UIImage(data: try checkedBlob(digest,in:peer.assets)) else { throw ProbeError.preparation }

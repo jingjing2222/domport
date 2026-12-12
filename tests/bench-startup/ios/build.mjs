@@ -17,7 +17,7 @@ const edit = (name, fn) => {
   writeFileSync(name, value)
 }
 
-function headers(work) {
+function headers(work, scenes) {
   const src = 'crates/domport-ffi/src/'
   const columns = {
     DomportCore: ['contracts/include/domport.h', src + 'extensions/domport_extensions.h'],
@@ -31,6 +31,7 @@ function headers(work) {
     const path = src + name + '/domport_' + name + '.h'
     if (existsSync(join(root, path))) columns.DomportCore.push(path)
   }
+  if (scenes) columns.DomportCore.push('tests/performance/scenes/observer.h')
   const include = join(work, 'headers')
   mkdirSync(include)
   const modules = []
@@ -85,7 +86,7 @@ export function build({ work, assets, sha, physical, appId, schedule, unsigned =
   const sample = join(work, 'examples/ios')
   const framework = join(ios, 'Runtime/DomportCore.xcframework')
   const archive = join(targetDir, target, 'release/libdomport.a')
-  invoke(work, 'xcodebuild', ['-create-xcframework', '-library', archive, '-headers', headers(work), '-output', framework])
+  invoke(work, 'xcodebuild', ['-create-xcframework', '-library', archive, '-headers', headers(work, scenes), '-output', framework])
   const app = join(ios, 'RuntimeTests/App')
   const project = join(sample, 'DomportPlayground.xcodeproj')
   writeFileSync(join(sample, 'App/Playground.swift'), '')

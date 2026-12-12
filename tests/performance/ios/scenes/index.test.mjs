@@ -52,7 +52,16 @@ test('temporary pointer timing surrounds only the single real dispatch',t=>{
   const original=readFileSync(new URL('../../../../platforms/ios/Runtime/DocumentThread.swift',import.meta.url),'utf8')
   mkdirSync(join(root,'Runtime'))
   writeFileSync(temp,original)
+  const runtime=join(root,'Runtime/DomportDocumentRuntime.swift')
+  const originalRuntime=readFileSync(new URL('../../../../platforms/ios/Runtime/DomportDocumentRuntime.swift',import.meta.url),'utf8')
+  assert(!originalRuntime.includes('dp_scene_observe'))
+  writeFileSync(runtime,originalRuntime)
   instrument(root)
+  const observed=readFileSync(runtime,'utf8')
+  assert.equal(observed.match(/dp_scene_observe\(/g).length,1)
+  assert.match(observed,/dp_release_buffer\(buffer.token\)/)
+  assert.match(observed,/inbox.send\(\.scene/)
+  assert.match(readFileSync(temp,'utf8'),/case \.scene\(let observation\):\s+observation.read\(handle\)\s+return/)
   const code=readFileSync(temp,'utf8')
   assert.equal(code.match(/dp_pointer\(handle, sample\)/g).length,1)
   assert(code.indexOf('let pointerStart')<code.indexOf('dp_pointer(handle, sample)'))
@@ -204,4 +213,53 @@ test('offline calibration binds each device phase, script and screen observation
     row=>{row.calibration.before.tap.rect[0]=2},
     row=>{row.calibration.before.documentScale=0}
   ]) assert.throws(()=>verifyIOS(fixture(edit)))
+})
+
+test('web markers require an exact current UIKit subtree with separate label evidence',t=>{
+  const make=(host,change=()=>{})=>capture(t,row=>{
+    Object.assign(row.trial,{host,source:'web',scene:'wordpress'})
+    row.events=[{kind:'mount',generation:2,revision:4,time:ms(156)}]
+    const field='#173224ff', link='#13432fff'
+    function label(view,text,color,owner,frameDepth=0,marker=false) {
+      return {view,text,color,owner,marker,frameDepth,rect:[10,18,32,16],
+        pixelSHA256:'a'.repeat(64),ink:31,area:1000}
+    }
+    function region(rect,text,labels) {
+      const element={tag:'aside',selector:'#region',id:'region',view:'3'}
+      if(host==='domport')Object.assign(element,{generation:2,revision:4,layout:[...rect]})
+      return {rect,text,color:field,scope:{host,element,labels}}
+    }
+    const before=row.display.before,after=row.display.after
+    Object.assign(before,region(before.rect,'Walks Trail',[
+      label('4','Walks',link,true),label('5','1.',field,false,0,true),
+      label('6','Trail',field,true),label('7','Forecast',field,false,1),
+    ]))
+    Object.assign(after,region(after.rect,'1',[label('15','1',field,true)]))
+    row.tapMarker={...region([4,2,172,46],'Go',[label('9','Go',field,true)]),
+      pixelSHA256:'c'.repeat(64),ink:31}
+    change(row,before.scope.labels)
+  })
+  for(const host of ['native','domport']) {
+    const valid=make(host)
+    assert.deepEqual(verifyIOS(valid),valid.rows)
+    for(const edit of [
+      (_,labels)=>{labels[3].owner=true},
+      (_,labels)=>{labels[1].marker=false},
+      (_,labels)=>{labels[2].view=labels[0].view},
+      (_,labels)=>{labels[2].rect[1]=60},
+      (_,labels)=>{labels[2].color='#000000ff'},
+      (_,labels)=>{labels[2].text='Different text'},
+      (_,labels)=>{labels[2].ink=0},
+      (_,labels)=>{labels[3].ink=labels[3].area},
+      (_,labels)=>{delete labels[0].pixelSHA256},
+      row=>{delete row.tapMarker},
+      row=>{row.tapMarker.scope.labels[0].ink=0},
+      row=>{row.tapMarker.rect[0]+=1}
+    ])assert.throws(()=>verifyIOS(make(host,edit)))
+  }
+  for(const edit of [
+    row=>{row.events.push({kind:'mount',generation:2,revision:5,time:ms(162)})},
+    row=>{row.display.after.scope.element.generation=1},
+    row=>{row.display.before.scope.element.layout[1]+=5},
+  ])assert.throws(()=>verifyIOS(make('domport',edit)))
 })

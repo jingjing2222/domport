@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { artifact, digest } from '../../../harness/evidence.mjs'
 import { applicationId } from '../../../e2e/full/devices/identity.mjs'
 import { attributeFootprints } from '../instruments.mjs'
+import { verifyScope } from '../../scenes/scope.mjs'
 
 const hash = /^[0-9a-f]{64}$/
 const positive = n => Number.isFinite(n) && n>0
@@ -108,6 +109,21 @@ function check(row,viewport) {
       assert(marker.visualViewport.every(positive))
       assert.deepEqual(marker.visualViewport.map(Math.round),marker.viewport)
     }
+  }
+  if (trial.source==='web' && trial.host!=='webview') {
+    for (const [marker,when] of [[display.before,clock.body],[row.tapMarker,down.hardwareNs],[display.after,clock.response]]) {
+      const scope=verifyScope(marker,trial.host,row.events,viewport)
+      if (trial.host==='domport') {
+        const mounted=row.events.filter(e=>e.kind==='mount' && time(e.time)<=time(when)).at(-1)
+        assert(mounted && String(mounted.generation)===String(scope.element.generation)
+          && String(mounted.revision)===String(scope.element.revision),'Stale UIKit scene receipt')
+      }
+      assert.match(marker.pixelSHA256,hash)
+      assert(positive(marker.ink))
+      for (const label of scope.labels) assert(Number.isSafeInteger(label.area)&&label.ink<label.area)
+    }
+    const [x,y,w,h]=row.tapMarker.rect
+    assert(close(x+w/2,row.tap.x)&&close(y+h/2,row.tap.y))
   }
   const fonts = new Set(row.environment.fonts)
   const files = new Set()
