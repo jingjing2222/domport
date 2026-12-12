@@ -233,11 +233,12 @@ export function dependencies(index,contents,explicit=[]) {
         if (a.style) style(a.style,add,'declarationList')
         if (tag==='style') style(body,add)
         if (tag==='script') {
-          if (a.type?.toLowerCase()==='importmap') {
+          const scriptType=(a.type??'').replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g,'').toLowerCase()
+          if (scriptType==='importmap') {
             check(!sawMap && !sawScript && !a.src,'late or multiple import maps need a bundled entry')
             imports=installMap(index,body,base)
             sawMap=true
-          } else if (!a.type || /^(?:module|(?:text|application)\/(?:java|ecma)script)$/i.test(a.type)) {
+          } else if (!scriptType || /^(?:module|(?:text|application)\/(?:java|ecma)script)$/.test(scriptType)) {
             sawScript=true
             if (a.src || a.href) add(a.src??a.href,'script')
             else script(body,add,resolve,worker)

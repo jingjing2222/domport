@@ -56,6 +56,7 @@ test('missing HTML, stylesheets, CSS imports, fonts, pictures, modules and publi
       '<script>new Worker("./missing-worker.js")</script>',
       '<script type="module">new Worker(new URL("./bad.js",import.meta.url))</script>',
       '<script type="module" src="tile.svg"></script>',
+      '<script type=" MoDule " src="missing-file.js"></script>',
       '<link rel="stylesheet" href="first.json">',
       '<style>@import url("tile.svg");</style>',
       '<script src="https://another.test/code.js"></script>', '<img src="/private/user.json">',
