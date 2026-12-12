@@ -93,7 +93,12 @@ export async function open(device,site,scripting,record = () => {}) {
       await read('focus '+selector,[selector],p => p.generation === item.generation &&
         p.nodes[selector]?.native?.focused,{timeout:6500,present:false,quiet:true})
     }
-    await command('edit',{generation:item.generation,node:item.node,value})
+    const edited = await command('edit',{generation:item.generation,node:item.node,value})
+    if (platform === 'android') {
+      const settled = edited.events.at(-1)
+      assert.equal(settled.type,'ime-hidden')
+      assert(settled.frames>=3 && settled.height>0)
+    }
     return item
   }
   async function screenshot() {

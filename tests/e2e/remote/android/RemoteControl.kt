@@ -2,6 +2,8 @@ package dev.domport.example
 
 import android.content.Context
 import android.graphics.Rect
+import android.os.SystemClock
+import android.view.WindowInsets
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -156,14 +158,51 @@ class RemoteControl(private val host: DomportView, private val runtime: NativeRu
                 check(connection.setSelection(0,editor.length()))
                 check(connection.commitText(request.getString("value"),1))
                 check(editor.text.toString() == request.getString("value"))
-                (host.context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
-                    .hideSoftInputFromWindow(editor.windowToken,0)
                 event("edit","id" to request.getLong("node"))
+                finishEdit(editor)
+                return
             }
             "dispose" -> { host.dispose(); stopped = true }
             else -> error("Unknown command")
         }
         respond()
+    }
+
+    // InputConnection.commitText completes before the keyboard animation.
+    // Wait for the visible viewport and window position to settle. Otherwise
+    // the next physical tap can be swallowed by the closing IME or hit the
+    // pre-resize coordinates. Never retry an activation.
+    private fun finishEdit(editor: EditText) {
+        val keyboard = host.context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        val deadline = SystemClock.uptimeMillis() + 6000
+        val origin = IntArray(2)
+        var previous: List<Int>? = null
+        var stable = 0
+        var lastHide = 0L
+        fun frame() {
+            if (stopped) return
+            val now = SystemClock.uptimeMillis()
+            if (now >= deadline) return failure(IllegalStateException("IME did not settle"))
+            val insets = host.rootWindowInsets
+            val visible = insets == null || insets.isVisible(WindowInsets.Type.ime()) ||
+                insets.getInsets(WindowInsets.Type.ime()).bottom > 0
+            if (lastHide == 0L || (visible && now - lastHide > 400)) {
+                keyboard.hideSoftInputFromWindow(editor.windowToken, 0)
+                lastHide = now
+            }
+            val bounds = Rect()
+            host.getWindowVisibleDisplayFrame(bounds)
+            host.getLocationOnScreen(origin)
+            val size = listOf(origin[0], origin[1], host.width, host.height, bounds.top, bounds.bottom)
+            stable = if (!visible && previous == size && !host.isLayoutRequested &&
+                !editor.isLayoutRequested && now - lastHide >= 250) stable + 1 else 0
+            previous = size
+            if (stable >= 3) {
+                event("ime-hidden","frames" to stable,"height" to host.height)
+                respond()
+            } else host.postOnAnimation { frame() }
+        }
+        host.postOnAnimation { frame() }
     }
 
     private fun target(request: JSONObject): View {
@@ -177,13 +216,13 @@ class RemoteControl(private val host: DomportView, private val runtime: NativeRu
             val node = nodes.optJSONObject(selector) ?: continue
             val view = host.nativeView(node.getLong("id")) ?: continue
             val box = Rect()
-            val visible = view.getGlobalVisibleRect(box)
+            val visible = view.getLocalVisibleRect(box)
             val position = IntArray(2)
             view.getLocationOnScreen(position)
             val native = JSONObject().put("class",view.javaClass.name).put("handle",System.identityHashCode(view))
                 .put("attached",view.isAttachedToWindow).put("focused",view.isFocused)
                 .put("x",position[0]).put("y",position[1]).put("w",view.width).put("h",view.height)
-                .put("visible",visible && view.isShown).put("cx",box.centerX()).put("cy",box.centerY())
+                .put("visible",visible && view.isShown).put("cx",position[0]+box.centerX()).put("cy",position[1]+box.centerY())
             // Only expose editable contents when an explicitly public control was requested.
             if (view is EditText) {
                 if (selector == "#root #note") native.put("text",view.text.toString())
