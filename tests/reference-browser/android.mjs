@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { withAndroidOrigin } from '../sites/wordpress/site.mjs'
 import { check, command, pins, withBuild } from './device.mjs'
 import { collect } from './collect.mjs'
+import { androidImage } from '../harness/evidence.mjs'
 
 async function build(dir, packageId) {
   const sdk = process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT
@@ -43,18 +44,33 @@ async function build(dir, packageId) {
   return apk
 }
 
-export async function android(server, out, suite) {
+export function android(server, out, suite) {
+  return run(server, out, suite, false)
+}
+
+export function developmentAndroid(server, out, suite, stage) {
+  assert.equal(stage, 'integration')
+  return run(server, out, suite, true)
+}
+
+async function run(server, out, suite, development) {
   const serial = process.env.ANDROID_SERIAL
   assert.match(serial, /^emulator-\d+$/, 'Select the isolated Android emulator')
   const adb = (...args) => command('adb', ['-s', serial, ...args])
   assert.equal(await adb('shell','getprop','ro.kernel.qemu'), '1')
   const buildId = await adb('shell','getprop','ro.build.fingerprint')
-  const pin = pins.android.avdImages.find(entry => entry.fingerprint === buildId)
+  const pin = development ? androidImage({
+    stage:'integration', osBuild:buildId, abi:await adb('shell','getprop','ro.product.cpu.abi'),
+    screen:await adb('shell','wm','size'), density:await adb('shell','wm','density')
+  }) : pins.android.avdImages.find(entry => entry.fingerprint === buildId)
   assert.ok(pin, 'Unpinned system image')
   const info = await adb('shell','dumpsys','webviewupdate')
   const version = /Current WebView package \(name, version\): \(([^,]+), ([\d.]+)\)/.exec(info)
   assert.ok(version, 'System WebView package missing')
-  assert.equal(version[2], pin.baseWebView)
+  if (development && pin.smoke) {
+    assert.equal(version[1], 'com.google.android.webview')
+    assert.match(version[2], /^\d+\.\d+\.\d+\.\d+$/)
+  } else assert.equal(version[2], pin.baseWebView)
   return withBuild(async ({ dir, packageId }) => {
     const apk = await build(dir, packageId)
     assert.match(await adb('install','-t',apk), /Success/)
