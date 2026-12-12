@@ -6,6 +6,7 @@ val accessibilityProbe = providers.gradleProperty("domportAccessibilityProbe").i
 val imeProbe = providers.gradleProperty("domportImeProbe").isPresent
 val scrollProbe = providers.gradleProperty("domportScrollProbe").isPresent
 val bridgeProbe = providers.gradleProperty("domportBridgeProbe").isPresent
+val urlProbe = providers.gradleProperty("domportURLProbe").orNull
 val layoutProbe = providers.gradleProperty("domportLayoutProbe").isPresent
 android {
     namespace = "dev.domport.example"
@@ -16,6 +17,7 @@ android {
             accessibilityProbe -> "dev.domport.accessibilityprobe"
             imeProbe -> "dev.domport.imeprobe"
             scrollProbe -> "dev.domport.scrollprobe"
+            urlProbe != null -> "dev.domport.urlprobe"
             layoutProbe -> "dev.domport.layoutprobe"
             bridgeProbe -> "dev.domport.bridgeprobe"
             else -> "dev.domport.playground"
@@ -45,9 +47,15 @@ android {
                 java.srcDir("../../tests/ime/android")
             }
             scrollProbe -> {
-                require(!provisional && !bridgeProbe && !layoutProbe)
+                require(!provisional && !bridgeProbe && !layoutProbe && urlProbe == null)
                 assets.srcDir("../../tests/scroll/assets")
                 java.srcDir("../../tests/scroll/android")
+            }
+            urlProbe != null -> {
+                require(!provisional && !bridgeProbe && !layoutProbe && project.hasProperty("domportRemoteTestCA"))
+                require(file(urlProbe).resolve("navigation.json").isFile)
+                assets.srcDir(urlProbe)
+                java.srcDir("../../tests/url/hosts/android")
             }
             layoutProbe -> {
                 require(!provisional && !bridgeProbe)

@@ -15,6 +15,10 @@ enum DocumentCommand: Sendable {
     case scroll(NativePosition)
     case ack(generation: UInt64, revision: UInt64, applied: Bool)
     case frame
+#if canImport(DomportRemoteCore)
+    case remote(RemoteCommand)
+    case remoteTick
+#endif
 }
 
 enum DocumentOutput: Sendable {
@@ -25,6 +29,9 @@ enum DocumentOutput: Sendable {
     case editors(EditorPlan)
     case accessibility(AccessibilityPlan)
     case processed(generation: UInt64, ScrollObservation)
+#if canImport(DomportRemoteCore)
+    case navigation(DomportNavigation)
+#endif
     case batch(generation: UInt64, batch: MountBatch, images: [UInt64: DomportImage], byteCount: Int)
 }
 
@@ -61,10 +68,19 @@ final class DocumentInbox: @unchecked Sendable {
         lock.unlock()
     }
 
-    private func next() -> DocumentCommand? {
+    private func next(until deadline: Date?) -> DocumentCommand? {
         lock.lock()
         defer { lock.unlock() }
-        while !stopped && commands.isEmpty { lock.wait() }
+        while !stopped && commands.isEmpty {
+#if canImport(DomportRemoteCore)
+            if let deadline {
+                if deadline.timeIntervalSinceNow <= 0 { return .remoteTick }
+                _ = lock.wait(until: deadline)
+                continue
+            }
+#endif
+            lock.wait()
+        }
         return stopped ? nil : commands.removeFirst()
     }
 
@@ -75,7 +91,7 @@ final class DocumentInbox: @unchecked Sendable {
                 DispatchQueue.main.async { deliver(output) }
             })
             if session.create(surface, viewport) {
-                while let command = next() {
+                while let command = next(until: session.deadline) {
                     autoreleasepool { session.perform(command) }
                 }
             }
@@ -84,6 +100,7 @@ final class DocumentInbox: @unchecked Sendable {
         }
         thread.name = "Domport.Document.\(surface)"
         thread.qualityOfService = .userInitiated
+        thread.stackSize = 4 * 1024 * 1024
         thread.start()
     }
 }
@@ -105,6 +122,12 @@ private struct Session {
     let deliver: (DocumentOutput) -> Void
     var handle: DpHandle = 0
     var generation: UInt64 = 0
+#if canImport(DomportRemoteCore)
+    var navigation = RemoteNavigation()
+    var deadline: Date? { navigation.wake }
+#else
+    var deadline: Date? { nil }
+#endif
     var lastRead: UInt64 = 0
     var awaitingAck = false
     var requestedFrame = false
@@ -141,6 +164,12 @@ private struct Session {
 
     mutating func perform(_ command: DocumentCommand) {
         switch command {
+#if canImport(DomportRemoteCore)
+        case .remote(let request):
+            guard check(navigation.send(request, handle: handle), "navigation") else { return }
+        case .remoteTick:
+            break
+#endif
         case .resize(let viewport):
             guard check(dp_resize(handle, viewport.native), "resize") else { return }
         case .load(let document, let kind):
@@ -156,10 +185,16 @@ private struct Session {
             // A failed candidate leaves the old generation and pending ACK intact.
             guard check(status, "load") else { return }
             commit(next, trusted: nil)
+#if canImport(DomportRemoteCore)
+            navigation.replaced()
+#endif
         case .trusted(let input):
             var next: UInt64 = 0
             guard check(input.load(handle: handle, generation: &next), "trustedLoad") else { return }
             commit(next, trusted: input.trust)
+#if canImport(DomportRemoteCore)
+            navigation.replaced()
+#endif
         case let .reply(call, response):
             guard call.raw.generation == generation, trust?.isLive == true else { return }
             let status = call.complete(response, handle: handle)
@@ -219,6 +254,9 @@ private struct Session {
             }
             guard check(status, "click") else { return }
             emit(.deliveredTap(tap))
+#if canImport(DomportRemoteCore)
+            navigation.pollAfterInput()
+#endif
             observeRead()
         case let .ack(batchGeneration, revision, applied):
             let status = dp_ack(handle, batchGeneration, revision, applied ? 1 : 0)
@@ -231,10 +269,34 @@ private struct Session {
         case .frame:
             requestedFrame = true
         }
+#if canImport(DomportRemoteCore)
+        if let wake = navigation.wake, wake <= Date() { advanceNavigation() }
+#endif
         // Promise jobs may produce work with no mount or while awaiting an ACK.
         drainExtensions()
         flush()
     }
+
+#if canImport(DomportRemoteCore)
+    mutating func advanceNavigation() {
+        // Yield to input and cancellation between bounded runs of ready work.
+        for _ in 0..<16 {
+            let (status, event) = navigation.step(handle)
+            guard check(status, "remoteStep") else { return }
+            if let event {
+                if event.kind == .commit {
+                    guard event.generation > generation else { return }
+                    commit(event.generation, trusted: nil)
+                }
+                if event.generation == 0 || event.generation == generation || event.kind == .start {
+                    deliver(.navigation(event))
+                }
+            }
+            if navigation.wake != .distantPast { break }
+        }
+        if generation > 0 { observeRead() }
+    }
+#endif
 
     mutating func commit(_ next: UInt64, trusted: DocumentTrust?) {
         trust?.revoke()

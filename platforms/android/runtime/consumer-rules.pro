@@ -2,3 +2,4 @@
 -keep class dev.domport.ScrollNative { *; }
 -keep class dev.domport.EditorNative { *; }
 -keep class dev.domport.AccessibilityNative { *; }
+-keep class dev.domport.RemoteNative { *; }

@@ -124,7 +124,12 @@ import UIKit
     defer { p.host.dispose() }
     p.layout()
     #expect(throws: HostFailure.self) { try p.host.open("missing") }
+#if canImport(DomportRemoteCore)
+    #expect(throws: HostFailure.self) { try p.host.loadURL(URL(fileURLWithPath: "/document.html")) }
+    #expect(throws: HostFailure.self) { try p.host.loadURL(URL(string: "https://user@test.invalid/")!) }
+#else
     #expect(throws: HostFailure.self) { try p.host.loadURL(p.base) }
+#endif
     let html = "<!doctype html><div style='width:89px;height:9px'></div>"
     try p.host.load(LocalDocument(baseURL: p.base, content: Data(html.utf8)))
     try await p.wait { p.acknowledgements == 1 }
