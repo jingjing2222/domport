@@ -138,7 +138,7 @@ fn separate_touches_release_capture_and_passive_handlers_cannot_cancel() -> Port
 
 #[test]
 fn mobile_fixture_uses_inverse_coordinates_and_reports_native_inertia() -> PortResult<()> {
-    let (vm, mut pointer) = fixture(include_str!("fixture.js"))?;
+    let (vm, mut pointer) = fixture(include_str!("assets/fixture.js"))?;
     vm.enable_native_scroll()?;
     let mut sequence = 0;
     let mut hit = pointer.hit;
