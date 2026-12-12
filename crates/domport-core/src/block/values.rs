@@ -118,20 +118,7 @@ impl BoxStyle {
     }
 }
 
-fn length(value: &str, available: f32) -> Option<f32> {
-    use cssparser::{Parser, Token};
-    if value.is_empty() {
-        return None;
-    }
-    let mut parser = Parser::new(value);
-    let n = match parser.next().ok()? {
-        Token::Number { value, .. } if *value == 0. => 0.,
-        Token::Dimension { value, unit, .. } if unit.eq_ignore_ascii_case("px") => *value,
-        Token::Percentage { unit_value, .. } => *unit_value * available,
-        _ => return None,
-    };
-    (n.is_finite() && parser.is_exhausted()).then_some(n)
-}
+use crate::style::used_length as length;
 
 pub(super) fn color(value: &str) -> Option<u32> {
     if value.is_empty() {

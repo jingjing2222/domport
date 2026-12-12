@@ -1,7 +1,6 @@
 //! One document-thread owner for the DOM, synchronous layout and native diffs.
 //! Node handles are scoped by DocumentId. A detached subtree still has the same
 //! DOM identities, attributes and listeners, even if its views were destroyed.
-mod inline;
 mod tree;
 pub use tree::TextAppend;
 
@@ -9,8 +8,8 @@ use crate::block::{BlockLayout, LayoutStats};
 use crate::contract::*;
 use crate::events::Listeners;
 use crate::mount::MountState;
+use crate::style::{ComputedStyle, DeclarationBlock as Declarations, StyleEngine, StyleStats};
 use crate::text::{NativeTextBackend, NativeTextPort, ParagraphLayout, TextStats};
-use inline::Declarations;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -57,11 +56,12 @@ pub enum MutationKind {
 pub(crate) struct Tree {
     pub nodes: HashMap<NodeId, NodeSnapshot>,
     styles: HashMap<NodeId, Declarations>,
+    computed: StyleEngine,
 }
 
 impl Tree {
     pub fn style(&self, id: NodeId, name: &str) -> &str {
-        self.styles.get(&id).map_or("", |s| s.get(name))
+        self.computed.cached(id).map_or("", |style| style.get(name))
     }
 
     pub fn ancestors(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
@@ -231,8 +231,99 @@ impl Document {
         self.listeners.contains(kind, listener)
     }
 
-    fn update_layout(&mut self) -> PortResult<()> {
+    pub fn inline_style(&self, id: NodeId) -> Option<&Declarations> {
+        self.tree.styles.get(&id)
+    }
+
+    pub fn set_style_property(
+        &mut self,
+        node: NodeId,
+        name: &str,
+        value: &str,
+        priority: &str,
+    ) -> PortResult<()> {
+        self.require_element(node)?;
+        let styles = self.tree.styles.entry(node).or_default();
+        if styles.set_property(name, value, priority) {
+            let serialized = styles.serialize();
+            self.store_attribute(node, "style".into(), Some(serialized));
+        }
+        Ok(())
+    }
+
+    pub fn set_style_base_url(&mut self, url: &str) -> PortResult<()> {
         self.check()?;
+        self.tree.computed.set_base_url(url)?;
+        self.render_dirty = true;
+        Ok(())
+    }
+
+    pub(crate) fn parser_namespace(&mut self, id: NodeId, ns: &str) {
+        self.tree.computed.set_namespace(id, ns)
+    }
+
+    pub(crate) fn parser_quirks(&mut self, mode: selectors::context::QuirksMode) {
+        self.tree.computed.set_quirks_mode(mode)
+    }
+
+    pub fn style_stats(&self) -> StyleStats {
+        self.tree.computed.stats()
+    }
+
+    /// Keep the CSSOM and caches inside their owning generation. Matching
+    /// borrows the existing DOM only for the duration of the update.
+    fn resolve_styles(&mut self, viewport: Viewport) -> PortResult<()> {
+        self.check()?;
+        if self.tree.computed.is_current(self, viewport) {
+            return Ok(());
+        }
+        let mut engine = std::mem::take(&mut self.tree.computed);
+        let updates = engine.update(self, viewport);
+        self.tree.computed = engine;
+        for node in updates? {
+            self.invalidate(node);
+        }
+        Ok(())
+    }
+
+    pub fn styles(&mut self) -> PortResult<&StyleEngine> {
+        self.resolve_styles(self.viewport)?;
+        Ok(&self.tree.computed)
+    }
+    pub fn styles_mut(&mut self) -> PortResult<&mut StyleEngine> {
+        self.resolve_styles(self.viewport)?;
+        self.render_dirty = true;
+        Ok(&mut self.tree.computed)
+    }
+    pub fn computed_style(&mut self, id: NodeId) -> PortResult<&ComputedStyle> {
+        self.require_element(id)?;
+        self.styles()?.cached(id).ok_or(PortError::NotFound)
+    }
+    pub fn pseudo_style(&mut self, id: NodeId, pseudo: &str) -> PortResult<ComputedStyle> {
+        self.require_element(id)?;
+        self.resolve_styles(self.viewport)?;
+        self.tree.computed.pseudo(self, id, pseudo)
+    }
+    pub fn query_selector_all(&self, root: NodeId, text: &str) -> PortResult<Vec<NodeId>> {
+        self.tree.computed.query(self, root, text, false)
+    }
+    pub fn query_selector(&self, root: NodeId, text: &str) -> PortResult<Option<NodeId>> {
+        Ok(self
+            .tree
+            .computed
+            .query(self, root, text, true)?
+            .into_iter()
+            .next())
+    }
+    pub fn matches(&self, id: NodeId, text: &str) -> PortResult<bool> {
+        Ok(self.tree.computed.matches(self, id, text, false)?.is_some())
+    }
+    pub fn closest(&self, id: NodeId, text: &str) -> PortResult<Option<NodeId>> {
+        self.tree.computed.matches(self, id, text, true)
+    }
+
+    fn update_layout(&mut self) -> PortResult<()> {
+        self.resolve_styles(self.viewport)?;
         if self.layout.dirty() {
             let body = self.body().ok();
             self.layout.update(
@@ -307,18 +398,13 @@ impl DocumentPort for Document {
     }
 
     fn set_style(&mut self, node: NodeId, name: &str, value: &str) -> PortResult<()> {
-        self.require_element(node)?;
-        let styles = self.tree.styles.entry(node).or_default();
-        if styles.set(name, value) {
-            let serialized = styles.serialize();
-            self.store_attribute(node, "style".into(), Some(serialized));
-        }
-        Ok(())
+        self.set_style_property(node, name, value, "")
     }
-
     fn style(&self, node: NodeId, name: &str) -> PortResult<String> {
         self.require_element(node)?;
-        Ok(self.tree.style(node, name).into())
+        Ok(self
+            .inline_style(node)
+            .map_or_else(String::new, |style| style.property_value(name)))
     }
 
     fn frame(&mut self, node: NodeId) -> PortResult<Frame> {
@@ -410,5 +496,23 @@ impl DocumentPort for Document {
         self.mount = MountState::default();
         self.mutations = Vec::new();
         self.render_dirty = false;
+    }
+}
+
+impl StylePort for Document {
+    fn invalidate(&mut self, node: NodeId, attribute: Option<&str>) {
+        if self.node_ref(node).is_ok() {
+            self.tree.computed.invalidate(node, attribute);
+            self.render_dirty = true;
+        }
+    }
+    fn computed(&mut self, node: NodeId, property: &str, viewport: Viewport) -> PortResult<String> {
+        self.require_element(node)?;
+        self.resolve_styles(viewport)?;
+        Ok(self
+            .tree
+            .computed
+            .cached(node)
+            .map_or_else(String::new, |style| style.property_value(property)))
     }
 }
