@@ -124,10 +124,8 @@ pub(super) fn install<'js>(
         }
         Ok(())
     });
-    bind!("setNamespace", |d, id: u64, ns: String| {
-        d.styles_mut()?.set_namespace(id, &ns);
-        Ok(())
-    });
+    bind!("createNS", |d, ns: String, name: String| d
+        .create_element_ns(&ns, &name));
     let ns = info.clone();
     port.set(
         "namespace",

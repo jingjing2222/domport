@@ -165,9 +165,7 @@
     get activeElement() { return active?.isConnected ? active : document.body ?? document.documentElement },
     createElementNS(namespace, qualifiedName) {
       const info = nameInfo(namespace, qualifiedName)
-      const handle = port.create(info.name)
-      if (info.ns !== html) port.setNamespace?.(handle, info.ns ?? '')
-      if (info.ns === html) info.name = info.name.toLowerCase()
+      const handle = port.createNS ? port.createNS(info.ns ?? '', info.name) : port.create(info.name)
       explicit.set(handle, info)
       return wrap(handle)
     },

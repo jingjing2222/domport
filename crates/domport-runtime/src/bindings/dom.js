@@ -188,8 +188,9 @@
     get nodeType() { return this === document ? 9 : port.kind(id(this)) }
     get nodeName() {
       if (this === document) return '#document'
-      const name = port.name(id(this))
-      return this.nodeType === 1 && this.namespaceURI === 'http://www.w3.org/1999/xhtml' ? name.toUpperCase() : name
+      if (this.nodeType !== 1) return port.name(id(this))
+      const name = this.prefix ? this.prefix + ':' + this.localName : this.localName
+      return this.namespaceURI === 'http://www.w3.org/1999/xhtml' ? name.replace(/[a-z]/g, c => c.toUpperCase()) : name
     }
     get ownerDocument() { return this === document ? null : document }
     get parentNode() { return this === document ? null : wrap(port.parent(id(this))) }

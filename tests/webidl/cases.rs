@@ -305,6 +305,15 @@ pub fn streaming() -> PortResult<()> {
           root.insertAdjacentHTML('beforeend', '<rect/>')
           if (!(root.lastChild instanceof SVGElement)) throw Error('SVG adjacent fragment')
         }
+        const gradient = document.createElementNS(ns, 'linearGradient')
+        document.querySelector('svg').appendChild(gradient)
+        if (gradient.nodeName !== 'linearGradient' || gradient.tagName !== 'linearGradient' ||
+            gradient.localName !== 'linearGradient' || !gradient.matches('linearGradient') ||
+            gradient.matches('lineargradient') || document.querySelector('linearGradient') !== gradient ||
+            !gradient.cloneNode().matches('linearGradient')) throw Error('SVG case-sensitive local name')
+        const prefixed = document.createElementNS(ns, 'v:foreignObject').cloneNode()
+        if (prefixed.nodeName !== 'v:foreignObject' || prefixed.localName !== 'foreignObject' ||
+            prefixed.prefix !== 'v' || !prefixed.matches('foreignObject')) throw Error('SVG qualified name')
         const foreign = document.createElementNS(ns,'foreignObject')
         foreign.innerHTML = '<p>html</p>'
         if (!(foreign.firstChild instanceof HTMLElement)) throw Error('HTML integration point')
