@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { verify } from './verify.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -33,7 +34,16 @@ try {
   assert.match(serial ?? '',/^emulator-\d+$/)
   assert.equal(adb('shell','getprop','ro.kernel.qemu'),'1')
   const osBuild = adb('shell','getprop','ro.build.fingerprint')
-  save('gradle.log',exec('./gradlew',['-p','extensionTests','--max-workers','2','-PdomportProvisional=true',
+  const abi=adb('shell','getprop','ro.product.cpu.abi')
+  assert(['arm64-v8a','x86_64'].includes(abi))
+  const screen=adb('shell','wm','size'), density=adb('shell','wm','density')
+  const pins=JSON.parse(readFileSync('contracts/matrix/runners.json')).android.avdImages
+  const profile=pins.find(p=>p.fingerprint===osBuild && screen.endsWith(p.screen) && density.endsWith(' '+p.dpi))
+  assert(profile,'Expected frozen AVD image, screen and density')
+  const runner=process.env.RUNNER ?? 'local-arm64'
+  assert.match(runner,/^[a-zA-Z0-9_.-]+$/)
+  const device=profile.model, model=adb('shell','getprop','ro.product.model')
+  save('gradle.log',exec('./gradlew',['-p','extensionTests','--max-workers','2','-PdomportBuildSha='+sha,'-PdomportAbi='+abi,
     '-PtestedSha='+sha,':app:assembleDebug',':domport-android:assembleRelease'],
     {cwd:'platforms/android',timeout:900000}))
   const jar = join(scratch,'classes.jar')
@@ -42,6 +52,14 @@ try {
   save('release-classes.txt',inventory)
   assert.match(inventory,/extensions\/AndroidHaptics\.class/)
   assert.doesNotMatch(inventory,/AndroidTestProbe|FeedbackChecks/)
+  for(const name of ['app.js','domport.requires.json']){
+    const packed=exec('unzip',['-p',apk,'assets/'+name],{encoding:'buffer'})
+    assert.deepEqual(packed,readFileSync('examples/web/assets/extensions/'+name))
+    save(name,packed)
+  }
+  const binary=exec('unzip',['-p',apk,'lib/'+abi+'/libdomport_android.so'],{encoding:'buffer',maxBuffer:128<<20})
+  assert.equal(binary.subarray(0,4).toString('hex'),'7f454c46')
+  json('native.json',{abi,osBuild,model,screen,density,sha256:createHash('sha256').update(binary).digest('hex')})
   const installedBefore = adb('shell','pm','list','packages',pkg).split(/\r?\n/)
   if (installedBefore.includes('package:'+pkg)) assert.match(adb('uninstall',pkg),/Success/)
   assert.match(adb('install','-t',apk),/Success/)
@@ -99,8 +117,22 @@ try {
   exec('rustc',['--edition=2024','platforms/android/extensionTests/registration.rs','--extern',
     'domport_core='+library,'-L','dependency='+join(dirname(library),'deps'),'-o',probe])
   save('contract.log',exec(probe,registered.map(m=>[m.capability,m.major,m.minor,m.method,m.scope].join('/'))))
+  save('extension.log',adb('shell','am','start','-W','-n',pkg+'/.IntegratedTest',
+    '--es','runner',runner,'--es','avdProfile',"'"+device+"'"))
+  const end=Date.now()+60000
+  let trace
+  while(Date.now()<end){
+    const value=adb('exec-out','run-as',pkg,'cat','files/runtime.json')
+    if(value.startsWith('[')){trace=JSON.parse(value);break}
+    await delay(150)
+  }
+  assert(trace,'Missing Android extension trace')
+  json('extension-trace.json',trace)
+  assert.equal(trace.at(-1).data.error,null)
+  verify(trace,{sha,stage,platform,runner,out,device,osBuild,model,sdk:record.sdk})
+  console.log('JNI and generated Kotlin provider',trace.length,'observations')
   json('observations.json',{sha,stage,platform,osBuild,apk:hash(apk),release:hash(aar),
-    evidence:['device.json','contract.log','gradle.log','launch.txt','release-classes.txt']})
+    evidence:['device.json','contract.log','gradle.log','launch.txt','release-classes.txt','proof.json','native.json']})
   json('result.json',{sha,status:'PASS',evidence:'observations.json'})
   console.log('Android generated registry and P00 registration passed',calls.slice(0,2).map(c=>c.returned))
 } catch(error) {

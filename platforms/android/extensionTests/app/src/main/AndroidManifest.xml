@@ -2,5 +2,6 @@
     <application android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:allowBackup="false" android:testOnly="true">
         <activity android:name=".ProviderTest" android:exported="true" />
+        <activity android:name=".IntegratedTest" android:exported="true" />
     </application>
 </manifest>

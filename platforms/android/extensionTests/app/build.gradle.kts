@@ -14,6 +14,7 @@ android {
         versionName = "0.1"
         resValue("string", "tested_sha", providers.gradleProperty("testedSha").get())
     }
+    sourceSets.named("main") { assets.srcDir("../../../../examples/web/assets/extensions") }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
