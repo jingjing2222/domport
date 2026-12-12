@@ -65,6 +65,12 @@ internal class Typography(private val directory: File, private val scale: Float)
         }
     }
 
+    private fun weight(item: JSONObject) = kotlin.math.round(item.optDouble("fontWeight",400.0)).toInt()
+        .also { require(it in 1..1000) }
+
+    fun variations(item: JSONObject): String =
+        "'wght' " + weight(item) + ", 'ital' " + (if (item.optBoolean("italic")) 1 else 0)
+
     fun typeface(item: JSONObject): Typeface {
         val families = item.optString("fontFamily", "sans-serif").split(',').map { it.trim(' ', '"', '\'').lowercase() }
         val base = families.firstNotNullOfOrNull { faces[it] } ?: when {
@@ -72,7 +78,7 @@ internal class Typography(private val directory: File, private val scale: Float)
             families.any { it in listOf("times", "times new roman", "serif") } -> Typeface.SERIF
             else -> Typeface.SANS_SERIF
         }
-        return Typeface.create(base,item.optInt("fontWeight",400).coerceIn(1,1000),item.optBoolean("italic"))
+        return Typeface.create(base,weight(item),item.optBoolean("italic"))
     }
 
     // This is done outside the presentation interval. Hash the selected file
@@ -93,21 +99,40 @@ internal class Typography(private val directory: File, private val scale: Float)
 
     private fun shape(text: String, paint: Paint, rtl: Boolean, source: String) {
         if (text.isBlank()) return
-        val key = digest(("$text/" + paint.typeface + "/" + paint.textSize + "/" + rtl).toByteArray())
+        val face = paint.typeface ?: Typeface.DEFAULT
+        val key = digest(listOf(text,face,face.weight,face.isItalic,paint.textSize,rtl,
+            paint.fontVariationSettings,paint.isFakeBoldText,paint.textSkewX).joinToString("/").toByteArray())
         if (!readings.add(key)) return
         val runs = TextRunShaper.shapeTextRun(text,0,text.length,0,text.length,0f,0f,rtl,paint)
         val count = runs.glyphCount()
         if (count == 0) return
         val fonts = sortedSetOf<String>()
+        val instances = sortedMapOf<String,JSONObject>()
         val data = ByteBuffer.allocate(16*count)
         for (i in 0 until count) {
             val font = runs.getFont(i)
             val sha = identify(font)
-            used.add(compressed[sha] ?: sha)
-            fonts.add(compressed[sha] ?: sha)
+            val file = compressed[sha] ?: sha
+            used.add(file)
+            fonts.add(file)
+            // One file may supply many weights, and collections may also
+            // contain different static faces. Record the actual glyph font
+            // separately from the requested paint and its synthetic style.
+            val axes = font.axes.orEmpty().sortedBy { it.tag }
+            val style = font.style
+            val instance = listOf(file,font.ttcIndex,style.weight,style.slant,
+                axes.joinToString { it.tag + "=" + it.styleValue }).joinToString("/")
+            instances.getOrPut(instance) {
+                record("sourceSHA256" to file,"decodedSHA256" to sha,"ttcIndex" to font.ttcIndex,
+                    "weight" to style.weight,"slant" to style.slant,
+                    "axes" to JSONArray(axes.map { record("tag" to it.tag,"value" to it.styleValue) }))
+            }
             data.putInt(font.ttcIndex).putInt(runs.getGlyphId(i)).putFloat(runs.getGlyphX(i)).putFloat(runs.getGlyphY(i))
         }
         glyphs.put(record("source" to source,"count" to count,"advance" to runs.advance/scale,
+            "instances" to JSONArray(instances.values),"weight" to face.weight,"italic" to face.isItalic,
+            "variationSettings" to (paint.fontVariationSettings ?: ""),
+            "fakeBold" to paint.isFakeBoldText,"skewX" to paint.textSkewX,
             "fonts" to JSONArray(fonts),"glyphSHA256" to digest(data.array()),"textSHA256" to digest(text.toByteArray())))
     }
 
@@ -134,12 +159,14 @@ internal class Typography(private val directory: File, private val scale: Float)
             val item = runs.getJSONObject(i)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
                 typeface = this@Typography.typeface(item)
+                setFontVariationSettings(variations(item))
                 textSize = item.getDouble("fontSize").toFloat()*scale
             }
             val length = glyphs.length()
             shape(item.getString("text"),paint,item.getString("direction")=="rtl","webview-css-and-os-shape")
             if (glyphs.length() != length) {
                 glyphs.getJSONObject(length).put("browserAdvance",item.getDouble("advance"))
+                    .put("cssWeight",weight(item)).put("cssItalic",item.optBoolean("italic"))
                     .put("faceAvailable",item.getBoolean("faceAvailable"))
             }
         }

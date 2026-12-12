@@ -40,7 +40,12 @@ private fun nativeMarker(document: View, root: View, target: JSONObject): JSONOb
     }
     if (text.isNotEmpty() && content.isEmpty()) return null
     val label = content.joinToString(" ") { it.text.toString() }.squash()
-    val cell = views.filter { v ->
+    // Distinct nested elements can have identical geometry, e.g. a body
+    // containing only a colored paragraph in a still-open response. Prefer
+    // the native box for that element and read its actual post-layout fill.
+    val declared = views.filterIsInstance<PaintedBox>().filter { it.represents(target) }
+    val candidates = if (declared.isNotEmpty()) declared else views
+    val cell = candidates.filter { v ->
         if (v === single) return@filter true
         val bounds = relative(v,root)
         content.all {
@@ -105,7 +110,7 @@ internal fun inspectFonts(document: View, typography: Typography, done: () -> Un
               s.visibility==='hidden'||s.display==='none')continue;
             ctx.font=s.fontStyle+' '+s.fontWeight+' '+s.fontSize+' '+s.fontFamily;
             out.push({text,fontFamily:s.fontFamily,fontWeight:Number(s.fontWeight)||400,fontSize:parseFloat(s.fontSize),
-              italic:s.fontStyle==='italic',direction:s.direction,advance:ctx.measureText(text).width,
+              italic:/^(italic|oblique)/.test(s.fontStyle),direction:s.direction,advance:ctx.measureText(text).width,
               faceAvailable:doc.fonts.check(ctx.font,text)});
           }
           for(const frame of doc.querySelectorAll('iframe'))if(frame.contentDocument?.body)walk(frame.contentDocument);

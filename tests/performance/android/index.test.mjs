@@ -105,19 +105,55 @@ test('offline verification binds global indices, input, image change, bounds and
   const out=mkdtempSync(join(tmpdir(),'dp-measure-test-'))
   try {
     const raw=join(out,'android-samples.jsonl')
-    const prepare=({row,controls})=>{
-      const header={...schedule,binary:hash,archive}
+    const prepare=({row,controls},plan=schedule)=>{
+      const header={...plan,binary:hash,archive}
       delete header.trials
       const bytes=[header,{row,controls}].map(v=>JSON.stringify(v)+'\n').join('')
       writeFileSync(raw,bytes)
       const record={binary:hash,archive,count:1,sources:{path:'android-samples.jsonl',sha256:digest(bytes)}}
-      return ()=>verifyAndroid({out,record,rows:[row],schedule})
+      return ()=>verifyAndroid({out,record,rows:[row],schedule:plan})
     }
     const sample=receipt()
     const run=prepare(sample)
     assert.deepEqual(run(),[sample.row])
     appendFileSync(raw,'\n')
     assert.throws(run)
+    const web=structuredClone(receipt())
+    web.row.trial.host='webview'
+    const webPlan={...schedule,trials:[web.row.trial]}
+    web.row.environment.fonts=[hash]
+    web.row.environment.faces=[{sourceSHA256:hash,decodedSHA256:archive}]
+    web.row.environment.glyphs=[{source:'webview-css-and-os-shape',fonts:[hash],count:3,
+      weight:625,italic:true,cssWeight:625,cssItalic:true,skewX:0,fakeBold:false,
+      glyphSHA256:hash,textSHA256:archive,variationSettings:"'wght' 625, 'ital' 1",
+      instances:[{sourceSHA256:hash,decodedSHA256:archive,weight:625,slant:1,ttcIndex:0,
+        axes:[{tag:'wght',value:625}]}],browserAdvance:19,advance:19,faceAvailable:true}]
+    web.row.memory.settled=web.controls.settled=processSample({self:2048,first:[hash],last:[hash],
+      children:[212],host:'webview',key:'settled'})
+    web.row.display.control={...web.row.display.before}
+    for(const phase of ['before','control','after']){
+      Object.assign(web.row.display[phase],{viewport:[411,820],scale:2.625})
+    }
+    assert.deepEqual(prepare(web,webPlan)(),[web.row])
+    for(const mutate of [
+      r=>{r.instances=[]},
+      r=>{r.italic=2},
+      r=>{r.cssWeight=0},
+      r=>{r.instances[0].weight=1001},
+      r=>{r.instances[0].decodedSHA256=hash},
+      r=>{r.instances[0].ttcIndex=-1},
+      r=>{r.instances[0].axes.push({tag:'wght',value:400})},
+      r=>{r.source='android-text-paint'},
+    ]){
+      const changed=structuredClone(web)
+      mutate(changed.row.environment.glyphs[0])
+      assert.throws(prepare(changed,webPlan))
+    }
+    for(const phase of ['before','control','after']){
+      const changed=structuredClone(web)
+      changed.row.display[phase].viewport[0]=412
+      assert.throws(prepare(changed,webPlan),/WebView inner dimensions/)
+    }
     for(const mutation of [
       s=>{s.row.trial={...trial,index:0}},
       s=>{s.row.display.change.before=s.row.display.change.after},

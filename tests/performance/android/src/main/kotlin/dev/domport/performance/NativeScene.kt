@@ -19,6 +19,10 @@ import java.io.File
 import kotlin.math.roundToInt
 
 internal class PaintedBox(context: Context, item: JSONObject): View(context) {
+    private val element = item.optString("tag")
+    private val identifier = item.optString("id")
+    fun represents(marker: JSONObject): Boolean = element.isNotEmpty() &&
+        element == marker.optString("tag") && identifier == marker.optString("id")
     var fill = css(item.optString("background","#00000000"))
         set(value) {
             if (field != value) { field = value; invalidate() }
@@ -84,6 +88,7 @@ internal class NativeScene(
                 setTextSize(TypedValue.COMPLEX_UNIT_DIP,item.getDouble("fontSize").toFloat())
                 setTextColor(css(item.getString("color")))
                 typeface = typography.typeface(item)
+                setFontVariationSettings(typography.variations(item))
                 paint.isSubpixelText = true
                 paint.hinting = Paint.HINTING_OFF
                 paint.isUnderlineText = item.optBoolean("underline")

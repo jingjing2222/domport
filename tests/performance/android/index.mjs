@@ -209,6 +209,11 @@ function corroborate(row,controls,viewport) {
   assert.equal(row.memory.metric,'pss')
   assert.deepEqual(row.environment.viewport,[viewport.width,viewport.height])
   assert.equal(row.environment.scale,viewport.scale)
+  if(row.trial.host==='webview')for(const phase of ['before','control','after']){
+    const sample=row.display[phase]
+    assert.deepEqual(sample.viewport,row.environment.viewport,'WebView inner dimensions changed at '+phase)
+    assert.equal(sample.scale,viewport.scale)
+  }
   assert.equal(row.cleanProfile,true)
   assert.equal(row.trial.payloadSHA256,row.payloadSHA256)
   assert.deepEqual(row.contacts.map(item=>item.phase),['down','up'])
@@ -270,20 +275,49 @@ function corroborate(row,controls,viewport) {
   }
   if(row.trial.scene==='geometry-read-loop'&&row.trial.host==='native')assert(row.counters.geometryReads>=1024)
   const fonts=new Set(row.environment.fonts)
+  const decoded=new Map(),observedFonts=new Set()
   if(row.trial.source==='web'||row.trial.scene==='hangul-paragraph')assert(fonts.size>0&&row.environment.glyphs.length)
   for(const font of fonts)assert.match(font,hash)
   for(const face of row.environment.faces){
     assert.match(face.sourceSHA256,hash)
     assert.match(face.decodedSHA256,hash)
+    assert(!decoded.has(face.sourceSHA256)||decoded.get(face.sourceSHA256)===face.decodedSHA256)
+    decoded.set(face.sourceSHA256,face.decodedSHA256)
   }
+  const validWeight=value=>Number.isInteger(value)&&value>=1&&value<=1000
   for(const run of row.environment.glyphs){
-    assert(run.count>0&&run.fonts.length&&run.fonts.every(f=>fonts.has(f)))
+    assert(Number.isSafeInteger(run.count)&&run.count>0&&run.fonts.length&&run.fonts.every(f=>fonts.has(f)))
+    assert.equal(run.source,row.trial.host==='webview'?'webview-css-and-os-shape':'android-text-paint')
+    assert(validWeight(run.weight)&&typeof run.italic==='boolean')
+    assert(typeof run.fakeBold==='boolean'&&Number.isFinite(run.skewX))
+    assert(typeof run.variationSettings==='string'&&Number.isFinite(run.advance))
+    const instances=new Set()
+    assert(run.instances.length<=run.count)
+    for(const face of run.instances){
+      const file=face.sourceSHA256
+      assert.match(file,hash)
+      assert.equal(face.decodedSHA256,decoded.get(file)??file)
+      assert(Number.isSafeInteger(face.ttcIndex)&&face.ttcIndex>=0)
+      assert(validWeight(face.weight)&&[0,1].includes(face.slant))
+      const axes=new Set()
+      for(const {tag,value} of face.axes){
+        assert.match(tag,/^[ -~]{4}$/)
+        assert(!axes.has(tag)&&Number.isFinite(value))
+        axes.add(tag)
+      }
+      instances.add(file)
+      observedFonts.add(file)
+    }
+    assert.deepEqual(run.fonts,[...instances].sort())
     if(run.source==='webview-css-and-os-shape'){
       assert.equal(run.faceAvailable,true)
+      assert(validWeight(run.cssWeight)&&typeof run.cssItalic==='boolean')
       assert(Number.isFinite(run.browserAdvance)&&Number.isFinite(run.advance))
     }
     assert.match(run.glyphSHA256,hash)
+    assert.match(run.textSHA256,hash)
   }
+  assert.deepEqual(row.environment.fonts,[...observedFonts].sort())
   if(row.trial.scene==='scroll-200ms'){
     const {scroll}=row
     const a=BigInt(scroll.start),b=BigInt(scroll.end)
