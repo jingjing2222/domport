@@ -1,6 +1,7 @@
 use super::*;
 use crate::scripts::{InlineScript, NewRealm, ScriptPolicy};
 use domport_core::dom::{DocumentBackends, InlineKind};
+use domport_core::style::{Origin, StyleSheet};
 use messages::Endpoint;
 
 pub type AssetHandler = dyn Fn(DocumentId, u32, &Asset, &[u8]) -> PortResult<()>;
@@ -53,6 +54,11 @@ impl Realm {
             .empty(self.policy.id(), self.viewport.get())?;
         doc.set_native_scroll(self.host.native_scroll)?;
         doc.set_web_font_scope(self.fonts.scope)?;
+        // Browsing contexts use the browser body inset. The separate local
+        // render API continues to let the app own its edge-to-edge viewport.
+        let mut defaults = StyleSheet::parse("body { margin: 8px }");
+        defaults.origin = Origin::UserAgent;
+        doc.styles_mut()?.add_sheet(defaults);
         let owner = Rc::downgrade(self);
         doc.set_reference_policy(move |destination, url| {
             owner

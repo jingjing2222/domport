@@ -102,6 +102,13 @@ impl StyleEngine {
             .is_none_or(|ns| ns == "http://www.w3.org/1999/xhtml")
     }
 
+    pub(crate) fn is_svg_element(&self, id: NodeId) -> bool {
+        self.options
+            .namespaces
+            .get(&id)
+            .is_some_and(|ns| ns == "http://www.w3.org/2000/svg")
+    }
+
     pub fn set_namespace(&mut self, id: NodeId, namespace: &str) {
         if self
             .options
@@ -493,6 +500,7 @@ impl StyleEngine {
             doc.viewport(),
             self.matched(doc, id, &matching, true),
             true,
+            false,
         ))
     }
     fn resolve(
@@ -533,6 +541,7 @@ impl StyleEngine {
             viewport,
             self.matched(doc, id, &matches, false),
             false,
+            self.is_svg_element(id),
         );
         let delta = Delta {
             changed: old.as_ref().is_none_or(|prev| prev.computed != computed),

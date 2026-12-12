@@ -1,8 +1,10 @@
 //! CSS box generation, intrinsic measurement and viewport geometry. Taffy
 //! retains its caches across style edits. DOM identity stays with Document.
 mod images;
+mod inline;
 mod measure;
 mod style;
+mod svg;
 mod transform;
 
 use crate::{
@@ -29,8 +31,10 @@ pub use transform::Affine;
 mod tests;
 
 pub(crate) fn required(tree: &Tree, id: NodeId) -> bool {
-    tree.css(id)
-        .is_some_and(|css| style::needs_boxes(&tree.nodes[&id], css))
+    tree.is_svg(id)
+        || tree
+            .css(id)
+            .is_some_and(|css| style::needs_boxes(&tree.nodes[&id], css))
 }
 
 pub(crate) struct Inputs<'a> {
@@ -415,6 +419,8 @@ impl Engine {
                 },
             );
         }
+        self.inline_markers(tree);
+        self.svg_text(tree)?;
         self.scroll.retain(|k, _| self.boxes.contains_key(k));
         self.project()?;
         Ok(visits)

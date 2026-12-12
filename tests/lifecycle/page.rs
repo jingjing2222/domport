@@ -501,6 +501,40 @@ fn bounded_font_sources_validate_directories_before_native_registration() -> Por
 }
 
 #[test]
+fn svg_runs_inherit_web_font_metrics_and_body_defaults_yield_to_authors() -> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/page"))?;
+    f.feed(
+        r#"<!doctype html><style>
+        @font-face{font-family:Sample;src:url(sample.woff2)}
+        </style><body><svg><text x="10" y="75" font-size="50" font-family="Sample">I<tspan id="part">II</tspan></text></svg>"#,
+        true,
+    )?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/sample.woff2"))
+    })?;
+    server.send(
+        "/sample.woff2",
+        200,
+        "Content-Type: font/woff2\r\n",
+        include_bytes!("fonts/square.woff2"),
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.complete() && !f.page.graph.borrow().fonts_loading())
+    })?;
+    let vm = f.page.vm()?;
+    let bounds = "JSON.stringify((({left,top,width,height})=>[left,top,width,height])(document.querySelector('tspan').getBoundingClientRect()))";
+    assert_eq!(vm.eval::<String>(bounds)?, "[68,43,100,50]");
+    vm.execute("const reset=document.createElement('style');reset.textContent='* {margin:0}';document.head.appendChild(reset)")?;
+    assert_eq!(vm.eval::<String>(bounds)?, "[60,35,100,50]");
+    vm.execute("document.querySelector('tspan').style.fontSize='25px'")?;
+    assert_eq!(vm.eval::<String>(bounds)?, "[60,55,50,25]");
+    Ok(())
+}
+
+#[test]
 fn late_font_falls_back_to_valid_source_and_registry_survives_only_cached_lifetime()
 -> PortResult<()> {
     let mut server = Server::new();

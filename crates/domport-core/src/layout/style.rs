@@ -260,7 +260,7 @@ pub(super) fn resolve(
             }
         }
     }
-    if matches!(&node.kind,NodeKind::Element(tag) if tag=="img") {
+    if matches!(&node.kind,NodeKind::Element(tag) if tag=="img" || tag=="svg") {
         style.item_is_replaced = true;
         style.item_is_compressible_replaced = true;
         for (name, value) in [
@@ -276,6 +276,14 @@ pub(super) fn resolve(
             {
                 *value = Dimension::length(n);
             }
+        }
+    }
+    if matches!(&node.kind,NodeKind::Element(tag) if tag=="svg") {
+        if style.size.width.is_auto() {
+            style.size.width = Dimension::length(300.);
+        }
+        if style.size.height.is_auto() {
+            style.size.height = Dimension::length(150.);
         }
     }
     Ok(style)

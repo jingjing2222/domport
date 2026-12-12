@@ -175,6 +175,7 @@ pub(super) fn compute<'a>(
     viewport: Viewport,
     matched: impl IntoIterator<Item = Match<'a>>,
     pseudo: bool,
+    svg: bool,
 ) -> ComputedStyle {
     let empty = ComputedStyle::default();
     let root = parent.is_none();
@@ -225,7 +226,7 @@ pub(super) fn compute<'a>(
             candidates.push(Candidate::new(&rule, d, candidates.len()))
         }
     }
-    if candidates.is_empty() {
+    if candidates.is_empty() && !svg {
         return style;
     }
     candidates.sort_unstable_by_key(|c| std::cmp::Reverse(c.rank));
@@ -309,6 +310,29 @@ pub(super) fn compute<'a>(
                 *value = parent.get(name).into();
             } else {
                 *value = initial(name).into();
+            }
+        }
+    }
+    // SVG presentation attributes rank below author rules and supply
+    // inherited values to text runs, including nested tspan elements.
+    if svg {
+        if let Some(family) = node
+            .attributes
+            .get("font-family")
+            .filter(|s| valid("font-family", s))
+        {
+            winners
+                .values
+                .entry("font-family".into())
+                .or_insert_with(|| family.clone());
+        }
+        if let Some(size) = node.attributes.get("font-size") {
+            let mut value = size.trim().to_owned();
+            if value.parse::<f32>().is_ok_and(|x| x.is_finite() && x >= 0.) {
+                value.push_str("px");
+            }
+            if valid("font-size", &value) {
+                winners.values.entry("font-size".into()).or_insert(value);
             }
         }
     }

@@ -589,7 +589,9 @@ impl Resources {
             if font { "font" } else { "image" },
             &Attributes::new(),
             Blockers {
-                load: !font,
+                // A referenced face delays window.load until metrics are
+                // available (or all sources failed), never initial layout.
+                load: true,
                 ..Default::default()
             },
             false,

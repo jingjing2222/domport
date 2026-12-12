@@ -31,27 +31,36 @@ impl Fonts {
     pub fn release(&self) {
         self.charges.borrow_mut().clear();
     }
-    pub fn install(&self, owner: &Realm, asset: &Asset, bytes: &[u8]) -> PortResult<()> {
+    pub fn install(
+        &self,
+        owner: &Realm,
+        vm: &Vm<Document>,
+        asset: &Asset,
+        bytes: &[u8],
+    ) -> PortResult<()> {
         owner.policy.require_live()?;
-        let handlers = owner
-            .host
-            .assets
-            .borrow()
-            .clone()
-            .ok_or(PortError::Unsupported)?;
+        let handlers = owner.host.assets.borrow().clone();
         let id = owner.policy.id();
-        if !matches!(asset, Asset::Font(_)) {
+        let Asset::Font(face) = asset else {
+            let handlers = handlers.ok_or(PortError::Unsupported)?;
             return (handlers.install)(id, self.scope, asset, bytes);
-        }
+        };
         if self.charges.borrow().len() >= MAX_FACES {
             return Err(PortError::Quota);
         }
         let data = decode(bytes)?;
+        // Native registration and vector measurement retain independent
+        // copies. Reject over-budget fonts before publishing either copy.
+        let copies = 1 + u64::from(handlers.is_some());
         let reservation = owner
             .policy
             .budget()
-            .reserve(Resource::ResponseBytes, data.len() as u64)?;
-        (handlers.install)(id, self.scope, asset, &data)?;
+            .reserve(Resource::ResponseBytes, copies * data.len() as u64)?;
+        if let Some(handlers) = handlers {
+            vm.with_document(|doc| doc.validate_font_metrics(self.scope, &face.family, &data))?;
+            (handlers.install)(id, self.scope, asset, &data)?;
+        }
+        vm.with_document(|doc| doc.retain_font_metrics(self.scope, &face.family, &data))?;
         self.charges.borrow_mut().push(reservation);
         Ok(())
     }

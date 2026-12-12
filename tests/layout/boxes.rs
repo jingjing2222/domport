@@ -31,6 +31,30 @@ fn approx(frame: Frame, want: [f32; 4]) {
     }
 }
 #[test]
+fn empty_inline_follows_the_last_inline_atom_in_the_current_line() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><style>
+        #host {position:absolute;left:11px;top:12px;width:60px}
+        #line {height:17px}
+        #atom {display:inline-block;height:13px;width:32px}
+        </style><div id=host><div id=line></div><span id=atom></span><span id=end></span><span id=next></span></div>"#,
+    )?;
+    let [atom, end, next] = ["atom", "end", "next"].map(|n| find(&doc, n));
+    for (display, width, y) in [
+        ("inline-block", 32., 17.),
+        ("block", 0., 30.),
+        ("inline-flex", 32., 17.),
+    ] {
+        doc.set_style(atom, "display", display)?;
+        for marker in [end, next] {
+            let f = doc.bounding_rect(marker)?;
+            assert_eq!((f.x, f.y), (11. + width, 12. + y));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn flex_growth_contents_order_and_rotation_update_the_live_scene() -> PortResult<()> {
     let mut doc = parse(
         r#"<!doctype html><style>

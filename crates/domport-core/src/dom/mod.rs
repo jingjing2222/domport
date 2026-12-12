@@ -76,11 +76,21 @@ pub(crate) struct Tree {
     styles: HashMap<NodeId, Declarations>,
     style_policy: style_policy::StylePolicy,
     computed: StyleEngine,
+    font_data: HashMap<String, Rc<[u8]>>,
 }
 
 impl Tree {
     pub fn css(&self, id: NodeId) -> Option<&ComputedStyle> {
         self.computed.cached(id)
+    }
+    pub fn is_svg(&self, id: NodeId) -> bool {
+        self.computed.is_svg_element(id)
+    }
+    pub fn font_face(&self, family: &str) -> Option<ttf_parser::Face<'_>> {
+        family.split(',').find_map(|part| {
+            let name = part.trim().trim_matches(['\'', '"']).to_lowercase();
+            ttf_parser::Face::parse(self.font_data.get(&name)?, 0).ok()
+        })
     }
     pub fn style(&self, id: NodeId, name: &str) -> &str {
         self.computed.cached(id).map_or("", |style| style.get(name))
@@ -234,6 +244,29 @@ impl Document {
         }
         self.set_font_revision(revision)?;
         self.web_fonts.insert(family.to_lowercase(), revision);
+        Ok(())
+    }
+    /// Validate the exact bytes before invoking an external registrar.
+    pub fn validate_font_metrics(&self, scope: u32, family: &str, data: &[u8]) -> PortResult<()> {
+        self.check()?;
+        if scope == 0 || scope != self.web_scope {
+            return Err(PortError::Stale);
+        }
+        if family.is_empty() || family.len() > 4096 || data.len() > (8 << 20) {
+            return Err(PortError::Invalid);
+        }
+        ttf_parser::Face::parse(data, 0)
+            .map(|_| ())
+            .map_err(|_| PortError::Invalid)
+    }
+    /// Supply bounded, decoded SFNT bytes for scalable vector text. The
+    /// owning page charges the retained copy to its response-data budget.
+    /// The corresponding publication revision invalidates layout.
+    pub fn retain_font_metrics(&mut self, scope: u32, family: &str, data: &[u8]) -> PortResult<()> {
+        self.validate_font_metrics(scope, family, data)?;
+        self.tree
+            .font_data
+            .insert(family.to_lowercase(), Rc::from(data));
         Ok(())
     }
     fn mounted_font(&self, node: NodeId) -> Option<TextFont> {

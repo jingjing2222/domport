@@ -19,6 +19,7 @@ cssparser-color = "=0.6.0"
 precomputed-hash = "=0.1.1"
 selectors = "=0.43.0"
 taffy = { version = "=0.16.1", features = ["parse"] }
+ttf-parser = { version = "=0.25.1", default-features = false, features = ["std"] }
 stacker = "=0.1.25"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

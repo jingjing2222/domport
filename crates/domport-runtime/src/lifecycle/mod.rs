@@ -451,7 +451,7 @@ impl Page {
                 let result = outcome.and_then(|response| {
                     self.realm
                         .fonts
-                        .install(&self.realm, &asset, response.bytes())
+                        .install(&self.realm, self.stream.vm(), &asset, response.bytes())
                         .map_err(Into::into)
                 });
                 self.stream.vm().with_document(|doc| {
