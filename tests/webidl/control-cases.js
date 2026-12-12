@@ -60,6 +60,67 @@
     expect('listbox no default', [option.selected,select.selectedIndex],[false,-1])
     select.size = 1
     expect('size reset', [option.selected,select.selectedIndex],[true,0])
+    const original = document.createElement('option')
+    original.textContent = 'A'
+    const copied = original.cloneNode(true)
+    expect('clone option state', [copied.hasAttribute('value'), copied.isEqualNode(original)], [false,true])
+    copied.textContent = 'B'
+    expect('clone option follows text',copied.value,'B')
+    const group = document.createElement('div')
+    group.innerHTML = '<div><input name="grp" type="radio" checked></div>'
+    wrap.appendChild(group)
+    const radio = group.querySelector('input')
+    expect('insert radio subtree',[a.checked,b.checked,radio.checked,radio.matches(':checked')],[false,false,true,true])
+    const forms = document.createElement('div')
+    forms.innerHTML = '<form id="f"><input type="radio" name="s"><input type="radio" name="s" form="absent"></form>'+
+      '<input type="radio" name="s" form="f"><input type="radio" name="s">'
+    const [inside,missing,outside,loose] = forms.querySelectorAll('input')
+    const form = forms.firstElementChild
+    expect('detached form fallback',[inside.form === form,missing.form === form,outside.form === null],[true,true,true])
+    wrap.appendChild(forms)
+    const members = form.elements
+    expect('external form members',[members.length,members[0] === inside,members[1] === outside,missing.form === null],[2,true,true,true])
+    inside.checked = true
+    outside.checked = true
+    missing.checked = true
+    const states = () => Array.from(forms.querySelectorAll('input'), n => [n.checked, n.matches(':checked')])
+    expect('radio with explicit form',states(),[[false,false],[true,true],[true,true],[false,false]])
+    form.id = 'new'
+    expect('changed owner', [members.length, outside.form === null, missing.checked, outside.checked],[1,true,false,true])
+    loose.checked = true
+    expect('ownerless radios',states(),[[false,false],[false,false],[false,false],[true,true]])
+    form.id = 'f'
+    outside.checked = true
+    inside.checked = true
+    expect('restored owner',states(),[[true,true],[false,false],[false,false],[true,true]])
+    for (const ids of [['x','y'],['y','x']]) {
+      const box = document.createElement('div')
+      box.innerHTML = '<section><form id="x"></form><form id="y"></form></section>' +
+        ids.map(key => '<input name="joined" type="radio" checked form="' + key + '">').join('')
+      expect('detached markup ' + ids.join(), Array.from(box.querySelectorAll('input'), n => n.checked), [true,true])
+      wrap.appendChild(box)
+      expect('connected owners ' + ids.join(), Array.from(box.querySelectorAll('input'), n => n.form.id), ids)
+      box.firstElementChild.remove()
+      expect('two form removals ' + ids.join(), Array.from(box.querySelectorAll('input:checked'),
+        item => item.getAttribute('form')), ['y'])
+      box.remove()
+    }
+    let reads = 0
+    const obj = {get value() {return ++reads}}
+    const cyclic = {obj,ref:obj,map:new Map([[obj,obj]])}
+    cyclic.self = cyclic
+    const copiedGraph = structuredClone(cyclic)
+    expect('structured data getter', [reads,copiedGraph.ref.value,copiedGraph.obj===copiedGraph.ref,
+      copiedGraph.map.get(copiedGraph.obj)===copiedGraph.obj,copiedGraph.self===copiedGraph],[1,1,true,true,true])
+    const throwing = new Error('getter failure')
+    let caught
+    try {structuredClone({get value() {throw throwing}})} catch (error) {caught=error}
+    expect('getter exception',caught === throwing,true)
+    const channel = new MessageChannel()
+    channel.port1.postMessage(obj)
+    channel.port1.close()
+    channel.port2.close()
+    expect('message getter',reads,2)
     return report
   } finally {
     wrap.remove()

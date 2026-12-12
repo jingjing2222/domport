@@ -571,6 +571,16 @@ pub fn workers() -> PortResult<()> {
         "https://fixture.test/app/throw.js",
         "throw Error('worker exception')",
     )?;
+    vm.register_worker(
+        "https://fixture.test/app/listeners.js",
+        r#"
+      self.onmessage = e => { if (e.data === 1) { Object.freeze(e); throw Error('first exception') } }
+      addEventListener('message', () => { throw Error('second exception') }, {once:true})
+      addEventListener('message', e => { if (e.data === 2) throw Error('handled inside') })
+      self.onerror = message => message.includes('handled inside')
+      addEventListener('message', e => postMessage(e.data + 40))
+    "#,
+    )?;
     vm.register_worker("https://fixture.test/app/spin.js", "for(;;){}")?;
     vm.execute(r#"
       throws('SecurityError', () => new Worker('https://other.test/process.js'))
@@ -586,7 +596,10 @@ pub fn workers() -> PortResult<()> {
         trace.push(e.data[1]+' '+e.data[2])
         worker.terminate()
       }
+      let getterReads=0
+      Object.defineProperty(input,'extra',{enumerable:true,get(){return ++getterReads}})
       worker.postMessage(input)
+      check(getterReads===1,'worker accesses a property once')
       input.bytes[0] = 3
       const moduleWorker = new Worker('./module.js', {type:'module'})
       moduleWorker.addEventListener('message', e => { trace.push('module '+e.data); moduleWorker.terminate() })
@@ -598,19 +611,34 @@ pub fn workers() -> PortResult<()> {
       stale.postMessage(10)
       stale.terminate()
       stale.terminate()
+      const resilient = new Worker('./listeners.js')
+      const replies = []
+      resilient.onerror = e => {
+        e.preventDefault()
+        replies.push(e.message.includes('first exception') ? 1 : e.message.includes('second exception') ? 2 : -1)
+      }
+      resilient.onmessage = e => {
+        replies.push(e.data)
+        if (e.data === 42) {
+          trace.push('survived ' + replies.join(','))
+          resilient.terminate()
+        }
+      }
+      resilient.postMessage(1)
+      resilient.postMessage(2)
       const busy = new Worker('./spin.js')
       check(trace.length === 0, 'asynchronous boundary')
     "#)?;
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(10) {
         vm.run_tasks(start.elapsed().as_nanos() as u64)?;
-        if vm.eval::<bool>("trace.length >= 3")? {
+        if vm.eval::<bool>("trace.length >= 4")? {
             break;
         }
         std::thread::yield_now();
     }
     vm.execute("trace.sort()")?;
-    expect(&vm, "error|module 42|world copy")?;
+    expect(&vm, "error|module 42|survived 1,2,41,42|world copy")?;
     vm.close();
     assert_eq!(vm.run_tasks(u64::MAX), Err(PortError::Closed));
     Ok(())
