@@ -13,8 +13,12 @@ crate-type = ["rlib", "staticlib", "cdylib"]
 engine-probe = ["domport-runtime/engine-probe"]
 framework-fixtures = ["domport-runtime/framework-fixtures"]
 remote-test-ca = []
+web-scene = ["remote-test-ca", "dep:rustls", "dep:base64", "dep:sha2"]
 
 [dependencies]
+base64 = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 serde.workspace = true
 serde_json.workspace = true
 domport-core.workspace = true
