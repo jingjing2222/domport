@@ -1,0 +1,69 @@
+import Foundation
+
+/// A document-thread snapshot. Decode and validate it before the main actor
+/// attaches scroll views or applies any programmatic offset.
+struct InputPlan: Sendable {
+    let surface, generation, revision, through: UInt64
+    let rows: [UInt64: Row]
+
+    struct Row: Sendable {
+        let view, owner: UInt64
+        let flags, action: UInt32
+        let offset, client, extent, lower, upper, start, end: CGPoint
+
+        var pinned: Bool { flags & 384 != 0 }
+        var skipHit: Bool { flags & 64 != 0 }
+        var maxX: CGFloat { flags & 1 == 0 ? 0 : max(0, extent.x - client.x) }
+        var maxY: CGFloat { flags & 2 == 0 ? 0 : max(0, extent.y - client.y) }
+        var scrolls: Bool { maxX > 0 || maxY > 0 }
+        func correction(_ offset: CGPoint) -> CGPoint {
+            if flags & 256 != 0 { return offset }
+            func shift(_ delta: CGFloat, _ lower: CGFloat, _ upper: CGFloat,
+                       _ start: CGFloat, _ end: CGFloat) -> CGFloat {
+                min(upper, max(lower, max(delta + start, min(0, delta + end))))
+            }
+            return CGPoint(x: shift(offset.x, lower.x, upper.x, start.x, end.x),
+                           y: shift(offset.y, lower.y, upper.y, start.y, end.y))
+        }
+    }
+
+    static func decode(_ data: Data) throws -> Self {
+        try data.withUnsafeBytes { bytes in
+            var index = 0
+            func read<T: FixedWidthInteger>(_ type: T.Type) throws -> T {
+                let size = MemoryLayout<T>.size
+                guard bytes.count - index >= size else { throw MountError.malformed }
+                defer { index += size }
+                return T(littleEndian: bytes.loadUnaligned(fromByteOffset: index, as: type))
+            }
+            func pair() throws -> CGPoint {
+                let x = Float(bitPattern: try read(UInt32.self))
+                let y = Float(bitPattern: try read(UInt32.self))
+                guard x.isFinite, y.isFinite else { throw MountError.malformed }
+                return CGPoint(x: CGFloat(x), y: CGFloat(y))
+            }
+            guard try read(UInt32.self) == 0x31535044 else { throw MountError.malformed }
+            let count = Int(try read(UInt32.self))
+            let surface = try read(UInt64.self)
+            let generation = try read(UInt64.self)
+            let revision = try read(UInt64.self)
+            let through = try read(UInt64.self)
+            guard surface > 0, generation > 0, revision > 0, bytes.count - index == count * 80
+            else { throw MountError.malformed }
+            var rows: [UInt64: Row] = [:]
+            for _ in 0..<count {
+                let row = try Row(view: read(UInt64.self), owner: read(UInt64.self),
+                                  flags: read(UInt32.self), action: read(UInt32.self),
+                                  offset: pair(), client: pair(), extent: pair(), lower: pair(),
+                                  upper: pair(), start: pair(), end: pair())
+                guard row.view > 0, row.view != row.owner, rows[row.view] == nil,
+                      row.pinned == (row.owner > 0), row.flags <= 2047, row.action <= 31,
+                      row.offset.x >= 0, row.offset.y >= 0, row.client.x >= 0, row.client.y >= 0,
+                      row.extent.x >= 0, row.extent.y >= 0, row.lower.x <= row.upper.x,
+                      row.lower.y <= row.upper.y else { throw MountError.malformed }
+                rows[row.view] = row
+            }
+            return Self(surface: surface, generation: generation, revision: revision, through: through, rows: rows)
+        }
+    }
+}

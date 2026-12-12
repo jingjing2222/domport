@@ -1,5 +1,6 @@
 //! Document-scoped input routing. Event delivery runs only after releasing
 //! the DOM borrow. Native hit coordinates are always in viewport CSS pixels.
+pub mod plan;
 use crate::contract::{DocumentPort, NodeId, PortError, PortResult, Tap};
 use std::collections::HashMap;
 
