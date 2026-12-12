@@ -45,8 +45,13 @@ function save(assets, data) {
     }
   }
   const fonts = files.filter(r => /\.woff2?(?:\?|$)/i.test(r.route))
-  view.fonts = fonts.map(r => ({ sha256: r.sha256, bytes: r.bytes,
-    family: r.route.includes('FiraCode-VariableFont') ? 'Trail Sans' : null, format: /\.woff2/i.test(r.route) ? 'woff2' : 'woff' }))
+  view.fonts = fonts.flatMap(r => {
+    const families = new Set(view.fontSources.filter(face => face.url === origin + r.route).map(face => face.family))
+    assert.ok(families.size, 'A downloaded font lacks a matching loaded CSS face')
+    return [...families].sort().map(family => ({ sha256: r.sha256, bytes: r.bytes, family,
+      format: /\.woff2/i.test(r.route) ? 'woff2' : 'woff' }))
+  })
+  delete view.fontSources
   if (site) assert.ok(view.fonts.some(font => font.family === 'Trail Sans'))
   view.systemFontDigestsRequired = true
   const metadata = { key, scene, originSHA256: digest(canonical({ origin, entry })), apiDelayMs: 0, waitsForAPI: false, ...(site ? { site } : {}), network, payloadSHA256, view, resources, source,

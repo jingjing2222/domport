@@ -19,7 +19,7 @@ const roles = {
 // Inspection only on the reference engine. No probe, style or script is added
 // to a measured response. Include visible siblings, nested frame content and
 // individual text lines so a native control cannot benchmark an isolated tap.
-async function describe(page, marker, control) {
+export async function describe(page, marker, control) {
   return page.evaluate(({ marker, control }) => {
     const items = []
     const color = css => {
@@ -151,7 +151,28 @@ export async function inspect(browser, viewport, scene, url, intercept, release,
             ?.querySelector('p')?.textContent === 'Clear skies'
       }))
     }
-    await page.evaluate(async () => { await document.fonts.ready })
+    const fontSources = await page.evaluate(async () => {
+      await document.fonts.ready
+      const family = name => name.trim().replace(/^['"]|['"]$/g, '')
+      const loaded = new Set([...document.fonts].filter(f => f.status === 'loaded').map(f => family(f.family)))
+      const sources = []
+      function visit(rules) {
+        for (const rule of rules) {
+          if (rule.cssRules) visit(rule.cssRules)
+          if (rule.type !== CSSRule.FONT_FACE_RULE) continue
+          const name = family(rule.style.getPropertyValue('font-family'))
+          if (!loaded.has(name)) continue
+          const src = rule.style.getPropertyValue('src')
+          const base = rule.parentStyleSheet.href || document.baseURI
+          for (const match of src.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/g)) {
+            const url = new URL(match[2], base)
+            if (url.origin === location.origin) sources.push({ family: name, url: url.href })
+          }
+        }
+      }
+      for (const sheet of document.styleSheets) visit(sheet.cssRules)
+      return sources
+    })
     const before = await describe(page, role.body, role.tap)
     assert.deepEqual(before.viewport, viewport, 'Reference CSS viewport did not match the host')
     if (!release) await onReady?.()
@@ -176,7 +197,7 @@ export async function inspect(browser, viewport, scene, url, intercept, release,
     const after = await describe(page, role.response)
     assert.deepEqual(after.viewport, viewport)
     assert.deepEqual(errors, [])
-    return { viewport, body: (first ?? before).marker, tap: { ...tap, label: tap.text },
+    return { viewport, fontSources, body: (first ?? before).marker, tap: { ...tap, label: tap.text },
       ...(first ? { first } : {}), before, after }
   } finally { await context.close() }
 }

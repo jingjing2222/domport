@@ -45,11 +45,18 @@ function collect(source, route, method, response, schedule, post) {
   return result
 }
 
-function intercept(origin, record) {
+export function intercept(origin, record) {
   return route => {
     const req = route.request()
     const parsed = new URL(req.url())
     assert.ok(parsed.origin === origin && !parsed.username && !parsed.password && !parsed.hash)
+    // WebKit reports a same-origin blob worker as a GET/XHR. It belongs
+    // to this document's object store and has no HTTP representation.
+    if (parsed.protocol === 'blob:') {
+      assert.equal(req.method(), 'GET')
+      return route.continue()
+    }
+    assert.equal(parsed.protocol, 'https:')
     return record(route, parsed.pathname + parsed.search, req)
   }
 }
