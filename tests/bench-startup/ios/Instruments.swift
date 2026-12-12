@@ -1,6 +1,7 @@
 import UIKit
 import WebKit
 import MachO
+import os.signpost
 
 @_silgen_name("dp_bench")
 private func dpBench(_ request: UnsafePointer<CChar>, _ dest: UnsafeMutablePointer<CChar>, _ size: Int) -> Int32
@@ -30,13 +31,22 @@ private func footprint() -> UInt64? {
     return status == KERN_SUCCESS && info.phys_footprint > 0 ? info.phys_footprint : nil
 }
 
-func memory(web: Bool) -> JSONRow {
+private let memoryLog = OSLog(subsystem: "dev.domport.startup", category: "Footprint")
+
+func memory(web: Bool, sha: String, trial: Int, edge: String) -> JSONRow {
+    let pid = ProcessInfo.processInfo.processIdentifier
     let sampled = now()
     let bytes = footprint()
+    // Only public benchmark values enter this marker. The bounded host-clock
+    // interval ties an Instruments event to this exact footprint sample.
+    let marker = "DP1 \(sha) \(trial) \(edge) \(pid) \(sampled)" as NSString
+    let before = now()
+    os_signpost(.event, log: memoryLog, name: "DomportMemory", "%{public}@", marker)
+    let after = now()
     // WebKit's remote content, GPU and network services use separate tasks.
     // TASK_VM_INFO here can only cover our own process.
     return ["self": bytes as Any? ?? NSNull(), "children": [Int](), "complete": bytes != nil && !web,
-            "pid": ProcessInfo.processInfo.processIdentifier, "time": String(sampled)]
+            "pid": pid, "time": String(sampled), "markerStartNs": String(before), "markerEndNs": String(after)]
 }
 
 // Read the public Mach-O load command of the loaded system framework. Its

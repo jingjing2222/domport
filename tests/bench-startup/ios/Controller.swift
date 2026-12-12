@@ -75,16 +75,24 @@
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
+        let capture = physical && FileManager.default.fileExists(atPath: assets.appendingPathComponent("capture.enabled").path)
         for (index, trial) in rows.enumerated() {
             guard index == trial["index"] as? Int, let cell = trial["cell"] as? Int,
                   let rate = trial["hz"] as? Int, [60, 120].contains(rate) else { throw ProbeError.protocolError }
+            if capture && (index == 0 || rows[index - 1]["cell"] as? Int != cell) {
+                // Publish only the test process so an authorized operator can
+                // target Instruments without inspecting other running apps.
+                try save(["pid": ProcessInfo.processInfo.processIdentifier, "cell": cell, "sha": sha],
+                         as: "capture-\(cell)")
+                try await Task.sleep(for: .seconds(30))
+            }
             let directory = root.appendingPathComponent("trial-\(index)")
             scene = nil
             prepared = false
             output = ["sha": sha, "status": "FAIL", "trial": trial]
             var error: String?
             do {
-                try await measure(trial, index, directory, origin, rate, window, socket)
+                try await measure(trial, index, directory, origin, rate, window, socket, sha)
             } catch let failure {
                 error = category(failure)
             }
@@ -149,7 +157,7 @@
     }
 
     private func measure(_ trial: JSONRow, _ index: Int, _ directory: URL, _ origin: String,
-                         _ rate: Int, _ window: SampleWindow, _ socket: ProbeSocket) async throws {
+                         _ rate: Int, _ window: SampleWindow, _ socket: ProbeSocket, _ sha: String) async throws {
         let prepareStart = now()
         let stage = try callProbe(["op": "prepare", "index": index, "directory": directory.path])
         let epoch = now()
@@ -169,7 +177,13 @@
                                 "widths": peer.widths, "complete": peer.completed]
         }
         display.request(rate)
+        #if targetEnvironment(simulator)
         try await Task.sleep(for: .milliseconds(140))
+        #else
+        // Leave room for an app-scoped Instruments idle sample after priming.
+        // Entry, display periods and the measured interval all start later.
+        try await Task.sleep(for: .milliseconds(550))
+        #endif
         view.layoutIfNeeded()
         frame = view.safeAreaLayoutGuide.layoutFrame
         let screen = environment(window: window, viewport: frame)
@@ -185,7 +199,7 @@
         window.onContact = { [weak self, weak window] touch in
             if let window { self?.capture(touch, in: window) }
         }
-        let idle = memory(web: scene.web)
+        let idle = memory(web: scene.web, sha: sha, trial: index, edge: "idle")
         display.reset()
         let entry = now()
         try scene.enter(view, in: frame, surface: UInt64(index) * 2 + 2, reuse: profile)
@@ -208,7 +222,7 @@
         let deadline = body + 5_000_000_000
         await awaitSettlement(deadline)
         let settled = now()
-        let current = memory(web: scene.web)
+        let current = memory(web: scene.web, sha: sha, trial: index, edge: "settled")
         window.onContact = nil
         output["memory"] = ["metric": "phys_footprint", "idle": idle, "settled": current]
         var unavailable = [String]()
@@ -253,5 +267,13 @@
             }
         }
         if scene.web && !scene.completed { throw ProbeError.lifecycle }
+        #if !targetEnvironment(simulator)
+        // Keep live web tasks attributable through the end of the fixed
+        // sampling window. Never extend measured frame or input intervals.
+        await awaitSettlement(deadline + 500_000_000)
+        guard window.windowScene?.activationState == .foregroundActive,
+              view.safeAreaLayoutGuide.layoutFrame == frame else { throw ProbeError.lifecycle }
+        #endif
+        output["memoryCaptureEnd"] = String(now())
     }
 }

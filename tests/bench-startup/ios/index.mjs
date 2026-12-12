@@ -10,6 +10,8 @@ import { inspectDevice, withPhysicalApp } from '../../e2e/full/devices/index.mjs
 import { Unavailable, applicationId } from '../../e2e/full/devices/identity.mjs'
 import { cells, plan } from '../plan.mjs'
 import { build } from './build.mjs'
+import { archiveIOSSources, checkRows } from './evidence.mjs'
+export { checkClock, checkRows } from './evidence.mjs'
 
 function cli(tool, ...args) {
   const task = spawnSync(tool, args, { timeout: 180000, maxBuffer: 4 << 20,
@@ -119,78 +121,6 @@ function launched(work, xctestrun, destination, timeout) {
   return state
 }
 
-export function checkClock(row) {
-  const { startNs, endNs, mediaNs, uptimeNs, displayNs } = row.timebase
-  const [start, end, media, uptime, display] = [startNs, endNs, mediaNs, uptimeNs, displayNs].map(BigInt)
-  assert(end >= start && start >= BigInt(row.clock.entry))
-  const tolerance = 1_000_000n
-  for (const t of [media, uptime]) {
-    assert(t >= start - tolerance && t <= end + tolerance, 'Incompatible monotonic uptime clock')
-  }
-  assert(display <= end + tolerance && display > start - 2_000_000_000n, 'Display is on a different clock')
-  const [down, up] = row.contacts
-  assert.equal(row.contacts.length, 2)
-  assert.equal(down.phase, 0)
-  assert.equal(up.phase, 3)
-  assert.equal(row.clock.input, up.hardwareNs)
-  assert.equal(row.clock.inputDispatch, up.time)
-  assert(BigInt(down.hardwareNs) > BigInt(row.clock.body) && BigInt(down.hardwareNs) < BigInt(up.hardwareNs))
-  for (const contact of row.contacts) {
-    const delay = BigInt(contact.time) - BigInt(contact.hardwareNs)
-    assert(delay >= 0n && delay < 2_000_000_000n, 'Incompatible input clock')
-  }
-  assert(BigInt(up.time) < BigInt(row.clock.response))
-}
-
-export function checkRows(rows, expected, sha, partial = false) {
-  assert(Array.isArray(rows) && rows.length > 0)
-  if (partial) assert(rows.length <= expected.length)
-  else assert.equal(rows.length, expected.length)
-  for (const [i, row] of rows.entries()) {
-    assert.deepEqual(row.trial, expected[i], 'Missing or reordered iOS startup trial')
-    assert.equal(row.sha, sha)
-    assert(['PASS','FAIL'].includes(row.status))
-    if (row.status === 'FAIL') {
-      assert(typeof row.reason === 'string' && row.reason.length > 0)
-      continue
-    }
-    assert.equal(row.display.method, 'XCUIApplication.screenshot')
-    assert.equal(row.display.quantized, true)
-    const ns = value => {
-      assert(typeof value === 'string' && /^[1-9][0-9]*$/.test(value))
-      return BigInt(value)
-    }
-    const { entry, body, input, response, settled, periods } = row.clock
-    const times = [entry, body, input, response, settled].map(ns)
-    assert(times.every((t, i) => !i || t > times[i - 1]))
-    assert(times[4] - times[1] >= 5_000_000_000n)
-    assert(Array.isArray(periods) && periods.length >= 5)
-    for (const period of periods) ns(period)
-    for (const [key, start, latest, color, delta] of [
-      ['before',entry,body,'#0066ff',0], ['after',input,response,'#ffaa00',50]
-    ]) {
-      const shot = row.display[key]
-      assert.equal(shot.width, 260 - row.trial.version * 20 - delta)
-      assert.equal(shot.height, 48)
-      assert.equal(shot.color, color)
-      assert.deepEqual(shot.edge, [color, '#ffffff'])
-      assert.deepEqual(shot.bottom, [color, '#ffffff'])
-      assert.equal(shot.latestNs, latest)
-      assert(ns(start) <= ns(shot.earliestNs) && ns(shot.earliestNs) <= ns(shot.sampleStartNs) &&
-        ns(shot.sampleStartNs) < ns(latest))
-      assert(Number.isSafeInteger(shot.samples) && shot.samples > 0)
-    }
-    checkClock(row)
-    assert.equal(row.memory.metric, 'phys_footprint')
-    if (expected[i].host === 'webview') {
-      assert(!row.memory.idle.complete && !row.memory.settled.complete)
-      assert(row.unavailable.some(text => text.includes('child-process')))
-    }
-    assert.equal(row.server.index, row.trial.index)
-    assert.equal(row.lostInput, 0)
-  }
-}
-
 export async function collect({ out, work, sha, schedule, onBatch, built, appId }) {
   const dir = join(out, 'ios')
   mkdirSync(dir, { mode: 0o700 })
@@ -199,11 +129,26 @@ export async function collect({ out, work, sha, schedule, onBatch, built, appId 
   const metadata = { binary: built.binary, archive: built.archive, sha, physical: schedule.physical,
     stage: schedule.stage, appId, architecture: 'arm64', configuration: 'Release', cells: groups.length }
   save(join(dir, 'build.json'), metadata)
-  return actions({ ...built, appId, sha }, async (destination, read) => {
+  const directory = schedule.physical ? process.env.DOMPORT_IOS_INSTRUMENTS_DIR : undefined
+  if (directory) assert(isAbsolute(directory))
+  const count = await actions({ ...built, appId, sha }, async (destination, read) => {
     const state = launched(work, built.xctestrun, destination, 120000 + schedule.trials.length * 55000)
     let done = 0
     try {
       for (const [cell, expected] of groups.entries()) {
+        if (directory) {
+          const until = performance.now() + (cell ? 22000 : 120000)
+          while (state.exit === undefined && performance.now() < until) {
+            const target = await read('capture-' + cell + '.json')
+            if (target) {
+              const receipt = JSON.parse(target)
+              assert(receipt.sha === sha && receipt.cell === cell && Number.isSafeInteger(receipt.pid) && receipt.pid > 0)
+              save(join(dir, 'capture-' + cell + '.json'), { sha, cell, appId, pid: receipt.pid })
+              break
+            }
+            await delay(500)
+          }
+        }
         // The app commits a complete cell atomically. A missing marker in
         // buffered Xcode output cannot hide a file that was already written.
         let nextProbe = performance.now() + expected.length * 5000
@@ -230,14 +175,14 @@ export async function collect({ out, work, sha, schedule, onBatch, built, appId 
           throw new Error('Incomplete iOS startup cell ' + cell + ', retained ' + partial.length + ' rows')
         }
         const rows = JSON.parse(bytes)
-        save(join(dir, 'cell-' + cell + '.json'), rows)
+        writeFileSync(join(dir, 'cell-' + cell + '.json'), bytes, { flag: 'wx', mode: 0o600 })
         checkRows(rows, expected, sha)
         await onBatch(rows)
         done += rows.length
       }
       await state.finished
       assert.equal(state.exit, 0, 'iOS UI test run did not finish cleanly')
-      return { ...metadata, count: done }
+      return done
     } finally {
       if (state.exit === undefined) {
         state.task.kill('SIGTERM')
@@ -245,6 +190,16 @@ export async function collect({ out, work, sha, schedule, onBatch, built, appId 
       }
     }
   })
+  if (directory) {
+    // Wait outside the device session. The last trace can take time to
+    // finalize, but the phone and its temporary apps are already released.
+    const until = performance.now() + 180000
+    const last = join(directory, String(groups.length - 1))
+    while (performance.now() < until && !existsSync(join(last, 'capture.trace')) &&
+           !existsSync(join(last, 'os-signpost.xml'))) await delay(1000)
+  }
+  const sources = archiveIOSSources({ out, schedule, metadata, directory })
+  return { ...metadata, count, sources }
 }
 
 export async function runIOS({ out, assets, sha, stage, physical,

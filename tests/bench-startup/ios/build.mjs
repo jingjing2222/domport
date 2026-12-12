@@ -86,6 +86,9 @@ export function build({ work, assets, sha, physical, appId, schedule, unsigned =
     .replaceAll('Xcode.DebuggerFoundation.Launcher.LLDB', 'Xcode.IDEFoundation.Launcher.PosixSpawn'))
   const staged = join(work, 'contracts/fixtures/Startup')
   mkdirSync(staged)
+  if (physical && process.env.DOMPORT_IOS_INSTRUMENTS_DIR) {
+    writeFileSync(join(staged, 'capture.enabled'), '1')
+  }
   const required = ['plan.json','config.json','server.json','stable.dpc',
     ...[1,2,3,4].flatMap(v => ['v' + v + '.dpk', 'card' + v + '.html'])]
   for (const file of required) copyFileSync(join(assets, file), join(staged, file))

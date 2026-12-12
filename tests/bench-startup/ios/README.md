@@ -64,3 +64,53 @@ white pixels. Screenshots are discarded after measurement.
   The physical gate requires an independently authorized collector tied
   to these same process IDs, times and trial identities before comparing
   memory. A completed trial is only one input to the protocol verdict.
+
+## App-scoped Instruments evidence
+
+Set `DOMPORT_IOS_INSTRUMENTS_DIR` to a fresh absolute directory for an
+independently authorized physical session. Leave it unset when no scoped
+collector is available. The driver never starts recording, selects another
+process, changes the device configuration or requests elevated privileges.
+
+When enabled, the app announces the benchmark's PID in
+`ios/capture-N.json` at the beginning of cell N. The launcher includes the
+temporary test bundle ID, cell number and commit. There is a 30-second
+lead-in outside the measured interval for each cell. Target just that PID
+with the Activity Monitor and os_signpost instruments. Use a sample period
+below 500 ms and ensure the scoped process table includes WebKit service
+tasks and their responsible PIDs. Do not collect a system-wide trace.
+An Instruments version or entitlement that cannot expose attributed
+tasks leaves the memory requirement open.
+
+Place each finished capture in its own decimal cell directory below the
+selected root. Use either a single-run `N/capture.trace` with the exact
+target PID on both tables or the corresponding Xcode XML exports
+`N/sysmon-process.xml` and `N/os-signpost.xml`. Publish the directory
+atomically after export. The reader accepts the exact numeric target PID
+in the export XPath or on its node. The trace helper checks the table of
+contents before issuing either scoped export. After releasing the phone
+the runner allows up to three minutes for the last cell to arrive.
+
+The physical trial publishes two public signposts under
+`dev.domport.startup` / `Footprint` / `DomportMemory` containing the
+commit, trial index, edge, PID and app uptime sample. The importer bounds
+both clocks at those markers. It requires a matched application snapshot
+after preparation and no more than 500 ms before entry. Settlement uses
+the first sample after the second marker, inside the 5.0–5.5 s window
+after body exposure and before the scene is released. The application
+keeps the view alive during this extra window, outside frame accounting.
+
+Each `ios/instruments-N.json` retains the hashes of both XML tables, the
+application signposts and the ordered numeric process snapshots with
+their fixed roles, responsible PIDs and death flags. It excludes process
+inventories, paths, backtraces and unrelated messages. The primary
+`ios/cell-N.json` files retain their exact original bytes. Offline review
+checks their hashes against `ios/sources.json`, verifies the separate
+sample copies, checks the run, PID and trial clocks and recomputes the
+child contributions. Missing service ownership, stale cold WebContent,
+late samples and absent inputs cannot qualify a physical comparison.
+Run the parser and substitution regressions with
+
+```sh
+node --test tests/performance/ios/instruments.test.mjs tests/bench-startup/ios/index.test.mjs
+```
