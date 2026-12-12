@@ -3,6 +3,7 @@
 //! DOM identities, attributes and listeners, even if its views were destroyed.
 mod inline;
 mod tree;
+pub use tree::TextAppend;
 
 use crate::block::{BlockLayout, LayoutStats};
 use crate::contract::*;
@@ -40,6 +41,8 @@ pub enum MutationKind {
         old_value: String,
         value: String,
     },
+    /// Consecutive parser appends share their growing history.
+    CharacterDataAppend(TextAppend),
     ChildList {
         added: Vec<NodeId>,
         removed: Vec<NodeId>,

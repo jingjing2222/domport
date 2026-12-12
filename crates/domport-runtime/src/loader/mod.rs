@@ -1,1 +1,286 @@
-//! Reserved for the loader implementation. No service is available yet.
+//! Bind one incremental parser to one QuickJS realm. Network input only
+//! discovers scripts. The scheduler decides when and whether to execute them.
+use crate::{contract::*, vm::Vm};
+use domport_core::{
+    dom::Document,
+    html::{DomAccess, HtmlFragment, HtmlMetadata, HtmlParser, ParserScript},
+};
+use rquickjs::{Ctx, Exception, Function, context::EvalOptions};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+    rc::Rc,
+};
+use url::Url;
+
+#[cfg(test)]
+#[path = "../../../../tests/html/loader.rs"]
+mod tests;
+
+impl DomAccess for Vm<Document> {
+    fn with_dom<T>(&self, f: impl FnOnce(&mut Document) -> PortResult<T>) -> PortResult<T> {
+        self.with_document(f)
+    }
+}
+
+type Parser = HtmlParser<Rc<Vm<Document>>>;
+
+struct Stream {
+    parser: RefCell<Parser>,
+    active: Cell<Option<InsertionPoint>>,
+    trusted_local: Cell<bool>,
+    evaluated: RefCell<HashSet<u64>>,
+}
+
+pub struct HtmlLoader {
+    vm: Rc<Vm<Document>>,
+    stream: Rc<Stream>,
+    base: Url,
+}
+
+impl HtmlLoader {
+    pub fn new(vm: Rc<Vm<Document>>, base_url: &str, charset: Option<&str>) -> PortResult<Self> {
+        Self::with_scripting(vm, base_url, charset, true)
+    }
+
+    pub fn with_scripting(
+        vm: Rc<Vm<Document>>,
+        base_url: &str,
+        charset: Option<&str>,
+        scripting: bool,
+    ) -> PortResult<Self> {
+        let base = Url::parse(if base_url.is_empty() {
+            "about:blank"
+        } else {
+            base_url
+        })
+        .map_err(|_| PortError::Invalid)?;
+        let parser = HtmlParser::with_scripting(vm.clone(), charset, scripting)?;
+        let stream = Rc::new(Stream {
+            parser: RefCell::new(parser),
+            active: Cell::new(None),
+            trusted_local: Cell::new(false),
+            evaluated: RefCell::default(),
+        });
+        let writer = Rc::downgrade(&stream);
+        let decoder = writer.clone();
+        let url = base.as_str().to_owned();
+        vm.turn(|ctx| {
+            let write = Function::new(ctx.clone(), move |cx: Ctx<'_>, markup: String| {
+                let Some(stream) = writer.upgrade() else {
+                    return Err(Exception::throw_message(&cx, "Document no longer active"));
+                };
+                stream.write_from_js(&cx, &markup)
+            })?;
+            let charset = Function::new(ctx.clone(), move || {
+                decoder
+                    .upgrade()
+                    .and_then(|s| s.parser.try_borrow().ok()?.encoding())
+                    .unwrap_or("UTF-8")
+            })?;
+            let install: Function = ctx.eval(include_str!("install.js"))?;
+            install.call::<_, ()>((write, charset, url))
+        })?;
+        Ok(Self { vm, stream, base })
+    }
+
+    pub fn identity(&self) -> DocumentId {
+        self.vm.identity()
+    }
+    pub fn url(&self) -> &Url {
+        &self.base
+    }
+    pub fn state(&self) -> PortResult<ParserState> {
+        self.stream.parser.borrow().state()
+    }
+    pub fn script(&self, point: InsertionPoint) -> PortResult<ParserScript> {
+        self.stream.parser.borrow().script(point)
+    }
+
+    pub fn fragment(&self, context: NodeId, markup: &str) -> PortResult<HtmlFragment> {
+        self.stream
+            .parser
+            .try_borrow()
+            .map_err(|_| PortError::Busy)?
+            .fragment(context, markup)
+    }
+
+    pub fn set_token_port(&mut self, tokens: Box<dyn TokenPort>) -> PortResult<()> {
+        self.stream
+            .parser
+            .try_borrow_mut()
+            .map_err(|_| PortError::Busy)?
+            .set_token_port(tokens);
+        Ok(())
+    }
+
+    pub fn encoding(&self) -> Option<&'static str> {
+        self.stream.parser.borrow().encoding()
+    }
+
+    pub fn had_decoding_errors(&self) -> bool {
+        self.stream.parser.borrow().had_decoding_errors()
+    }
+
+    pub fn metadata<T>(&self, read: impl FnOnce(&HtmlMetadata) -> T) -> T {
+        read(&self.stream.parser.borrow().metadata())
+    }
+
+    /// Run a classic script explicitly approved and supplied by the caller.
+    /// This does not advance parsing. The scheduler resumes the point after
+    /// handling errors, writes and any outstanding script dependencies.
+    pub fn evaluate_classic(
+        &self,
+        point: InsertionPoint,
+        source: &str,
+        filename: &str,
+    ) -> PortResult<()> {
+        self.stream.begin(point)?;
+        let result = self.vm.eval_at(source, filename);
+        self.stream.active.set(None);
+        result
+    }
+
+    /// Synchronous entry for trusted, self-contained local documents. External
+    /// scripts and modules require resource loading/scheduling, never a silent
+    /// fallback to a different rendering path.
+    pub fn load_local(&mut self, bytes: &[u8]) -> PortResult<()> {
+        let mut state = self.feed(self.identity(), bytes, true)?;
+        while let ParserState::Suspended(point) = state {
+            let script = self.script(point)?;
+            if inline_classic(&script)? {
+                self.stream.trusted_local.set(true);
+                let result = self.evaluate_classic(point, &script.source, self.base.as_str());
+                self.stream.trusted_local.set(false);
+                result?;
+            }
+            state = self.resume(point)?;
+        }
+        if state != ParserState::Complete {
+            return Err(PortError::Invalid);
+        }
+        Ok(())
+    }
+
+    /// Prepare the new loader first. A failed navigation must leave the old
+    /// parser, VM and DOM usable. No parser task can borrow the next realm.
+    pub fn replace(
+        &mut self,
+        next: Rc<Vm<Document>>,
+        base_url: &str,
+        charset: Option<&str>,
+    ) -> PortResult<()> {
+        let old = self.identity();
+        if next.identity().surface != old.surface || next.identity().generation <= old.generation {
+            return Err(PortError::Stale);
+        }
+        let replacement = Self::new(next, base_url, charset)?;
+        self.vm.with_document(|doc| {
+            doc.close();
+            Ok(())
+        })?;
+        self.cancel(old);
+        *self = replacement;
+        Ok(())
+    }
+}
+
+impl ParserPort for HtmlLoader {
+    fn feed(&mut self, doc: DocumentId, bytes: &[u8], eof: bool) -> PortResult<ParserState> {
+        self.stream
+            .parser
+            .try_borrow_mut()
+            .map_err(|_| PortError::Busy)?
+            .feed(doc, bytes, eof)
+    }
+    fn write(&mut self, point: InsertionPoint, markup: &str) -> PortResult<()> {
+        self.stream
+            .parser
+            .try_borrow_mut()
+            .map_err(|_| PortError::Busy)?
+            .write(point, markup)
+    }
+    fn resume(&mut self, point: InsertionPoint) -> PortResult<ParserState> {
+        self.stream
+            .parser
+            .try_borrow_mut()
+            .map_err(|_| PortError::Busy)?
+            .resume(point)
+    }
+    fn cancel(&mut self, doc: DocumentId) {
+        if self.identity() == doc {
+            self.stream.active.set(None);
+            self.stream.parser.borrow_mut().cancel(doc);
+        }
+    }
+}
+
+impl Stream {
+    fn begin(&self, point: InsertionPoint) -> PortResult<()> {
+        if self.parser.borrow().state()? != ParserState::Suspended(point)
+            || !self.evaluated.borrow_mut().insert(point.sequence)
+        {
+            return Err(PortError::Stale);
+        }
+        self.active.set(Some(point));
+        Ok(())
+    }
+
+    fn write_from_js(&self, ctx: &Ctx<'_>, markup: &str) -> rquickjs::Result<()> {
+        let failure = |e: PortError| Exception::throw_message(ctx, &e.to_string());
+        let outer = self.active.get().ok_or_else(|| failure(PortError::Stale))?;
+        self.parser
+            .try_borrow_mut()
+            .map_err(|_| failure(PortError::Busy))?
+            .write(outer, markup)
+            .map_err(failure)?;
+        // Only the explicitly trusted local entry may immediately run nested
+        // inline scripts. A remote scheduler must authorize each new source.
+        if self.trusted_local.get() {
+            loop {
+                let state = self.parser.borrow().state().map_err(failure)?;
+                let ParserState::Suspended(point) = state else {
+                    return Err(failure(PortError::Stale));
+                };
+                if point == outer {
+                    break;
+                }
+                let script = self.parser.borrow().script(point).map_err(failure)?;
+                if inline_classic(&script).map_err(failure)? {
+                    self.begin(point).map_err(failure)?;
+                    let mut options = EvalOptions::default();
+                    options.strict = false;
+                    // Evaluate in the active context. Re-entering Vm::turn
+                    // here would lock the same QuickJS runtime recursively.
+                    let result = ctx.eval_with_options::<(), _>(script.source, options);
+                    self.active.set(Some(outer));
+                    result?;
+                }
+                self.parser.borrow_mut().resume(point).map_err(failure)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn inline_classic(script: &ParserScript) -> PortResult<bool> {
+    let kind = script
+        .attributes
+        .get("type")
+        .map_or("", String::as_str)
+        .trim()
+        .to_ascii_lowercase();
+    match kind.as_str() {
+        "module" | "importmap" => return Err(PortError::Unsupported),
+        ""
+        | "text/javascript"
+        | "application/javascript"
+        | "application/ecmascript"
+        | "text/ecmascript" => {}
+        _ => return Ok(false),
+    }
+    if script.attributes.contains_key("src") {
+        return Err(PortError::Unsupported);
+    }
+    Ok(true)
+}
