@@ -107,6 +107,10 @@
             }
             return result
           }
+          // A same-origin frame node is a valid Node argument. Its native
+          // ID belongs to another document, so leave local receiver checks
+          // and native ID lookup separate from conversion.
+          if (name === 'Node' && dom.linkedNode?.(v)) return v
           return branded(name, v) ? v : fail(name)
         }
         default: fail('supported Web IDL type')

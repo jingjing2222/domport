@@ -1,7 +1,7 @@
 (function pageHooks(port, dom) {
   'use strict'
   const {dispatch, targets, events, id, failure, handler, wrap} = dom
-  dom.setupPage = (post, child, parentIsTop, origin, sheet, allowed,nested) => {
+  dom.setupPage = (post, child, parentIsTop, origin, [sheet, allowed,nested,access]) => {
     const scope = globalThis, doc = document
     dom.allowChild=nested
     const compile = Function, defer = queueMicrotask
@@ -18,6 +18,8 @@
       value => targets.has(value) || events.has(value) || remotes.has(value),
       () => failure('DataCloneError','This object cannot be cloned'))
     const remotes = new WeakSet(), proxies = new Map()
+    const link=dom.linkWindows(access,remote)
+    const frameDocument=frame=>frame.isConnected ? link.document(id(frame)) ?? dom.frameDocument(frame) : null
     const send = key => function postMessage(value, target = '/') {
       if (target && typeof target === 'object') target = target.targetOrigin ?? '/'
       target = String(target)
@@ -26,7 +28,12 @@
     function remote(key) {
       if (key===0) return scope
       if (!proxies.has(key)) {
-        const proxy = Object.create(null)
+        const proxy = new Proxy(Object.create(null), {
+          get(target,name,receiver){
+            return Reflect.has(target,name) ? Reflect.get(target,name,receiver)
+              : proxies.get(key)===receiver ? link.property(key,name) : undefined
+          }
+        })
         Object.defineProperties(proxy, {
           postMessage: {value:send(key)}, self:{get:()=>proxy}, window:{get:()=>proxy},
           closed: {get:()=>key>0 && proxies.get(key)!==proxy}
@@ -35,11 +42,12 @@
           // A retained WindowProxy must resolve the active document at access
           // time. A later navigation can revoke access without replacing it.
           const active = () => {
-            const current = proxies.get(key)===proxy && dom.frameDocument(wrap(key))
+            const current = proxies.get(key)===proxy && frameDocument(wrap(key))
             if (!current) failure('SecurityError','Frame is outside the active origin')
             return current
           }
           Object.defineProperty(proxy,'document',{get:active})
+          Object.defineProperty(proxy,'stop',{value(){active(); link.stop(key)}})
           Object.defineProperty(proxy,'customElements',{get:()=>dom.registry(active())})
           for (const name of ['Window','Document','XMLDocument','Node','Element','HTMLElement',
             'DocumentFragment','DOMException','Event','EventTarget','Text','Range','getComputedStyle']) {
@@ -60,12 +68,13 @@
     handler(scope,'message')
     Object.defineProperties(HTMLIFrameElement.prototype, {
       contentWindow:{configurable:true,get(){return this.isConnected ? remote(id(this)) : null}},
-      contentDocument:{configurable:true,get(){return dom.frameDocument(this)}}
+      contentDocument:{configurable:true,get(){return frameDocument(this)}}
     })
     dom.indexedFrame = index => doc.querySelectorAll('iframe')[index]?.contentWindow
     const attached = new Map()
     dom.isolateFrame = node => {
       attached.delete(node)
+      link.release(node)
       dom.retireFrame(wrap(node))
     }
     dom.attachResponse = (node, generation, url, type, source) => {
@@ -79,7 +88,10 @@
     }
     dom.frameList = handles => {
       const live = new Set(handles)
-      for (const key of proxies.keys()) if (key>0 && !live.has(key)) proxies.delete(key)
+      for (const key of proxies.keys()) if (key>0 && !live.has(key)) {
+        proxies.delete(key)
+        link.release(key)
+      }
     }
     dom.receiveMessage = (key, origin, packet) => {
       const event = new MessageEvent('message',{origin,source:remote(key),data:codec.read(packet)})

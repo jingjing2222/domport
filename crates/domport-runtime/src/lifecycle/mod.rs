@@ -11,7 +11,7 @@ use crate::network::Client;
 use crate::{
     contract::*,
     policy::DocumentPolicy,
-    resources::{Asset, Discovery, Failure, Notice, Resources, Response, Ticket},
+    resources::{Asset, Discovery, Failure, Notice, Resources, Ticket},
     scripts::{Scripts, SharedResources, Step},
     streaming::{DocumentStream, Limits},
     vm::Vm,

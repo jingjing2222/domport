@@ -171,6 +171,15 @@ impl DocumentStream {
             body::charset(headers),
             scripts.scripting(),
         )?;
+        if headers.iter().any(|(key, value)| {
+            key.eq_ignore_ascii_case("content-type")
+                && value
+                    .split(';')
+                    .next()
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("text/plain"))
+        }) {
+            loader.plaintext()?;
+        }
         let weak = Rc::downgrade(&scripts);
         loader.written_policy(Rc::new(move |script| {
             weak.upgrade()

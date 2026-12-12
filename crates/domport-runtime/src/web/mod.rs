@@ -96,6 +96,7 @@ pub(crate) fn install<'js>(
         include_str!("../pointer/input.js"),
         include_str!("../forms/editing.js"),
         include_str!("../accessibility/actions.js"),
+        include_str!("../lifecycle/linked.js"),
         include_str!("../lifecycle/install.js"),
     ] {
         let install: Function = ctx.eval(source)?;

@@ -570,6 +570,28 @@ impl Fetches {
         }
         data.result.clone()
     }
+    /// Borrow authenticated frame bytes without cloning a growing response.
+    /// Other resource kinds, failed status codes and pending SRI checks must
+    /// not expose a partial body to the element.
+    pub(super) fn frame_progress(&self, ticket: Ticket) -> PortResult<(&Response, bool)> {
+        self.policy.require_live()?;
+        let user = self.users.get(&ticket).ok_or(PortError::Stale)?;
+        let job = self.jobs.get(&user.job).ok_or(PortError::Stale)?;
+        if user.destination != "iframe" {
+            return Err(PortError::Invalid);
+        }
+        if let Some(done) = job.result.as_ref() {
+            return done
+                .as_ref()
+                .map(|r| (r.as_ref(), true))
+                .map_err(|_| PortError::Io);
+        }
+        let head = job.body.as_ref().ok_or(PortError::Busy)?;
+        if !job.key.integrity.is_empty() || !(200..=299).contains(&head.status) {
+            return Err(PortError::Busy);
+        }
+        Ok((head, false))
+    }
     pub fn blockers(&self) -> impl Iterator<Item = Blockers> + '_ {
         self.users
             .values()

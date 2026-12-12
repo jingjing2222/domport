@@ -147,6 +147,9 @@ impl HtmlLoader {
     pub fn state(&self) -> PortResult<ParserState> {
         self.stream.parser.borrow().state()
     }
+    pub(crate) fn plaintext(&self) -> PortResult<()> {
+        self.stream.parser.borrow_mut().plaintext()
+    }
     pub(crate) fn was_evaluated(&self, point: InsertionPoint) -> bool {
         point.document == self.identity()
             && self.stream.evaluated.borrow().contains(&point.sequence)

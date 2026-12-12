@@ -1225,3 +1225,47 @@ fn inert_parse_and_nested_writes_share_the_arena_without_crossing_style_or_scrip
     )?);
     Ok(())
 }
+
+#[test]
+fn same_origin_streaming_frame_observers_see_prefix_and_stop_preserves_it() -> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/parent"))?;
+    f.feed(
+        r#"<!doctype html><body><script>
+       globalThis.logs=[]
+       globalThis.watchChild=d=>{
+         globalThis.seen=d
+         const observer=new MutationObserver(records=>{
+           const el=d.getElementById('child')
+           if(el) logs.push(el.textContent)
+         })
+         observer.observe(d,{childList:true,characterData:true,subtree:true})
+       }
+       </script><iframe id=embedded src="/stream"></iframe>"#,
+        true,
+    )?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/stream"))
+    })?;
+    server.open_html(
+        "/stream",
+        br#"<!doctype html><script>parent.watchChild(document)</script><div id=child>prefix"#,
+    );
+    let vm = f.page.vm()?;
+    server.until(|_| {
+        f.drain()?;
+        vm.eval::<bool>("logs.includes('prefix')")
+    })?;
+    assert!(!f.page.complete());
+    assert!(vm.eval::<bool>(
+        "seen===frames[0].document && seen===document.querySelector('iframe').contentDocument"
+    )?);
+    vm.execute("frames[0].stop()")?;
+    f.drain()?;
+    assert!(vm.eval::<bool>("seen.getElementById('child').textContent==='prefix'")?);
+    vm.execute("document.querySelector('iframe').src='data:text/html,<p>opaque</p>'")?;
+    f.drain()?;
+    assert!(vm.eval::<bool>("document.querySelector('iframe').contentDocument===null && (()=>{try{seen.getElementById('child');return false}catch(e){return e.name==='SecurityError'}})()")?);
+    Ok(())
+}

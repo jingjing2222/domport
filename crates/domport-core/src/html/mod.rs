@@ -147,6 +147,17 @@ impl<A: DomAccess> HtmlParser<A> {
         self.set_token_port(tokens);
         self
     }
+    /// A plain-text navigation uses the same decoder and tree as HTML.
+    /// Tokens following the initial preformatted element are never markup.
+    pub fn plaintext(&mut self) -> PortResult<()> {
+        if self.eof || self.sequence != 0 || self.encoding().is_some() {
+            return Err(PortError::Busy);
+        }
+        self.input.push_back("<!doctype html><pre>\n".into());
+        self.pump()?;
+        self.tokenizer.set_plaintext_state();
+        Ok(())
+    }
 
     pub fn set_token_port(&mut self, tokens: Box<dyn TokenPort>) {
         self.tokenizer.sink.tokens = Some(RefCell::new(tokens));

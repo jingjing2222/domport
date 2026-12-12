@@ -283,6 +283,19 @@ impl Element {
                 self.state = State::Done;
             }
             State::Frame { ticket, delivered } if !*delivered => {
+                if let Ok((head, false)) = fetches.frame_progress(*ticket)
+                    && matches!(
+                        head.mime().to_ascii_lowercase().as_str(),
+                        "text/html" | "text/plain"
+                    )
+                {
+                    *delivered = true;
+                    notices.push_back(Notice::Frame {
+                        node,
+                        ticket: *ticket,
+                    });
+                    return Ok(());
+                }
                 if let Some(result) = fetches.outcome(*ticket) {
                     match result {
                         Ok(_) => {

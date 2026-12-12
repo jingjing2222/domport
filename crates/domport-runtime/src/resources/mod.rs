@@ -501,16 +501,25 @@ impl Resources {
         self.notices.push_back(Notice::Element { node, result });
         Ok(())
     }
+    pub(crate) fn frame_progress(&self, ticket: Ticket) -> PortResult<(&Response, bool)> {
+        self.fetches.frame_progress(ticket)
+    }
+    pub(crate) fn stop_frame(&mut self, node: NodeId, ticket: Ticket) -> PortResult<()> {
+        self.check()?;
+        self.elements
+            .get_mut(&node)
+            .ok_or(PortError::Stale)?
+            .finish_frame(ticket)?;
+        self.cancel(ticket);
+        Ok(())
+    }
     pub fn frame_info(&self, node: NodeId, ticket: Ticket) -> PortResult<FrameInfo> {
         self.check()?;
-        let response = self
-            .outcome(ticket)
-            .ok_or(PortError::Stale)?
-            .map_err(|_| PortError::Io)?;
+        let (response, _) = self.frame_progress(ticket)?;
         self.elements
             .get(&node)
             .ok_or(PortError::Stale)?
-            .frame_info(ticket, &response)
+            .frame_info(ticket, response)
     }
     /// The lifecycle owner allocates a fresh identity. The URL and sandbox
     /// determine child authority, never a package or the parent's grants.

@@ -3,17 +3,22 @@ use super::*;
 pub(super) struct Child {
     pub page: Page,
     ticket: Option<Ticket>,
-    body: Option<Rc<Response>>,
+    ended: bool,
     offset: usize,
 }
 impl Child {
     pub(super) fn abort_loading(&mut self) -> PortResult<()> {
         self.ticket = None;
-        self.body = None;
+        self.ended = true;
         self.page.abort_loading()
     }
-    fn advance(&mut self, now: u64) -> PortResult<bool> {
-        if let Some(response) = self.body.as_ref() {
+    fn advance(&mut self, now: u64, graph: &SharedResources) -> PortResult<bool> {
+        let mut remaining = false;
+        if !self.ended
+            && let Some(ticket) = self.ticket
+        {
+            let graph = graph.borrow();
+            let (response, eof) = graph.frame_progress(ticket)?;
             let page = &mut self.page;
             if self.offset < response.bytes().len() {
                 let end = response.bytes().len().min(self.offset + (64 << 10));
@@ -23,13 +28,14 @@ impl Child {
                     &response.bytes()[self.offset..end],
                 )?;
             }
-            if self.offset == response.bytes().len() {
+            remaining = self.offset < response.bytes().len();
+            if eof && !remaining {
                 page.stream.finish(page.identity(), page.request())?;
-                self.body = None;
+                self.ended = true;
             }
         }
         let more = self.page.pump(now)?;
-        Ok(more || self.body.is_some() && self.page.capacity() != 0)
+        Ok(more || remaining && self.page.capacity() != 0)
     }
 }
 
@@ -62,19 +68,18 @@ impl Page {
         let id = self.realm.host.allocate(self.identity())?;
         self.vm()?
             .turn(|ctx| web::call::<()>(ctx, "isolateFrame", (node,)))?;
-        let (response, info, policy) = {
+        let (response_url, mime, mut headers, info, policy) = {
             let mut graph = self.graph.borrow_mut();
-            let response = graph
-                .outcome(ticket)
-                .ok_or(PortError::Stale)?
-                .map_err(|_| PortError::Io)?;
+            let (response, _) = graph.frame_progress(ticket)?;
+            let url = response.url.clone();
+            let mime = response.mime().to_ascii_lowercase();
+            let headers = response.headers.clone();
             let info = graph.frame_info(node, ticket)?;
             let policy = graph.admit_child(node, ticket, id)?;
-            (response, info, policy)
+            (url, mime, headers, info, policy)
         };
         let url = info.base.to_string();
-        let mime = response.mime().to_ascii_lowercase();
-        if mime != "text/html" {
+        if !matches!(mime.as_str(), "text/html" | "text/plain") {
             let origin = &policy.principal().origin;
             if !matches!(
                 mime.as_str(),
@@ -87,6 +92,12 @@ impl Page {
             }
             // The child has already passed response and sandbox checks. XML
             // documents are inert and live in the embedding document arena.
+            let response = self
+                .graph
+                .borrow()
+                .outcome(ticket)
+                .ok_or(PortError::Stale)?
+                .map_err(|_| PortError::Io)?;
             let source = std::str::from_utf8(response.bytes()).map_err(|_| PortError::Syntax)?;
             self.vm()?.turn(|ctx| {
                 web::call::<()>(
@@ -98,10 +109,9 @@ impl Page {
             self.frame_list()?;
             return self.graph.borrow_mut().finish_frame(node, ticket, Ok(()));
         }
-        let mut headers = response.headers.clone();
         // Local responses inherit the embedding document's policies. Their
         // opaque principal and storage restrictions remain independent.
-        if response.url == "about:srcdoc" || response.url.starts_with("data:") {
+        if response_url == "about:srcdoc" || response_url.starts_with("data:") {
             headers.extend(
                 self.realm
                     .headers
@@ -141,7 +151,7 @@ impl Page {
             Child {
                 page,
                 ticket: Some(ticket),
-                body: Some(response),
+                ended: false,
                 offset: 0,
             },
         );
@@ -171,7 +181,14 @@ impl Page {
                 removed.push((node, child.page.identity()));
                 continue;
             }
-            match child.advance(now) {
+            if child.page.realm.endpoint.stopped.take()
+                && let Some(ticket) = child.ticket.take()
+            {
+                child.abort_loading()?;
+                self.graph.borrow_mut().stop_frame(node, ticket)?;
+                progress = true;
+            }
+            match child.advance(now, &self.graph) {
                 Ok(more) => {
                     progress |= more;
                     if child.page.complete()

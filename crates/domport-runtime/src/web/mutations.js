@@ -13,15 +13,15 @@
   let batch = null
 
   class MutationRecord {
-    constructor(secret, raw, target, oldValue) {
+    constructor(secret, raw, target, oldValue, resolve=wrap) {
       if (secret !== token) throw new TypeError('Illegal constructor')
-      const added = (raw.added ?? []).map(wrap)
-      const removed = (raw.removed ?? []).map(wrap)
+      const added = (raw.added ?? []).map(resolve)
+      const removed = (raw.removed ?? []).map(resolve)
       records.set(this, {
         type: raw.type, target, oldValue,
         addedNodes: list(() => added),
         removedNodes: list(() => removed),
-        previousSibling: wrap(raw.previous), nextSibling: wrap(raw.next),
+        previousSibling: resolve(raw.previous), nextSibling: resolve(raw.next),
         attributeName: raw.name ?? null, attributeNamespace: raw.namespace ?? null
       })
     }
@@ -90,6 +90,26 @@
   }
   function collect() {
     if (!registered.size || !port.changes) return port.retireChanges?.()
+    // Same-origin iframe observers consume a separate, generation-scoped
+    // cursor. Node IDs cannot alias a node with the same ID in the parent.
+    for (const observer of registered) {
+      const state=observers.get(observer)
+      for (const [root,watch] of state.linked) {
+        const {node,call,options}=watch
+        const filter=JSON.stringify([watch.sequence,!!options.subtree,!!options.attributeOldValue,!!options.characterDataOldValue])
+        let result
+        try { result=call('changes',filter) }
+        catch {state.linked.delete(root);continue}
+        watch.sequence=result[0]
+        for (const raw of result[1]) {
+          if (!options[raw.type]) continue
+          if (raw.type==='attributes' && options.attributeFilter &&
+              (raw.namespace || !options.attributeFilter.includes(raw.name))) continue
+          state.records.push(new MutationRecord(token,raw,node(raw.target),raw.oldValue??null,node))
+          schedule(observer)
+        }
+      }
+    }
     const changes = port.changes()
     // Unchanged edges can be read directly. Seed the others from the first
     // edit to each edge, then replay the journal in chronological order.
@@ -136,7 +156,7 @@
   }
   class MutationObserver {
     constructor(callback) {
-      observers.set(this, { callback, order: ++creationOrder, records: [], roots: new Map(), transient: new Set() })
+      observers.set(this, { callback, order: ++creationOrder, records: [], roots: new Map(), linked:new Map(), transient: new Set() })
     }
     observe(root, options) {
       const { attributeFilter, attributeOldValue, characterDataOldValue } = options
@@ -148,6 +168,12 @@
       if (!registered.size) port.resetChanges?.()
       else collect()
       const state = observers.get(this)
+      const linked=dom.linkedNode?.(root)
+      if (linked) {
+        state.linked.set(root,{...linked,options,sequence:linked.call('version')})
+        registered.add(this)
+        return
+      }
       const previous = state.roots.get(root)
       for (const entry of state.transient) if (entry[1] === previous) state.transient.delete(entry)
       state.roots.set(root, options)
@@ -158,6 +184,7 @@
       registered.delete(this)
       pending.delete(this)
       state.roots.clear()
+      state.linked.clear()
       state.transient.clear()
       state.records = []
     }

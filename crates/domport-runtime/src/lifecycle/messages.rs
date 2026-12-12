@@ -1,5 +1,7 @@
-//! Window proxies carry no document or JS values across realms. Only the
-//! private structured clone produced by QuickJS can reach a peer's inbox.
+//! Window proxies never export a JS object across runtimes. postMessage
+//! uses structured clone. Same-origin node reads use a checked live ID.
+#[path = "linked.rs"]
+mod linked;
 use super::*;
 use crate::{
     bindings::bridge,
@@ -19,6 +21,9 @@ pub(super) struct Endpoint {
     parent: Option<(NodeId, Weak<Self>)>,
     children: RefCell<BTreeMap<NodeId, Weak<Self>>>,
     inbox: RefCell<VecDeque<Message>>,
+    pub(super) stopped: Cell<bool>,
+    vm: RefCell<Weak<Vm<Document>>>,
+    url: RefCell<String>,
 }
 impl Endpoint {
     pub fn new(policy: DocumentPolicy, parent: Option<(NodeId, Weak<Self>)>) -> Rc<Self> {
@@ -27,6 +32,9 @@ impl Endpoint {
             parent,
             children: Default::default(),
             inbox: Default::default(),
+            stopped: Default::default(),
+            vm: Default::default(),
+            url: Default::default(),
         });
         if let Some((node, peer)) = &endpoint.parent
             && let Some(peer) = peer.upgrade()
@@ -149,6 +157,7 @@ impl Endpoint {
                         .is_ok()
                 },
             )?;
+            let linked = self.connect(ctx, vm, &owner.url)?;
             let owner = Rc::downgrade(owner);
             let nested = Function::new(ctx.clone(), move |source: String, nonce: String| {
                 owner.upgrade().is_some_and(|page| {
@@ -169,9 +178,7 @@ impl Endpoint {
                     child,
                     parent_is_top,
                     origin.as_str(),
-                    sheet,
-                    allowed,
-                    nested,
+                    vec![sheet, allowed, nested, linked],
                 ),
             )
         })
