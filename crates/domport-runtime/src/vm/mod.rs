@@ -25,7 +25,10 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             heap_bytes: 128 * 1024 * 1024,
-            stack_bytes: 384 * 1024,
+            // The production React DOM layout effect fixture crosses 480 KiB
+            // with debug QuickJS on arm64. Keep a bounded JS stack and use
+            // larger host document threads for Rust, text and adapter frames.
+            stack_bytes: 768 * 1024,
             turn_timeout: Duration::from_secs(5),
         }
     }
@@ -45,6 +48,7 @@ pub struct Vm<D: DocumentPort + 'static> {
     document: Rc<RefCell<D>>,
     id: DocumentId,
     diagnostics: Rc<RefCell<Vec<String>>>,
+    reads: Rc<Cell<Option<bindings::WidthRead>>>,
 }
 fn exception(error: impl std::fmt::Display) -> PortError {
     PortError::Exception(error.to_string())
@@ -77,10 +81,17 @@ impl<D: DocumentPort + 'static> Vm<D> {
         let web = crate::web::State::new(&runtime, resources);
         let context = Context::full(&runtime).map_err(exception)?;
         let diagnostics = Rc::new(RefCell::new(vec![]));
+        let reads = Rc::new(Cell::new(None));
         let dispatch = context.with(|ctx| {
-            let f = bindings::install(&ctx, document.clone(), &web, diagnostics.clone())
-                .catch(&ctx)
-                .map_err(exception)?;
+            let f = bindings::install(
+                &ctx,
+                document.clone(),
+                &web,
+                diagnostics.clone(),
+                reads.clone(),
+            )
+            .catch(&ctx)
+            .map_err(exception)?;
             Ok::<_, PortError>(Persistent::save(&ctx, f))
         })?;
         let budget = TurnBudget::install(&runtime, limits.turn_timeout);
@@ -97,10 +108,17 @@ impl<D: DocumentPort + 'static> Vm<D> {
             document,
             id,
             diagnostics,
+            reads,
         })
     }
     pub fn identity(&self) -> DocumentId {
         self.id
+    }
+    pub fn last_width_read(&self) -> PortResult<Option<bindings::WidthRead>> {
+        if self.revoked.get() {
+            return Err(PortError::Closed);
+        }
+        Ok(self.reads.get())
     }
     pub fn take_diagnostics(&self) -> Vec<String> {
         std::mem::take(&mut *self.diagnostics.borrow_mut())

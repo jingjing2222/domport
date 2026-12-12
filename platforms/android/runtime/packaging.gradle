@@ -1,0 +1,29 @@
+def source = file('../runtime')
+def repo = file('../../..')
+def abi = (findProperty('domportAbi') ?: System.getenv('DOMPORT_ANDROID_ABI') ?: 'arm64-v8a').toString()
+if (!(abi in ['arm64-v8a', 'x86_64'])) throw new GradleException('Unsupported Domport ABI ' + abi)
+def frameworks = hasProperty('domportFrameworkFixtures')
+if (frameworks) android.sourceSets.main.java.srcDir(new File(repo, 'tests/frameworks/android/host'))
+def libraries = layout.buildDirectory.dir("domport/${abi}")
+def link = tasks.register('buildDomportNative', Exec) {
+    workingDir repo
+    inputs.files(fileTree(new File(repo, 'crates')) {
+        exclude '**/target/**', '**/build/**'
+    }, new File(repo, 'Cargo.toml'), new File(repo, 'Cargo.lock'),
+        new File(repo, 'generated/extensions/rust'), new File(repo, 'contracts'),
+        fileTree(new File(repo, 'platforms/android/text/src/main/cpp')),
+        fileTree(new File(repo, 'platforms/android/images/src/main/cpp')),
+        new File(source, 'build.sh'), new File(source, 'src/main/cpp'))
+    inputs.property('frameworks', frameworks)
+    if (frameworks) inputs.file(new File(repo, 'tests/frameworks/android/fixture.c'))
+    inputs.property('abi', abi)
+    inputs.property('profile', findProperty('domportProfile') ?: 'debug')
+    outputs.file(libraries.map { it.file("${abi}/libdomport_android.so") })
+    commandLine('bash', new File(source, 'build.sh').absolutePath, abi,
+        libraries.get().asFile.absolutePath, findProperty('domportProfile') ?: 'debug',
+        frameworks ? 'framework-fixtures' : 'default')
+}
+android.sourceSets.main.jniLibs.srcDir(libraries)
+android.defaultConfig.consumerProguardFiles(new File(source, 'consumer-rules.pro'))
+tasks.named('preBuild').configure { dependsOn link }
+android.defaultConfig.resValue('string', 'domport_build_sha', findProperty('domportBuildSha') ?: 'local')

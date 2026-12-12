@@ -2,12 +2,20 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+val bridgeProbe = providers.gradleProperty("domportBridgeProbe").isPresent
+val frameworks = providers.gradleProperty("domportFrameworkFixtures").orNull
+val layoutProbe = providers.gradleProperty("domportLayoutProbe").isPresent
 android {
     namespace = "dev.domport.example"
     compileSdk = 36
     buildToolsVersion = "36.0.0"
     defaultConfig {
-        applicationId = "dev.domport.playground"
+        applicationId = when {
+            frameworks != null -> "dev.domport.frameworks"
+            layoutProbe -> "dev.domport.layoutprobe"
+            bridgeProbe -> "dev.domport.bridgeprobe"
+            else -> "dev.domport.playground"
+        }
         minSdk = 24
         targetSdk = 36
         versionCode = 1
@@ -20,7 +28,32 @@ android {
     sourceSets.named("main") {
         assets.srcDir("../../contracts/fixtures")
         val runtimeSample = file("../../platforms/android/runtime/sample")
-        java.srcDir(if (runtimeSample.isDirectory) runtimeSample else file("src/provisional/kotlin"))
+        val provisional = project.providers.gradleProperty("domportProvisional").isPresent
+        when {
+            frameworks != null -> {
+                require(!provisional && !bridgeProbe && !layoutProbe && file(frameworks).isDirectory)
+                assets.srcDir(frameworks)
+                java.srcDir("../../tests/frameworks/android/app")
+            }
+            layoutProbe -> {
+                require(!provisional && !bridgeProbe)
+                assets.srcDir("../../tests/layout/assets")
+                java.srcDir("../../tests/layout/android")
+            }
+            bridgeProbe -> {
+                require(!provisional)
+                assets.srcDir("../web/assets/extensions")
+                java.srcDir("../../platforms/android/runtimeTests/bridge")
+            }
+            !provisional && runtimeSample.isDirectory -> {
+                assets.srcDir("../../platforms/android/runtime/assets")
+                java.srcDir(runtimeSample)
+            }
+            else -> java.srcDir("src/provisional/kotlin")
+        }
+    }
+    if (layoutProbe) sourceSets.named("debug") {
+        manifest.srcFile("../../tests/layout/android/AndroidManifest.xml")
     }
 }
 kotlin { jvmToolchain(17) }
