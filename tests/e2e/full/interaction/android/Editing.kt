@@ -1,0 +1,169 @@
+package dev.domport.example
+
+import android.content.ClipData
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.ContentInfo
+import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.widget.Button
+import android.widget.EditText
+import dev.domport.EditorObservation
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal class Editing(val app: Interaction) {
+    private val host get() = app.host
+    private val reference get() = app.baseline
+    private val allowed = listOf("", "ㄱ", "가", "각", "가가", "가ㄱ", "한가", "한가a", "한가ab")
+    private var active: EditText? = null
+    private var other: EditText? = null
+    private var locked = false
+    private var reporting = false
+    private var sent = 0L
+    private var applied = 0L
+
+    private fun state(field: EditText): JSONObject = data(
+        "value" to allowed.indexOf(field.text.toString()),
+        "selection" to JSONArray(listOf(field.selectionStart, field.selectionEnd)),
+        "marked" to JSONArray(listOf(BaseInputConnection.getComposingSpanStart(field.text),
+            BaseInputConnection.getComposingSpanEnd(field.text))))
+    private fun watch(field: EditText, key: String) {
+        field.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(value: Editable?) {
+                if (!locked && field.isFocused && (field === active || field === reference)) {
+                    val phase = app.phase
+                    field.post { if (phase == app.phase && !locked && field.isFocused) {
+                        app.record("keyboard", state(field).put("target", key))
+                    } }
+                }
+            }
+        })
+    }
+    fun setup() {
+        locked = false
+        active = null
+        other = null
+        sent = 0
+        applied = 0
+        reporting = false
+        if (app.phase == "plain") watch(reference, "baseline")
+        app.status.text = "Preparing the document"
+    }
+    fun observe(event: EditorObservation) {
+        if (event.phase == "submitted") sent = event.sequence
+        if (event.phase == "applied") {
+            applied = maxOf(applied, event.sequence)
+            if (reporting) host.post { if (reporting) mounted() }
+        }
+        app.record("edit", data("operation" to event.phase, "view" to event.viewId,
+            "sequence" to event.sequence, "command" to event.command, "intent" to event.intent))
+    }
+    fun mounted() {
+        if (active == null) {
+            val fields = (2L..18L).mapNotNull { host.nativeView(it) as? EditText }
+            if (fields.size != 2) return
+            active = fields[0]
+            other = fields[1]
+            watch(fields[0], "document")
+            host.post { prompt(if (app.phase == "plain") reference else fields[0]) }
+        }
+        if (reporting && other?.isFocused == true) {
+            val output = (2L..18L).mapNotNull { host.nativeView(it) as? Button }
+                .map { it.text.toString() }.firstOrNull { it.startsWith("{") } ?: return
+            reporting = false
+            app.record("script", data("result" to JSONObject(output), "same" to
+                (2L..18L).any { host.nativeView(it) === active }, "other" to other?.isFocused))
+            host.post {
+                if (app.phase == "plain") app.load("react")
+                else if (app.practice) app.stop("rehearsal")
+                else app.load("scroll")
+            }
+        }
+    }
+    private fun prompt(field: EditText) {
+        if (app.closed) return
+        val target = if (field === reference) "native reference" else app.phase + " blue field"
+        app.status.text = "Tap " + target + ". Type ㄱ ㅏ ㄱ ㅏ on the Korean keyboard, then tap Check."
+        locked = false
+        app.button("Check 가가") {
+            if (field.isFocused && field.text.toString() == "가가") begin(field)
+        }
+        if (app.practice) {
+            // The virtual editor may be registered after onApplied. Wait for
+            // that registration before sending the one accessibility action.
+            fun request(remaining: Int) {
+                if (app.closed || locked) return
+                if (field === reference && field.requestFocus() || field !== reference && activate(0)) {
+                    host.postDelayed({ exercise(field, 0) }, 250)
+                } else if (remaining > 0) {
+                    host.postDelayed({ request(remaining - 1) }, 25)
+                } else app.stop("focus")
+            }
+            request(100)
+        }
+    }
+    @Suppress("DEPRECATION")
+    private fun activate(index: Int): Boolean {
+        val provider = host.accessibilityNodeProvider ?: return false
+        val editors = host.accessibilityTraversal().filter { id ->
+            val node = provider.createAccessibilityNodeInfo(id) ?: return@filter false
+            try { node.className == "android.widget.EditText" } finally { node.recycle() }
+        }
+        return editors.size == 2 && provider.performAction(editors[index], AccessibilityNodeInfo.ACTION_CLICK, null)
+    }
+    private fun exercise(field: EditText, n: Int) {
+        if (app.closed) return
+        if (n == 4) { begin(field); return }
+        if (field.onCreateInputConnection(EditorInfo())?.setComposingText(
+                listOf("ㄱ", "가", "각", "가가")[n], 1) != true) return app.stop("practice")
+        host.postDelayed({ exercise(field, n + 1) }, 160)
+    }
+    private fun begin(field: EditText) {
+        if (locked || app.closed) return
+        locked = true
+        app.action.visibility = View.GONE
+        app.status.text = "Checking the selection, paste and rapid edits"
+        change(field, 0)
+    }
+    private fun change(field: EditText, step: Int, retries: Int = 100) {
+        if (app.closed) return
+        if (field !== reference && sent != applied && retries > 0) {
+            host.postDelayed({ change(field, step, retries - 1) }, 25)
+            return
+        }
+        if (!field.isFocused || retries == 0) return app.stop("editor")
+        app.record("mutation", state(field).put("target", if (field === reference) "baseline" else "document")
+            .put("step", step))
+        val connection = field.onCreateInputConnection(EditorInfo()) ?: return app.stop("connection")
+        val ok = when (step) {
+            0 -> connection.finishComposingText()
+            1 -> connection.setSelection(1, 1)
+            2 -> connection.deleteSurroundingText(1, 0)
+            3 -> {
+                val data = ClipData.newPlainText("Fixed fixture", "한")
+                field.performReceiveContent(ContentInfo.Builder(data, ContentInfo.SOURCE_CLIPBOARD).build()) == null
+            }
+            4 -> connection.setSelection(2, 2)
+            5 -> connection.commitText("a", 1) && connection.commitText("b", 1)
+            else -> {
+                if (field.text.toString() != "한가ab") return app.stop("lost-input")
+                if (field === reference) {
+                    reference.clearFocus()
+                    reference.visibility = View.GONE
+                    prompt(checkNotNull(active))
+                } else {
+                    reporting = true
+                    if (!activate(1)) app.stop("textarea")
+                }
+                return
+            }
+        }
+        if (!ok) return app.stop("edit-command")
+        host.postDelayed({ change(field, step + 1) }, 135)
+    }
+}

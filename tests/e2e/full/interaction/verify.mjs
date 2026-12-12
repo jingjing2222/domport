@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict'
+import { runners } from '../../../harness/evidence.mjs'
+import { sha256 } from './assets.mjs'
+
+const changes = rows => rows.filter((value, index) => value !== (rows[index - 1] ?? 0))
+const one = rows => { assert.equal(rows.length, 1); return rows[0].data }
+const by = (rows, name) => rows.filter(r => r.name === name)
+const target = (rows, key) => rows.filter(r => r.data.target === key)
+const order = ['plain', 'react', 'scroll', 'feedback', 'reader']
+const decimal = value => typeof value === 'string' && /^[1-9][0-9]*$/.test(value)
+
+function verifyEditors(rows) {
+  const baseline = target(by(rows, 'mutation'), 'baseline').map(row => row.data)
+  const native = target(by(rows, 'keyboard'), 'baseline').map(row => row.data)
+  assert.deepEqual(changes(native.map(s => s.value)), [1, 2, 3, 4], 'Native Hangul sequence')
+  assert(native.some(s => s.marked[0] >= 0 && s.marked[1] > s.marked[0]))
+  assert.deepEqual(baseline.map(s => s.step), [0, 1, 2, 3, 4, 5, 6])
+  assert.deepEqual(baseline.map(s => s.value), [4, 4, 4, 2, 6, 6, 8])
+  assert.deepEqual(baseline[2].selection, [1, 1])
+  assert.deepEqual(baseline[3].selection, [0, 0])
+  assert.deepEqual(baseline[6].selection, [4, 4])
+  for (const phase of ['plain', 'react']) {
+    const all = rows.filter(row => row.phase === phase)
+    const typed = target(by(all, 'keyboard'), 'document').map(r => r.data)
+    assert.deepEqual(changes(typed.map(s => s.value)), changes(native.map(s => s.value)))
+    assert(typed.some(s => s.marked[0] >= 0 && s.marked[1] > s.marked[0]))
+    const edited = target(by(all, 'mutation'), 'document').map(row => row.data)
+    assert.deepEqual(edited, baseline.map(s => ({ ...s, target: 'document' })))
+    const nativeEdits = by(all, 'edit').map(row => row.data)
+    assert(nativeEdits.some(e => e.operation === 'stale' && e.sequence > 0))
+    const sent = nativeEdits.filter(e => e.operation === 'submitted')
+    assert(sent.length >= 8 && sent.every((e, i) => !i || e.sequence > sent[i - 1].sequence))
+    const script = one(by(all, 'script'))
+    assert(script.same && script.other)
+    const { events, changes: controlled, framework, renders, lag, value } = script.result
+    assert.equal(value, 8)
+    assert(lag >= 125)
+    assert.deepEqual(events.filter(row => row[0] === 'focus').map(row => row[1]), [1, 2])
+    const first = events.filter(e => e[1] === 1)
+    const inputs = first.filter(e => e[0] === 'input')
+    assert.deepEqual(inputs.map(e => e[2]), [1, 2, 3, 4, 2, 6, 7, 8])
+    assert.deepEqual(first.filter(e => e[0] === 'beforeinput').map(e => e[2]), [0, 1, 2, 3, 4, 2, 6, 7])
+    assert.equal(inputs[4][5], 'deleteContentBackward')
+    assert.equal(inputs[5][5], 'insertFromPaste')
+    let composing = false
+    let updates = 0
+    for (const [index, event] of first.entries()) {
+      const [name, , , , , type, active, trusted] = event
+      if (name === 'compositionstart') { assert(!composing); composing = true }
+      if (name === 'compositionupdate') { assert(composing); updates++ }
+      if (name === 'compositionend') { assert(composing); composing = false }
+      if (name === 'input') {
+        const before = first[index - 1]
+        assert(trusted && before[7] && before[0] === 'beforeinput' && before[5] === type)
+        assert(!active || composing)
+      }
+    }
+    assert(!composing && updates > 0)
+    assert.equal(framework, phase === 'react' ? '19.3.1' : '')
+    if (phase === 'react') {
+      assert.deepEqual(controlled, inputs.map(e => e[2]))
+      assert(renders > 1)
+    }
+  }
+}
+
+function verifyScroll(rows) {
+  const { stats, taps, count, same } = one(by(rows, 'scrolled'))
+  assert(same && count >= 71)
+  assert.deepEqual(taps, [6, 6, 7])
+  for (const key of ['down', 'capture', 'released', 'clicks', 'output']) assert.equal(stats[key], 1, key)
+  assert(stats.moved >= 1 && stats.focus)
+  assert.deepEqual(stats.nestedFocus, [false, true])
+  assert.equal(stats.contacts.length, 2)
+  for (const [client, offset, y] of stats.contacts) {
+    assert(y > 40 && Math.abs(offset - y - client + 120) < 2)
+  }
+  assert.equal(stats.cancelled, 2)
+  assert.equal(stats.touchCancelled, 2)
+  assert.equal(stats.beforeOuter, 0)
+  assert(Math.abs(stats.afterScript - 37) < 1)
+  assert(stats.innerMax > 40 && stats.stickyError < 1)
+  const [x, y, localX, localY] = stats.hit
+  assert(localX >= 0 && localX < 96 && localY >= 0 && localY < 48)
+  assert(Math.abs(x - (60 + 1.5 * localX)) < 2 && Math.abs(y - (240 + 1.5 * localY)) < 2)
+  assert(stats.blockedMs >= 200 && stats.finalPosition > 170)
+  const frames = by(rows, 'frame')
+  assert(frames.every(({ data: r }) => r.same && r.count === count && Math.abs(r.sticky) < 1))
+  const scroll = by(rows, 'scroll').map(r => r.data)
+  const busy = scroll.find(r => r.view === 2 && r.operation === 'processed' && Number(r.duration) >= 200e6)
+  assert(busy && decimal(busy.time) && decimal(busy.duration))
+  const start = BigInt(busy.time)
+  const during = time => BigInt(time) > start && BigInt(time) < start + BigInt(busy.duration)
+  const moving = frames.filter(r => during(r.ns))
+  assert(moving.length >= 3 && moving.at(-1).data.y - moving[0].data.y > 5)
+  assert(scroll.filter(r => r.view === 2 && r.operation === 'momentum' && during(r.time)).length >= 3)
+  assert(scroll.some(r => r.view === 5 && r.operation === 'script' && Math.abs(r.y - 37) < 1))
+  const end = scroll.find(r => r.view === 2 && r.operation === 'end')
+  const done = scroll.find(r => r.view === 2 && r.operation === 'processedEnd')
+  assert(end && end.sequence === done?.sequence && Math.abs(end.y - stats.finalPosition) < 1)
+}
+
+function verifyReader(rows, platform) {
+  const history = by(rows, 'hierarchy').map(r => r.data)
+  assert.deepEqual(history.map(s => s.stage), [0, 1, 2])
+  const names = ['Reader list', 'Your name', 'Save reader', 'Unavailable', 'Reminders',
+    'Number of copies', 'Privacy', 'Waiting', '안녕 World שלום']
+  const roles = ['heading', 'editor', 'button', 'button', 'checkbox', 'slider', 'link', 'text', 'text']
+  for (const [index, state] of history.entries()) {
+    if (index) {
+      names[2] = 'Save again'
+      names[7] = index === 1 ? 'Saved 7' : 'Updated 2 7'
+      assert(state.revision > history[index - 1].revision && state.screenReader)
+      assert.equal(state.focused, 5)
+      assert(state.nodes[1].value7)
+    }
+    assert(state.same && state.hasView === !index)
+    assert.deepEqual(state.nodes.map(n => n.name), names)
+    assert.deepEqual(state.nodes.map(n => n.role), roles)
+    assert.equal(state.nodes[2].selected, Boolean(index))
+    assert(state.nodes[3].disabled && state.nodes[5].value3)
+    assert.equal(state.nodes[4].checked, Boolean(index))
+    assert(state.nodes.every(n => n.frame.length === 4 && n.frame.every(Number.isFinite) &&
+      n.frame[2] > 0 && n.frame[3] > 0))
+  }
+  const actions = by(rows, 'access').map(r => r.data).filter(e => e.operation === 'action')
+  assert(actions.length >= 3 && actions.every(e => e.screenReader))
+  assert(actions.some(e => e.node === 4 && e.action === 2))
+  assert.equal(actions.filter(e => e.node === 5 && e.action === 1).length, 2)
+  assert.deepEqual(one(by(rows, 'confirmed')), { service: platform === 'ios' ? 'VoiceOver' : 'TalkBack', enabled: true })
+}
+
+function verifyHaptics(rows, platform) {
+  const calls = by(rows, 'haptic')
+  assert.equal(calls.length, 2)
+  const { statuses } = one(by(rows, 'haptic-result'))
+  assert.equal(statuses.length, 4)
+  for (const [i, { data: call }] of calls.entries()) {
+    assert(call.invoked && decimal(call.observedNs))
+    assert(BigInt(call.observedNs) <= BigInt(calls[i].ns))
+    if (platform === 'ios') {
+      assert.equal(call.api, 'UISelectionFeedbackGenerator.selectionChanged')
+      assert.equal(call.returned, null)
+      assert.equal(statuses[i], 'ok')
+      assert(decimal(call.request))
+    } else {
+      assert.equal(call.api, 'View.performHapticFeedback')
+      assert.equal(typeof call.returned, 'boolean')
+      assert.equal(call.returned, call.outcome === 'ok')
+      assert.equal(statuses[i], call.returned ? 'ok' : 'failed')
+    }
+  }
+  if (platform === 'ios') assert.notEqual(calls[0].data.request, calls[1].data.request)
+  const answer = one(by(rows, 'perceived'))
+  assert.equal(typeof answer.felt, 'boolean')
+  assert(BigInt(by(rows, 'perceived')[0].ns) > BigInt(calls.at(-1).ns))
+}
+
+export function verify(raw, plan, platform) {
+  for (const key of ['appId', 'sha', 'mode', 'nonce', 'digest']) assert.equal(raw[key], plan[key], key)
+  assert.equal(plan.digest, sha256(JSON.stringify(plan.scripts)))
+  assert(['physical','rehearsal'].includes(raw.mode))
+  assert.equal(raw.reason, raw.mode === 'physical' ? 'complete' : 'rehearsal')
+  const { rows } = raw
+  assert.equal(rows[0].name, 'execution-start')
+  assert.equal(one(by(rows, 'execution-start')).mode, raw.mode)
+  for (const [i, row] of rows.entries()) {
+    assert(row.main && decimal(row.surface) && decimal(row.generation) && decimal(row.ns))
+    assert.equal(row.surface, '71')
+    assert.equal(order.indexOf(row.phase) + 1, Number(row.generation), row.name)
+    if (i) {
+      assert(BigInt(row.ns) >= BigInt(rows[i - 1].ns))
+      assert(Number(row.generation) >= Number(rows[i - 1].generation))
+    }
+  }
+  verifyEditors(rows)
+  if (raw.mode === 'rehearsal') {
+    assert(rows.every(row => ['plain', 'react'].includes(row.phase)))
+    assert.equal(by(rows, 'execution-complete').length, 0)
+    return
+  }
+  const pin = runners[platform].physical
+  if (platform === 'ios') assert(raw.simulated === false && raw.build.includes(pin.build))
+  else assert(raw.model === pin.model && raw.build === pin.fingerprint)
+  assert.equal(rows.at(-1).name, 'execution-complete')
+  assert.equal(one(by(rows, 'execution-complete')).exit, 0)
+  verifyScroll(rows)
+  verifyReader(rows, platform)
+  verifyHaptics(rows, platform)
+}

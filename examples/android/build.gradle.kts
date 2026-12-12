@@ -2,6 +2,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+val interactionProbe = providers.gradleProperty("domportInteractionProbe").orNull
 val accessibilityProbe = providers.gradleProperty("domportAccessibilityProbe").isPresent
 val imeProbe = providers.gradleProperty("domportImeProbe").isPresent
 val scrollProbe = providers.gradleProperty("domportScrollProbe").isPresent
@@ -16,6 +17,9 @@ android {
     buildToolsVersion = "36.0.0"
     defaultConfig {
         applicationId = when {
+            interactionProbe != null -> providers.gradleProperty("domportInteractionId").get().also {
+                require(it.matches(Regex("dev[.]domport[.]interaction[.]r[0-9a-f]{32}")))
+            }
             urlProbe != null -> "dev.domport.urlprobe"
             frameworks != null -> "dev.domport.frameworks"
             accessibilityProbe -> "dev.domport.accessibilityprobe"
@@ -40,6 +44,13 @@ android {
         val runtimeSample = file("../../platforms/android/runtime/sample")
         val provisional = project.providers.gradleProperty("domportProvisional").isPresent
         when {
+            interactionProbe != null -> {
+                require(!provisional && !bridgeProbe && !imeProbe && !scrollProbe && !accessibilityProbe &&
+                    urlProbe == null && frameworks == null && lifecycleProbe == null && !layoutProbe)
+                require(file(interactionProbe).resolve("interaction.json").isFile)
+                assets.srcDir(interactionProbe)
+                java.srcDir("../../tests/e2e/full/interaction/android")
+            }
             urlProbe != null -> {
                 require(frameworks == null && lifecycleProbe == null && !layoutProbe && !accessibilityProbe && !imeProbe && !scrollProbe && !provisional && !bridgeProbe && project.hasProperty("domportRemoteTestCA"))
                 require(file(urlProbe).resolve("navigation.json").isFile)

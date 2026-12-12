@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { fixtures, plan, source } from './assets.mjs'
+import { interaction } from './index.mjs'
+import { verify } from './verify.mjs'
+
+test('staged fixtures include the unmodified haptic entry and linked React renderer', () => {
+  const files = fixtures()
+  assert.equal(files.feedback, source('examples/web/assets/extensions/app.js'))
+  assert.equal(files.requirements, source('examples/web/assets/extensions/domport.requires.json'))
+  assert(files.scroll.startsWith(source('tests/scroll/assets/fixture.js')))
+  assert.equal(files.reader, source('tests/accessibility/assets/fixture.js'))
+  assert(files.react.includes('19.3.1') && files.react.includes('react.dev/errors/'))
+  assert(!files.plain.includes('react.dev/errors/'))
+  assert.notEqual(files.plain, files.react)
+  assert.deepEqual(files, fixtures())
+})
+
+test('device absent is unexecuted and cannot create a primary proof', async () => {
+  delete process.env.DOMPORT_PHYSICAL_RUN
+  for (const platform of ['ios', 'android']) {
+    const out = mkdtempSync(join(tmpdir(), 'interaction-negative-'))
+    try {
+      const cell = await interaction({ out, sha: 'c'.repeat(40), platform, stage: 'w13' })
+      assert.equal(cell.status, 'UNEXECUTED')
+      const result = JSON.parse(readFileSync(join(out, cell.evidence)))
+      assert.equal(result.executed, false)
+      assert.equal(result.physicalObservation, 'NOT RUN')
+      assert.throws(() => readFileSync(join(out, 'interaction/proof.json')), { code: 'ENOENT' })
+    } finally { rmSync(out, { recursive: true, force: true }) }
+  }
+})
+
+test('no cancelled, stale or automated capture is promoted', () => {
+  const expected = plan('a'.repeat(40), 'physical')
+  const raw = { ...expected, reason: 'cancelled', rows: [] }
+  assert.throws(() => verify(raw, expected, 'ios'), /complete/)
+  for (const changed of [{ nonce: 'wrong' }, { appId: 'wrong' }, { mode: 'rehearsal' },
+    { sha: 'b'.repeat(40) }, { digest: 'wrong' }]) {
+    assert.throws(() => verify({ ...raw, ...changed, reason: 'complete' }, expected, 'android'), { code: 'ERR_ASSERTION' })
+  }
+})

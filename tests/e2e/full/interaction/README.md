@@ -1,0 +1,55 @@
+# Physical interaction review
+
+Run on the pinned test devices with the platform's Korean two-set keyboard
+and VoiceOver or TalkBack available. The app never installs or switches a
+keyboard, toggles assistive services, reads a clipboard or changes a global
+setting. Reserve the foreground for this review. The device owner controls
+any system prompts. The driver stops short of a pass on missing hardware,
+an unavailable screen reader, cancellation, or an incomplete observation.
+
+Follow [the hardware setup](../devices/README.md) and select a fresh absolute
+output directory. Use the current clean commit and the matching matrix stage.
+
+```sh
+node tests/e2e/full/interaction/run.mjs --platform ios --stage w13 \
+  --sha "$(git rev-parse HEAD)" --out "$OUT"
+```
+
+Use `--platform android` for the Galaxy. The app is installed under a
+new ID, removed at the end, and has a 15 minute review window. The output
+contains fixed fixture vocabulary indices, selection and composing offsets,
+control states and geometry. It excludes screenshots, keyboard suggestions,
+unknown input strings and personal device identifiers.
+
+1. Follow the top prompt. In the native reference field, enter ㄱ, ㅏ, ㄱ, ㅏ
+   using the system Korean keyboard. Check the displayed progression
+   ㄱ → 가 → 각 → 가가 and tap **Check 가가**. The app ends composition,
+   deletes the first syllable, pastes a fixed 한 via a local content provider,
+   then inserts a and b while a document update is delayed. Repeat in the
+   blue ordinary DOM field and the blue controlled React field. Let the app
+   move focus to the green textarea after each sequence.
+2. Use direct touch for this scene. Drag once on green. Flick upward in the
+   orange inner panel and wait for momentum to stop. Tap the orange panel
+   twice as two separate taps. Tap the center of the blue rectangle. Finish
+   with a short, quick upward flick starting on the pale stripes. Keep the
+   finger travel below 170 points so inertia reaches the long JS turn.
+3. Tap **Check extensions** once. Report whether you felt the selection
+   feedback. The trace keeps your answer separate from the two native
+   method invocations and any OS return value.
+4. Use VoiceOver or TalkBack to find **Your name** in **Reader list**.
+   Enter just 7. Activate **Save reader**, then **Save again**. Check that
+   the status changes and confirm use of the spoken service in the app.
+   The exercise records the native accessibility hierarchy before and
+   after the display change and checks focus retention and both actions.
+
+For a developer check, use `--mode compile` to cross-compile or
+`--mode rehearsal` to run both editor scenes with platform text APIs on
+a pinned simulator or emulator. The latter runs the real document,
+rendering and edit synchronization code. It cannot establish physical IME
+or screen reader use. Both modes return exit 2 with an UNEXECUTED physical
+result. Exit 1 means a build, execution or evidence check failed. Only a
+complete physical result validated for all eight criteria returns exit 0.
+
+```sh
+node --test tests/e2e/full/devices/*.test.mjs tests/e2e/full/interaction/*.test.mjs
+```
