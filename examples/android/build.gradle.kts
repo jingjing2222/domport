@@ -5,6 +5,7 @@ plugins {
 val bridgeProbe = providers.gradleProperty("domportBridgeProbe").isPresent
 val layoutProbe = providers.gradleProperty("domportLayoutProbe").isPresent
 val lifecycleProbe = providers.gradleProperty("domportLifecycleProbe").orNull
+val urlProbe = providers.gradleProperty("domportURLProbe").orNull
 android {
     namespace = "dev.domport.example"
     compileSdk = 36
@@ -13,6 +14,7 @@ android {
         applicationId = when {
             lifecycleProbe != null -> "dev.domport.lifecycleprobe"
             layoutProbe -> "dev.domport.layoutprobe"
+            urlProbe != null -> "dev.domport.urlprobe"
             bridgeProbe -> "dev.domport.bridgeprobe"
             else -> "dev.domport.playground"
         }
@@ -31,14 +33,21 @@ android {
         val provisional = project.providers.gradleProperty("domportProvisional").isPresent
         when {
             lifecycleProbe != null -> {
-                require(!provisional && !layoutProbe && !bridgeProbe)
+                require(!provisional && !layoutProbe && !bridgeProbe && urlProbe == null && project.hasProperty("domportRemoteTestCA"))
+                require(file(lifecycleProbe).resolve("lifecycle.json").isFile)
                 assets.srcDir(lifecycleProbe)
                 java.srcDir("../../tests/lifecycle/android")
             }
             layoutProbe -> {
-                require(!provisional && !bridgeProbe)
+                require(!provisional && !bridgeProbe && urlProbe == null)
                 assets.srcDir("../../tests/layout/assets")
                 java.srcDir("../../tests/layout/android")
+            }
+            urlProbe != null -> {
+                require(!provisional && !bridgeProbe && project.hasProperty("domportRemoteTestCA"))
+                require(file(urlProbe).resolve("navigation.json").isFile)
+                assets.srcDir(urlProbe)
+                java.srcDir("../../tests/url/hosts/android")
             }
             bridgeProbe -> {
                 require(!provisional)

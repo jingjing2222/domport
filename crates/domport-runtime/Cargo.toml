@@ -70,3 +70,7 @@ path = "../../tests/data/main.rs"
 [[example]]
 name = "data-probe"
 path = "../../tests/data/probe.rs"
+
+[[test]]
+name = "url-navigation"
+path = "../../tests/url/main.rs"

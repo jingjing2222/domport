@@ -1,0 +1,263 @@
+use domport_runtime::{
+    contract::*,
+    document::Surface,
+    network::Profile,
+    policy::Realm,
+    remote::{Kind, Observation, Settings},
+    storage::Database,
+};
+use serde::Deserialize;
+use std::{
+    cell::Cell,
+    io::{BufRead, BufReader},
+    process::{Command, Stdio},
+    rc::Rc,
+    thread,
+    time::{Duration, Instant},
+};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Site {
+    base_url: String,
+    ca: String,
+}
+
+struct Run {
+    surface: Surface,
+    epoch: Instant,
+    trace: Vec<serde_json::Value>,
+    commits: Vec<Observation>,
+}
+
+impl Run {
+    fn tick(&mut self) -> PortResult<Observation> {
+        let e = self
+            .surface
+            .remote_step(self.epoch.elapsed().as_nanos() as u64)?;
+        if e.kind == Kind::Commit {
+            assert_eq!(self.surface.generation(), Some(e.generation));
+            let policy = self.surface.policy()?;
+            assert_eq!(policy.realm(), Realm::Web);
+            assert!(policy.principal().app.is_none());
+            assert!(policy.principal().top_level);
+            assert_eq!(
+                policy.principal().origin,
+                url::Url::parse(&e.url)
+                    .unwrap()
+                    .origin()
+                    .ascii_serialization()
+            );
+            self.commits.push(e.clone());
+        }
+        Ok(e)
+    }
+    fn until(&mut self, kind: Kind) -> PortResult<Observation> {
+        let started = Instant::now();
+        loop {
+            let event = self.tick()?;
+            if event.kind == kind {
+                return Ok(event);
+            }
+            assert!(
+                matches!(event.kind, Kind::Start | Kind::None | Kind::Commit),
+                "unexpected {event:?} waiting for {kind:?}"
+            );
+            assert!(
+                started.elapsed() < Duration::from_secs(8),
+                "timeout waiting for {kind:?} at {:?}",
+                self.surface.effective_url()
+            );
+            if !event.work {
+                thread::sleep(Duration::from_millis(2))
+            }
+        }
+    }
+    fn observe(&mut self, name: &str) -> PortResult<()> {
+        let vm = self.surface.vm()?;
+        let data: String = vm.eval(include_str!("observation.js"))?;
+        let item: serde_json::Value = serde_json::from_str(&data).unwrap();
+        println!("{} {}", name, item);
+        self.trace.push(serde_json::json!([name, item]));
+        Ok(())
+    }
+    fn idle(&mut self, duration: Duration) -> PortResult<()> {
+        let started = Instant::now();
+        while started.elapsed() < duration {
+            assert_eq!(self.tick()?.kind, Kind::None);
+            thread::sleep(Duration::from_millis(2));
+        }
+        Ok(())
+    }
+}
+
+fn exercise(site: &Site) -> PortResult<()> {
+    let profile =
+        Profile::new(Database::memory()?, "profile-one")?.with_root(site.ca.as_bytes())?;
+    let settings = || Settings {
+        profile: profile.clone(),
+        account: "alice".into(),
+        scripting: true,
+    };
+    let url = |path: &str| format!("{}{}", site.base_url, path);
+    let mut run = Run {
+        surface: Surface::new(
+            9,
+            Viewport {
+                width: 360.,
+                height: 640.,
+                scale: 2.,
+            },
+        )?,
+        epoch: Instant::now(),
+        trace: vec![],
+        commits: vec![],
+    };
+    run.surface.configure_remote(settings())?;
+    let first = run.surface.load_url(&url("/start"))?;
+    assert_eq!(run.surface.generation(), None);
+    let home = run.until(Kind::Complete)?;
+    assert_eq!(home.request, first);
+    assert_eq!(home.http_status, 200);
+    assert_eq!(home.url, url("/folder/home"));
+    assert_eq!(run.surface.effective_url(), Some(home.url.clone()));
+    assert_eq!(run.commits.len(), 1);
+    run.observe("redirect")?;
+    let prior = run.surface.policy()?;
+    let callback = prior.callback();
+    let old_vm = run.surface.vm()?;
+    let calls = Rc::new(Cell::new(0u32));
+    let hook = calls.clone();
+    run.surface.on_dispose(move || hook.set(hook.get() + 1))?;
+    assert!(old_vm.eval::<bool>("document.getElementById('marker').getAttribute('data-resolved')==='/folder/home' && !document.cookie.includes('session=')")?);
+    let mut changed = settings();
+    changed.account = "bob".into();
+    assert_eq!(
+        run.surface.configure_remote(changed),
+        Err(PortError::Denied)
+    );
+    assert!(run.surface.load_url("javascript:alert(1)").is_err());
+
+    old_vm.eval::<()>("document.getElementById('fragment').click()")?;
+    assert_eq!(run.until(Kind::Fragment)?.generation, home.generation);
+    run.observe("fragment")?;
+    for (delta, name) in [(-1, "fragment-back"), (1, "fragment-forward")] {
+        run.surface.traverse(delta)?;
+        assert_eq!(run.until(Kind::Fragment)?.generation, home.generation);
+        run.observe(name)?;
+    }
+    assert_eq!(run.commits.len(), 1);
+    assert_eq!(calls.get(), 0);
+    callback.check(&run.surface.policy()?)?;
+    old_vm.eval::<()>("document.getElementById('link').click()")?;
+    let next = run.until(Kind::Complete)?;
+    assert_eq!(next.url, url("/folder/next"));
+    assert!(next.generation > home.generation);
+    assert_eq!(calls.get(), 1);
+    assert!(callback.check(&run.surface.policy()?).is_err());
+    assert!(prior.require_live().is_err());
+    assert!(old_vm.eval::<i32>("41+1").is_err());
+    run.observe("relative-link")?;
+
+    run.surface.traverse(-1)?;
+    let back = run.until(Kind::Complete)?;
+    assert!(back.generation > next.generation);
+    run.observe("document-back")?;
+    let vm = run.surface.vm()?;
+    vm.eval::<()>("document.getElementById('form').addEventListener('submit',e=>e.preventDefault(),{once:true});document.getElementById('submit').click()")?;
+    run.idle(Duration::from_millis(35))?;
+    run.observe("cancelled-form")?;
+    vm.eval::<()>("document.getElementById('submit').click()")?;
+    let submitted = run.until(Kind::Complete)?;
+    assert_eq!(submitted.url, url("/submit"));
+    assert_eq!(
+        submitted.http_status, 200,
+        "POST needs the original path cookie and form body"
+    );
+    assert!(
+        run.surface
+            .vm()?
+            .eval::<bool>("document.getElementById('title').textContent==='Submitted'")?
+    );
+    run.observe("post")?;
+    let kept = run.surface.policy()?;
+    for (path, kind, status) in [
+        ("/no-content", Kind::NoContent, 204),
+        ("/download", Kind::Download, 200),
+        ("/fail-once", Kind::Failed, 0),
+    ] {
+        let id = run.surface.load_url(&url(path))?;
+        let result = run.until(kind)?;
+        assert_eq!((result.request, result.http_status), (id, status));
+        assert_eq!(run.surface.effective_url(), Some(submitted.url.clone()));
+        assert_eq!(run.surface.generation(), Some(submitted.generation));
+        kept.require_live()?;
+    }
+    let retry = run.surface.retry()?;
+    assert_eq!(run.until(Kind::Complete)?.request, retry);
+    assert!(kept.require_live().is_err());
+    assert!(
+        run.surface
+            .vm()?
+            .eval::<bool>("document.getElementById('title').textContent==='Recovered'")?
+    );
+    let current = run.surface.policy()?;
+    let slow = run.surface.load_url(&url("/slow"))?;
+    assert_eq!(run.until(Kind::Start)?.request, slow);
+    assert_eq!(run.surface.cancel(slow + 1), Err(PortError::Stale));
+    run.surface.cancel(slow)?;
+    assert_eq!(run.until(Kind::Cancelled)?.request, slow);
+    assert_eq!(run.surface.cancel(slow), Err(PortError::Stale));
+    current.require_live()?;
+    let pending = run.surface.load_url(&url("/slow"))?;
+    run.until(Kind::Start)?;
+    let last = run.surface.load_url(&url("/missing"))?;
+    assert_eq!(run.until(Kind::Cancelled)?.request, pending);
+    let missing = run.until(Kind::Complete)?;
+    assert_eq!((missing.http_status, missing.request), (404, last));
+    assert!(
+        run.surface
+            .vm()?
+            .eval::<bool>("document.getElementById('title').textContent==='Missing'")?
+    );
+    run.idle(Duration::from_millis(1000))?;
+    assert_eq!(run.surface.generation(), Some(missing.generation));
+    assert!(
+        !run.commits
+            .iter()
+            .any(|x| x.request == slow || x.request == pending)
+    );
+    run.surface.load_url(&url("/blocked-script"))?;
+    run.until(Kind::Complete)?;
+    assert!(
+        run.surface
+            .vm()?
+            .eval::<bool>("!document.getElementById('marker').hasAttribute('data-resolved')")?
+    );
+    assert_eq!(calls.get(), 1);
+    if let Some(path) = std::env::var_os("DOMPORT_URL_TRACE") {
+        std::fs::write(path, serde_json::to_vec_pretty(&run.trace).unwrap()).unwrap();
+    }
+    Ok(())
+}
+
+#[test]
+fn real_navigation_and_authority() {
+    let mut server = Command::new("node")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/url/server.mjs"
+        ))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(server.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let result = std::panic::catch_unwind(|| exercise(&serde_json::from_str(&line).unwrap()));
+    drop(server.stdin.take());
+    assert!(server.wait().unwrap().success());
+    result.unwrap().unwrap();
+}
