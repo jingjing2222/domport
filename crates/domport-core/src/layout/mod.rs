@@ -863,6 +863,10 @@ impl Engine {
                         None
                     },
                     transform: (self.extended && matrix != Affine::IDENTITY).then_some(matrix.0),
+                    clipping: (self.extended
+                        && kind == ViewKind::Box
+                        && item.clipped != [false; 2])
+                        .then_some(u8::from(item.clipped[0]) | (u8::from(item.clipped[1]) << 1)),
                 },
             );
             if kind == ViewKind::Box {

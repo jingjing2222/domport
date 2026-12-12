@@ -4,6 +4,8 @@ Run `cargo test --locked --workspace` for the CSS coordinate cases, the same-tur
 
 The native cases use the same [HTML bytes](assets/layout.html). Each SDK loads the page, measures the same paragraph with its own text API and decodes the PNG from the document. The tests tap the transformed part of the box outside its original bounds, observe an intrinsic image size change from 24 × 12 to 12 × 24, verify view identity, then rotate the device from portrait to landscape and back. Both runs check CSS geometry in the mounted hierarchy. The Android probe runs in a separate app with an activity-local orientation policy. The iOS probe uses an isolated simulator and a private project copy.
 
+The overflow probe clips a red child on one axis and swaps axes with the transformed tap. Android samples four pixels in the real view drawing path. UIKit checks the mounted layer mask and corresponding hit targets. Rust and both native decoders cover negotiation, clearing, invalid mask values and truncated input.
+
 ```sh
 node scripts/ci/run.mjs task --id W04 --platform ios --sha "$(git rev-parse HEAD)" --out "$OUT/ios"
 node scripts/ci/run.mjs task --id W04 --platform android --sha "$(git rev-parse HEAD)" --out "$OUT/android"

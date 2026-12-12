@@ -91,8 +91,15 @@ fn shared_sdk_fixture_checks_intrinsic_sizes_before_and_after_click() -> PortRes
     let vm = Rc::new(Vm::new(doc)?);
     let mut loader = HtmlLoader::new(vm.clone(), "https://example.test/", None)?;
     loader.load_local(include_bytes!("assets/layout.html"))?;
+    vm.with_document(|doc| {
+        let panel = doc.get_element_by_id("panel")?.unwrap();
+        assert_eq!(doc.clip_axes(panel)?, [true, false]);
+        Ok(())
+    })?;
     vm.execute("document.getElementById('target').click()")?;
     vm.with_document(|doc| {
+        let panel = doc.get_element_by_id("panel")?.unwrap();
+        assert_eq!(doc.clip_axes(panel)?, [false, true]);
         let target = doc.get_element_by_id("target")?.unwrap();
         assert_eq!(doc.bounding_rect(target)?.width, 120.);
         Ok(())

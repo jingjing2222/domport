@@ -142,6 +142,65 @@ fn transforms_compose_with_scrolling_position_origin_and_hit_testing() -> PortRe
 }
 
 #[test]
+fn independent_clipping_updates_without_frame_or_view_replacement() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><div id=panel style="width:45px;height:33px;transform:translateX(4px);overflow-x:clip"><div id=child style="width:100px;height:100px"></div></div>"#,
+    )?;
+    let backend = ImageBackend::new(|_| Err(PortError::Invalid));
+    doc.set_image_backend(Some(&backend))?;
+    let [panel, child] = ["panel", "child"].map(|n| find(&doc, n));
+    for axes in [1, 2, 3, 0] {
+        doc.set_style(
+            panel,
+            "overflow-x",
+            if axes & 1 == 0 { "visible" } else { "clip" },
+        )?;
+        doc.set_style(
+            panel,
+            "overflow-y",
+            if axes & 2 == 0 { "visible" } else { "clip" },
+        )?;
+        assert_eq!(doc.hit_test(13., 8.)?, Some(child));
+        assert_eq!(doc.hit_test(77., 8.)? == Some(child), axes & 1 == 0);
+        assert_eq!(doc.hit_test(13., 54.)? == Some(child), axes & 2 == 0);
+        let mut batch = doc.flush()?.unwrap();
+        let props = batch
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                MountOp::Create { id, initial, .. } if *id == panel => Some(initial),
+                MountOp::Update { id, patch } if *id == panel => Some(patch),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(props.clipping, Some(axes));
+        if axes != 1 {
+            assert_eq!(batch.ops.len(), 1);
+            assert!(props.frame.is_none())
+        }
+        assert_eq!(
+            batch.encode_with_clipping(true, true)?.len(),
+            batch.encode_with_layout(true)?.len() + 1
+        );
+        doc.ack(ID.generation, batch.revision, true)?;
+        for op in &mut batch.ops {
+            if let MountOp::Create { initial, .. } | MountOp::Update { patch: initial, .. } = op {
+                initial.clipping = Some(4);
+            }
+        }
+        assert_eq!(
+            batch.encode_with_clipping(true, true),
+            Err(PortError::Invalid)
+        );
+        assert_eq!(
+            batch.encode_with_clipping(false, true),
+            Err(PortError::Invalid)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn image_delivery_is_generation_and_source_scoped_and_size_is_intrinsic() -> PortResult<()> {
     let backend = ImageBackend::new(|data| ImageSize::checked(data[0] as u32, data[1] as u32));
     let mut doc = parse("<!doctype html><img id=pic src='a.png'>")?;
