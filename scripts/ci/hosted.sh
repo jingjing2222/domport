@@ -39,6 +39,16 @@ cleanup() {
 trap cleanup EXIT
 
 case "$platform" in
+    shared)
+        # The S04 fast lane compares the live QuickJS trace with both real
+        # browsers. Resolve the platform binaries from the locked Playwright
+        # package even on a fresh Linux runner with no preinstalled browsers.
+        if [[ "$mode" == fast && -f tests/script-order/reference.mjs ]]; then
+            pnpm install --frozen-lockfile
+            export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/references"
+            pnpm exec playwright install --with-deps --only-shell chromium webkit
+        fi
+        ;;
     ios)
         rustup target add aarch64-apple-ios aarch64-apple-ios-sim
         dev=/Applications/Xcode_26.6.app/Contents/Developer
