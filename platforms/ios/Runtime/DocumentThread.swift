@@ -464,8 +464,10 @@ private struct Session {
         guard generation > 0, !awaitingAck else { return }
         var batch = DpBuffer()
         #if canImport(DomportTextCore)
-        let status = dp_flush_with_text_styles(handle, &batch)
+        let typography = true
+        let status = dp_flush_with_typography(handle, &batch)
         #else
+        let typography = false
         let status = dp_flush(handle, &batch)
         #endif
         if status == DP_EMPTY {
@@ -488,12 +490,14 @@ private struct Session {
         }
         emit(.released(generation: generation, byteCount: bytes.count))
         do {
-            let decoded = try MountBatch.decode(bytes, layout: true, fonts: true, clipping: true, foreground: true)
+            let decoded = try MountBatch.decode(bytes, layout: true, fonts: true, clipping: true,
+                                                foreground: true, typography: typography)
             let images = try DomportImages.prepare(decoded, handle: handle)
             awaitingAck = true
             deliver(.batch(generation: generation, batch: decoded, images: images, byteCount: bytes.count))
         } catch {
-            let base = (try? MountBatch.decode(bytes, layout: true, fonts: true, clipping: true, foreground: true).base) ?? 0
+            let base = (try? MountBatch.decode(bytes, layout: true, fonts: true, clipping: true,
+                                               foreground: true, typography: typography).base) ?? 0
             _ = dp_ack(handle, generation, base, 0)
             emit(.failed(generation: generation, operation: "layout", status: DP_INVALID))
         }

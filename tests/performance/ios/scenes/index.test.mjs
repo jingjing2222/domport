@@ -69,12 +69,13 @@ function capture(t, change=()=>{}) {
   const trial={index:123,cell:7,host:'domport',scene:'scroll-200ms'}
   const schedule={sha,physical:false,stage:'integration',trials:[trial],cell:7,viewport,platform:'ios'}
   function marker(hex,lower,at) {
-    return {earliestNs:ms(lower),sampleStartNs:ms(at-2),latestNs:ms(at),
+    return {viewport:[393,820],deviceScale:3,documentScale:1,visualViewport:[393,820],
+      earliestNs:ms(lower),sampleStartNs:ms(at-2),latestNs:ms(at),
       samples:1,ink:200,rect:[0,0,190,48],pixelSHA256:hex.repeat(64),regionSHA256:hex.repeat(64)}
   }
   const raw = {
     trial,sha,status:'PASS',observed:position,
-    environment:{viewport:[393,820],scale:3,fonts:[],glyphs:[],webGlyphs:[]},
+    environment:{viewport:[393,820],scale:3,fonts:[],glyphs:[],webGlyphs:[],faces:[]},
     clock:{entry:ms(100),body:ms(200),input:ms(300),inputDispatch:ms(302),
       response:ms(360),settled:ms(5200),settledEnd:ms(5202)},
     contacts:[{phase:0,hardwareNs:ms(250),dispatchNs:ms(251),x:90,y:25},
@@ -121,8 +122,11 @@ test('a WK raster needs one matching native face set and measured advances', t =
   const browser=(row,alter=()=>{})=>{
     row.trial={...row.trial,host:'webview',scene:'hangul-paragraph'}
     row.environment.fonts=[file]
+    row.environment.glyphs=[{count:3,fonts:[file],glyphSHA256:raster,postScriptName:'ObservedFont',
+      weightAxis:500,italic:false,size:18}]
+    row.environment.faces=[{sourceSHA256:file,decodedSHA256:'1'.repeat(64)}]
     row.environment.webGlyphs=[{
-      width:40,height:40,advance:22,matched:true,loaded:true,ink:true,
+      width:40,height:40,advance:22,matched:true,loaded:true,ink:true,fontWeight:500,italic:false,
       fontSHA256:'6'.repeat(64),pixelSHA256:raster,
       candidates:[{files:[file],names:['ObservedFont'],advance:22,pixelSHA256:raster}]
     }]
@@ -138,6 +142,20 @@ test('a WK raster needs one matching native face set and measured advances', t =
   }
   assert.equal(verifyIOS(web())[0].environment.fonts[0],file)
   for(const edit of [
+    row=>{row.environment.faces.push({...row.environment.faces[0]})},
+    row=>{row.environment.glyphs=[]},
+    row=>{row.environment.glyphs[0].size=0},
+    row=>{row.display.before.deviceScale=7.3134},
+    row=>{row.display.after.documentScale=0.41},
+    row=>{row.display.before.visualViewport=[980,1897]}
+  ]) {
+    const data=capture(t,row=>{browser(row);edit(row)})
+    data.schedule.trials[0]=data.rows[0].trial
+    assert.throws(()=>verifyIOS(data))
+  }
+  for(const edit of [
+    run=>{run.fontWeight=0},
+    run=>{run.italic=1},
     run=>{run.loaded=false},
     run=>{run.candidates[0].advance=23},
     run=>{run.pixelSHA256='9'.repeat(64)},

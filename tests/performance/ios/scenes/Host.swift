@@ -166,18 +166,20 @@
           return JSON.stringify({rect:[box.left,box.top,box.width,box.height],
             text:el.innerText.trim().replace(/\s+/g,' '),color:color(style.color),
             background:color(style.backgroundColor),viewport:[innerWidth,innerHeight],
+            deviceScale:devicePixelRatio,documentScale:visualViewport.scale,
+            visualViewport:[visualViewport.width,visualViewport.height],
             enabled:!el.disabled,fonts:document.fonts.status})
         })()
         """#
         guard let observed = try await inspect(observation), let web,
-              let viewport = observed["viewport"] as? [Int] else { return nil }
-        if viewport != [Int(web.bounds.width), Int(web.bounds.height)] {
-            if peer.streaming && web.pageZoom == 1 && viewport[0] > Int(web.bounds.width) {
-                web.pageZoom = CGFloat(viewport[0])/web.bounds.width
-                return nil
-            }
-            throw ProbeError.display
-        }
+              let viewport = observed["viewport"] as? [Int], let screen = web.window?.windowScene?.screen,
+              let visual = observed["visualViewport"] as? [NSNumber] else { return nil }
+        // Wait for the authored viewport. Changing pageZoom may make the
+        // layout dimensions look correct while changing CSS pixel density.
+        guard viewport == [Int(web.bounds.width), Int(web.bounds.height)],
+              visual.map({ Int($0.doubleValue.rounded()) }) == viewport,
+              observed["deviceScale"] as? CGFloat == screen.scale,
+              observed["documentScale"] as? CGFloat == 1, web.pageZoom == 1 else { return nil }
         if requireEnabled && (observed["enabled"] as? Bool != true || observed["fonts"] as? String != "loaded") {
             return nil
         }
@@ -195,14 +197,12 @@
                 guard let viewport = result["viewport"] as? JSONRow,
                       let width = viewport["width"] as? Int, let height = viewport["height"] as? Int,
                       let scale = viewport["scale"] as? CGFloat, let screen = web.window?.windowScene?.screen,
-                      scale == screen.scale, result["marker"] is JSONRow,
+                      result["marker"] is JSONRow,
                       result["items"] is [JSONRow] else { throw ProbeError.protocolError }
-                if width == Int(web.bounds.width), height == Int(web.bounds.height) {
+                if width == Int(web.bounds.width), height == Int(web.bounds.height), scale == screen.scale,
+                   result["documentScale"] as? CGFloat == 1, web.pageZoom == 1 {
                     return result
                 }
-                guard early, peer.streaming, web.pageZoom == 1, width > Int(web.bounds.width)
-                else { throw ProbeError.display }
-                web.pageZoom = CGFloat(width)/web.bounds.width
             }
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -302,8 +302,9 @@
             for label in visibleSubviews(host).compactMap({ $0 as? UILabel }) {
                 if let text = label.attributedText, text.length > 0 {
                     let attributed = NSMutableAttributedString(attributedString: text)
-                    attributed.addAttribute(.font, value: label.font as Any,
-                                            range: NSRange(location: 0, length: text.length))
+                    text.enumerateAttribute(.font, in: NSRange(location: 0, length: text.length)) { font, range, _ in
+                        if font == nil { attributed.addAttribute(.font, value: label.font as Any, range: range) }
+                    }
                     peer.fonts.observe(attributed)
                 } else if let text = label.text, !text.isEmpty {
                     peer.fonts.observe(NSAttributedString(string: text, attributes: [.font: label.font as Any]))

@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import Foundation
 import Testing
 @testable import Domport
@@ -124,6 +125,90 @@ private func third() -> Data { packet([op(5, 2), op(6, 2)], base: 2) }
     }
 }
 
+private func styledFace(_ weight: UInt16, italic: UInt8 = 0, family: String = "system-ui",
+                        revision: UInt64 = 0) -> Data {
+    let data = Data(family.utf8)
+    var bytes = le(revision) + le(Float(20).bitPattern)
+    bytes += le(UInt32(data.count)) + data
+    bytes += le(weight) + Data([italic])
+    return bytes
+}
+
+private func typographyPacket(_ ops: [Data], base: UInt64 = 0) -> Data {
+    var bytes = packet(ops, base: base)
+    bytes[3] = 0x32
+    return bytes
+}
+
+private func measurementRequest(_ weight: UInt16?, italic: UInt8 = 0) -> Data {
+    var bytes = Data((weight == nil ? "DPT1" : "DPT2").utf8)
+    bytes += le(UInt64(0)) + le(Float(20).bitPattern) + le(Float(1000).bitPattern) + le(UInt32(0))
+    if let weight { bytes += le(weight) + Data([italic]) }
+    let text = "Search walks"
+    for item in ["system-ui", "en", text] { bytes += le(UInt32(item.utf8.count)) + Data(item.utf8) }
+    bytes += le(UInt32(text.utf16.count))
+    for offset in 1...text.utf16.count { bytes += le(UInt32(offset)) }
+    return bytes
+}
+
+private func measuredWidth(_ weight: UInt16) throws -> CGFloat {
+    let reply = try DomportText.measure(measurementRequest(weight))
+    #expect(reply.prefix(4) == Data("DPL1".utf8))
+    let value = reply.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 24, as: UInt32.self) }
+    return CGFloat(Float(bitPattern: UInt32(littleEndian: value)))
+}
+
+private func fontAdvance(_ font: CTFont) -> CGFloat {
+    let text = NSAttributedString(string: "Search walks",
+                                  attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
+    return CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(text), nil, nil, nil))
+}
+
+@Test func typographyRequiresItsOwnVersionAndValidStyleBytes() throws {
+    func mounted(_ data: Data) throws -> ViewFont {
+        let bytes = typographyPacket([op(1, 2) + Data([2, 32]) + data])
+        #expect(throws: MountError.self) { try MountBatch.decode(bytes, fonts: true) }
+        let batch = try MountBatch.decode(bytes, fonts: true, typography: true)
+        guard case let .create(_, _, props) = batch.operations.first, let font = props.font else {
+            throw MountError.malformed
+        }
+        return font
+    }
+    let old = try DomportText.measure(measurementRequest(nil))
+    #expect(old.prefix(4) == Data("DPL1".utf8))
+    #expect(throws: MountError.self) { try MountBatch.decode(first(), fonts: true, typography: true) }
+    let legacy = packet([op(1, 2) + Data([2, 32]) + styledFace(400).dropLast(3)])
+    #expect(throws: MountError.self) { try MountBatch.decode(legacy, fonts: true) }
+    let exact = typographyPacket([op(1, 2) + Data([2, 32]) + styledFace(500)])
+    for end in 0..<exact.count {
+        #expect(throws: MountError.self) { try MountBatch.decode(exact.prefix(end), fonts: true, typography: true) }
+    }
+    let normal = try mounted(styledFace(400))
+    let medium = try mounted(styledFace(500))
+    let strong = try mounted(styledFace(700))
+    #expect(normal != medium && medium != strong)
+    for font in [normal, medium, strong] {
+        let style = try #require(font.typography)
+        let measured = try measuredWidth(style.weight)
+        #expect(abs(measured - fontAdvance(font.face)) < 0.01)
+    }
+    #expect(try measuredWidth(400) != measuredWidth(700))
+    let italic = try mounted(styledFace(400, italic: 1, family: "serif"))
+    #expect(CTFontGetSymbolicTraits(italic.face).contains(.traitItalic))
+    for bad in [styledFace(0), styledFace(1001), styledFace(400, italic: 2),
+                styledFace(400, revision: 1), styledFace(400, revision: (7 << 32) + 1),
+                styledFace(400).dropLast(), styledFace(400) + Data([0])] {
+        #expect(throws: MountError.self) { try mounted(bad) }
+    }
+    for bad in [measurementRequest(0), measurementRequest(1001), measurementRequest(400, italic: 2)] {
+        #expect(throws: DomportText.Failure.self) { try DomportText.measure(bad) }
+    }
+    let request = measurementRequest(500)
+    for end in 0..<request.count {
+        #expect(throws: DomportText.Failure.self) { try DomportText.measure(request.prefix(end)) }
+    }
+}
+
 @Test func layoutFieldsRequireNegotiationAndValidateEveryComponent() throws {
     func image(_ key: UInt64, kind: UInt8 = 3) -> Data {
         op(1, 2) + Data([kind, 8]) + le(key)
@@ -223,6 +308,40 @@ private func third() -> Data { packet([op(5, 2), op(6, 2)], base: 2) }
 }
 
 #if canImport(UIKit)
+@Test @MainActor func typographyUpdatesTheSameNativeViews() throws {
+    let host = DomportView(surfaceId: 7)
+    try host.commit(generation: 1)
+    var createOps = [Data](), updateOps = [Data]()
+    for (index, kind) in [UInt8(2), 5, 4].enumerated() {
+        let id = UInt64(index + 2)
+        let color = le(UInt32(0x3152aeff))
+        createOps.append(op(1, id) + Data([kind, 160]) + styledFace(400) + color)
+        createOps.append(insert(id, 1, UInt32(index)))
+        updateOps.append(op(3, id) + Data([160]) + styledFace(700) + color)
+    }
+    func apply(_ ops: [Data], _ base: UInt64) throws {
+        let batch = try MountBatch.decode(typographyPacket(ops, base: base), fonts: true,
+                                          foreground: true, typography: true)
+        try host.apply(batch, images: [:])
+    }
+    try apply(createOps, 0)
+    let label = try #require(host.mountedView(id: 2) as? UILabel)
+    let button = try #require(host.mountedView(id: 3) as? UIButton)
+    let editor = try #require(host.mountedView(id: 4) as? UITextField)
+    let initial = try measuredWidth(400)
+    #expect(abs(fontAdvance(label.font) - initial) < 0.01)
+    try apply(updateOps, 1)
+    #expect(host.mountedView(id: 2) === label)
+    #expect(host.mountedView(id: 3) === button)
+    #expect(host.mountedView(id: 4) === editor)
+    let expected = try measuredWidth(700)
+    for font in [label.font, button.titleLabel?.font, editor.font] {
+        let mounted = try #require(font)
+        #expect(abs(fontAdvance(mounted) - expected) < 0.01)
+    }
+    #expect(host.creationCount == 3)
+}
+
 @Test @MainActor func appliesStylesToNativeLabelsButtonsAndEditors() throws {
     let host = DomportView(surfaceId: 7)
     try host.commit(generation: 1)

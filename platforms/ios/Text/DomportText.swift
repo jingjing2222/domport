@@ -4,15 +4,74 @@ import Foundation
 import DomportTextCore
 #endif
 
+/// CSS weights name positions on the OpenType wght axis. Named system
+/// weights do not in general map to the same coordinates or advances.
+struct DomportTypography: Equatable, Sendable {
+    let weight: UInt16
+    let italic: Bool
+
+    init?(weight: UInt16, italic: UInt8) {
+        guard (1...1000).contains(weight), italic <= 1 else { return nil }
+        self.weight = weight
+        self.italic = italic == 1
+    }
+
+    func apply(to base: CTFont) -> CTFont {
+        let axes = CTFontCopyVariationAxes(base) as? [NSDictionary] ?? []
+        var coordinates = [NSNumber: NSNumber]()
+        func set(_ tag: UInt32, _ position: Double) -> Bool {
+            let key = NSNumber(value: tag)
+            guard let axis = axes.first(where: { ($0[kCTFontVariationAxisIdentifierKey] as? NSNumber) == key }),
+                  let low = axis[kCTFontVariationAxisMinimumValueKey] as? NSNumber,
+                  let high = axis[kCTFontVariationAxisMaximumValueKey] as? NSNumber else { return false }
+            coordinates[key] = NSNumber(value: min(high.doubleValue, max(low.doubleValue, position)))
+            return true
+        }
+
+        var face = base
+        var traits: CTFontSymbolicTraits = []
+        if !set(0x77676874, Double(weight)) && weight >= 600 { traits.insert(.traitBold) } // wght
+        if italic && !set(0x6974616c, 1) && !set(0x736c6e74, -14) { traits.insert(.traitItalic) } // ital, slnt
+        if !traits.isEmpty, let variant = CTFontCreateCopyWithSymbolicTraits(base, 0, nil, traits, traits) {
+            face = variant
+        }
+        if !coordinates.isEmpty {
+            let descriptor = CTFontDescriptorCreateWithAttributes([kCTFontVariationAttribute: coordinates] as CFDictionary)
+            face = CTFontCreateCopyWithAttributes(face, CTFontGetSize(base), nil, descriptor)
+        }
+        // Private static fonts may provide neither italics nor a slant axis.
+        if traits.contains(.traitItalic) && !CTFontGetSymbolicTraits(face).contains(.traitItalic) {
+            var matrix = CGAffineTransform(a: 1, b: 0, c: tan(CGFloat.pi * 14 / 180), d: 1, tx: 0, ty: 0)
+            face = CTFontCreateCopyWithAttributes(face, CTFontGetSize(base), &matrix, nil)
+        }
+        return face
+    }
+}
+
 /// The Core Text typesetter, glyph runs and all scratch storage are local to
 /// one measurement on the document thread. No UIView or main queue is needed.
 public enum DomportText {
     public enum Failure: Error { case malformed, oversized, unavailable }
 
-    static func resolvedFont(family: String, size: CGFloat, locale: String, scope: UInt32) throws -> CTFont {
+    static func resolvedFont(family: String, size: CGFloat, locale: String, scope: UInt32,
+                             typography: DomportTypography? = nil) throws -> CTFont {
+        let face = try baseFont(family: family, size: size, locale: locale, scope: scope, css: typography != nil)
+        return typography?.apply(to: face) ?? face
+    }
+
+    private static func baseFont(family: String, size: CGFloat, locale: String, scope: UInt32, css: Bool) throws -> CTFont {
         for candidate in family.split(separator: ",") {
             let name = candidate.trimmingCharacters(in: CharacterSet(charactersIn: " \"'\t"))
             if let web = DomportWebFonts.font(scope: scope, family: name, size: size) { return web }
+            if css {
+                switch name.lowercased() {
+                case "sans-serif": return CTFontCreateWithName("Helvetica" as CFString, size, nil)
+                case "-webkit-standard": return CTFontCreateWithName("Times New Roman" as CFString, size, nil)
+                case "-apple-system", "blinkmacsystemfont":
+                    if let font = CTFontCreateUIFontForLanguage(.system, size, locale as CFString) { return font }
+                default: break
+                }
+            }
             switch name.lowercased() {
             case "system-ui", "sans-serif":
                 if let font = CTFontCreateUIFontForLanguage(.system, size, locale as CFString) { return font }
@@ -48,7 +107,7 @@ public enum DomportText {
                 return DP_INVALID
             }
         })
-        let status = dp_set_text_backend(handle, backend)
+        let status = dp_set_text_backend_v2(handle, backend)
         guard status == DP_OK else { return status }
         let fonts = DpWebFonts(context: nil, install: { _, scope, family, bytes in
             guard let name = family.data, let input = bytes.data,
@@ -69,6 +128,16 @@ public enum DomportText {
             guard data.count - index >= 4 else { throw Failure.malformed }
             defer { index += 4 }
             return data.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: index, as: UInt32.self)) }
+        }
+        mutating func typography() throws -> DomportTypography {
+            guard data.count - index >= 3 else { throw Failure.malformed }
+            defer { index += 3 }
+            let value = data.withUnsafeBytes { bytes -> DomportTypography? in
+                let word = bytes.loadUnaligned(fromByteOffset: index, as: UInt16.self)
+                return DomportTypography(weight: UInt16(littleEndian: word), italic: bytes[index + 2])
+            }
+            guard let value else { throw Failure.malformed }
+            return value
         }
         mutating func string() throws -> String {
             let count = Int(try word())
@@ -117,17 +186,20 @@ public enum DomportText {
         let revision: (UInt32, UInt32)
         let size, width: CGFloat
         let rtl: Bool
+        let typography: DomportTypography?
         let family, locale, text: String
         let ends: [Int]
         let chars: [UInt16]
 
         init(_ input: Data) throws {
             var reader = Reader(data: input)
-            guard try reader.word() == 0x31545044 else { throw Failure.malformed }
+            let magic = try reader.word()
+            guard magic == 0x31545044 || magic == 0x32545044 else { throw Failure.malformed }
             revision = (try reader.word(), try reader.word())
             size = CGFloat(Float(bitPattern: try reader.word()))
             width = CGFloat(Float(bitPattern: try reader.word()))
             rtl = try reader.word() != 0
+            typography = magic == 0x32545044 ? try reader.typography() : nil
             family = try reader.string()
             locale = try reader.string()
             text = try reader.string()
@@ -147,7 +219,7 @@ public enum DomportText {
         }
 
         func font() throws -> CTFont {
-            try DomportText.resolvedFont(family: family, size: size, locale: locale, scope: revision.1)
+            try DomportText.resolvedFont(family: family, size: size, locale: locale, scope: revision.1, typography: typography)
         }
         func lineBreak(at end: Int) -> Bool {
             guard end > 0 else { return false }

@@ -31,8 +31,10 @@ struct ViewFont: Equatable, @unchecked Sendable {
     let family: String
     let size: CGFloat
     let face: CTFont
+    let typography: DomportTypography?
     static func ==(lhs: ViewFont, rhs: ViewFont) -> Bool {
         lhs.revision == rhs.revision && lhs.family == rhs.family && lhs.size == rhs.size
+            && lhs.typography == rhs.typography
     }
 }
 
@@ -54,10 +56,11 @@ struct MountBatch: Sendable {
 
     /// Decode while the input is borrowed. No pointer into the buffer escapes.
     static func decode(_ data: Data, layout: Bool = false, fonts: Bool = false, clipping: Bool = false,
-                       foreground: Bool = false) throws -> Self {
+                       foreground: Bool = false, typography: Bool = false) throws -> Self {
         try data.withUnsafeBytes { bytes in
-            var cursor = Cursor(bytes: bytes)
-            guard try cursor.read(UInt32.self) == 0x314D5044 else { throw MountError.malformed }
+            var cursor = Cursor(bytes: bytes, typography: typography)
+            let expected: UInt32 = typography ? 0x324D5044 : 0x314D5044
+            guard try cursor.read(UInt32.self) == expected else { throw MountError.malformed }
             let count = Int(try cursor.read(UInt32.self))
             let surface = try cursor.read(UInt64.self)
             let generation = try cursor.read(UInt64.self)
@@ -105,6 +108,7 @@ struct MountBatch: Sendable {
 
 private struct Cursor {
     let bytes: UnsafeRawBufferPointer
+    let typography: Bool
     var offset = 0
     var remaining: Int { bytes.count - offset }
 
@@ -158,19 +162,26 @@ private struct Cursor {
             let scope = UInt32(revision >> 32)
             let size = try coordinate()
             let length = Int(try read(UInt32.self))
-            guard scope != 0, (0...16384).contains(size), (1...4096).contains(length), length <= remaining,
+            guard scope != 0 || (typography && revision == 0), (0...16384).contains(size), (1...4096).contains(length), length <= remaining,
                   let family = String(bytes: bytes[offset..<(offset + length)], encoding: .utf8),
                   !family.utf8.contains(0) else { throw MountError.malformed }
             offset += length
+            var style: DomportTypography?
+            if typography {
+                guard let value = try DomportTypography(weight: read(UInt16.self), italic: read(UInt8.self))
+                    else { throw MountError.malformed }
+                style = value
+            }
             let face: CTFont
             if UInt32(truncatingIfNeeded: revision) != 0 {
                 guard let resolved = DomportWebFonts.font(scope: scope, family: family, size: max(0.001, size))
                     else { throw MountError.stale }
-                face = resolved
+                face = style?.apply(to: resolved) ?? resolved
             } else {
-                face = try DomportText.resolvedFont(family: family, size: max(0.001, size), locale: "", scope: 0)
+                face = try DomportText.resolvedFont(family: family, size: max(0.001, size), locale: "", scope: 0,
+                                                    typography: style)
             }
-            props.font = ViewFont(revision: revision, family: family, size: size, face: face)
+            props.font = ViewFont(revision: revision, family: family, size: size, face: face, typography: style)
         }
         if mask & 64 != 0 {
             let axes = try read(UInt8.self)

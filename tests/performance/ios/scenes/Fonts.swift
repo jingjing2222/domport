@@ -43,41 +43,58 @@ func checkedBlob(_ hash: String, in assets: URL) throws -> Data {
         }
     }
 
+    private func styled(_ base: UIFont, _ item: JSONRow) -> UIFont {
+        let weight = (item["fontWeight"] as? NSNumber)?.doubleValue ?? 400
+        let italic = item["italic"] as? Bool == true
+        // CSS weight is an OpenType coordinate. UIKit's named weights
+        // are nearby, but differ even in the advance of a short label.
+        let axes = CTFontCopyVariationAxes(base) as? [NSDictionary] ?? []
+        let key = NSNumber(value: 0x77676874) // wght
+        let variable = axes.contains { ($0[kCTFontVariationAxisIdentifierKey] as? NSNumber) == key }
+        var selection = base
+        var traits = base.fontDescriptor.symbolicTraits
+        if !variable && weight >= 600 { traits.insert(.traitBold) }
+        if italic { traits.insert(.traitItalic) }
+        if traits != base.fontDescriptor.symbolicTraits,
+           let descriptor = base.fontDescriptor.withSymbolicTraits(traits) {
+            selection = UIFont(descriptor: descriptor, size: base.pointSize)
+        }
+        guard variable else { return selection }
+        let variation = [key: NSNumber(value: weight)]
+        let descriptor = CTFontDescriptorCreateWithAttributes([kCTFontVariationAttribute: variation] as CFDictionary)
+        return CTFontCreateCopyWithAttributes(selection, base.pointSize, nil, descriptor) as UIFont
+    }
+
     func font(_ item: JSONRow) -> UIFont {
         let size = CGFloat(truncating: item["fontSize"] as? NSNumber ?? 16)
         let families = (item["fontFamily"] as? String ?? "system-ui").components(separatedBy: ",")
-        let weight = item["fontWeight"] as? Int ?? 400
-        var chosen: UIFont?
         for name in families {
             let family = name.trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+            let chosen: UIFont?
             if let match = web[family.lowercased()] {
                 chosen = CTFontCreateCopyWithAttributes(match.font, size, nil, nil) as UIFont
             } else {
                 switch family.lowercased() {
-                case "system-ui", "-apple-system", "sans-serif": chosen = .systemFont(ofSize: size)
-                case "serif": chosen = UIFont(name: "Times New Roman", size: size)
+                case "system-ui", "-apple-system", "blinkmacsystemfont": chosen = .systemFont(ofSize: size)
+                case "sans-serif": chosen = UIFont(name: "Helvetica", size: size)
+                case "serif", "-webkit-standard": chosen = UIFont(name: "Times New Roman", size: size)
                 case "monospace": chosen = UIFont(name: "Courier", size: size)
                 default: chosen = UIFont(name: family, size: size)
                 }
             }
-            if chosen != nil { break }
+            if let chosen { return styled(chosen, item) }
         }
-        let base = chosen ?? UIFont.systemFont(ofSize: size)
-        var traits = base.fontDescriptor.symbolicTraits
-        if weight >= 600 { traits.insert(.traitBold) }
-        if item["italic"] as? Bool == true { traits.insert(.traitItalic) }
-        guard let descriptor = base.fontDescriptor.withSymbolicTraits(traits) else { return base }
-        return UIFont(descriptor: descriptor, size: size)
+        return styled(.systemFont(ofSize: size), item)
     }
 
     private func identify(_ font: CTFont) -> String? {
-        if let local = web.values.first(where: {
-            CTFontCopyPostScriptName($0.font) as String == CTFontCopyPostScriptName(font) as String
-        }) {
-            // Require matching actual OpenType outlines and metrics, not a
-            // collision with a system font bearing the same PostScript name.
+        for local in web.values where CTFontCopyFamilyName(local.font) == CTFontCopyFamilyName(font) {
+            // An axis selection can change PostScript names. Match the
+            // underlying face by its raw outlines, metrics and character map.
             let tags: [CTFontTableTag] = [0x68656164, 0x636d6170, 0x686d7478]
-            if tags.allSatisfy({ tag in
+            let outlines: [CTFontTableTag] = [0x676c7966, 0x43464620, 0x43464632]
+            if let outline = outlines.first(where: { CTFontCopyTable(local.font, $0, []) != nil }),
+                (tags + [outline]).allSatisfy({ tag in
                 guard let actual = CTFontCopyTable(font, tag, []), let decoded = CTFontCopyTable(local.font, tag, [])
                 else { return false }
                 return CFEqual(actual, decoded)
@@ -106,8 +123,14 @@ func checkedBlob(_ hash: String, in assets: URL) throws -> Data {
             var glyphs = [CGGlyph](repeating: 0, count: count)
             CTRunGetGlyphs(run, CFRange(location: 0, length: count), &glyphs)
             seen.insert(hash)
-            rows.append(["count": count, "glyphSHA256": glyphs.withUnsafeBytes { fingerprint(Data($0)) },
-                         "fonts": [hash]])
+            var row: JSONRow = ["count": count, "glyphSHA256": glyphs.withUnsafeBytes { fingerprint(Data($0)) },
+                                "fonts": [hash], "postScriptName": CTFontCopyPostScriptName(font),
+                                "size": CTFontGetSize(font), "italic": CTFontGetSymbolicTraits(font).contains(.traitItalic)]
+            if let axes = CTFontCopyVariation(font) as? [NSNumber: NSNumber],
+               let weight = axes[NSNumber(value: 0x77676874)] {
+                row["weightAxis"] = weight
+            }
+            rows.append(row)
         }
     }
 
@@ -120,6 +143,8 @@ func checkedBlob(_ hash: String, in assets: URL) throws -> Data {
               let encoded = item["mask"] as? String, let mask = Data(base64Encoded: encoded),
               let w = item["w"] as? Int, let h = item["h"] as? Int, let y = item["y"] as? Int,
               (1...4096).contains(w), (1...512).contains(h), mask.count == w*h else { throw ProbeError.display }
+        guard let weight = item["fontWeight"] as? NSNumber, (1...1000).contains(weight.doubleValue),
+              let italic = item["italic"] as? Bool else { throw ProbeError.display }
         let declared = font(item)
         let size = declared.pointSize
         let names = ["Helvetica", "Arial", "Times New Roman", "Courier", "Apple SD Gothic Neo"]
@@ -164,7 +189,8 @@ func checkedBlob(_ hash: String, in assets: URL) throws -> Data {
         let matched = matches.count == 1
         webRows.append(["pixelSHA256": fingerprint(mask), "width": w, "height": h, "advance": width,
                         "ink": mask.contains(where: { $0 > 0 }), "loaded": item["loaded"] as? Bool == true,
-                        "fontSHA256": fingerprint(Data(css.utf8)), "matched": matched, "candidates": descriptors])
+                        "fontSHA256": fingerprint(Data(css.utf8)), "fontWeight": weight, "italic": italic,
+                        "matched": matched, "candidates": descriptors])
         if matched, let text = matches.values.first { observe(text) }
         else { unavailable.insert("WebKit glyph raster could not be bound to one native font file set") }
     }
@@ -172,9 +198,13 @@ func checkedBlob(_ hash: String, in assets: URL) throws -> Data {
     func publish(into environment: inout JSONRow) {
         environment["webGlyphs"] = webRows
         environment["fonts"] = seen.sorted()
-        environment["faces"] = web.values.filter { seen.contains($0.source) }.map {
-            ["sourceSHA256": $0.source, "decodedSHA256": $0.decoded]
-        }.sorted { $0["sourceSHA256"]! < $1["sourceSHA256"]! }
+        // A site may declare the same file under several CSS family aliases.
+        // The raw inventory is keyed by the bytes that supplied the glyphs.
+        var files = [String: String]()
+        for item in web.values where seen.contains(item.source) { files[item.source] = item.decoded }
+        environment["faces"] = files.sorted { $0.key < $1.key }.map {
+            ["sourceSHA256": $0.key, "decodedSHA256": $0.value]
+        }
         environment["glyphs"] = rows
     }
 }

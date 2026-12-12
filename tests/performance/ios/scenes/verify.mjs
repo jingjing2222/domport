@@ -100,17 +100,40 @@ function check(row,viewport) {
     }
     assert.equal(new Set(row.images.map(image=>image.rect.join(','))).size,9)
   }
+  if (trial.host==='webview') {
+    for (const marker of [display.before,display.after]) {
+      assert.equal(marker.deviceScale,viewport.scale)
+      assert.equal(marker.documentScale,1)
+      assert.deepEqual(marker.viewport,[viewport.width,viewport.height])
+      assert(marker.visualViewport.every(positive))
+      assert.deepEqual(marker.visualViewport.map(Math.round),marker.viewport)
+    }
+  }
   const fonts = new Set(row.environment.fonts)
+  const files = new Set()
+  for (const face of row.environment.faces) {
+    assert(fonts.has(face.sourceSHA256) && !files.has(face.sourceSHA256))
+    assert.match(face.decodedSHA256,hash)
+    files.add(face.sourceSHA256)
+  }
+  const used = new Set()
   for (const h of fonts) assert.match(h,hash)
   for (const run of row.environment.glyphs) {
     assert(run.count>0 && run.fonts.length && run.fonts.every(f=>fonts.has(f)))
     assert.match(run.glyphSHA256,hash)
+    assert(positive(run.size) && typeof run.postScriptName==='string' && run.postScriptName.length)
+    assert.equal(typeof run.italic,'boolean')
+    if (run.weightAxis!==undefined) assert(Number.isFinite(run.weightAxis))
+    for (const id of run.fonts) used.add(id)
   }
+  assert.deepEqual(used,fonts,'Every font digest requires a measured glyph run')
   const webRuns=row.environment.webGlyphs
   assert(Array.isArray(webRuns) && (trial.host==='webview'||!webRuns.length))
   for (const sample of webRuns) {
     assert.match(sample.pixelSHA256,hash)
     assert.match(sample.fontSHA256,hash)
+    assert(Number.isFinite(sample.fontWeight) && sample.fontWeight>=1 && sample.fontWeight<=1000)
+    assert.equal(typeof sample.italic,'boolean')
     assert(positive(sample.width) && positive(sample.height) && Number.isFinite(sample.advance))
     assert(sample.candidates.length>0)
     const matches=new Set()
