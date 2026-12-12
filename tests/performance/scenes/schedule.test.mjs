@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
 import { keys, schedules } from './schedule.mjs'
 import { localInput } from './local.mjs'
 
@@ -17,6 +18,39 @@ test('the shared Hangul fixture requests the system font on both device geometri
   const html = localInput('hangul-paragraph', viewport)
   assert.deepEqual(html, localInput('hangul-paragraph', android))
   assert.match(html.toString(), /body\{font-family:system-ui\}/)
+})
+
+test('the scrolling handler checks monotonic duration across a wall-clock step', () => {
+  const script = localInput('scroll-200ms', viewport).toString().match(/<script>([\s\S]*?)<\/script>/)[1]
+  const run = (wall, monotonic) => {
+    const clock = samples => ({ now() {
+      if (typeof samples==='function') return samples()
+      assert(samples.length, 'The handler kept waiting for a frozen clock')
+      return samples.shift()
+    } })
+    const calls = {}, window = {}
+    const document = { getElementById: () => ({
+      style: {}, addEventListener(name, callback) { calls[name] = callback }
+    }) }
+    runInNewContext(script, { document, window, Date: clock(wall), performance: clock(monotonic) })
+    assert.equal(calls.pointerdown, undefined)
+    calls.click()
+    calls.pointerdown()
+    return { ...window.domportBenchScroll }
+  }
+  // The first wall reading crosses the deadline before the monotonic
+  // interval does. Chromium can then report an earlier second wall reading.
+  assert.deepEqual(run([0,202,199,200,202], [0,198.9,202.3]),
+    { start: 0, end: 202.3, blockedMs: 202 })
+  // The local document clock can be constant throughout one input turn.
+  // The OS observer measures the full handler independently in that case.
+  assert.deepEqual(run([10,200,212], [17,17]), { start: 17, end: 17, blockedMs: 202 })
+  // Clock failures must be bounded and leave the short measurement visible.
+  let calls=0
+  assert.deepEqual(run(()=>{assert(++calls<=1_048_577);return 0},()=>0),
+    { start:0, end:0, blockedMs:0 })
+  assert.deepEqual(run(()=>0,[0,500,1000]), { start:0, end:1000, blockedMs:0 })
+  assert.deepEqual(run([0,202,1000],[0,2,2]), { start:0, end:2, blockedMs:1000 })
 })
 
 test('fixed 64 cells retain all 20,160 trials and rotate the first host', () => {

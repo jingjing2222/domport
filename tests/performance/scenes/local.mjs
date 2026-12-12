@@ -60,11 +60,17 @@ export function localInput(key,viewport) {
     if(key==='geometry-read-loop')script+='measure(190);'
     if(key==='scroll-200ms'){
       script+='document.getElementById("scroll").addEventListener("pointerdown",()=>{'+
-        // Domport advances its frame clock only between JS turns. Use the
-        // advancing wall clock for the work loop and the independent OS
-        // input clock for the actual blocked interval.
-        'const start=performance.now(),wall=Date.now();while(Date.now()-wall<202){}'+
-        'window.domportBenchScroll={start,end:performance.now(),blockedMs:Date.now()-wall}},{once:true});'
+        // Retain the wall sample that crossed the deadline. A wall-clock
+        // correction may arrive before the very next call. Require an
+        // advancing monotonic clock to confirm the interval too. Local
+        // Domport's frame clock is constant during dispatch, so the OS
+        // observer still measures the real turn. Both clocks may stall.
+        'const start=performance.now(),wall=Date.now();let end=start,blockedMs=0;'+
+        'for(let n=1;n<=33554432;n++){'+
+        'blockedMs=Date.now()-wall;if(blockedMs<202&&n%65536)continue;'+
+        'end=performance.now();if(blockedMs>=202&&(end===start||end-start>=202))break;'+
+        'if(end-start>=1000||blockedMs>=1000||(n>=1048576&&!blockedMs&&end===start))break;}'+
+        'window.domportBenchScroll={start,end,blockedMs}},{once:true});'
     }
     script+='});\n'
   }
@@ -118,7 +124,8 @@ async function capture(browser,viewport,key) {
       assert.deepEqual(observed,[...scroll.rect,scroll.contentHeight])
       await page.touchscreen.tap(scroll.rect[0]+40,scroll.rect[1]+30)
       const blocked=await page.evaluate(()=>window.domportBenchScroll)
-      assert(blocked&&blocked.end-blocked.start>=200&&blocked.blockedMs>=200)
+      assert(blocked&&blocked.end-blocked.start>=200&&blocked.blockedMs>=200,
+        'Reference scroll duration below 200 ms '+JSON.stringify(blocked))
     }
     assert.deepEqual(errors,[])
     return {key,scene:key,source:'local',network:'offline',payloadSHA256:digest(bytes),
