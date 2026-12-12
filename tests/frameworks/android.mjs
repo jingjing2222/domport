@@ -5,7 +5,7 @@ import { isAbsolute, join, dirname } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { names, typedValue } from '../../examples/frameworks/build.mjs'
-import { runners, digest } from '../harness/evidence.mjs'
+import { androidImage, digest } from '../harness/evidence.mjs'
 import { checkHierarchy, checkNative } from './checks.mjs'
 import { save } from './references.mjs'
 
@@ -40,10 +40,8 @@ export async function android({out, stage, platform, sha}, referenceDirectory, f
     const osBuild = prop('ro.build.fingerprint')
     const screen = shell('wm','size')
     const density = shell('wm','density')
-    const profile = runners.android.avdImages.find(pin => pin.fingerprint === osBuild &&
-      pin.abi === abi && screen.endsWith(pin.screen) && density.endsWith(' ' + pin.dpi))
-    assert(profile,'Unpinned emulator ' + [abi,osBuild,screen,density])
-    const device = { serial, abi, osBuild, screen, density, model:profile.model, avd:prop('ro.boot.qemu.avd_name') }
+    const profile = androidImage({stage,abi,osBuild,screen,density})
+    const device = { smoke:profile.smoke === true, serial, abi, osBuild, screen, density, model:profile.model, avd:prop('ro.boot.qemu.avd_name') }
     json('emulator.json',device)
     const fd = openSync(join(out,'gradle.log'),'wx')
     try {
