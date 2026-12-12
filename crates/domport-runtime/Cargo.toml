@@ -73,6 +73,10 @@ name = "data-probe"
 path = "../../tests/data/probe.rs"
 
 [[test]]
+name = "url-navigation"
+path = "../../tests/url/main.rs"
+
+[[test]]
 name = "version-store"
 path = "../../tests/ota/store/main.rs"
 

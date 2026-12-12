@@ -76,6 +76,7 @@
     }
     return key
   }
+  dom.setTaskClock = time => { clock = time }
   dom.nextTimer = () => timers.get(earliest())?.at ?? null
   dom.postTask = fn => posted.push(fn)
   let turn = 0
