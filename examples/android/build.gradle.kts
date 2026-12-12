@@ -20,7 +20,9 @@ android {
     sourceSets.named("main") {
         assets.srcDir("../../contracts/fixtures")
         val runtimeSample = file("../../platforms/android/runtime/sample")
-        java.srcDir(if (runtimeSample.isDirectory) runtimeSample else file("src/provisional/kotlin"))
+        val provisional = project.providers.gradleProperty("domportProvisional").isPresent
+        if (!provisional) assets.srcDir("../../platforms/android/runtime/assets")
+        java.srcDir(if (!provisional && runtimeSample.isDirectory) runtimeSample else file("src/provisional/kotlin"))
     }
 }
 kotlin { jvmToolchain(17) }

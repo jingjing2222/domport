@@ -1,0 +1,209 @@
+package dev.domport
+
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+private const val OK = 0
+private const val EMPTY = 1
+private const val STALE = -3
+private const val FAILED = -9
+private const val SCRIPT = 1
+private const val HTML = 2
+
+/** Delivered on the main thread. The clock is sampled on the originating thread. */
+data class RuntimeObservation(val type: String, val generation: Long,
+    val monotonicNs: Long, val values: Map<String, Any>)
+
+/** One Looper per surface. A pool, even a serial pool, would invalidate
+ * the Rust thread-local handle. Neither Looper waits for the other. */
+class NativeRuntime(
+    val id: Long = nextId.getAndIncrement(),
+    private val observe: ((RuntimeObservation) -> Unit)? = null,
+) : DomportRuntime {
+    private companion object { val nextId = AtomicLong(1) }
+    private val main = Handler(Looper.getMainLooper())
+    private val thread = HandlerThread("Domport-document-" + id)
+    private lateinit var document: Handler
+    private var view = WeakReference<DomportView>(null)
+    private val stopped = AtomicBoolean(false)
+    private val active = AtomicLong(0)
+    // Remaining state belongs exclusively to the document Looper.
+    private var handle = 0L
+    private var widthSequence = 0L
+    private val deferred = ArrayDeque<() -> Unit>()
+
+    private fun checkMain() = check(Looper.myLooper() == Looper.getMainLooper())
+    override fun attach(host: DomportView, extensions: DomportExtensions?) {
+        checkMain()
+        check(!stopped.get() && !::document.isInitialized && id > 0)
+        view = WeakReference(host)
+        thread.start()
+        document = Handler(thread.looper)
+    }
+
+    private fun report(type: String, generation: Long, vararg values: Pair<String, Any>) {
+        val listener = observe ?: return
+        val event = RuntimeObservation(type, generation, System.nanoTime(), mapOf(*values))
+        main.post {
+            if (type == "closed" || (!stopped.get() && generation == active.get())) listener(event)
+        }
+    }
+
+    private fun error(status: Int, op: String, generation: Long = active.get()) {
+        main.post {
+            if (!stopped.get() && generation == active.get()) {
+                view.get()?.onError?.invoke(HostFailure(generation, "domport." + op + "." + status))
+            }
+        }
+    }
+
+    private fun schedule(action: () -> Unit) {
+        if (stopped.get()) return
+        check(::document.isInitialized) { "Attach the runtime before use" }
+        document.post {
+            if (!stopped.get()) {
+                try { action() }
+                catch (_: LinkageError) { error(FAILED, "link") }
+                catch (_: RuntimeException) { error(FAILED, "document") }
+            }
+        }
+    }
+    private fun whenReady(action: () -> Unit) = schedule {
+        if (handle == 0L) deferred.addLast(action) else action()
+    }
+
+    override fun resize(viewport: HostViewport) = schedule {
+        if (handle == 0L) {
+            val value = SurfaceNative.create(id, viewport.width, viewport.height, viewport.scale)
+            if (value <= 0) { error(value.toInt(), "create"); return@schedule }
+            handle = value
+            while (deferred.isNotEmpty() && !stopped.get()) deferred.removeFirst()()
+        } else {
+            val status = SurfaceNative.resize(handle, viewport.width, viewport.height, viewport.scale)
+            if (status != OK) error(status, "resize") else if (active.get() > 0) flush("resize")
+        }
+    }
+
+    override fun enqueue(request: HostRequest) {
+        when (request) {
+            is HostRequest.Load -> load(HTML, request.document.content(), request.document.baseURL.toASCIIString())
+            else -> error(-1, "source")
+        }
+    }
+
+    /** Isolated fixture entry. Production hosts use load(document) for local
+     * HTML and never evaluate a URL response as a trusted test script. */
+    fun loadScriptForTesting(bytes: ByteArray) = load(SCRIPT, bytes.copyOf(), "fixture.js")
+
+    private fun load(kind: Int, bytes: ByteArray, url: String) = whenReady {
+        val generation = SurfaceNative.load(handle, kind, bytes, url.toByteArray(Charsets.UTF_8))
+        if (generation <= 0) {
+            error(generation.toInt(), "load")
+            return@whenReady
+        }
+        // A failed navigation left the old native generation current.
+        active.set(generation)
+        widthSequence = 0
+        main.post {
+            if (!stopped.get() && active.get() == generation) view.get()?.commitGeneration(id, generation)
+        }
+        report("loaded", generation, "kind" to kind, "documentThread" to android.os.Process.myTid())
+        afterTurn("load")
+    }
+
+    override fun click(tap: NativeTap) = whenReady {
+        val status = SurfaceNative.click(handle, tap.surfaceId, tap.generation, tap.revision,
+            tap.viewId, tap.x, tap.y, tap.monotonicNs)
+        when (status) {
+            OK -> afterTurn("click")
+            STALE -> report("stale-input", active.get(), "oldGeneration" to tap.generation,
+                "oldRevision" to tap.revision, "status" to status)
+            else -> error(status, "click")
+        }
+    }
+
+    private fun afterTurn(reason: String) {
+        val generation = active.get()
+        if (observe != null) {
+            val read = LongArray(3)
+            when (val status = SurfaceNative.width(handle, generation, read)) {
+                OK -> if (read[1] > widthSequence) {
+                    widthSequence = read[1]
+                    report("width-read", generation, "node" to read[0], "read" to read[1],
+                        "width" to read[2], "synchronous" to true)
+                }
+                EMPTY -> Unit
+                else -> error(status, "observation")
+            }
+        }
+        flush(reason)
+    }
+
+    private fun flush(reason: String) {
+        if (stopped.get()) return
+        val generation = active.get()
+        val output = longArrayOf(FAILED.toLong(), 0)
+        val bytes = SurfaceNative.flush(handle, output)
+        when (val status = output[0].toInt()) {
+            EMPTY -> {
+                if (reason == "ack") report("idle", generation, "batches" to 0)
+                return
+            }
+            OK -> check(bytes != null && bytes.isDirect && output[1] != 0L)
+            else -> { error(status, "flush"); return }
+        }
+        val token = output[1]
+        val posted = main.post {
+            val host = view.get()
+            var applied: HostEvent? = null
+            var revision = 0L
+            try {
+                if (!stopped.get() && host != null && active.get() == generation &&
+                    host.generation == generation && host.surfaceId == id) {
+                    revision = host.revision
+                    applied = host.applyBatch(bytes.asReadOnlyBuffer())
+                }
+            } catch (_: RuntimeException) {
+                // A failed adapter is never considered an acknowledged frame.
+                error(FAILED, "mount", generation)
+            } finally {
+                val released = SurfaceNative.release(token)
+                if (released != OK) error(released, "release", generation)
+                val mounted = applied
+                schedule {
+                    if (active.get() != generation) return@schedule
+                    val status = SurfaceNative.ack(handle, generation, mounted?.revision ?: revision, mounted != null)
+                    if (status != OK) error(status, "ack", generation)
+                    else if (mounted != null) {
+                        report("ack", generation, "revision" to mounted.revision,
+                            "bytes" to bytes.capacity(), "released" to (released == OK))
+                        flush("ack")
+                    }
+                }
+            }
+        }
+        if (!posted) {
+            SurfaceNative.release(token)
+            SurfaceNative.ack(handle, generation, 0, false)
+            error(FAILED, "ui", generation)
+        }
+    }
+
+    override fun dispose() {
+        checkMain()
+        if (!stopped.compareAndSet(false, true)) return
+        view.clear()
+        if (!::document.isInitialized) return
+        document.post {
+            deferred.clear()
+            val status = if (handle == 0L) OK else SurfaceNative.close(handle)
+            handle = 0
+            report("closed", active.getAndSet(0), "status" to status)
+            thread.quitSafely()
+        }
+    }
+}
