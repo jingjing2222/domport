@@ -348,6 +348,7 @@ impl Client {
             queue.clear();
             return Err(error);
         }
+        self.service.advance_background();
         for _ in 0..queue.len() {
             let Some(mut item) = queue.pop_front() else {
                 break;

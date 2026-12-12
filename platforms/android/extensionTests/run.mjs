@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { verify } from './verify.mjs'
+import { androidImage } from '../../../tests/harness/evidence.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -37,9 +38,7 @@ try {
   const abi=adb('shell','getprop','ro.product.cpu.abi')
   assert(['arm64-v8a','x86_64'].includes(abi))
   const screen=adb('shell','wm','size'), density=adb('shell','wm','density')
-  const pins=JSON.parse(readFileSync('contracts/matrix/runners.json')).android.avdImages
-  const profile=pins.find(p=>p.fingerprint===osBuild && screen.endsWith(p.screen) && density.endsWith(' '+p.dpi))
-  assert(profile,'Expected frozen AVD image, screen and density')
+  const profile=androidImage({stage,abi,osBuild,screen,density})
   const runner=process.env.RUNNER ?? 'local-arm64'
   assert.match(runner,/^[a-zA-Z0-9_.-]+$/)
   const device=profile.model, model=adb('shell','getprop','ro.product.model')

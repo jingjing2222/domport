@@ -100,10 +100,35 @@ try {
               })
               req.onerror=()=>reject(req.error)
             })))
+            if(path === '/match-query'){
+              const request=new URL('/api?id=1#unused',e.request.url)
+              request.hash=''
+              request.searchParams.set('id','55')
+              if(!request.href.endsWith('/api?id=55'))throw new Error('URL synchronization')
+              e.respondWith(caches.open('offline').then(cache=>cache.match(request.href,{ignoreSearch:true})))
+            }
+            if(path === '/background'){
+              e.respondWith(new Response('immediate'))
+              e.waitUntil(Promise.reject(new Error('background failure')))
+              e.waitUntil(new Promise(resolve=>setTimeout(resolve,50)).then(async()=>{
+                const cache=await caches.open('background')
+                await cache.put('/background-saved',new Response('later'))
+              }))
+            }
+            if(path === '/held'){
+              e.respondWith(new Response('not held'))
+              e.waitUntil(new Promise(()=>{}))
+            }
+            if(path === '/pass'){
+              if(e.request.mode!=='navigate'||e.request.clone().mode!=='navigate'||new Request(e.request).mode!=='same-origin')
+                return e.respondWith(new Response('bad mode'))
+              e.respondWith(fetch(e.request).then(async r=>new Response('worker:'+await r.text())))
+            }
             if(path === '/proxy') e.respondWith(fetch('/api?id=8'))
             if(path === '/fail') e.respondWith(Promise.reject(new Error('network')))
           })
         `)
+      case '/pass':return res.end('network')
       case '/bad-sw.js':
         res.setHeader('content-type','application/javascript')
         return res.end("addEventListener('install',e=>e.waitUntil(Promise.reject('failed')))")

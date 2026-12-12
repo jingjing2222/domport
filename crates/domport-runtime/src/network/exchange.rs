@@ -585,7 +585,9 @@ impl Exchange {
             if matches!(result, Ok(None)) {
                 return None;
             }
-            self.worker = None;
+            if let Some(worker) = self.worker.take() {
+                c.service.retain(worker)
+            }
             match result {
                 Ok(Some(Outcome::Fallback)) => {
                     if let Err(reason) = self.direct_send(c) {
