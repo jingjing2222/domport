@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { artifact, digest, fixtures, matrix, validateObservation, validateProof, validateRender } from '../../harness/evidence.mjs'
+import { androidImage, artifact, digest, fixtures, matrix, validateObservation, validateProof, validateRender } from '../../harness/evidence.mjs'
 import { cases, fixture, input, json, layouts, point } from './files.mjs'
 import { box, measure } from './pixels.mjs'
 
@@ -210,6 +210,11 @@ export function inspect(read,expected) {
   assert.equal(result.evidence,'observations.json')
   for(const field of ['sha','stage','platform']) assert.equal(meta[field],expected[field])
   assert.ok(Object.hasOwn(adapter,meta.platform))
+  if (meta.platform==='android') {
+    const pin=androidImage(meta)
+    assert.equal(meta.device,pin.model)
+    assert.equal(meta.smoke,pin.smoke===true)
+  }
   assert.match(meta.runtime,/^[0-9a-f]{64}$/)
   assert.equal(meta.installs.length,2)
   assert.deepEqual(JSON.parse(fixture('input.json')),point)
@@ -285,7 +290,7 @@ export function record(out, expected, command) {
         trace:native('variant-trace.json'),observations:select(variant)}}
     criteria[id]=write(id+'.json',details)
   }
-  const proof={...standard.identity,check:'render',host:'runtime',engine:'domport',physical:false,
+  const proof={...standard.identity,check:'render',smoke:meta.smoke===true,host:'runtime',engine:'domport',physical:false,
     executed:true,exit:0,failed:0,flaky:0,skipped:0,timedOut:0,fallback:false,command,
     log:ref('execution.log'),input:native('render.js'),trace:native('standard-trace.json'),
     screenshot:native('standard-updated.png'),hierarchy:native('standard-updated'+standard.ext),
@@ -313,7 +318,7 @@ export function compare(ios,android,sha) {
       for(const file of files) assert.equal(digest(artifact(out,file.path)),file.sha256)
     }
     assert.deepEqual(runs.map(summary),observed.common)
-    return {stage:proof.stage,platform,proof:digest(artifact(out,data.evidence)),common:observed.common,
+    return {stage:proof.stage,platform,smoke:proof.smoke,proof:digest(artifact(out,data.evidence)),common:observed.common,
       pixels:runs.map(run=>run.frames.map(frame=>frame.painted.width))}
   })
   assert.equal(results[0].stage,results[1].stage)

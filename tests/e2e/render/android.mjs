@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { foreground, wakeEmulator } from '../../../examples/android/window.mjs'
-import { digest, runners } from '../../harness/evidence.mjs'
+import { androidImage, digest } from '../../harness/evidence.mjs'
 import { cases, input, json, layouts, logged, point, probe, replaceOnce } from './files.mjs'
 
 const { values: { out, sha, stage, platform } } = parseArgs({options:Object.fromEntries(
@@ -30,9 +30,7 @@ const abi = prop('ro.product.cpu.abi')
 const osBuild = prop('ro.build.fingerprint')
 const screen = shell('wm','size')
 const density = shell('wm','density')
-const pin = runners.android.avdImages.find(p => p.abi === abi && p.fingerprint === osBuild &&
-  screen.endsWith(p.screen) && density.endsWith(' '+p.dpi))
-assert.ok(pin,'Android device does not match the frozen runner')
+const pin = androidImage({stage,abi,osBuild,screen,density})
 const device = pin.model
 mkdirSync(out)
 const save = (name,data) => writeFileSync(join(out,name),data)
@@ -146,7 +144,7 @@ try {
   active = true
   const installs = []
   for (const item of cases) installs.push(await run(item,built))
-  json(join(out,'observations.json'),{platform,sha,stage,runner,device,abi,osBuild,screen,density,...built,installs})
+  json(join(out,'observations.json'),{platform,sha,stage,runner,device,abi,osBuild,screen,density,smoke:pin.smoke===true,...built,installs})
   json(join(out,'result.json'),{sha,status:'PASS',evidence:'observations.json'})
 } finally {
   try {
