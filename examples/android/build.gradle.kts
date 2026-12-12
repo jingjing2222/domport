@@ -6,6 +6,7 @@ val accessibilityProbe = providers.gradleProperty("domportAccessibilityProbe").i
 val imeProbe = providers.gradleProperty("domportImeProbe").isPresent
 val scrollProbe = providers.gradleProperty("domportScrollProbe").isPresent
 val bridgeProbe = providers.gradleProperty("domportBridgeProbe").isPresent
+val urlProbe = providers.gradleProperty("domportURLProbe").orNull
 val frameworks = providers.gradleProperty("domportFrameworkFixtures").orNull
 val layoutProbe = providers.gradleProperty("domportLayoutProbe").isPresent
 val lifecycleProbe = providers.gradleProperty("domportLifecycleProbe").orNull
@@ -15,6 +16,7 @@ android {
     buildToolsVersion = "36.0.0"
     defaultConfig {
         applicationId = when {
+            urlProbe != null -> "dev.domport.urlprobe"
             frameworks != null -> "dev.domport.frameworks"
             accessibilityProbe -> "dev.domport.accessibilityprobe"
             imeProbe -> "dev.domport.imeprobe"
@@ -38,6 +40,12 @@ android {
         val runtimeSample = file("../../platforms/android/runtime/sample")
         val provisional = project.providers.gradleProperty("domportProvisional").isPresent
         when {
+            urlProbe != null -> {
+                require(frameworks == null && lifecycleProbe == null && !layoutProbe && !accessibilityProbe && !imeProbe && !scrollProbe && !provisional && !bridgeProbe && project.hasProperty("domportRemoteTestCA"))
+                require(file(urlProbe).resolve("navigation.json").isFile)
+                assets.srcDir(urlProbe)
+                java.srcDir("../../tests/url/hosts/android")
+            }
             lifecycleProbe != null -> {
                 require(frameworks == null && !accessibilityProbe && !imeProbe && !scrollProbe && !provisional && !layoutProbe && !bridgeProbe)
                 assets.srcDir(lifecycleProbe)
