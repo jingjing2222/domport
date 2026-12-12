@@ -59,11 +59,86 @@
     Object.defineProperties(list,{contains:{value:name=>list.includes(String(name))},item:{value:i=>list[i]??null}})
     return list
   }
-  function keyOf(key){
-    if(typeof key==='string'||typeof key==='number'&&Number.isFinite(key))return stringify(key)
-    if(key instanceof Date&&Number.isFinite(+key))return 'd'+(+key)
-    if(Array.isArray(key))return 'a'+stringify(key.map(keyOf))
+  function keyType(v){
+    if(typeof v==='number'&&!Number.isNaN(v))return 1
+    if(v instanceof Date&&Number.isFinite(+v))return 2
+    if(typeof v==='string')return 3
+    if(v instanceof ArrayBuffer||ArrayBuffer.isView(v))return 4
+    if(Array.isArray(v))return 5
     throw exception('DataError')
+  }
+  function copyKey(key,seen=new Set()){
+    switch(keyType(key)){
+      case 2:return new Date(+key)
+      case 4:return key instanceof ArrayBuffer?key.slice(0):new Uint8Array(key.buffer,key.byteOffset,key.byteLength).slice().buffer
+      case 5:{
+        if(seen.has(key))throw exception('DataError')
+        seen.add(key)
+        const result=[]
+        for(let i=0;i<key.length;i++){
+          if(!Object.hasOwn(key,i))throw exception('DataError')
+          result.push(copyKey(key[i],seen))
+        }
+        seen.delete(key)
+        return result
+      }
+      default:return key
+    }
+  }
+  function keyOf(key){
+    switch(keyType(key)){
+      case 1:return Number.isFinite(key)?stringify(key):'n'+key
+      case 2:return 'd'+(+key)
+      case 3:return stringify(key)
+      case 4:return 'b'+encoded(new Uint8Array(key))
+      case 5:return 'a'+stringify(key.map(keyOf))
+    }
+  }
+  function compare(a,b){
+    const left=keyType(a),right=keyType(b)
+    if(left!==right)return left<right?-1:1
+    if(left===4){a=new Uint8Array(a);b=new Uint8Array(b)}
+    if(left>=4){
+      for(let i=0;i<Math.min(a.length,b.length);i++){
+        const diff=compare(a[i],b[i])
+        if(diff)return diff
+      }
+      return Math.sign(a.length-b.length)
+    }
+    return a<b?-1:a>b?1:0
+  }
+  const ranges=new WeakMap()
+  class IDBKeyRange{
+    constructor(token,lower,upper,lowerOpen,upperOpen){
+      if(token!==ranges)throw new TypeError('Illegal constructor')
+      if(lower!==undefined&&upper!==undefined){
+        const order=compare(lower,upper)
+        if(order>0||(order===0&&(lowerOpen||upperOpen)))throw exception('DataError')
+      }
+      ranges.set(this,{lower,upper,lowerOpen:!!lowerOpen,upperOpen:!!upperOpen})
+    }
+    static only(key){const v=copyKey(key);return new IDBKeyRange(ranges,v,v,false,false)}
+    static lowerBound(key,open=false){return new IDBKeyRange(ranges,copyKey(key),undefined,open,true)}
+    static upperBound(key,open=false){return new IDBKeyRange(ranges,undefined,copyKey(key),true,open)}
+    static bound(a,b,lo=false,hi=false){return new IDBKeyRange(ranges,copyKey(a),copyKey(b),lo,hi)}
+    get lower(){const value=ranges.get(this).lower;return value===undefined?undefined:copyKey(value)}
+    get upper(){const value=ranges.get(this).upper;return value===undefined?undefined:copyKey(value)}
+    get lowerOpen(){return ranges.get(this).lowerOpen}
+    get upperOpen(){return ranges.get(this).upperOpen}
+    includes(key){return within(ranges.get(this),copyKey(key))}
+  }
+  function within({lower,upper,lowerOpen,upperOpen},key){
+    return (lower===undefined||compare(lower,key)<Number(!lowerOpen))&&
+      (upper===undefined||compare(key,upper)<Number(!upperOpen))
+  }
+  function selection(query,all=false){
+    if(all&&query==null)return ()=>true
+    const range=ranges.get(query)??ranges.get(IDBKeyRange.only(query))
+    return key=>within(range,key)
+  }
+  function rows(store,matches){
+    return Object.values(store.rows).map(row=>({key:unpack(row.key),data:row.data}))
+      .filter(row=>matches(row.key)).sort((a,b)=>compare(a.key,b.key))
   }
   // Structured data is an explicitly typed graph. No JS source or executable
   // QuickJS bytecode is read back from storage.
@@ -202,30 +277,49 @@
     _put(value,key,add){
       const stored=pack(value)
       if(this.keyPath!==null&&key!==undefined)throw exception('DataError')
-      if(this.keyPath!==null)key=value[this.keyPath]
-      if(key!==undefined)keyOf(key)
+      if(this.keyPath!==null)key=unpack(stored)?.[this.keyPath]
+      if(key!==undefined)key=copyKey(key)
       else if(!this.autoIncrement)throw exception('DataError')
       return this.transaction._request(this,store=>{
         let data=stored
         if(key===undefined){
-          key=store.next++
+          if(store.next>2**53)throw exception('ConstraintError')
+          key=store.next
+          store.next=key===2**53?2**54:key+1
           if(store.keyPath!==null){const copy=unpack(data);copy[store.keyPath]=key;data=pack(copy)}
         }
         const index=keyOf(key)
         if(add&&Object.hasOwn(store.rows,index))throw exception('ConstraintError')
-        if(typeof key==='number'&&key>=store.next)store.next=Math.floor(key)+1
+        if(store.auto&&typeof key==='number'&&key>=store.next)store.next=key>=2**53?2**54:Math.floor(key)+1
         store.rows[index]={key:pack(key),data}
         return key
       },true)
     }
     put(value,key){return this._put(value,key,false)}
     add(value,key){return this._put(value,key,true)}
-    get(key){const index=keyOf(key);return this.transaction._request(this,s=>s.rows[index]?unpack(s.rows[index].data):undefined)}
-    getKey(key){const index=keyOf(key);return this.transaction._request(this,s=>s.rows[index]?unpack(s.rows[index].key):undefined)}
-    count(key){return this.transaction._request(this,s=>key===undefined?Object.keys(s.rows).length:Number(Object.hasOwn(s.rows,keyOf(key))))}
-    getAll(){return this.transaction._request(this,s=>Object.values(s.rows).map(v=>unpack(v.data)))}
-    getAllKeys(){return this.transaction._request(this,s=>Object.values(s.rows).map(v=>unpack(v.key)))}
-    delete(key){const index=keyOf(key);return this.transaction._request(this,s=>{delete s.rows[index]},true)}
+    _read(query,count,mode){
+      const matches=selection(query,mode!=='get'&&mode!=='getKey')
+      const n=count===undefined?0:Math.trunc(+count)
+      if(!(n>=0&&n<=0xffffffff))throw new TypeError('Invalid count')
+      return this.transaction._request(this,s=>{
+        const result=rows(s,matches)
+        if(mode==='count')return result.length
+        if(mode==='get')return result.length?unpack(result[0].data):undefined
+        if(mode==='getKey')return result[0]?.key
+        return result.slice(0,n||undefined).map(row=>mode==='keys'?row.key:unpack(row.data))
+      })
+    }
+    get(key){return this._read(key,1,'get')}
+    getKey(key){return this._read(key,1,'getKey')}
+    count(query){return this._read(query,0,'count')}
+    getAll(query,count){return this._read(query,count,'values')}
+    getAllKeys(query,count){return this._read(query,count,'keys')}
+    delete(query){
+      const matches=selection(query)
+      return this.transaction._request(this,s=>{
+        for(const [k,row] of Object.entries(s.rows))if(matches(unpack(row.key)))delete s.rows[k]
+      },true)
+    }
     clear(){return this.transaction._request(this,s=>{s.rows={}},true)}
   }
   class IDBDatabase extends EventTarget {
@@ -280,7 +374,7 @@
     }
     deleteDatabase(name){const req=new IDBOpenDBRequest();schedule(()=>{try{k('indexed','set',String(name));req._done()}catch(e){req._fail(e)}advance()});return req}
     async databases(){return k('indexed','keys').map(name=>({name,version:read(name).version}))}
-    cmp(a,b){keyOf(a);keyOf(b);return a<b?-1:a>b?1:0}
+    cmp(a,b){return compare(copyKey(a),copyKey(b))}
   }
 
   const cacheNames=()=>k('caches','keys')
@@ -382,7 +476,7 @@
     async keys(){return cacheNames()}
   }
   const indexedDB=new IDBFactory(),caches=new CacheStorage()
-  Object.assign(globalThis,{Storage,IDBRequest,IDBOpenDBRequest,IDBDatabase,IDBObjectStore,
+  Object.assign(globalThis,{Storage,IDBKeyRange,IDBRequest,IDBOpenDBRequest,IDBDatabase,IDBObjectStore,
     IDBTransaction,IDBFactory,CacheStorage,Cache})
   for(const [name,obj] of Object.entries({indexedDB,caches}))Object.defineProperty(globalThis,name,{
     configurable:true,get(){k(name==='indexedDB'?'indexed':'caches','revision');return obj}

@@ -73,6 +73,7 @@
   const success=req=>new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)})
   const open=indexedDB.open('library',1)
   open.onupgradeneeded=()=>{
+    open.result.createObjectStore('ordered')
     const books=open.result.createObjectStore('books',{keyPath:'id'})
     books.put({id:1,title:'original',content:new Uint8Array([2,3,4])})
   }
@@ -95,6 +96,27 @@
   assert(value.holes.length===3&&!(0 in value.holes)&&!(2 in value.holes),'array with only holes')
   assert(value.tail.length===2&&value.tail[0]===1&&!(1 in value.tail),'trailing array hole')
   assert(value.sparse.length===4&&!(0 in value.sparse)&&1 in value.sparse&&value.sparse[1]===undefined&&!(3 in value.sparse),'undefined versus hole')
+  const sorted=db.transaction('ordered','readwrite')
+  const object=sorted.objectStore('ordered')
+  const key=['old',new Date(77)],binary=new Uint8Array([3,1])
+  object.add('zeta','z')
+  object.add('alpha','a')
+  object.put('date',new Date(10))
+  object.put('array',key)
+  object.add('binary',binary)
+  const keys=success(object.getAllKeys())
+  const count=success(object.count(key))
+  const single=success(object.getAll('a'))
+  const limit=success(object.getAllKeys(null,2))
+  const range=success(object.getAll(IDBKeyRange.bound('a','z',false,true)))
+  const binaryKey=success(object.get(binary))
+  key[0]='changed';key[1].setTime(99);binary[0]=9
+  const original=await keys
+  assert(original.length===5&&+original[0]===10&&original[1]==='a'&&original[2]==='z','key order')
+  assert(original[4][0]==='old'&&+original[4][1]===77&&await count===1,'snapshotted nested key')
+  assert(await binaryKey==='binary'&&new Uint8Array(original[3])[0]===3,'snapshotted binary key')
+  assert((await single).join()==='alpha'&&(await range).join()==='alpha'&&(await limit).length===2,'bulk query and limit')
+  assert(indexedDB.cmp(['a',2],['a',10])<0&&indexedDB.cmp(new Date(77),new Date(77))===0,'IDB comparison')
   db.close()
   const cache=await caches.open('pages')
   await cache.put('/document',new Response('cached 한글'))
@@ -119,6 +141,7 @@
   let bad=false
   try{await sw.register('/bad-sw.js')}catch(e){bad=true}
   assert(bad&&(await sw.getRegistration()).active.scriptURL.endsWith('/sw.js'),'keep last worker')
+  assert(await (await fetch('/match-query')).text()==='online:7','worker URL and ignoreSearch')
   assert(await (await fetch('/background')).text()==='immediate','waitUntil rejection cancelled response')
   assert(await (await fetch('/held')).text()==='not held','waitUntil delayed response')
   for(let n=0;n<100&&!(await caches.match('/background-saved'));n++)await new Promise(r=>setTimeout(r,5))
