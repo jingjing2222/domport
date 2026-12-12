@@ -103,9 +103,10 @@ impl Realm {
         })?;
         self.endpoint.install(&vm)?;
 
-        let resources = Rc::new(RefCell::new(Resources::new(
+        let resources = Rc::new(RefCell::new(Resources::for_client(
             self.policy.clone(),
             &self.url,
+            &self.client,
         )?));
         resources.borrow_mut().set_font_scope(self.fonts.scope)?;
         Ok(NewRealm {

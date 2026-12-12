@@ -848,3 +848,133 @@ fn opaque_frames_do_not_inherit_credentials_or_reuse_the_parent_key() -> PortRes
     );
     Ok(())
 }
+
+fn graph_for_module_imports(csp: &str) -> PortResult<Resources> {
+    let policy = DocumentPolicy::web(DOC, URL, "tests")?;
+    let client = crate::network::Client::new(
+        policy.clone(),
+        URL,
+        vec![("content-security-policy".into(), csp.into())],
+    )?;
+    Resources::for_client(policy, URL, &client)
+}
+
+#[test]
+fn module_import_reuse_requires_equivalent_parser_policy_and_matching_request() -> PortResult<()> {
+    let url = Url::parse(URL).unwrap();
+    let attrs = Attributes::new();
+    for (csp, share) in [
+        ("script-src 'self'", true),
+        ("script-src-elem 'self'; script-src 'strict-dynamic'", true),
+        ("script-src 'strict-dynamic'", false),
+        ("DEFAULT-SRC 'STRICT-DYNAMIC'", false),
+        ("script-src 'self', script-src-elem 'strict-dynamic'", false),
+    ] {
+        let mut graph = graph_for_module_imports(csp)?;
+        graph.preload(&url, "dep.js", &attrs, "module")?;
+        let Some(Command::Start { job, options, .. }) = graph.next_command() else {
+            panic!("missing preload")
+        };
+        assert!(options.parser_inserted);
+        graph.started(job, Ok(1))?;
+        graph.module_dependency(&url, "dep.js", &attrs, true, false)?;
+        if share {
+            assert!(graph.next_command().is_none());
+            assert!(
+                graph
+                    .trace()
+                    .any(|t| matches!(t.phase, Phase::Reused { preload: true, .. }))
+            );
+        } else {
+            let Some(Command::Start { options, .. }) = graph.next_command() else {
+                panic!("parser policy mismatch in {csp}")
+            };
+            assert!(!options.parser_inserted);
+        }
+    }
+    let policy = DocumentPolicy::web(DOC, URL, "tests")?;
+    let client = crate::network::Client::new(policy, URL, vec![])?;
+    assert!(Resources::for_client(DocumentPolicy::web(DOC, URL, "tests")?, URL, &client).is_err());
+    for (key, value) in [
+        ("crossorigin", "use-credentials"),
+        ("nonce", "new"),
+        ("integrity", "sha256-other"),
+        ("referrerpolicy", "no-referrer"),
+        ("context", ""),
+        ("destination", "script"),
+        ("reverse", ""),
+    ] {
+        let mut graph = graph_for_module_imports("")?;
+        if key == "reverse" {
+            graph.module_dependency(&url, "dep.js", &attrs, true, false)?;
+            graph.preload(&url, "dep.js", &attrs, "module")?;
+        } else {
+            let destination = if key == "destination" {
+                value
+            } else {
+                "module"
+            };
+            graph.preload(&url, "dep.js", &attrs, destination)?;
+            let mut consumer = attrs.clone();
+            if key == "context" {
+                graph.change_context()?;
+            } else if key != "destination" {
+                consumer.insert(key.into(), value.into());
+            }
+            graph.module_dependency(&url, "dep.js", &consumer, true, false)?;
+        }
+        for inserted in [key != "reverse", key == "reverse"] {
+            let Some(Command::Start { options, .. }) = graph.next_command() else {
+                panic!("unexpected reuse for {key}")
+            };
+            assert_eq!(options.parser_inserted, inserted);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn completed_module_preload_must_be_reusable_and_may_only_be_consumed_once() -> PortResult<()> {
+    let url = Url::parse(URL).unwrap();
+    let attrs = Attributes::new();
+    for (header, value, share) in [
+        ("cache-control", "no-cache", true),
+        ("cache-control", "private, no-store", false),
+        ("vary", "*", false),
+    ] {
+        let mut graph = graph_for_module_imports("")?;
+        graph.preload(&url, "dep.js", &attrs, "module")?;
+        let Some(Command::Start { job, .. }) = graph.next_command() else {
+            panic!("missing preload")
+        };
+        graph.started(job, Ok(1))?;
+        graph.receive(
+            DOC,
+            1,
+            ResponsePart::Head {
+                status: 200,
+                final_url: url.join("dep.js").unwrap().to_string(),
+                headers: vec![
+                    ("content-type".into(), "text/javascript".into()),
+                    (header.into(), value.into()),
+                ],
+            },
+        )?;
+        graph.receive(DOC, 1, ResponsePart::Bytes(b"export default 5".to_vec()))?;
+        graph.receive(DOC, 1, ResponsePart::End)?;
+        let ticket = graph.module_dependency(&url, "dep.js", &attrs, true, false)?;
+        if share {
+            assert_eq!(
+                graph.outcome(ticket).unwrap().unwrap().bytes(),
+                b"export default 5"
+            );
+            assert!(graph.next_command().is_none());
+            graph.complete(ticket, Ok(()));
+            graph.module_dependency(&url, "dep.js", &attrs, true, false)?;
+        } else {
+            assert!(graph.outcome(ticket).is_none());
+        }
+        assert!(matches!(graph.next_command(), Some(Command::Start { .. })));
+    }
+    Ok(())
+}

@@ -1230,3 +1230,75 @@ fn committed_cancel_keeps_the_live_scene_but_retires_old_work_before_or_after_eo
     }
     Ok(())
 }
+
+#[test]
+fn static_import_consumes_modulepreload_before_or_after_its_completion() -> PortResult<()> {
+    use crate::resources::Phase;
+    for preloaded in [true, false] {
+        let mut server = Server::new();
+        let mut f = Fixture::new(&server.url("/index.html"))?;
+        f.feed(
+            r#"<!doctype html><script type="importmap">{"imports":{"leaf":"./leaf.js"}}</script>
+            <link rel="modulepreload" href="/leaf.js">
+            <script type="module" src="/entry.js"></script>"#,
+            true,
+        )?;
+        server.until(|server| {
+            f.drain()?;
+            Ok::<_, PortError>(server.requested("/leaf.js") && server.requested("/entry.js"))
+        })?;
+        let leaf = |server: &mut Server| {
+            server.send(
+                "/leaf.js",
+                200,
+                "Content-Type: text/javascript\r\nCache-Control: no-cache\r\nETag: \"version\"\r\n",
+                b"export const number=42",
+            );
+        };
+        if preloaded {
+            leaf(&mut server);
+            server.until(|_| {
+                f.drain()?;
+                Ok::<_, PortError>(f.page.realm.client.pending() == 1)
+            })?;
+        }
+        server.send(
+            "/entry.js",
+            200,
+            "Content-Type: text/javascript\r\n",
+            b"import {number} from 'leaf';globalThis.answer=number",
+        );
+        server.until(|_| {
+            f.drain()?;
+            let graph = f.page.graph.borrow();
+            let found = graph
+                .trace()
+                .filter(|t| t.url.ends_with("/leaf.js"))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                found
+                    .iter()
+                    .filter(|t| matches!(t.phase, Phase::Requested(_)))
+                    .count(),
+                1,
+                "modulepreload duplicated its request: {found:?}"
+            );
+            Ok::<_, PortError>(
+                found
+                    .iter()
+                    .any(|t| matches!(t.phase, Phase::Reused { preload: true, .. })),
+            )
+        })?;
+        if !preloaded {
+            leaf(&mut server);
+        }
+        server.until(|_| {
+            f.drain()?;
+            Ok::<_, PortError>(f.page.complete())
+        })?;
+        assert_eq!(server.requests.len(), 2);
+        assert_eq!(f.page.vm()?.eval::<u32>("answer")?, 42);
+        assert_eq!(f.page.realm.client.pending(), 0);
+    }
+    Ok(())
+}

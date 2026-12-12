@@ -207,6 +207,16 @@ impl Resources {
             notices: VecDeque::new(),
         })
     }
+    pub(crate) fn for_client(
+        policy: DocumentPolicy,
+        url: &str,
+        client: &crate::network::Client,
+    ) -> PortResult<Self> {
+        client.check_policy(&policy)?;
+        let mut graph = Self::new(policy, url)?;
+        graph.fetches.reuse_module_preloads = client.module_preload_matches_import();
+        Ok(graph)
+    }
     pub fn document(&self) -> DocumentId {
         self.fetches.policy.id()
     }
