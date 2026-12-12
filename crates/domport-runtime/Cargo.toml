@@ -8,6 +8,7 @@ publish.workspace = true
 
 [features]
 conformance = []
+web-scene = []
 framework-fixtures = ["dep:libc"]
 engine-probe = ["framework-fixtures", "domport-core/engine-probe"]
 

@@ -10,6 +10,9 @@ pub mod abi {
 pub mod accessibility;
 pub mod buffers;
 #[cfg(feature = "web-scene")]
+#[path = "../../../tests/performance/scenes/font.rs"]
+mod scene_font;
+#[cfg(feature = "web-scene")]
 #[path = "../../../tests/performance/web/replay.rs"]
 mod web_scene;
 #[cfg(feature = "engine-probe")]

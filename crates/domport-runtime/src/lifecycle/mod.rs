@@ -7,6 +7,12 @@ mod messages;
 mod realm;
 mod transport;
 
+/// Let the matched native controls use the same bounded SFNT decoder as pages.
+#[cfg(feature = "web-scene")]
+pub fn decode_scene_font(bytes: &[u8]) -> PortResult<std::borrow::Cow<'_, [u8]>> {
+    fonts::decode(bytes)
+}
+
 use crate::network::Client;
 use crate::{
     contract::*,
