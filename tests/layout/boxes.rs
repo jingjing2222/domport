@@ -486,6 +486,50 @@ fn stable_order_values_follow_the_current_formatting_context() -> PortResult<()>
 }
 
 #[test]
+fn paint_order_grid_subtrees_follow_stable_order_and_live_reordering() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><style>
+          #grid{display:grid;grid-template-columns:90px;grid-template-rows:60px}
+          #grid>div{grid-column:1;grid-row:1}
+          #a{order:2} #b{order:1}
+          #a div,#b div{height:25px;width:50px}
+          </style><div id=grid><div id=a><div id=aa></div></div><div id=b><div id=bb></div></div></div>"#,
+    )?;
+    let [grid, a, aa, b, bb] = ["grid", "a", "aa", "b", "bb"].map(|n| find(&doc, n));
+    for (order, front, descendant) in [("2", a, aa), ("1", b, bb), ("3", a, aa)] {
+        doc.set_style(a, "order", order)?;
+        assert_eq!(doc.hit_test(5., 5.)?, Some(descendant));
+        assert_eq!(doc.hit_test(70., 40.)?, Some(front));
+        let batch = doc.flush()?.unwrap();
+        let back = if front == a { b } else { a };
+        assert!(batch.ops.iter().any(|op| matches!(op,
+            MountOp::Insert{parent,id,index:0} | MountOp::Move{parent,id,index:0} if *parent==grid && *id==back
+        )), "unexpected paint edits {:?}", batch.ops);
+        doc.ack(ID.generation, batch.revision, true)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn paint_order_pointer_override_preserves_ancestor_clips_and_transforms() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><style>
+          #panel{pointer-events:none;overflow:hidden;transform:translateX(40px);height:50px;width:60px}
+          #panel div{height:20px;width:100px}
+          #enabled{pointer-events:auto}
+          </style><div id=panel><div id=enabled></div><div id=disabled></div></div>"#,
+    )?;
+    let [panel, enabled, disabled] = ["panel", "enabled", "disabled"].map(|n| find(&doc, n));
+    assert_eq!(doc.hit_test(43., 7.)?, Some(enabled));
+    assert_ne!(doc.hit_test(110., 7.)?, Some(enabled));
+    assert_ne!(doc.hit_test(43., 27.)?, Some(disabled));
+    assert_ne!(doc.hit_test(43., 47.)?, Some(panel));
+    doc.set_style(panel, "transform", "scale(0)")?;
+    assert_ne!(doc.hit_test(30., 25.)?, Some(enabled));
+    Ok(())
+}
+
+#[test]
 fn viewport_fixed_escapes_scrolled_wrappers_and_their_clips() -> PortResult<()> {
     let mut doc = parse(
         r#"<!doctype html><style>

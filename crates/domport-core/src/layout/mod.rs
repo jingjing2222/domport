@@ -251,6 +251,7 @@ impl Engine {
             self.boxes.clear();
             self.root = None;
             self.order.clear();
+            self.topology.clear();
             return Ok(1);
         }
         // Grid has the largest stack frames. Measurements of an unoptimized
@@ -285,9 +286,12 @@ impl Engine {
                     }
                     self.keys.insert(p.id, key);
                 }
-                for p in plan.iter().rev().filter(|p| !p.children.is_empty()) {
-                    let mut children = p.children.clone();
-                    if matches!(p.style.display, Display::Flex | Display::Grid) {
+                for index in (0..plan.len()).rev() {
+                    if plan[index].children.is_empty() {
+                        continue;
+                    }
+                    let mut children = std::mem::take(&mut plan[index].children);
+                    if matches!(plan[index].style.display, Display::Flex | Display::Grid) {
                         children.sort_by_key(|idx| plan[*idx].order);
                     }
                     let keys: Vec<_> = children
@@ -295,8 +299,20 @@ impl Engine {
                         .map(|idx| self.keys[&plan[*idx].id])
                         .collect();
                     self.layout
-                        .set_children(self.keys[&p.id], &keys)
+                        .set_children(self.keys[&plan[index].id], &keys)
                         .map_err(internal)?;
+                    plan[index].children = children;
+                }
+                // Traverse the same stable sibling order used for layout.
+                // Keep each subtree intact so a descendant cannot escape
+                // its parent's paint position. The synthetic root has no view.
+                self.order.clear();
+                let mut pending = vec![0usize];
+                while let Some(index) = pending.pop() {
+                    if index != 0 {
+                        self.order.push(plan[index].id);
+                    }
+                    pending.extend(plan[index].children.iter().rev());
                 }
                 visits = plan.len() - 1;
                 self.topology = topology;
@@ -364,7 +380,6 @@ impl Engine {
         }
         self.root = Some(root);
         self.boxes.clear();
-        self.order.clear();
         self.extended = inputs.images.enabled();
         self.native_scroll = inputs.native_scroll;
         for p in plan.into_iter().skip(1) {
@@ -428,7 +443,6 @@ impl Engine {
                 None => None,
             };
             let image = inputs.images.intrinsic(id).map(|(key, _)| key);
-            self.order.push(id);
             self.boxes.insert(
                 id,
                 BoxRecord {
@@ -445,7 +459,9 @@ impl Engine {
                     matrix,
                     fixed,
                     visible: css.is_none_or(|s| s.get("visibility") != "hidden"),
-                    pointer: css.is_none_or(|s| s.get("pointer-events") != "none"),
+                    pointer: css
+                        .or_else(|| tree.nodes[&id].parent.and_then(|p| tree.css(p)))
+                        .is_none_or(|s| s.get("pointer-events") != "none"),
                     ..Default::default()
                 },
             );
@@ -615,7 +631,9 @@ impl Engine {
             let mut current = Some(*id);
             while let Some(n) = current {
                 let item = &self.boxes[&n];
-                if !item.visible || !item.pointer {
+                // pointer-events is inherited and can be explicitly reset.
+                // The ancestor chain still constrains the candidate's clip.
+                if !item.visible || (n == *id && !item.pointer) {
                     return false;
                 }
                 let Some(inverse) = item.world.inverse() else {
