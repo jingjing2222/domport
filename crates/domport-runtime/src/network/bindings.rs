@@ -134,6 +134,9 @@ impl Client {
     pub(crate) fn take_local_navigation(&self) -> bool {
         self.web.local_navigation.replace(false)
     }
+    pub(crate) fn supersede_queued_navigations(&self) {
+        self.web.navigations.borrow_mut().clear();
+    }
     pub fn take_navigation(&self) -> PortResult<Option<Navigation>> {
         self.policy.require_live()?;
         Ok(self.web.navigations.borrow_mut().pop_front())

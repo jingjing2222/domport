@@ -63,6 +63,12 @@ pub struct Host<'a> {
     pub images: Option<&'a domport_core::layout::ImageBackend>,
     pub scripting: bool,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Initiator {
+    Host,
+    History,
+    PageQueue,
+}
 struct Pending {
     id: RequestId,
     owner: DocumentPolicy,
@@ -289,7 +295,18 @@ impl Controller {
         self.notify(request, Kind::Fragment, href, 0);
         Ok(true)
     }
-    pub fn start(&mut self, mut input: Navigation, from_page: bool) -> PortResult<RequestId> {
+    pub fn start(&mut self, input: Navigation, from_page: bool) -> PortResult<RequestId> {
+        self.admit(
+            input,
+            if from_page {
+                Initiator::History
+            } else {
+                Initiator::Host
+            },
+        )
+    }
+    fn admit(&mut self, mut input: Navigation, initiator: Initiator) -> PortResult<RequestId> {
+        let from_page = initiator != Initiator::Host;
         self.observe_local_navigation()?;
         if self.events.len() > 256 {
             return Err(PortError::Quota);
@@ -318,6 +335,11 @@ impl Controller {
             let current = self.current.as_mut().ok_or(PortError::Closed)?;
             let old = current.url.clone();
             current.client.restore_history(history)?;
+            // Discard only actions that predate admission. A hashchange
+            // listener may enqueue another navigation during dispatch.
+            if initiator != Initiator::PageQueue {
+                current.client.supersede_queued_navigations();
+            }
             current.url = input.url.to_string();
             current.page.vm()?.dispatch_location_change(
                 &old,
@@ -369,6 +391,13 @@ impl Controller {
         }
         let target = history.pin(&input.action)?;
         client.start_with(input.resource(owner, id), options)?;
+        // Supersede queued input only once validation and admission have
+        // succeeded. A rejected host call leaves the page queue intact.
+        if initiator != Initiator::PageQueue
+            && let Some(current) = &self.current
+        {
+            current.client.supersede_queued_navigations();
+        }
         self.cancel(0)?;
         self.retry = None;
         self.notify(id, Kind::Start, input.url.to_string(), 0);
@@ -518,7 +547,7 @@ impl Controller {
         if let Some(doc) = &self.current
             && let Some(nav) = doc.client.take_navigation()?
         {
-            self.start(nav, true)?;
+            self.admit(nav, Initiator::PageQueue)?;
             return Ok(true);
         }
         Ok(false)
