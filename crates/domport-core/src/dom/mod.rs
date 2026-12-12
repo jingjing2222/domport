@@ -1,6 +1,7 @@
 //! One document-thread owner for the DOM, synchronous layout and native diffs.
 //! Node handles are scoped by DocumentId. A detached subtree still has the same
 //! DOM identities, attributes and listeners, even if its views were destroyed.
+mod attributes;
 mod tree;
 pub use tree::TextAppend;
 
@@ -34,6 +35,7 @@ pub struct Mutation {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MutationKind {
     Attributes {
+        namespace: Option<String>,
         name: String,
         old_value: Option<String>,
         value: Option<String>,
@@ -55,6 +57,7 @@ pub enum MutationKind {
 #[derive(Default)]
 pub(crate) struct Tree {
     pub nodes: HashMap<NodeId, NodeSnapshot>,
+    attribute_order: HashMap<NodeId, Vec<attributes::Entry>>,
     styles: HashMap<NodeId, Declarations>,
     computed: StyleEngine,
 }

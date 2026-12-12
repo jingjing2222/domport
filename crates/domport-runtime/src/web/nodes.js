@@ -115,7 +115,7 @@
           this.namespaceURI !== other.namespaceURI || other.nodeValue !== this.nodeValue ||
           this.childNodes.length !== other.childNodes.length) return false
       if (this.nodeType === 1 && (this.getAttributeNames().length !== other.getAttributeNames().length ||
-          this.getAttributeNames().some(k => this.getAttribute(k) !== other.getAttribute(k)))) return false
+          dom.attributes(this).some(([ns, local,, value]) => other.getAttributeNS(ns, local) !== value))) return false
       return readChildren(this).every((child, i) => child.isEqualNode(other.childNodes[i]))
     },
     getRootNode() { return ancestors(this)[0] },
@@ -135,7 +135,10 @@
       switch (this.nodeType) {
         case 1:
           clone = document.createElementNS(this.namespaceURI, this.prefix ? this.prefix + ':' + this.localName : this.localName)
-          for (const name of this.getAttributeNames()) clone.setAttribute(name, this.getAttribute(name))
+          for (const [ns,, name, value] of dom.attributes(this)) {
+            if (port.setAttributeNS) port.setAttributeNS(id(clone), ns, name, value)
+            else clone.setAttribute(name, value)
+          }
           for (const name of ['value','checked','selected']) if (name in this) clone[name] = this[name]
           break
         case 3: return document.createTextNode(this.data)
