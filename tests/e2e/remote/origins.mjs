@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { verifyRecording } from '../wordpress/recordings.mjs'
 import { artifact, digest, fullStages, matrix, validateProof } from '../../harness/evidence.mjs'
 
 const {wordpress:{layouts}}=JSON.parse(readFileSync(new URL('../../../contracts/matrix/sites.json', import.meta.url)))
@@ -80,6 +81,8 @@ export function verifyOrigins(settings,observations) {
       at(trace.frames,'count-2',url)
     }
     for (const [name,urls] of Object.entries(expected.wordpress)) {
+      const captures = {}
+      let audits
       for (const mode of matrix.wordpressModes) {
         const row=only(wordpress.filter(r=>r.case===name && r.adapter===adapter && r.mode===mode))
         assert.equal(row.url,urls.url)
@@ -91,7 +94,21 @@ export function verifyOrigins(settings,observations) {
         assert.equal(input.url,urls.url)
         assert.equal(input.core,urls.core)
         const views=file(proof.hierarchy)
-        for(const scripting of [false,true]) at(views.filter(v=>v.scripting===scripting),'home',urls.url)
+        const responses=file(proof.responses)
+        const reports=file(proof.recording)
+        assert.equal(responses.length,2)
+        assert.equal(reports.length,2)
+        if (audits) assert.deepEqual(reports,audits)
+        else audits=reports
+        captures[mode]=[false,true].map((scripting,index)=>{
+          const frames=views.filter(v=>v.scripting===scripting)
+          at(frames,'home',urls.url)
+          return {responses:responses[index],observation:{frames}}
+        })
+      }
+      for (const index of [0,1]) {
+        const audit = verifyRecording(captures.live[index],captures.replay[index],new URL(urls.url).origin)
+        assert.deepEqual(audits[index],audit,'Archived HTTP audit mismatch')
       }
     }
   }
