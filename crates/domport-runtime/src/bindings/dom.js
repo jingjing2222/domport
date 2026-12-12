@@ -121,6 +121,7 @@
       if (callback == null) return
       if (typeof callback !== 'function' && typeof callback !== 'object') throw new TypeError('Listener expected')
       type = String(type)
+      api.syncHandler?.(this, type)
       const capture = typeof options === 'boolean' ? options : !!options?.capture
       const once = !!options?.once, passive = !!options?.passive, signal = options?.signal
       if (signal?.aborted) return
@@ -144,7 +145,9 @@
       if (state.dispatching || state.uninitialized) throw new DOMException('Event is already being dispatched', 'InvalidStateError')
       if (ids.has(this)) {
         const path = port.path(id(this), state.type)
-        return dispatch(path.map(wrap), event, false)
+        const chain = path.map(wrap)
+        if (state.composed) api.extendComposedPath?.(chain)
+        return dispatch(chain, event, false)
       }
       return dispatch(this === document ? [this, globalThis] : [this], event, false)
     }
@@ -160,6 +163,7 @@
       e.currentTarget = target
       // Freeze listeners per invocation. Registration on a later ancestor
       // is visible during bubbling, even if the path itself is already fixed.
+      if (!capture) api.syncHandler?.(target,e.type)
       const list = listeners.get(target)?.slice() ?? []
       for (const entry of list) {
         if (e.immediate) break
@@ -198,7 +202,7 @@
       if (this === document) return '#document'
       if (this.nodeType !== 1) return port.name(id(this))
       const name = this.prefix ? this.prefix + ':' + this.localName : this.localName
-      return this.namespaceURI === 'http://www.w3.org/1999/xhtml' ? name.replace(/[a-z]/g, c => c.toUpperCase()) : name
+      return this.namespaceURI === 'http://www.w3.org/1999/xhtml' && (this.ownerDocument?.contentType ?? 'text/html') === 'text/html' ? name.replace(/[a-z]/g, c => c.toUpperCase()) : name
     }
     get ownerDocument() {
       if (this.nodeType === 9) return null
@@ -226,11 +230,11 @@
       return false
     }
     get nodeValue() { return this === document ? null : port.data(id(this)) ?? null }
-    set nodeValue(value) { if ([3, 8].includes(this.nodeType)) port.setText(id(this), String(value ?? '')) }
+    set nodeValue(value) { if ([3, 4, 7, 8].includes(this.nodeType)) port.setText(id(this), String(value ?? '')) }
     get textContent() {
       if (this.nodeType === 9) return null
-      if ([3, 8].includes(this.nodeType)) return this.nodeValue
-      return Array.from(this.childNodes).filter(n => n.nodeType !== 8).map(n => n.textContent).join('')
+      if ([3, 4, 7, 8].includes(this.nodeType)) return this.nodeValue
+      return Array.from(this.childNodes).filter(n => ![7,8,10].includes(n.nodeType)).map(n => n.textContent).join('')
     }
     set textContent(value) { if (this !== document) port.setText(id(this), String(value ?? '')) }
     appendChild(child) { return this.insertBefore(child, null) }
@@ -277,6 +281,10 @@
     click() { this.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true })) }
   }
   class Document extends Node {
+    constructor(secret) {
+      super(token)
+      if (secret !== token) return api.newDocument('application/xml')
+    }
     get defaultView() { return this === document ? globalThis : null }
     get body() {
       return this === document ? wrap(port.body())
@@ -295,6 +303,7 @@
     createTextNode(value) { return created(this, port.text(String(value))) }
     getElementById(value) {
       const key = String(value)
+      if (port.elementById && ids.has(this)) return wrap(port.elementById(id(this),key))
       if (!key || !this.documentElement) return null
       const stack = [this.documentElement]
       while (stack.length) {

@@ -148,7 +148,11 @@
           dom.copyScript?.(this,clone)
           break
         case 3: return document.createTextNode(this.data)
+        case 4: return document.createCDATASection(this.data)
+        case 7: return document.createProcessingInstruction(this.target,this.data)
         case 8: return document.createComment(this.data)
+        case 9: clone = dom.newDocument(this.contentType); break
+        case 10: return document.implementation.createDocumentType(this.name,this.publicId,this.systemId)
         case 11: clone = document.createDocumentFragment(); break
         default: failure('NotSupportedError', 'Cannot clone a document into itself')
       }
@@ -294,6 +298,7 @@
     }
   })
   const implementations = new WeakMap()
+  const owners = dom.implementationOwners = new WeakMap()
   const implementationBrands = brands.DOMImplementation = new WeakSet()
   class DOMImplementation {
     constructor(secret) {
@@ -302,6 +307,7 @@
     }
     createHTMLDocument(title) {
       const doc = wrap(port.inertDocument())
+      dom.installDoctype(doc,'html','','')
       const html = doc.appendChild(doc.createElement('html'))
       const head = html.appendChild(doc.createElement('head'))
       if (title !== undefined) head.appendChild(doc.createElement('title')).textContent = title
@@ -315,7 +321,9 @@
   define(Document.prototype, {
     get implementation() {
       if (!implementations.has(this)) implementations.set(this, new DOMImplementation(token))
-      return implementations.get(this)
+      const implementation = implementations.get(this)
+      owners.set(implementation,this)
+      return implementation
     },
     createComment(value) { return dom.created(this, port.comment(value)) },
     createDocumentFragment() { return dom.created(this, port.fragment()) },

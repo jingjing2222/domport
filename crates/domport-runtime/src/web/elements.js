@@ -77,17 +77,19 @@
     : node.getAttributeNames().map(name => ['', name, name, node.getAttribute(name)])
   const template = new WeakMap()
   const nameInfo = dom.nameInfo = (ns, raw) => {
-    const parts = raw.split(':')
-    const prefix = parts.length === 2 ? parts[0] : null
-    const name = parts.at(-1)
+    const colon = raw.indexOf(':')
+    const prefix = colon < 0 ? null : raw.slice(0,colon)
+    const name = raw.slice(colon+1)
     const xml = 'http://www.w3.org/XML/1998/namespace'
     const xmlns = 'http://www.w3.org/2000/xmlns/'
-    if (parts.length > 2 || !name || prefix === '' || /[\s<>/=\0]/.test(raw)) failure('InvalidCharacterError', raw)
+    if (!/^[A-Za-z_:\u0080-\uffff]/.test(name) || prefix === '' || /[\t\n\f\r >\/\0]/.test(raw)) failure('InvalidCharacterError', raw)
     if ((prefix && !ns) || (prefix === 'xml' && ns !== xml) ||
         ((prefix === 'xmlns' || raw === 'xmlns') !== (ns === xmlns))) failure('NamespaceError', raw)
     return { prefix, name, ns: ns || null }
   }
   class SVGElement extends Element {}
+  class HTMLSpanElement extends HTMLElement {}
+  class HTMLUnknownElement extends HTMLElement {}
   class HTMLAnchorElement extends HTMLElement {
     get text() { return this.textContent }
     set text(value) { this.textContent = String(value) }
@@ -200,14 +202,15 @@
     ['button', HTMLButtonElement], ['iframe', HTMLIFrameElement], ['form', HTMLFormElement],
     ['select', HTMLSelectElement], ['option', HTMLOptionElement]
   ])
+  specialized.set('span', HTMLSpanElement)
   dom.specialize = (name, constructor) => specialized.set(name, constructor)
-  Object.assign(globalThis, { SVGElement, DOMTokenList })
+  Object.assign(globalThis, { SVGElement, DOMTokenList, HTMLUnknownElement })
   for (const C of specialized.values()) globalThis[C.name] = C
   const explicit = new Map()
   dom.element = handle => {
     const info = explicit.get(handle) ?? { name: port.name(handle), ns: port.namespace?.(handle) ?? html, prefix: null }
     explicit.delete(handle)
-    const C = info.ns === svg ? SVGElement : info.ns === html ? specialized.get(info.name) ?? HTMLElement : Element
+    const C = info.ns === svg ? SVGElement : info.ns === html ? specialized.get(info.name) ?? (/[A-Z]/.test(info.name) ? HTMLUnknownElement : HTMLElement) : Element
     const node = new C(token)
     names.set(node, info)
     return node
@@ -228,6 +231,16 @@
     get URL() { return 'about:blank' },
     get documentURI() { return this.URL },
     get activeElement() { return active?.ownerDocument === this && active.isConnected ? active : this.body ?? this.documentElement },
+    createElement(name) {
+      if (!arguments.length) throw new TypeError('Tag name required')
+      const type = this.contentType ?? 'text/html'
+      name = String(name)
+      if (type === 'text/html') return dom.created(this,port.create(name))
+      const ns = type === 'application/xhtml+xml' ? html : null
+      const handle = port.createNS(ns ?? '',name)
+      explicit.set(handle, {name,ns,prefix:null})
+      return dom.created(this,handle)
+    },
     createElementNS(namespace, qualifiedName) {
       const info = nameInfo(namespace, qualifiedName)
       const handle = port.createNS ? port.createNS(info.ns ?? '', info.name) : port.create(info.name)

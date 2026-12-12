@@ -606,9 +606,9 @@ impl Document {
         let mut chars = name.chars();
         if !chars
             .next()
-            .is_some_and(|c| c.is_alphabetic() || c == '_' || c == ':')
+            .is_some_and(|c| !c.is_ascii() || c.is_ascii_alphabetic() || matches!(c, '_' | ':'))
             || !chars
-                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_' | ':') || !c.is_ascii())
+                .all(|c| !matches!(c, '\0' | '\t' | '\n' | '\x0c' | '\r' | ' ' | '/' | '>'))
         {
             return Err(PortError::Syntax);
         }

@@ -495,7 +495,7 @@ impl Editors {
                         continue;
                     }
                     if matches!(&node.kind,NodeKind::Element(tag) if tag=="input")
-                        && crate::block::input_button(&node).is_some()
+                        && crate::block::input_button(node).is_some()
                     {
                         continue;
                     }

@@ -11,10 +11,12 @@ use std::{
     rc::Rc,
 };
 
+type DoctypeInfo = dyn Fn() -> Option<[String; 3]>;
 pub(crate) type ParserInfo = dyn Fn(NodeId) -> (Option<String>, Option<NodeId>);
 
 #[derive(Clone, Default)]
 pub(crate) struct Metadata {
+    pub(crate) doctype: Rc<RefCell<Option<Box<DoctypeInfo>>>>,
     pub(crate) parser: Rc<RefCell<Option<Box<ParserInfo>>>>,
     fragments: Rc<RefCell<HtmlMetadata>>,
 }
@@ -133,7 +135,27 @@ pub(super) fn install<'js>(
     bind!("comment", |d, value: String| d.create_comment(&value));
     bind!("fragment", |d| d.create_fragment());
     port.set("hyperlink", Function::new(ctx.clone(), hyperlink)?)?;
+    let doctype = info.doctype.clone();
+    port.set(
+        "parserDoctype",
+        Function::new(ctx.clone(), move || {
+            doctype
+                .borrow()
+                .as_ref()
+                .and_then(|read| read())
+                .map(Vec::from)
+        })?,
+    )?;
     bind!("inertDocument", |d| d.create_inert_document());
+    bind!("elementById", |d, id: u64, value: String| {
+        if value.is_empty() {
+            return Ok(None);
+        }
+        Ok(d.subtree(id)?
+            .skip(1)
+            .find(|n| n.attributes.get("id").is_some_and(|v| v == &value))
+            .map(|n| n.id))
+    });
     bind!("nodeDocument", |d, id: u64| d.node_document(id));
     bind!("adopt", |d, owner: u64, id: u64| d.adopt_node(owner, id));
     bind!("query", |d, id: u64, selector: String| d

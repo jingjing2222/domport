@@ -3,6 +3,7 @@
 mod document;
 mod modules;
 mod workers;
+mod xml;
 pub(crate) use workers::Packet;
 
 use crate::{contract::*, vm::Vm};
@@ -75,11 +76,14 @@ pub(crate) fn install<'js>(
     }
     workers::install(ctx, &port, state.modules.clone(), state.resources.clone())?;
     modules::install(ctx)?;
+    port.set("parseXML", Function::new(ctx.clone(), xml::decode)?)?;
     for source in [
         include_str!("nodes.js"),
         include_str!("traversal.js"),
         include_str!("elements.js"),
         include_str!("attributes.js"),
+        include_str!("documents.js"),
+        include_str!("range.js"),
         include_str!("../resources/elements.js"),
         include_str!("style.js"),
         include_str!("mutations.js"),

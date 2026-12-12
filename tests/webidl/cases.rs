@@ -716,3 +716,36 @@ pub fn framework() -> PortResult<()> {
         Ok(())
     })
 }
+
+#[test]
+fn xml_detached_document_range_and_shadow_boundaries() -> PortResult<()> {
+    let vm = page()?;
+    vm.execute(r#"
+      const parsed = new DOMParser().parseFromString(
+        '<!DOCTYPE html><Root xmlns="urn:x" xmlns:q="urn:q"><q:Name id="v">one</q:Name></Root>', 'text/xml')
+      check(parsed instanceof XMLDocument && parsed.defaultView === null, 'inert XML ownership')
+      check(parsed.doctype.name === 'html' && parsed.documentElement.tagName === 'Root', 'XML case')
+      const word = parsed.getElementById('v')
+      check(word.ownerDocument === parsed && word.prefix === 'q' && word.namespaceURI === 'urn:q', 'XML namespace')
+      check(word.tagName === 'q:Name' && word.textContent === 'one', 'XML text')
+      const isolated = parsed.cloneNode(true)
+      check(isolated !== parsed && isolated.doctype.parentNode === isolated, 'cloned doctype')
+      check(isolated.getElementById('v').ownerDocument === isolated, 'cloned owner')
+      const invalid = new DOMParser().parseFromString('<!DOCTYPE x SYSTEM "a"><x/>', 'text/xml')
+      check(invalid.documentElement.localName === 'parsererror', 'DTD blocked')
+      const range = parsed.createRange()
+      range.setStart(word.firstChild, 1)
+      range.setEnd(word.firstChild, 3)
+      check(range.extractContents().textContent === 'ne' && word.textContent === 'o', 'range split')
+      const host = document.createElement('div')
+      const shadow = host.attachShadow({mode:'closed'})
+      const child = shadow.appendChild(document.createElement('span'))
+      throws('HierarchyRequestError', () => child.appendChild(host))
+      check(host.shadowRoot === null && shadow.host === host, 'closed shadow root')
+      let clicks = 0
+      host.addEventListener('notify', () => clicks++)
+      child.dispatchEvent(new Event('notify',{bubbles:true}))
+      child.dispatchEvent(new Event('notify',{bubbles:true,composed:true}))
+      check(clicks === 1, 'composed boundary')
+    "#)
+}

@@ -79,6 +79,18 @@ impl HtmlLoader {
             written_errors: RefCell::default(),
             evaluated: RefCell::default(),
         });
+        let doctype = Rc::downgrade(&stream);
+        vm.web.metadata.doctype.replace(Some(Box::new(move || {
+            let stream = doctype.upgrade()?;
+            let parser = stream.parser.try_borrow().ok()?;
+            let info = parser.metadata();
+            let name = info.doctype.as_ref()?;
+            Some([
+                name.name.clone(),
+                name.public_id.clone(),
+                name.system_id.clone(),
+            ])
+        })));
         let metadata = Rc::downgrade(&stream);
         vm.web.metadata.parser.replace(Some(Box::new(move |node| {
             let Some(stream) = metadata.upgrade() else {
