@@ -115,6 +115,73 @@ fn view(batch: &MountBatch, text: &str) -> NodeId {
 }
 
 #[test]
+fn browser_form_foregrounds_follow_cascade_and_enabled_state() -> PortResult<()> {
+    let mut f = Fixture::new(URL)?;
+    f.feed(
+        r#"<!doctype html><style>body{color:#213335}:where(.override){color:#123456}</style>
+        <button>Default</button><button id=disabled disabled>Disabled</button>
+        <button class=override disabled>Custom</button><input value=a>
+        <input disabled value=b><input type=button disabled value=blocked>
+        <input type=SUBMIT disabled value=post><input type=reset disabled value=restore>
+        <textarea disabled>text</textarea><select disabled><option>disabled</option></select>
+        <fieldset disabled><button>Field</button><input type=text></fieldset>
+        <button style="color:inherit">Inherited</button>"#,
+        true,
+    )?;
+    let black = "rgb(0, 0, 0)";
+    let button = "rgba(16, 16, 16, 0.3)";
+    let editor = "rgb(84, 84, 84)";
+    let colors = f.page.vm()?.eval::<Vec<String>>(
+        "Array.from(document.querySelectorAll('button,input,textarea,select'),e=>getComputedStyle(e).color)"
+    )?;
+    assert_eq!(
+        colors,
+        [
+            black,
+            button,
+            "rgb(18, 52, 86)",
+            black,
+            editor,
+            button,
+            button,
+            button,
+            editor,
+            "rgb(128, 128, 128)",
+            button,
+            editor,
+            "rgb(33, 51, 53)",
+        ]
+    );
+    let batch = f.commit()?;
+    for (label, color) in [
+        ("Default", 0x0000_00ff),
+        ("Disabled", 0x1010_104d),
+        ("Custom", 0x1234_56ff),
+        ("Inherited", 0x2133_35ff),
+    ] {
+        let target = view(&batch, label);
+        let actual = batch.ops.iter().find_map(|op| match op {
+            MountOp::Create { id, initial, .. } if *id == target => initial.foreground,
+            _ => None,
+        });
+        assert_eq!(actual, Some(color), "{label}");
+    }
+    let disabled = view(&batch, "Disabled");
+    assert_eq!(
+        f.page.vm()?.eval::<String>(
+            "const control=document.querySelector('#disabled'); control.removeAttribute('disabled'); getComputedStyle(control).color"
+        )?,
+        black
+    );
+    let actual = f.commit()?.ops.iter().find_map(|op| match op {
+        MountOp::Update { id, patch } if *id == disabled => patch.foreground,
+        _ => None,
+    });
+    assert_eq!(actual, Some(0x0000_00ff));
+    Ok(())
+}
+
+#[test]
 fn open_stream_commits_the_first_body_and_signals_before_async_and_eof() -> PortResult<()> {
     let mut server = Server::new();
     let mut f = Fixture::new(&server.url("/index.html"))?;

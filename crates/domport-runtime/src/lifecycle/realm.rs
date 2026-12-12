@@ -54,9 +54,19 @@ impl Realm {
             .empty(self.policy.id(), self.viewport.get())?;
         doc.set_native_scroll(self.host.native_scroll)?;
         doc.set_web_font_scope(self.fonts.scope)?;
-        // Browsing contexts use the browser body inset. The separate local
-        // render API continues to let the app own its edge-to-edge viewport.
-        let mut defaults = StyleSheet::parse("body { margin: 8px }");
+        // Both network and signed pages share these light control defaults.
+        // Author styles always win, even at zero specificity. The local render
+        // API lets apps manage their own edge-to-edge viewport.
+        let mut defaults = StyleSheet::parse(
+            "body { margin: 8px }
+             button, input, textarea, select { color: #000 }
+             textarea:disabled, input:disabled { color: #545454 }
+             select:disabled { color: #808080 }
+             button:disabled, input[type=button i]:disabled,
+             input[type=reset i]:disabled, input[type=submit i]:disabled {
+                color: rgba(16, 16, 16, 0.3)
+             }",
+        );
         defaults.origin = Origin::UserAgent;
         doc.styles_mut()?.add_sheet(defaults);
         let owner = Rc::downgrade(self);
