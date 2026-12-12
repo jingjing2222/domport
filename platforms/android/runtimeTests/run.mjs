@@ -1,3 +1,4 @@
+import { runtimeDigest } from '../../../tests/harness/android-runtime.mjs'
 import { foreground, wakeEmulator } from '../../../examples/android/window.mjs'
 import { bridge } from './bridge.mjs'
 import assert from 'node:assert/strict'
@@ -208,12 +209,11 @@ try {
     '-PdomportBuildSha='+sha,':domport-android:testDebugUnitTest',':playground:assembleDebug'],
     { cwd:'platforms/android',timeout:900000,maxBuffer:16<<20 })
   save('gradle.log',gradle)
-  const lib = exec('unzip',['-p',apk,'lib/'+abi+'/libdomport_android.so'])
-  assert.equal(lib.readUInt32BE(),0x7f454c46)
+  const runtime = await runtimeDigest(apk,abi)
   const cases = [await run(false),await run(true),await run(false,true)]
   const apkDigest = digest(readFileSync(apk))
   const queue = await bridge({sha,out,abi,serial})
-  json('observations.json',{sha,stage,platform,device,osBuild,abi,apk:apkDigest,runtime:digest(lib),cases,queue})
+  json('observations.json',{sha,stage,platform,device,osBuild,abi,apk:apkDigest,runtime,cases,queue})
   json('result.json',{sha,status:'PASS',evidence:'observations.json'})
   console.log('Native Android JNI',sha,cases)
 } catch (error) {
