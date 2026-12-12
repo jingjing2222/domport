@@ -164,6 +164,7 @@ pub struct Resources {
     url: Url,
     base: Url,
     fetches: Fetches,
+    client: Option<std::rc::Weak<crate::network::Client>>,
     closed: bool,
     elements: BTreeMap<NodeId, Element>,
     children: BTreeMap<NodeId, DocumentPolicy>,
@@ -195,6 +196,7 @@ impl Resources {
             url: url.clone(),
             base: url,
             fetches: Fetches::new(policy),
+            client: None,
             closed: false,
             elements: BTreeMap::new(),
             children: BTreeMap::new(),
@@ -206,6 +208,19 @@ impl Resources {
             font_revision: 0,
             notices: VecDeque::new(),
         })
+    }
+    /// Use the same W11 client for every exchange. Only this client's
+    /// response policy can authorize sharing parser and import requests.
+    pub fn for_client(
+        policy: DocumentPolicy,
+        url: &str,
+        client: &std::rc::Rc<crate::network::Client>,
+    ) -> PortResult<Self> {
+        client.check_policy(&policy)?;
+        let mut graph = Self::new(policy, url)?;
+        graph.client = Some(std::rc::Rc::downgrade(client));
+        graph.fetches.reuse_module_preloads = client.module_preload_matches_import();
+        Ok(graph)
     }
     pub fn document(&self) -> DocumentId {
         self.fetches.policy.id()

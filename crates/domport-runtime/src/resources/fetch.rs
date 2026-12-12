@@ -161,6 +161,7 @@ pub(super) struct Fetches {
     born: Instant,
     sequence: u64,
     epoch: u64,
+    pub(super) reuse_module_preloads: bool,
     next: u64,
     jobs: HashMap<Ticket, Job>,
     matching: HashMap<Key, Ticket>,
@@ -177,6 +178,7 @@ impl Fetches {
             born: Instant::now(),
             sequence: 0,
             epoch: 0,
+            reuse_module_preloads: false,
             next: 0,
             jobs: HashMap::new(),
             matching: HashMap::new(),
@@ -191,6 +193,7 @@ impl Fetches {
         self.policy.require_live()?;
         self.epoch = self.epoch.checked_add(1).ok_or(PortError::Quota)?;
         self.matching.clear();
+        self.reuse_module_preloads = false;
         Ok(())
     }
     pub fn trace(&self) -> impl Iterator<Item = &Trace> {
@@ -335,6 +338,26 @@ impl Fetches {
         }
         self.enqueue(res, options, None)
     }
+    fn matching_job(&self, key: &Key, speculative: bool) -> Option<Ticket> {
+        if let Some(&ticket) = self.matching.get(key) {
+            return Some(ticket);
+        }
+        // The network client checks the parser-created preload itself. A
+        // matching import can consume that one preload, never the reverse.
+        // Keep the real parser flag on network requests, even on a miss.
+        if !self.reuse_module_preloads
+            || speculative
+            || key.destination != "module"
+            || key.options.parser_inserted
+        {
+            return None;
+        }
+        let mut preload = key.clone();
+        preload.options.parser_inserted = true;
+        let &ticket = self.matching.get(&preload)?;
+        self.jobs.get(&ticket)?.preload?;
+        Some(ticket)
+    }
     fn enqueue(
         &mut self,
         mut res: Resource,
@@ -364,7 +387,7 @@ impl Fetches {
                 .iter()
                 .any(|(name, _)| name.eq_ignore_ascii_case("range"));
         let job = if share {
-            self.matching.get(&key).copied().unwrap_or(ticket)
+            self.matching_job(&key, res.speculative).unwrap_or(ticket)
         } else {
             ticket
         };
@@ -392,7 +415,7 @@ impl Fetches {
             if !speculative {
                 existing.preload = None;
                 if existing.result.is_some() {
-                    self.matching.remove(&key);
+                    self.matching.remove(&existing.key);
                 }
             }
             self.record(ticket, Phase::Reused { from, preload });
