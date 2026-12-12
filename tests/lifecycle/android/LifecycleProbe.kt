@@ -29,11 +29,12 @@ private class LifecycleProbe(val activity: Activity, val host: DomportView, val 
     private var originalText: TextView? = null
     private var originalGeneration = 0L
     private var failure: String? = null
+    private var pending: String? = null
     private var disposed = false
 
     private fun save() {
         val result = JSONObject().put("sha", activity.getString(dev.domport.R.string.domport_build_sha))
-            .put("error", failure ?: JSONObject.NULL).put("frames", records)
+            .put("error", failure ?: JSONObject.NULL).put("frames", records).put("pending", pending ?: JSONObject.NULL)
         val file = File(activity.filesDir, "lifecycle.json")
         val temp = File(activity.filesDir, "lifecycle.tmp")
         temp.writeText(result.toString())
@@ -75,6 +76,11 @@ private class LifecycleProbe(val activity: Activity, val host: DomportView, val 
         val width = button.width / density
         val height = button.height / density
         val advance = (line?.paint?.measureText("IIII") ?: 0f) / density
+        // Independently verify the face's exact em advance at an integer
+        // pixel size. The screen rasterizer can round each fractional glyph.
+        val emAdvance = line?.let {
+            android.graphics.Paint(it.paint).apply { textSize = 19f }.measureText("IIII")
+        } ?: 0f
         check(label in phases) { "unexpected button $label" }
         if (label == "Styled first") {
             check(originalGeneration != host.generation && button !== original)
@@ -89,7 +95,12 @@ private class LifecycleProbe(val activity: Activity, val host: DomportView, val 
             check(original === button && (label == "Restored") == (originalGeneration != host.generation) && abs(width - 208) < 1)
             check(line == null || originalText === line)
             if (label == "Before EOF" && (line == null || images == 0)) return
-            if ((label == "Ready" || label == "Restored") && (line == null || images != 2 || abs(advance - 76) > 1)) return
+            if ((label == "Ready" || label == "Restored") && (line == null || images != 2 ||
+                    abs(emAdvance - 76) > .1 || abs(advance - 76) * density > 4 || abs(line.textSize - 19 * density) > .01)) {
+                val observation = "$label images=$images advance=$advance size=${line?.textSize} density=$density tracking=${line?.letterSpacing}"
+                if (pending != observation) { pending = observation; save() }
+                return
+            }
         }
         if (records.length() > 0 && records.getJSONObject(records.length()-1).getString("phase") == label) return
         check(phases[records.length()] == label)
@@ -98,7 +109,9 @@ private class LifecycleProbe(val activity: Activity, val host: DomportView, val 
         check(button.isShown)
         records.put(JSONObject().put("phase", label).put("generation", host.generation).put("revision", host.revision)
             .put("width",width).put("height",height).put("images", images).put("advance",advance).put("created",host.creationCount)
+            .put("emAdvance", emAdvance).put("density", density)
             .put("tapX",pos[0]+button.width/2).put("tapY",pos[1]+button.height/2))
+        pending = null
         status.text = "$label revision " + host.revision
         save()
     }

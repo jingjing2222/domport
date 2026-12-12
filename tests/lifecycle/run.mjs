@@ -44,7 +44,11 @@ function verify(frames) {
     assert.notEqual(first.font, 'DomportTestSquare')
     assert.equal(ready.font, 'DomportTestSquare')
   } else {
-    assert(Math.abs(first.advance - 76) > 1 && Math.abs(ready.advance - 76) <= 1)
+    assert(Math.abs(first.advance - 76) > 1 && Math.abs(first.emAdvance - 76) > 1)
+    for (const frame of [ready, restored]) {
+      assert(Math.abs(frame.emAdvance - 76) < .1)
+      assert(frame.density > 0 && Math.abs(frame.advance - 76) * frame.density <= 4)
+    }
   }
   assert(frames.slice(0, 3).every(f => Math.abs(f.width - 208) < 1))
   assert(Math.abs(css.width - 123) < 1 && Math.abs(css.height - 63) < 1)

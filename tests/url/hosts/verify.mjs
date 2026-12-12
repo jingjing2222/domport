@@ -18,6 +18,9 @@ export function verify(trace, requests, base, platform) {
   assert.deepEqual(of('preserved').map(v => v.phase), ['cancelled', 'empty', 'download', 'failed'])
   const home = '/folder/home', next = '/folder/next'
   const pages = [home, next, home, next, home, '/submit', '/missing', '/fail-once', home]
+  const initiated = ['/start', next, home, next, home, '/submit', '/slow', '/no-content',
+    '/download', '/missing', '/fail-once', '/fail-once', '/slow', home]
+  assert.deepEqual(paths(1), initiated)
   assert.deepEqual(paths(2), pages)
   assert.deepEqual(paths(4), pages)
   assert.deepEqual(paths(3), [home + '#marker'])
@@ -33,16 +36,24 @@ export function verify(trace, requests, base, platform) {
   assert.equal(new Set(starts.map(v => v.request)).size, starts.length)
   assert.equal(starts.length, commits.length + 5)
   for (const start of starts) {
-    const kinds = of('navigation').filter(v => v.request === start.request).map(v => v.kind)
+    // A JS history mutation after COMPLETE is a notification on the current
+    // document, with its existing request ID and no additional HTTP request.
+    const kinds = of('navigation').filter(v => v.request === start.request && v.kind !== 3).map(v => v.kind)
     assert([[1, 2, 4], [1, 5], [1, 6], [1, 7], [1, 8]].some(seq => String(seq) === String(kinds)),
       'Late or duplicate navigation callback ' + JSON.stringify(kinds))
   }
   assert.deepEqual(nav(4).map(v => v.document), generations)
+  assert.deepEqual(nav(4).map(v => v.http), commits.map(v => v.http))
+  assert.deepEqual(nav(4).map(v => v.request), commits.map(v => v.request))
   assert.deepEqual(commits.map(v => v.generation), generations)
   assert(generations.every((n, i) => n > (generations[i - 1] ?? 1)))
   assert.deepEqual(of('tap').map(v => v.generation), [generations[0], generations[4], generations[4]])
   assert.deepEqual(of('stale').map(v => v.old), [generations[0]])
-  assert.deepEqual(nav(3).map(v => v.document), [generations[4]])
+  const fragment = nav(3)[0]
+  assert.equal(fragment.document, generations[4])
+  assert.equal(fragment.generation, generations[4])
+  assert(trace.indexOf(fragment) > trace.indexOf(nav(4)[4]))
+  assert(trace.indexOf(fragment) < trace.indexOf(starts[5]))
   assert.deepEqual(of('preserved').map(v => v.generation),
     [generations[5], generations[5], generations[5], generations[6]])
   const frames = of('frame')
@@ -56,17 +67,15 @@ export function verify(trace, requests, base, platform) {
     assert(frame.views.some(view => view.class.includes(platform === 'ios' ? 'DomportView' : 'dev.domport.DomportView')))
   }
   const body = frames.slice(1).map(frame => frame.views.filter(v => v.w > 0 && v.h > 0).map(v => v.text))
+  assert(body.flat().every(text => !['Stale', 'Unexpected grant'].includes(text)))
   const expected = ['Next page', 'Next page', 'Next page', 'Next page', 'Next page', 'Submitted',
     'Missing', 'Recovered', 'Next page']
   for (let i = 0; i < expected.length; i++) assert(body[i].includes(expected[i]), 'No content for ' + expected[i])
   const load = nav(2).at(-1)
   assert(BigInt(of('ready').at(-1).timeNs) - BigInt(load.timeNs) > 1000000000n)
-  assert.equal(requests[0].url, '/start')
-  assert.equal(requests[1].url, home)
-  assert.equal(requests.filter(v => v.url === '/start').length, 1)
-  assert.equal(requests.filter(v => v.url === '/slow').length, 2)
-  assert.equal(requests.filter(v => v.url === '/fail-once').length, 2)
-  assert.equal(requests.filter(v => v.url === '/submit').length, 1)
+  assert.deepEqual(requests.map(v => v.url), ['/start', home, ...initiated.slice(1)])
+  assert.equal(requests[0].cookie, '')
+  assert(requests.filter(v => v.url !== '/submit').every(v => v.method === 'GET' && v.body === ''))
   const form = requests.find(v => v.url === '/submit')
   assert.equal(form.method, 'POST')
   assert.equal(form.body, 'answer=42')

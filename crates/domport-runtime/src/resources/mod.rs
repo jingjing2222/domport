@@ -333,6 +333,22 @@ impl Resources {
     pub fn cancel(&mut self, ticket: Ticket) {
         self.fetches.release(ticket, Some(Phase::Cancelled))
     }
+    /// Cancel pending resource consumers in place. Completed sheets and
+    /// image reservations still belong to the displayed document. Keep
+    /// the element plans so a later unrelated mutation cannot restart them.
+    pub(crate) fn abort_loading(&mut self, doc: &mut Document) -> PortResult<()> {
+        self.check_doc(doc)?;
+        self.fetches.close();
+        self.notices.clear();
+        for (&node, element) in &mut self.elements {
+            element.abort_loading(doc)?;
+            element.publish(node, &self.signals);
+        }
+        for state in self.assets.values_mut() {
+            *state = AssetState::Complete;
+        }
+        Ok(())
+    }
     pub fn close(&mut self) {
         if self.closed {
             return;

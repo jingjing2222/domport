@@ -17,7 +17,9 @@ const home = html('Home',
   '<button id="submit" type="submit" style="display:block;width:240px;height:48px;background-color:#00aa55">Submit</button></form>'+
   '<a href="#marker" id="fragment" style="display:block;width:240px;height:48px">Jump</a>'+
   '<div id="marker">Home</div>'+
-  '<script>document.getElementById("marker").setAttribute("data-resolved",location.pathname)</script>')
+  '<script>document.getElementById("marker").setAttribute("data-resolved",location.pathname);'+
+  'if(typeof __dp_domport_haptics_v1_m1==="function"){'+
+  'document.getElementById("marker").textContent="Unexpected grant";__dp_domport_haptics_v1_m1()}</script>')
 
 export async function withServer(run) {
   const dir=await mkdtemp(join(tmpdir(),'domport-url-'))

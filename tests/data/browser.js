@@ -21,6 +21,19 @@
   const body=await echo.json()
   assert(body.body==='k=x+y'&&body.type.startsWith('application/x-www-form-urlencoded'),'body')
   const ctrl=new AbortController()
+  const uploadSignal=new AbortController()
+  let cancelled
+  const upload=new ReadableStream({
+    start(c){c.enqueue(Uint8Array.of(1,2))},
+    cancel(reason){cancelled=reason;return new Promise(()=>{})}
+  })
+  const uploading=fetch('/slow-cookie',{method:'POST',body:upload,signal:uploadSignal.signal})
+  await Promise.resolve()
+  assert(upload.locked,'reading upload')
+  const reason=new Error('stop upload')
+  uploadSignal.abort(reason)
+  await uploading.then(()=>assert(false,'upload continued'),e=>assert(e===reason,'upload reason'))
+  assert(cancelled===reason&&!upload.locked,'upload stream cancelled and unlocked')
   const pending=fetch('/slow-cookie',{signal:ctrl.signal})
   ctrl.abort()
   await pending.then(()=>assert(false,'did not abort'),e=>assert(e.name==='AbortError','abort '+e))

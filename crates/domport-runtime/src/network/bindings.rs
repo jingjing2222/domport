@@ -97,6 +97,16 @@ fn url_value(url: &Url) -> Value {
         "search":url.query().filter(|s|!s.is_empty()).map(|v|format!("?{v}")).unwrap_or_default()})
 }
 impl Client {
+    pub(super) fn document_url(&self) -> PortResult<Url> {
+        self.policy.require_live()?;
+        self.web
+            .history
+            .try_borrow()
+            .map_err(|_| PortError::Busy)?
+            .current()
+            .cloned()
+            .ok_or(PortError::Closed)
+    }
     pub fn history(&self) -> PortResult<History> {
         self.policy.require_live()?;
         Ok(self.web.history.borrow().clone())
@@ -368,6 +378,34 @@ impl Client {
     }
     pub(super) fn forget_web(&self, id: RequestId) {
         self.web.requests.borrow_mut().remove(&id);
+    }
+    pub(crate) fn abort_loading(&self, vm: &Rc<Vm<Document>>) -> PortResult<()> {
+        self.policy.require_live()?;
+        if !self
+            .web
+            .vm
+            .borrow()
+            .upgrade()
+            .is_some_and(|owner| Rc::ptr_eq(vm, &owner))
+        {
+            return Err(PortError::Stale);
+        }
+        let ids = self.web.requests.take();
+        self.cancel_all();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        vm.turn(|ctx| {
+            let hook: Function = ctx
+                .userdata::<Hooks>()
+                .ok_or_else(|| Exception::throw_message(ctx, "Missing network hooks"))?
+                .0
+                .clone();
+            for id in ids {
+                deliver(ctx, hook.clone(), id, ResponsePart::Cancelled)?;
+            }
+            Ok(())
+        })
     }
     pub fn pump_web(&self, vm: &Rc<Vm<Document>>) -> PortResult<bool> {
         if let Err(e) = self.policy.require_live() {

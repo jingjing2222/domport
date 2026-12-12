@@ -259,6 +259,21 @@ impl Controller {
             self.notify(discarded.request, Kind::Cancelled, discarded.url, 0);
             return Ok(());
         }
+        // EOF retires the document transfer, but an async script, child,
+        // stylesheet or image can still own a pending load event.
+        if self.pending.is_none()
+            && let Some(current) = self.current.as_mut()
+            && (id == 0 || current.request == id)
+            && !current.complete
+            && !current.page.complete()
+        {
+            current.complete = true;
+            current.eligible = false;
+            current.page.abort_loading()?;
+            let (request, url) = (current.request, current.url.clone());
+            self.notify(request, Kind::Cancelled, url, 0);
+            return Ok(());
+        }
         if id != 0 && self.pending.as_ref().is_none_or(|r| r.id != id) {
             return Err(PortError::Stale);
         }
@@ -266,7 +281,9 @@ impl Controller {
             if old.committed
                 && let Some(current) = &mut self.current
             {
-                current.complete = true
+                current.complete = true;
+                current.eligible = false;
+                current.page.abort_loading()?;
             }
             self.notify(old.id, Kind::Cancelled, old.input.url.to_string(), 0);
         }
@@ -523,7 +540,9 @@ impl Controller {
                     if pending.committed
                         && let Some(c) = &mut self.current
                     {
-                        c.complete = true
+                        c.complete = true;
+                        c.eligible = false;
+                        c.page.abort_loading()?;
                     }
                 }
             }

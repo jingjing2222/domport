@@ -65,6 +65,14 @@ impl Server {
     pub fn requested(&self, path: &str) -> bool {
         self.held.contains_key(path)
     }
+    /// Deliver the headers and a prefix but retain the socket. Closing
+    /// the socket would signal EOF and release the document parser.
+    pub fn open_html(&mut self, path: &str, bytes: &[u8]) {
+        let stream = self.held.get_mut(path).unwrap();
+        stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html; charset=utf-8\r\n\r\n").unwrap();
+        stream.write_all(bytes).unwrap();
+        stream.flush().unwrap();
+    }
     pub fn send(&mut self, path: &str, status: u16, headers: &str, body: &[u8]) {
         let mut stream = self
             .held

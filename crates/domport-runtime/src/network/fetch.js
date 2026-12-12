@@ -296,17 +296,32 @@
     return streamOf(bytes)
   }
   const bodies=new WeakMap()
+  async function consume(subject,signal){
+    const body=subject.body
+    if(!body)return new Uint8Array()
+    if(body.locked||subject.bodyUsed)throw new TypeError('Used body')
+    const reader=body.getReader(),parts=[]
+    // Cancellation closes pending reads immediately. User-provided
+    // underlying cancellation work may reject or never finish.
+    const abort=()=>{reader.cancel(signal.reason).catch(()=>{})}
+    signal?.addEventListener('abort',abort,{once:true})
+    try{
+      for(;;){
+        const {done,value}=await reader.read()
+        signal?.throwIfAborted()
+        if(done)return concat(parts)
+        if(!(value instanceof Uint8Array))throw new TypeError('Byte stream expected')
+        parts.push(value)
+      }
+    }finally{
+      signal?.removeEventListener('abort',abort)
+      reader.releaseLock()
+    }
+  }
   class Body {
     get body(){return bodies.get(this)}
     get bodyUsed(){return !!streams.get(this.body)?.read}
-    async bytes(){
-      const body=this.body
-      if(!body)return new Uint8Array()
-      if(body.locked||this.bodyUsed)throw new TypeError('Used body')
-      const parts=[]
-      for await(const part of body){if(!(part instanceof Uint8Array))throw new TypeError('Byte stream expected');parts.push(part)}
-      return concat(parts)
-    }
+    async bytes(){return consume(this)}
     async arrayBuffer(){return (await this.bytes()).buffer}
     async text(){return asText(await this.bytes())}
     async json(){return parse(await this.text())}
@@ -395,7 +410,7 @@
   async function request(input,init,xhr){
     const r=new Request(input,init)
     r.signal.throwIfAborted()
-    const payload=r.body?encoded(await r.bytes()):''
+    const payload=r.body?encoded(await consume(r,r.signal)):''
     r.signal.throwIfAborted()
     return new Promise((resolve,reject)=>{
       let id,ctrl,closed=false

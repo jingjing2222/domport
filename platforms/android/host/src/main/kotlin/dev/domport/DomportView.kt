@@ -270,6 +270,9 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         props.font?.let { font ->
             val label = view as TextView
             label.typeface = font.face ?: DomportText.systemTypeface(font.family)
+            // Match the document shaper at fractional display densities.
+            label.paint.isSubpixelText = true
+            label.paint.hinting = android.graphics.Paint.HINTING_OFF
             label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, font.size)
         }
         props.image?.let { (view as ImageView).setImageBitmap(images[it]) }
