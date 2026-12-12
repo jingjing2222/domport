@@ -529,11 +529,21 @@ fn running_documents_outlive_catalog_slots_and_still_constrain_schema_changes() 
     c.bundle = None;
     let store = Store::open(parent.path(), c).unwrap();
     let old = update(&store, 1);
+    // Reinstall while still pinned. Replacing the inode here would break
+    // both retention and schema checks after the slot is superseded.
+    let one = fixture("1.dpk");
+    store.install(one, stage(one, 1, None)).unwrap();
     store.promote(&old).unwrap();
     for n in [11, 12] {
         let next = update(&store, n);
         store.promote(&next).unwrap();
     }
+    store.collect_unused().unwrap();
+    assert!(
+        slot(parent.path())
+            .join(format!("{}.dpk", old.release().digest))
+            .exists()
+    );
     let bytes = fixture("13.dpk");
     assert_eq!(
         store.install(bytes, stage(bytes, 13, None)),
@@ -543,4 +553,48 @@ fn running_documents_outlive_catalog_slots_and_still_constrain_schema_changes() 
     drop(old);
     let latest = update(&store, 13);
     check_execution(&latest, 13);
+}
+
+#[test]
+fn approved_downgrade_is_invalidated_if_source_or_authority_changes_before_commit() {
+    for change_key in [false, true] {
+        let parent = tempdir().unwrap();
+        let store = installed(parent.path());
+        let active = update(&store, 3);
+        store.promote(&active).unwrap();
+        let bytes = fixture("2.dpk");
+        store
+            .install(bytes, stage(bytes, 2, Some(fixture("rollback.dpr"))))
+            .unwrap();
+        let candidate = store.pin().unwrap();
+        assert_eq!(candidate.release().version, 2);
+        let mut c = config();
+        if change_key {
+            c.approval_key = None;
+        } else {
+            store.quarantine(active.release()).unwrap();
+        }
+        let next = Store::open(parent.path(), c).unwrap();
+        assert!(next.state().unwrap().staged.is_none());
+        assert!(next.promote(&candidate).is_err());
+        assert_eq!(
+            next.pin().unwrap().release().version,
+            if change_key { 3 } else { 1 }
+        );
+    }
+}
+#[test]
+fn installing_a_newer_bundled_default_invalidates_an_older_candidate() {
+    let parent = tempdir().unwrap();
+    let store = installed(parent.path());
+    let candidate = update(&store, 2);
+    let bytes = fixture("5.dpk");
+    let mut c = config();
+    c.bundle = Some(hash(bytes));
+    let next = Store::open(parent.path(), c).unwrap();
+    next.install(bytes, InstallMode::Bundled).unwrap();
+    assert!(next.promote(&candidate).is_err());
+    assert!(next.state().unwrap().staged.is_none());
+    check_execution(&candidate, 2);
+    check_execution(&next.pin().unwrap(), 5);
 }

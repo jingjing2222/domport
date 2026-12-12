@@ -100,7 +100,7 @@ pub struct State {
     pub highest: u32,
     pub quarantine: std::collections::BTreeSet<String>,
     versions: BTreeMap<u32, (String, Schema)>,
-    expires: Option<u64>,
+    approval: Option<Vec<u8>>,
 }
 impl State {
     pub fn get(&self, role: Role) -> Option<&Release> {
@@ -117,10 +117,13 @@ impl State {
             .into_iter()
             .filter_map(|r| self.get(r))
     }
+    fn clear_staged(&mut self) {
+        self.staged = None;
+        self.approval = None;
+    }
     fn remove(&mut self, digest: &str) {
         if self.staged.as_ref().is_some_and(|r| r.digest == digest) {
-            self.staged = None;
-            self.expires = None;
+            self.clear_staged();
         }
         if self.stable.as_ref().is_some_and(|r| r.digest == digest) {
             self.stable = self.previous.take()
@@ -175,6 +178,40 @@ impl Store {
             .map(|d| d.as_secs())
             .map_err(|_| Error::Policy)
     }
+    fn check_staged(&self, state: &State) -> Result<()> {
+        let Some(to) = state.staged.as_ref() else {
+            return Ok(());
+        };
+        if to.version >= state.highest {
+            return if state.approval.is_none() {
+                Ok(())
+            } else {
+                Err(Error::Downgrade)
+            };
+        }
+        // A signed exception never becomes a general permission to downgrade.
+        // Check the exact current source, target, approval key and clock again
+        // at each entry and immediately before committing a candidate.
+        let proof = state.approval.as_deref().ok_or(Error::Downgrade)?;
+        let (role, from) = if let Some(stable) = state.stable.as_ref() {
+            (Role::Stable, stable)
+        } else {
+            (
+                Role::Bundled,
+                state.bundled.as_ref().ok_or(Error::Downgrade)?,
+            )
+        };
+        format::Approval::verify(proof, &self.config, from, to, Self::now()?)?;
+        self.acquire(role, from)?;
+        Ok(())
+    }
+    fn prune_staged(&self, state: &mut State) -> bool {
+        if self.check_staged(state).is_err() {
+            state.clear_staged();
+            return true;
+        }
+        false
+    }
     pub fn promote(&self, lease: &Lease) -> Result<()> {
         if lease.role() != Role::Staged || !lease.belongs(self) {
             return Err(Error::Stale);
@@ -183,17 +220,13 @@ impl Store {
             if state.staged.as_ref() != Some(lease.release()) {
                 return Err(Error::Stale);
             }
-            if let Some(until) = state.expires
-                && Self::now()? >= until
-            {
-                return Err(Error::Downgrade);
-            }
+            self.check_staged(state)?;
             // The binary may have changed or lost a capability since the
             // candidate was selected. Recheck the signed index under lock.
             self.acquire(Role::Staged, lease.release())?;
             state.previous = state.stable.take();
             state.stable = state.staged.take();
-            state.expires = None;
+            state.approval = None;
             Ok(())
         })
     }
@@ -205,6 +238,7 @@ impl Store {
                 return Err(Error::Stale);
             }
             state.remove(&release.digest);
+            self.prune_staged(state);
             state.quarantine.insert(release.digest.clone());
             Ok(())
         })

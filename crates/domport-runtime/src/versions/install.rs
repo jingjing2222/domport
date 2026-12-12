@@ -1,6 +1,6 @@
 use super::{
     Error, Release, Result, State, Store, catalog,
-    format::{self, Approval, Index},
+    format::{self, Index},
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -114,13 +114,37 @@ impl Store {
             observe(InstallEvent::PayloadVerified)?;
             file.sync_all()?;
             observe(InstallEvent::PayloadSynced)?;
+            let destination = self.file(&release.digest)?;
+            // A repeated install must not unlink the inode locked by active
+            // documents. Reuse a byte-identical file. Replacing a damaged
+            // file requires an exclusive lock for the duration of publication.
+            let (reuse, _exclusive) = match catalog::open(&destination, false, false) {
+                Ok(mut existing) => {
+                    let mut digest = Sha256::new();
+                    let copied = std::io::copy(
+                        &mut Read::by_ref(&mut existing).take(release.size + 1),
+                        &mut digest,
+                    )?;
+                    if copied == release.size
+                        && format!("{:x}", digest.finalize()) == release.digest
+                    {
+                        (true, None)
+                    } else {
+                        catalog::lock_file(&existing, libc::LOCK_EX | libc::LOCK_NB)?;
+                        (false, Some(existing))
+                    }
+                }
+                Err(Error::Missing) => (false, None),
+                Err(e) => return Err(e),
+            };
             let _lock = self.catalog_lock()?;
             let mut state = self.read_state()?;
             self.authorize(&mut state, &release, &mode)?;
-            // An identical reinstallation can atomically replace a damaged
-            // inode. Existing leases still own their original descriptors.
-            let destination = self.file(&release.digest)?;
-            fs::rename(&part, destination)?;
+            if reuse {
+                catalog::discard(&part)?
+            } else {
+                fs::rename(&part, destination)?;
+            }
             self.sync_dir()?;
             observe(InstallEvent::Published)?;
             self.save(&state, &mut observe)?;
@@ -159,6 +183,10 @@ impl Store {
         {
             return Err(Error::Downgrade);
         }
+        self.prune_staged(state);
+        if matches!(mode, InstallMode::Bundled) && r.version > state.highest {
+            state.clear_staged();
+        }
         if state.retained().any(|v| !r.schema.can_share(v.schema)) {
             return Err(Error::Schema);
         }
@@ -187,22 +215,10 @@ impl Store {
                 if current == Some(r) {
                     return Err(Error::Stale);
                 }
-                state.expires = if r.version < state.highest {
-                    let proof = approval.as_deref().ok_or(Error::Downgrade)?;
-                    let from = current.ok_or(Error::Downgrade)?;
-                    Some(Approval::verify(
-                        proof,
-                        &self.config,
-                        from,
-                        r,
-                        Self::now()?,
-                    )?)
-                } else {
-                    if approval.is_some() {
-                        return Err(Error::Downgrade);
-                    }
-                    None
-                };
+                if approval.as_ref().is_some_and(|v| v.len() > 8192) {
+                    return Err(Error::Invalid);
+                }
+                state.approval = approval.clone();
                 state.staged = Some(r.clone());
             }
         }
@@ -210,6 +226,7 @@ impl Store {
             .versions
             .insert(r.version, (r.digest.clone(), r.schema));
         state.highest = state.highest.max(r.version);
+        self.check_staged(state)?;
         Ok(())
     }
 }

@@ -176,6 +176,9 @@ impl Store {
             state.bundled = None;
             self.save(&state, &mut |_| Ok(()))?;
         }
+        if self.prune_staged(&mut state) {
+            self.save(&state, &mut |_| Ok(()))?;
+        }
         if writer.is_some() {
             discard(&self.root.join("package.part"))?;
             self.collect(&state)?;

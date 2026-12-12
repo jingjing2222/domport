@@ -89,7 +89,7 @@ impl Store {
             return Err(Error::Incompatible);
         }
         let mut file = catalog::open(&self.file(&release.digest)?, false, false)?;
-        catalog::lock_file(&file, libc::LOCK_SH)?;
+        catalog::lock_file(&file, libc::LOCK_SH | libc::LOCK_NB)?;
         if file.metadata()?.len() != release.size {
             return Err(Error::Integrity);
         }
@@ -129,10 +129,9 @@ impl Store {
                     continue;
                 }
                 if role == Role::Staged
-                    && let Some(until) = state.expires
-                    && Self::now()? >= until
+                    && let Err(error) = self.check_staged(state)
                 {
-                    last = Error::Downgrade;
+                    last = error;
                     continue;
                 }
                 match self.acquire(role, r) {
