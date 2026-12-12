@@ -5,6 +5,8 @@ mod attributes;
 mod controls;
 mod frames;
 mod limits;
+#[cfg(feature = "web-scene")]
+mod observation;
 mod style_policy;
 mod tree;
 pub use frames::DocumentBackends;

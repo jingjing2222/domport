@@ -22,6 +22,26 @@ impl MountState {
     pub fn busy(&self) -> bool {
         self.pending.is_some()
     }
+    #[cfg(feature = "web-scene")]
+    pub(crate) fn scene_labels(&self) -> impl Iterator<Item = (NodeId, ViewKind, &str, usize)> {
+        let scene = &self.applied;
+        let mut depth = HashMap::<NodeId, usize>::new();
+        scene.order.iter().filter_map(move |&id| {
+            let view = &scene.views[&id];
+            let mut level = view.parent.map_or(0, |p| depth[&p]);
+            if is_frame_id(id)
+                && view
+                    .parent
+                    .is_some_and(|p| p >> frames::SHIFT != id >> frames::SHIFT)
+            {
+                level += 1;
+            }
+            depth.insert(id, level);
+            let label = view.props.text.as_deref()?;
+            (!label.trim().is_empty() && matches!(view.kind, ViewKind::Text | ViewKind::Button))
+                .then_some((id, view.kind, label, level))
+        })
+    }
     pub fn applied_node(&self, view: NodeId) -> Option<NodeId> {
         self.applied.views.get(&view)?.node
     }

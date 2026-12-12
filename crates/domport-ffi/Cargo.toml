@@ -13,7 +13,7 @@ crate-type = ["rlib", "staticlib", "cdylib"]
 engine-probe = ["domport-runtime/engine-probe"]
 framework-fixtures = ["domport-runtime/framework-fixtures"]
 remote-test-ca = []
-web-scene = ["remote-test-ca", "domport-runtime/web-scene", "dep:rustls", "dep:base64", "dep:sha2"]
+web-scene = ["remote-test-ca", "domport-core/web-scene", "domport-runtime/web-scene", "dep:rustls", "dep:base64", "dep:sha2"]
 startup-probe = ["domport-runtime/startup-probe", "remote-test-ca", "dep:rustls", "dep:base64", "dep:sha2"]
 
 [dependencies]

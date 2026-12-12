@@ -3,7 +3,7 @@
 use super::*;
 use std::rc::Rc;
 
-const SHIFT: u32 = 33; // local DOM IDs plus the displaced host root (2^32)
+pub(super) const SHIFT: u32 = 33; // local DOM IDs plus the displaced host root (2^32)
 pub(crate) fn is_frame_id(id: u64) -> bool {
     id >= 1 << SHIFT
 }

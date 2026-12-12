@@ -27,3 +27,4 @@ unicode-linebreak.workspace = true
 [features]
 test-ports = []
 engine-probe = []
+web-scene = []

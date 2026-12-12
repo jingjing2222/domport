@@ -23,6 +23,9 @@ pub mod remote;
 #[cfg(feature = "web-scene")]
 #[path = "../../../tests/performance/scenes/font.rs"]
 mod scene_font;
+#[cfg(feature = "web-scene")]
+#[path = "../../../tests/performance/scenes/observer.rs"]
+mod scene_observer;
 pub mod sources;
 #[cfg(feature = "startup-probe")]
 #[path = "../../../tests/bench-startup/probe.rs"]
