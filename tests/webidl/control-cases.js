@@ -132,6 +132,13 @@
     const binary = structuredClone({view, data, buffer:data.buffer})
     expect('binary aliases',[binary.view.buffer === binary.data.buffer, binary.buffer === binary.data.buffer,
       binary.buffer !== data.buffer, binary.view.getUint8(0)],[true,true,true,9])
+    const stamp = new Date(3), pattern = /value/gi
+    let species = 0
+    Object.defineProperty(data.buffer,'constructor',{get(){species++;return ArrayBuffer}})
+    Object.defineProperty(pattern,'source',{get(){species++;return 'fake'}})
+    const snapshot = structuredClone({data,stamp,pattern,get change(){data[0]=42;stamp.setTime(9);return true}})
+    expect('internal slot snapshot',[species,snapshot.data[0],snapshot.stamp.getTime(),
+      snapshot.pattern.source,snapshot.pattern.flags],[0,7,3,'value','gi'])
     const e = new TypeError('oops',{cause:number})
     const result = structuredClone([e,number,e])
     expect('cloned error',[result[0] instanceof TypeError, result[0].message],[true,'oops'])

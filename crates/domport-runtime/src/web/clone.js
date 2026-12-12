@@ -4,6 +4,13 @@
   // the receiving thread. A reference is a one-element array indexing records.
   const typed = Object.getPrototypeOf(Uint8Array.prototype)
   const getter = (proto, name) => Function.call.bind(Object.getOwnPropertyDescriptor(proto, name).get)
+  const Bytes = Uint8Array, Clock = Date, Pattern = RegExp
+  const timestamp = Function.call.bind(Clock.prototype.getTime)
+  const patternSource = getter(Pattern.prototype,'source')
+  const flags = Object.entries({hasIndices:'d',global:'g',ignoreCase:'i',multiline:'m',
+    dotAll:'s',unicode:'u',unicodeSets:'v',sticky:'y'})
+    .filter(([name]) => Object.hasOwn(Pattern.prototype,name))
+    .map(([name,flag]) => [getter(Pattern.prototype,name),flag])
   const viewName = getter(typed, Symbol.toStringTag)
   const viewBuffer = getter(typed, 'buffer')
   const viewOffset = getter(typed, 'byteOffset')
@@ -36,10 +43,17 @@
       // Use native internal values for wrappers. Their own expando
       // properties (including a user valueOf) do not participate.
       if (item instanceof Number || item instanceof Boolean || item instanceof String ||
-          item instanceof BigInt || item instanceof RegExp || item instanceof Date) {
+          item instanceof BigInt) {
         record.push('native', item)
+      } else if (item instanceof Clock) {
+        record.push('native',new Clock(timestamp(item)))
+      } else if (item instanceof Pattern) {
+        const options = flags.map(([test,flag])=>test(item) ? flag : '').join('')
+        record.push('native',new Pattern(patternSource(item),options))
       } else if (item instanceof ArrayBuffer) {
-        try { record.push('native', ArrayBuffer.prototype.slice.call(item,0)) }
+        // Slice consults user constructor/species. Copy the bytes with the
+        // captured intrinsic and preserve this snapshot for all later views.
+        try { record.push('native', viewBuffer(new Bytes(new Bytes(item)))) }
         catch { fail() }
       } else if (ArrayBuffer.isView(item)) {
         if (item instanceof DataView) {
