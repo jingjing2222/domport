@@ -75,6 +75,13 @@ struct PageSource {
     url: String,
     headers: Headers,
 }
+enum PackageEntry {
+    Open,
+    Navigate {
+        headers: Headers,
+        target: Option<EntryKey>,
+    },
+}
 enum Initiator {
     Host,
     History,
@@ -388,18 +395,16 @@ impl Controller {
         owner: DocumentId,
         selection: crate::sources::Selection,
         input: Navigation,
-        initial: bool,
-        headers: Headers,
+        entry: PackageEntry,
     ) -> PortResult<RequestId> {
+        let (initial, headers, target) = match entry {
+            PackageEntry::Open => (true, vec![], None),
+            PackageEntry::Navigate { headers, target } => (false, headers, target),
+        };
         let binding = selection.bind(owner, initial);
         let (policy, client) = binding.connect(input.url.as_str(), headers)?;
         let mut resource = input.resource(owner, id);
         resource.request.lease = Some(selection.lease.identity());
-        let target = if initial {
-            None
-        } else {
-            self.history()?.pin(&input.action)?
-        };
         client.start(resource)?;
         self.cancel(0)?;
         self.notify(id, Kind::Start, input.url.to_string(), 0);
@@ -528,6 +533,12 @@ impl Controller {
             surface: self.surface,
             generation,
         };
+        // Resolve the history slot once for both source types. In particular
+        // a script may have moved the cursor since it queued a reload.
+        let target = match &initiator {
+            Initiator::PageQueue(key) => key.clone(),
+            _ => history.pin(&input.action)?,
+        };
         if from_page
             && let Some(binding) = self.installed()
             && binding.package.internal(&input)?
@@ -536,8 +547,13 @@ impl Controller {
                 .current
                 .as_ref()
                 .map_or_else(Vec::new, |c| c.headers.clone());
-            let request =
-                self.start_installed(id, owner, binding.package.clone(), input, false, headers)?;
+            let request = self.start_installed(
+                id,
+                owner,
+                binding.package.clone(),
+                input,
+                PackageEntry::Navigate { headers, target },
+            )?;
             if !queued && let Some(current) = &self.current {
                 current.client.supersede_queued_navigations();
             }
@@ -545,10 +561,6 @@ impl Controller {
             return Ok(request);
         }
         let settings = self.settings.as_ref().ok_or(PortError::Closed)?;
-        let target = match &initiator {
-            Initiator::PageQueue(key) => key.clone(),
-            _ => history.pin(&input.action)?,
-        };
         let source = match initiator {
             Initiator::Host => None,
             Initiator::Retry(source) => source,
@@ -785,7 +797,7 @@ impl Controller {
         };
         let input = selection.entry()?;
         let next = self.request_id()?;
-        self.start_installed(next, owner, selection, input, true, vec![])?;
+        self.start_installed(next, owner, selection, input, PackageEntry::Open)?;
         self.retry_app = None;
         Ok(())
     }
@@ -842,7 +854,13 @@ impl Controller {
                     return Ok(false);
                 };
                 let input = selected.entry()?;
-                self.start_installed(request, opening.document, selected, input, true, vec![])?;
+                self.start_installed(
+                    request,
+                    opening.document,
+                    selected,
+                    input,
+                    PackageEntry::Open,
+                )?;
                 Ok(true)
             });
             match attempt {

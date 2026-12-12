@@ -396,6 +396,37 @@ fn exercise(site: &Site) -> PortResult<()> {
     assert_eq!(until(&mut fresh, Kind::Complete)?.request, replacement);
     let id = fresh.generation().unwrap();
     assert_eq!(fresh.app_extension_owner(id)?.as_deref(), Some("catalog"));
+    // A page reload queued before a same-turn pushState must fetch from
+    // the same signed lease and leave the new state reachable by Forward.
+    let lease = fresh.app_lease().unwrap();
+    fresh
+        .vm()?
+        .execute("history.go(0);history.pushState(null,'','#later')")?;
+    let reload = until(&mut fresh, Kind::Start)?;
+    assert_eq!(reload.url, loaded.url);
+    let started = Instant::now();
+    loop {
+        let event = step(&mut fresh)?;
+        if event.kind == Kind::Complete {
+            assert_eq!(event.request, reload.request);
+            break;
+        }
+        assert!(
+            matches!(event.kind, Kind::Commit | Kind::Fragment | Kind::None),
+            "{event:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(12));
+        if !event.work {
+            thread::sleep(Duration::from_millis(1))
+        }
+    }
+    assert_eq!(fresh.app_lease().unwrap(), lease);
+    fresh.traverse(1)?;
+    assert_eq!(
+        until(&mut fresh, Kind::Fragment)?.url,
+        format!("{}#later", loaded.url)
+    );
+    eprintln!("PASS installed reload retains the selected entry, lease and forward state");
     drop(fresh);
     eprintln!("PASS first URL supersedes pending app, older fragment preserves app opening");
 
