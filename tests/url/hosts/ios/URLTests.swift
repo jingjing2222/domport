@@ -8,7 +8,7 @@ import XCTest
         let control = app.buttons["navigation"]
         func wait(_ label: String) {
             let ready = expectation(for: NSPredicate(format: "label == %@ OR label == 'error'", label), evaluatedWith: control)
-            wait(for: [ready], timeout: 18)
+            self.wait(for: [ready], timeout: 18)
             XCTAssertEqual(control.label, label, app.debugDescription)
         }
         func capture(_ label: String) {
