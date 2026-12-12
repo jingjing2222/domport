@@ -5,9 +5,12 @@ fn main() {
     println!("cargo:rerun-if-changed={header}");
     let extensions = "src/extensions/domport_extensions.h";
     println!("cargo:rerun-if-changed={extensions}");
+    let text = "src/text/domport_text.h";
+    println!("cargo:rerun-if-changed={text}");
     bindgen::Builder::default()
         .header(header)
         .header(extensions)
+        .header(text)
         .clang_arg("-I../../contracts/include")
         .allowlist_type("Dp.*")
         .allowlist_var("DP_.*")
