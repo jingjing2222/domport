@@ -146,6 +146,33 @@ fn grant<'js>(
     Ok(invoke)
 }
 
+/// Only the generated identifier is compiled here. Author bytes never enter
+/// this setup string. The temporary property exists solely on the pristine
+/// realm during first_turn, and is removed before any parser or script runs.
+/// A lexical binding is visible in later classic and module scripts without
+/// publishing a method or a dispatcher on the window object.
+pub(super) fn install<'js>(ctx: &Ctx<'js>, registry: &Rc<RefCell<Registry>>) -> JsResult<()> {
+    ctx.store_userdata(Resolvers::default())
+        .map_err(|_| Exception::throw_message(ctx, "Cannot install resolver table"))?;
+    let window = ctx.globals();
+    const TEMP: &str = "__dp_install_method";
+    if window.contains_key(TEMP)? {
+        return Err(Exception::throw_message(ctx, "Method setup unavailable"));
+    }
+    for method in METHODS {
+        if !registry.borrow().grants.contains_key(&method.key) {
+            continue;
+        }
+        let handle = grant(ctx, Rc::downgrade(registry), method.key)?;
+        window.set(TEMP, handle)?;
+        let installed: JsResult<()> =
+            ctx.eval(format!("const {} = globalThis.{TEMP};", method.slot));
+        window.remove(TEMP)?;
+        installed?;
+    }
+    Ok(())
+}
+
 pub(super) fn run<'js>(
     ctx: &Ctx<'js>,
     registry: &Rc<RefCell<Registry>>,

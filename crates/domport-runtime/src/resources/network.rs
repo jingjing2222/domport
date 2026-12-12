@@ -70,15 +70,16 @@ impl Resources {
         self.check()?;
         let mut progress = false;
         for _ in 0..64 {
-            let Some((id, part)) = client.poll()? else {
+            let Some(delivery) = client.poll_resource()? else {
                 break;
             };
             progress = true;
-            if !self.fetches.accepts(id) {
+            if !self.fetches.accepts(delivery.id) {
                 continue;
             }
-            observe(id, &part);
-            self.receive(self.document(), id, part)?;
+            observe(delivery.id, &delivery.part);
+            self.fetches
+                .deliver(self.document(), delivery.id, delivery.part, delivery.frame)?;
         }
         Ok(progress)
     }

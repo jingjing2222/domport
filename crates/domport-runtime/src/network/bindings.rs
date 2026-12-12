@@ -316,6 +316,9 @@ impl Client {
         if self.web.vm.borrow().upgrade().is_some() {
             return Err(PortError::Busy);
         }
+        if let Some(installed) = &self.installed {
+            installed.install(&self.policy, vm)?;
+        }
         vm.turn(|ctx| {
             let port = self.make_port(ctx)?;
             let init: Function = ctx.eval(concat!(

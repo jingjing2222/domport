@@ -20,7 +20,8 @@ function visibleWidth(image, frame) {
 
 // Validate raw runtime receipts, OS input, actual mounted view and the final
 // composited pixels independently. A successful JS load alone proves none of these.
-export function validate(out, metadata) {
+// Expected widths come from the test driver, never from page or trace data.
+export function validate(out, metadata, widths = [[300, 200], [300, 200]]) {
   const trace = readFileSync(join(out, 'trace.jsonl'))
   const rows = readRows(trace)
   assert.ok(!rows.some(e => e.type === 'error'), 'Native load failed')
@@ -55,7 +56,8 @@ export function validate(out, metadata) {
     if (!metadata.standard) { screen(generation + '-document'); continue }
     const reads = events('width-read', generation)
     const frames = events('frame', generation)
-    assert.deepEqual(reads.map(r => [r.read, r.width, r.synchronous]), [[1,300,true],[2,200,true]])
+    const [before, after] = widths[generation - 1]
+    assert.deepEqual(reads.map(r => [r.read, r.width, r.synchronous]), [[1,before,true],[2,after,true]])
     assert.deepEqual(acks.map(a => a.revision), [1,2])
     assert.deepEqual(frames.map(f => f.revision), [1,2])
     const id = reads[0].node

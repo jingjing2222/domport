@@ -11,6 +11,7 @@ val urlProbe = providers.gradleProperty("domportURLProbe").orNull
 val frameworks = providers.gradleProperty("domportFrameworkFixtures").orNull
 val layoutProbe = providers.gradleProperty("domportLayoutProbe").isPresent
 val lifecycleProbe = providers.gradleProperty("domportLifecycleProbe").orNull
+val sourceProbe = providers.gradleProperty("domportSourceProbe").orNull
 android {
     namespace = "dev.domport.example"
     compileSdk = 36
@@ -20,6 +21,7 @@ android {
             interactionProbe != null -> providers.gradleProperty("domportInteractionId").get().also {
                 require(it.matches(Regex("dev[.]domport[.]interaction[.]r[0-9a-f]{32}")))
             }
+            sourceProbe != null -> "dev.domport.sourceprobe"
             urlProbe != null -> "dev.domport.urlprobe"
             frameworks != null -> "dev.domport.frameworks"
             accessibilityProbe -> "dev.domport.accessibilityprobe"
@@ -46,10 +48,17 @@ android {
         when {
             interactionProbe != null -> {
                 require(!provisional && !bridgeProbe && !imeProbe && !scrollProbe && !accessibilityProbe &&
-                    urlProbe == null && frameworks == null && lifecycleProbe == null && !layoutProbe)
+                    urlProbe == null && frameworks == null && lifecycleProbe == null && !layoutProbe && sourceProbe == null)
                 require(file(interactionProbe).resolve("interaction.json").isFile)
                 assets.srcDir(interactionProbe)
                 java.srcDir("../../tests/e2e/full/interaction/android")
+            }
+            sourceProbe != null -> {
+                require(!provisional && !layoutProbe && !bridgeProbe && urlProbe == null && lifecycleProbe == null &&
+                    frameworks == null && !scrollProbe && !imeProbe && !accessibilityProbe)
+                require(project.hasProperty("domportRemoteTestCA") && file(sourceProbe).resolve("entry.json").isFile)
+                assets.srcDir(sourceProbe)
+                java.srcDir("../../tests/ota/source/hosts/android")
             }
             urlProbe != null -> {
                 require(frameworks == null && lifecycleProbe == null && !layoutProbe && !accessibilityProbe && !imeProbe && !scrollProbe && !provisional && !bridgeProbe && project.hasProperty("domportRemoteTestCA"))

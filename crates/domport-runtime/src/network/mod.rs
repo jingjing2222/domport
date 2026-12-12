@@ -106,6 +106,8 @@ impl Profile {
         };
         let web = bindings::State::new(policy.id(), source.clone());
         Ok(Client {
+            installed: None,
+            frame_lease: None,
             web,
             service: service::Manager::default(),
             policy,
@@ -121,7 +123,25 @@ impl Profile {
     }
 }
 
+/// Provenance travels with this response, never in HTTP headers. A network
+/// redirect, a service worker, or an inline document cannot manufacture it.
+pub(crate) struct FrameSource {
+    parent: crate::contract::DocumentId,
+    url: Url,
+    lease: crate::versions::Lease,
+}
+
+pub(crate) struct Delivery {
+    pub id: RequestId,
+    pub part: ResponsePart,
+    pub frame: Option<Box<FrameSource>>,
+}
+
 pub struct Client {
+    pub(crate) installed: Option<Rc<crate::sources::Bound>>,
+    // A child can read signed assets, but never receives the parent's
+    // Bound, extension session, installed principal, or app storage key.
+    frame_lease: Option<crate::versions::Lease>,
     web: bindings::State,
     service: service::Manager,
     profile: Profile,
@@ -154,6 +174,56 @@ impl Client {
             client.ancestors.push(self.source.clone());
         }
         Ok(client)
+    }
+    pub(crate) fn fork_frame(
+        &self,
+        policy: DocumentPolicy,
+        final_url: &str,
+        headers: Headers,
+        local: Option<&FrameSource>,
+    ) -> PortResult<Self> {
+        let mut child = self.fork(policy, final_url, headers)?;
+        if let Some(source) = local {
+            if source.parent != self.policy.id()
+                || source.url != child.source
+                || child.policy.realm() != Realm::Child
+                || child.policy.principal().app.is_some()
+                || source.lease.manifest().origin != child.source.origin().ascii_serialization()
+            {
+                return Err(PortError::Denied);
+            }
+            child.frame_lease = Some(source.lease.clone());
+        }
+        Ok(child)
+    }
+    fn static_asset(
+        &self,
+        url: &Url,
+        request: &Resource,
+    ) -> PortResult<Option<(crate::versions::Lease, crate::versions::Asset)>> {
+        if let Some(app) = &self.installed {
+            let asset = app.resolve(url, request)?;
+            if let Some((lease, _)) = &asset {
+                self.policy.check_lease(&lease.identity())?;
+            }
+            return Ok(asset);
+        }
+        let Some(lease) = &self.frame_lease else {
+            return Ok(None);
+        };
+        self.policy.require_live()?;
+        if self.policy.id() != request.request.document {
+            return Err(PortError::Stale);
+        }
+        let Some(file) = crate::sources::static_asset(lease, url, request)? else {
+            return Ok(None);
+        };
+        // An opaque sandbox cannot read a signed asset or silently get its
+        // network counterpart. Dynamic requests retain ordinary Fetch rules.
+        if self.policy.principal().origin != lease.manifest().origin {
+            return Err(PortError::Denied);
+        }
+        Ok(Some((lease.clone(), file)))
     }
     pub fn check_policy(&self, policy: &DocumentPolicy) -> PortResult<()> {
         self.policy.callback().check(policy)
@@ -260,8 +330,19 @@ impl Client {
     }
     fn poll_matching(
         &self,
-        mut include: impl FnMut(RequestId) -> bool,
+        include: impl FnMut(RequestId) -> bool,
     ) -> PortResult<Option<(RequestId, ResponsePart)>> {
+        Ok(self
+            .poll_delivery(include)?
+            .map(|item| (item.id, item.part)))
+    }
+    pub(crate) fn poll_resource(&self) -> PortResult<Option<Delivery>> {
+        self.poll_delivery(|id| !self.web.owns(id))
+    }
+    fn poll_delivery(
+        &self,
+        mut include: impl FnMut(RequestId) -> bool,
+    ) -> PortResult<Option<Delivery>> {
         let mut queue = self.pending.try_borrow_mut().map_err(|_| PortError::Busy)?;
         if let Err(error) = self.policy.require_live() {
             queue.clear();
@@ -276,13 +357,18 @@ impl Client {
             if include(id)
                 && let Some(part) = item.next(self)
             {
+                let frame = if matches!(part, ResponsePart::Head { .. }) {
+                    item.frame.take()
+                } else {
+                    None
+                };
                 if !matches!(
                     part,
                     ResponsePart::End | ResponsePart::Cancelled | ResponsePart::Failed(_)
                 ) {
                     queue.push_back(item)
                 }
-                return Ok(Some((id, part)));
+                return Ok(Some(Delivery { id, part, frame }));
             }
             queue.push_back(item)
         }

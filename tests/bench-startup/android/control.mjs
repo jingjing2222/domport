@@ -1,0 +1,224 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { createConnection } from 'node:net'
+import { setTimeout as delay } from 'node:timers/promises'
+import { createInterface } from 'node:readline'
+import { join } from 'node:path'
+import { readFileSync,appendFileSync } from 'node:fs'
+import { build } from './build.mjs'
+import { applicationId,Unavailable } from '../../e2e/full/devices/identity.mjs'
+import { withPhysicalApp,inspectDevice } from '../../e2e/full/devices/index.mjs'
+
+const component='dev.domport.bench.MainActivity'
+const escape=s=>s.replace(/[.*+?^$()|[\]\\]/g,'\\$&')
+export function pss(text) {
+  const total=text.match(/^\s*TOTAL PSS:\s*([\d,]+)/m)??text.match(/^\s*TOTAL\s+([\d,]+)\s+/m)
+  if(!total)return null
+  const bytes=Number(total[1].replaceAll(',',''))*1024
+  return Number.isSafeInteger(bytes)&&bytes>0?bytes:null
+}
+
+// Only attribute a renderer process with a live service binding back to
+// this exact application. Never ingest another app's memory or identifiers.
+export function webChildren(list,appId,pid) {
+  applicationId(appId)
+  assert(Number.isSafeInteger(pid)&&pid>0)
+  const user=new RegExp('Client AppBindRecord\\{[^\\n]*?ProcessRecord\\{[^{}\\n]*?\\s'+pid+':'+escape(appId)+'/')
+  const children=new Set()
+  let ambiguous=false
+  if(!list.includes('ACTIVITY MANAGER SERVICES'))return null
+  const blocks=list.split(/^\s*\*\s+ServiceRecord\{/m).slice(1)
+  for(const block of blocks) {
+    if(!user.test(block)||!/(?:SandboxedProcessService|PrivilegedProcessService)/.test(block))continue
+    const owner=block.match(/\bapp=ProcessRecord\{[^{}\n]*?\s(\d+):([^/\n]+)\//)
+    if(!owner||Number(owner[1])===pid){ambiguous=true;continue}
+    const id=Number(owner[1])
+    if(!Number.isSafeInteger(id)||id<=0){ambiguous=true;continue}
+    children.add(id)
+  }
+  return ambiguous?null:[...children].sort((a,b)=>a-b)
+}
+
+export function focused(list,appId) {
+  applicationId(appId)
+  const displays=list.split(/^\s*Display: mDisplayId=/m).slice(1).filter(s=>/^0\b/.test(s))
+  if(displays.length!==1)return false
+  const matches=[...displays[0].matchAll(/^\s*mCurrentFocus=([^\n]*)$/gm)]
+  if(matches.length!==1)return false
+  return new RegExp('^Window\\{[^{}\\n]*\\s'+escape(appId)+'/'+escape(component)+'\\}$').test(matches[0][1].trim())
+}
+
+function bridge(serial,appId) {
+  const adb=(...args)=>{
+    const result=spawnSync('adb',['-s',serial,...args],{encoding:'utf8',timeout:60000,maxBuffer:12<<20})
+    if(result.error||result.status!==0)throw new Unavailable('Android device operation unavailable ('+args.slice(0,args[0]==='shell'?2:1).join(' ')+', status '+(result.error?.code??result.status)+')')
+    return result.stdout.trim()
+  }
+  const command=(...args)=>adb('shell',...args)
+  const own=pid=>{
+    assert(Number.isSafeInteger(pid)&&pid>0)
+    if(command('pidof',appId)!==String(pid))throw new Unavailable('The benchmark lost its process')
+  }
+  return {adb,command,own,
+    reset() {
+      // This bridge only exists inside an exclusively owned installation
+      // whose randomly generated ID was absent before the run.
+      assert.match(appId,/^dev\.domport\.startup\.r[a-f0-9]{16,64}$/)
+      assert.equal(command('pm','clear',appId),'Success','Could not reset private trial data')
+    },
+    memory(pid,host,key,primed) {
+      own(pid)
+      const measure=id=>pss(command('dumpsys','meminfo','--local',String(id)))
+      const self=measure(pid)
+      const children=[]
+      // Android registers isolated renderer services under the embedding
+      // package. A provider-only filter misses these child processes.
+      // Keep the dump and process IDs in memory only.
+      let complete=self!==null
+      const ids=webChildren(command('dumpsys','activity','services',appId),appId,pid)
+      if(!ids||host==='webview'&&key==='settled'&&!ids.length||
+        (host!=='webview'||key==='idle'&& !primed)&&ids?.length)complete=false
+      if(ids)for(const id of ids) {
+        const value=measure(id)
+        if(value===null)complete=false
+        else children.push(value)
+      }
+      if(ids?.length){
+        const current=webChildren(command('dumpsys','activity','services',appId),appId,pid)
+        if(!current||current.length!==ids.length||current.some((id,i)=>id!==ids[i]))complete=false
+      }
+      own(pid)
+      return {self,children,complete}
+    },
+    tap(pid,x,y) {
+      own(pid)
+      if(!focused(command('dumpsys','window','displays'),appId))
+        throw new Unavailable('Only the focused benchmark activity can receive a tap')
+      // This is the center of the leftmost 64 CSS px, including any safe-area
+      // offset. Fail if the trial asks to interact outside the button area.
+      assert(Number.isInteger(x)&&Number.isInteger(y)&&x>12&&x<280&&y>12&&y<500,'Invalid input geometry')
+      command('input','-d','0','tap',String(x),String(y))
+    }
+  }
+}
+
+async function rehearsal(io,appId,artifact,run) {
+  assert.equal(io.command('getprop','ro.kernel.qemu'),'1')
+  assert.equal(io.command('getprop','ro.product.cpu.abi'),'arm64-v8a')
+  assert(!io.command('pm','list','packages',appId).split(/\r?\n/).includes('package:'+appId))
+  assert.match(io.adb('install','-t',artifact),/Success/)
+  try {
+    await run({launch:()=>assert.match(io.command('am','start','-n',appId+'/'+component),/^Starting: Intent/m)})
+  }finally{assert.match(io.adb('uninstall',appId),/Success/)}
+}
+
+export async function runAndroid({out,assets,sha,physical,appId,onBatch}) {
+  applicationId(appId)
+  assert.match(appId,/^dev\.domport\.startup\.r[a-f0-9]{16,64}$/)
+  const plan=JSON.parse(readFileSync(join(assets,'plan.json')))
+  assert.equal(plan.sha,sha)
+  assert.equal(plan.physical,physical)
+  const serial=physical?process.env.DOMPORT_ANDROID_DEVICE:process.env.ANDROID_SERIAL
+  if(physical) {
+    const device=inspectDevice('android')
+    if(!device.available)throw new Unavailable(device.reason)
+  }else assert.match(serial??'',/^emulator-\d+$/)
+  const io=bridge(serial,appId)
+  const nonce=randomBytes(32).toString('hex')
+  let next=0,received=0,child=0,remote
+  let pending=[]
+  async function handle(message) {
+    const {op,pid,data}=message
+    assert.equal(message.nonce.length,nonce.length)
+    assert(timingSafeEqual(Buffer.from(message.nonce),Buffer.from(nonce)))
+    if(op==='ready'){
+      assert.equal(child,0)
+      assert.equal(data.sha,sha)
+      assert.equal(data.count,plan.trials.length)
+      io.own(pid)
+      child=pid
+      assert.equal(data.emptyRoot,true,'Reused trial profile')
+      return {index:next}
+    }
+    assert(child>0&&pid===child)
+    if(op==='retired') {
+      assert.equal(data.count,next)
+      if(next===plan.trials.length)assert(!pending.length)
+      return {retired:true}
+    }
+    assert(next<plan.trials.length)
+    const trial=plan.trials[next]
+    assert.equal(op==='row'?data.trial.index:data.index,next)
+    if(op==='memory') {
+      assert(['idle','settled'].includes(data.key)&&trial.host===data.host)
+      return {measurement:io.memory(pid,trial.host,data.key,trial.scenario==='url-warm')}
+    }
+    if(op==='tap'){io.tap(pid,data.x,data.y);return {}}
+    assert.equal(op,'row')
+    assert.equal(data.sha,sha)
+    assert.deepEqual(data.trial,trial)
+    appendFileSync(join(out,'android-trials.jsonl'),JSON.stringify(data)+'\n',{mode:0o600})
+    pending.push(data)
+    received++
+    next++
+    if(plan.trials[next]?.cell!==trial.cell){
+      await onBatch(pending)
+      pending=[]
+    }
+    return {index:trial.index}
+  }
+  // Open the host end after launch. This uses a single forwarded local
+  // socket. No device request can select or connect to a host TCP port.
+  const endpoint='localabstract:dpbench.'+sha.slice(0,8)+'.'+appId.split('.').at(-1)
+  const {artifact,binary,archive}=await build({out,assets,sha,appId,nonce})
+  const execute=async session=>{
+    child=0
+    const index=next
+    await session.launch()
+    const timeout=performance.now()+90000
+    while(!child&&performance.now()<timeout){
+      const socket=createConnection({port:Number(remote),host:'127.0.0.1'})
+      socket.setTimeout(90000,()=>socket.destroy(new Unavailable('Timed out at startup record '+next)))
+      const reader=createInterface({input:socket,crlfDelay:Infinity})
+      try {
+        socket.write(nonce)
+        for await(const line of reader) {
+          assert(line.length<=262144)
+          const result=await handle(JSON.parse(line))
+          socket.write(JSON.stringify({ok:true,...result})+'\n')
+          if(result.retired){
+            assert.equal(next,index+1,'App did not complete one trial')
+            return
+          }
+        }
+      } catch(error){
+        if(child||!['ECONNRESET','EPIPE','ECONNREFUSED'].includes(error.code))throw error
+      } finally {
+        reader.close()
+        socket.destroy()
+      }
+      if(child)throw new Unavailable('Benchmark disconnected at startup record '+next)
+      await delay(200)
+    }
+    throw new Unavailable('Android benchmark did not announce readiness')
+  }
+  const run=async session=>{
+    remote=io.adb('forward','--no-rebind','tcp:0',endpoint)
+    assert.match(remote,/^\d+$/)
+    while(next<plan.trials.length) {
+      // A warm URL primes its own profile inside this fresh process.
+      // Process launch and private data reset precede the measured entry.
+      if(next)io.reset()
+      await execute(session)
+    }
+  }
+  try {
+    if(physical)await withPhysicalApp({platform:'android',appId,sha,artifact,activity:component},run)
+    else await rehearsal(io,appId,artifact,run)
+    return {binary,archive,count:received}
+  }finally{
+    if(/^\d+$/.test(remote??'')&&io.adb('forward','--list').split(/\r?\n/).some(s=>
+      s===serial+' tcp:'+remote+' '+endpoint))io.adb('forward','--remove','tcp:'+remote)
+  }
+}
