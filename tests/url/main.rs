@@ -294,6 +294,57 @@ fn provisional_click_and_clock(site: &Site) -> PortResult<()> {
     );
     assert_eq!(run.surface.traverse(1), Err(PortError::NotFound));
 
+    // A response head commits the history entry. Retrying a truncated
+    // body must replace that exact entry, even if the partial document
+    // pushed new same-document state before the retry.
+    for path in ["/interrupted", "/interrupted-state"] {
+        run.surface.load_url(&url("/folder/home"))?;
+        run.until(Kind::Complete)?;
+        let first = run.surface.load_url(&url(path))?;
+        let initial = run.until(Kind::Commit)?;
+        assert_eq!(initial.request, first);
+        assert_eq!(run.until(Kind::Failed)?.request, first);
+        let vm = run.surface.vm()?;
+        let before = vm.eval::<i32>("history.length")?;
+        if path.ends_with("-state") {
+            vm.eval::<()>("history.pushState({step:1},'', '#new')")?;
+            run.until(Kind::Fragment)?;
+        }
+        let retry = run.surface.retry()?;
+        let result = run.until(Kind::Complete)?;
+        assert_eq!((result.request, result.url), (retry, url(path)));
+        assert!(result.generation > initial.generation);
+        let vm = run.surface.vm()?;
+        assert_eq!(
+            vm.eval::<i32>("history.length")?,
+            before + i32::from(path.ends_with("-state"))
+        );
+        assert!(vm.eval::<bool>("document.title==='Body recovered'")?);
+        run.surface.traverse(-1)?;
+        assert_eq!(run.until(Kind::Complete)?.url, url("/folder/home"));
+    }
+
+    // The partial response is not the initiating page. Its restrictive
+    // CSP and referrer policy apply to its own forms, not a retry of the
+    // action previously allowed on the referring document.
+    run.surface.load_url(&url("/post-before"))?;
+    run.until(Kind::Complete)?;
+    run.surface
+        .vm()?
+        .eval::<()>("document.getElementById('post').click()")?;
+    let post = run.until(Kind::Commit)?;
+    assert_eq!(
+        (post.url, post.http_status),
+        (url("/interrupted-post"), 200)
+    );
+    assert_eq!(run.until(Kind::Failed)?.request, post.request);
+    let repeated = run.surface.retry()?;
+    let completed = run.until(Kind::Complete)?;
+    assert_eq!((completed.request, completed.http_status), (repeated, 200));
+    assert_eq!(completed.url, url("/interrupted-post"));
+    run.surface.traverse(-1)?;
+    assert_eq!(run.until(Kind::Complete)?.url, url("/post-before"));
+
     // Mobile callers pass process-independent uptime. A ten second timer in
     // the first response script must not be due on its registration turn.
     run.surface.load_url(&url("/timer"))?;
