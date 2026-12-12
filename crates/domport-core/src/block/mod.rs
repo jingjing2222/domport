@@ -225,7 +225,6 @@ fn hidden(tree: &Tree, node: &NodeSnapshot) -> bool {
                     .attributes
                     .get("type")
                     .is_some_and(|t| t.eq_ignore_ascii_case("hidden")))
-                || node.attributes.contains_key("hidden")
                 || tree.style(node.id, "display").eq_ignore_ascii_case("none")
         }
         NodeKind::Text(data) => data.is_empty(),

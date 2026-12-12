@@ -167,6 +167,7 @@ impl<A: DomAccess> TreeSink for Sink<A> {
                 metadata.duplicates.insert(id);
             }
             if name.ns != ns!(html) {
+                doc.parser_namespace(id, &name.ns);
                 metadata.namespaces.insert(id, name.ns.to_string());
             }
             Ok(id)
@@ -228,6 +229,17 @@ impl<A: DomAccess> TreeSink for Sink<A> {
 
     fn set_quirks_mode(&self, mode: QuirksMode) {
         self.metadata.borrow_mut().quirks = Some(mode);
+        self.apply(|doc| {
+            if doc.document_node() == self.root {
+                use selectors::context::QuirksMode as CssMode;
+                doc.parser_quirks(match mode {
+                    QuirksMode::Quirks => CssMode::Quirks,
+                    QuirksMode::LimitedQuirks => CssMode::LimitedQuirks,
+                    QuirksMode::NoQuirks => CssMode::NoQuirks,
+                });
+            }
+            Ok(())
+        });
     }
     fn add_attrs_if_missing(&self, target: &Handle, attrs: Vec<Attribute>) {
         self.apply(|doc| add_attrs(doc, target.id, attrs));
