@@ -434,13 +434,17 @@ impl Element for DomElement<'_> {
         name: &Atom,
         operation: &AttrSelectorOperation<&Atom>,
     ) -> bool {
-        if let NamespaceConstraint::Specific(ns) = ns
-            && !ns.0.is_empty()
-        {
-            return false;
-        }
-        self.attr(name.as_ref())
-            .is_some_and(|value| operation.eval_str(value))
+        let uri = match ns {
+            NamespaceConstraint::Any => None,
+            NamespaceConstraint::Specific(ns) => Some(ns.0.as_ref()),
+        };
+        let plain = self.attr(name.as_ref());
+        (uri.is_none_or(str::is_empty) && plain.is_some_and(|v| operation.eval_str(v)))
+            || (uri != Some("")
+                && self
+                    .trace
+                    .doc
+                    .namespaced_match(self.node.id, uri, name.as_ref(), |v| operation.eval_str(v)))
     }
     fn match_non_ts_pseudo_class(&self, p: &Pseudo, _: &mut MatchingContext<Html>) -> bool {
         let name = p.0.as_str();

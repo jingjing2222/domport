@@ -301,7 +301,7 @@ pub fn streaming() -> PortResult<()> {
     )?);
     assert!(vm.with_document(|d| Ok(!d.mutations().is_empty()))?);
     vm.execute(
-        r#"
+        r##"
         const ns = 'http://www.w3.org/2000/svg'
         for (const root of [document.querySelector('svg'), document.createElementNS(ns, 'svg')]) {
           root.innerHTML = '<circle></circle>'
@@ -311,10 +311,54 @@ pub fn streaming() -> PortResult<()> {
           root.insertAdjacentHTML('beforeend', '<rect/>')
           if (!(root.lastChild instanceof SVGElement)) throw Error('SVG adjacent fragment')
         }
+        const container = document.createElement('div')
+        container.innerHTML = '<svg viewBox="0 0 10 10"><use xlink:href="#my-id"></use></svg>'
+        const picture = container.firstChild
+        const xlink = 'http://www.w3.org/1999/xlink'
+        if (picture.getAttribute('viewBox') !== '0 0 10 10' || picture.hasAttribute('viewbox') ||
+            !picture.matches('[viewBox]') || picture.firstChild.getAttributeNS(xlink,'href') !== '#my-id' ||
+            !container.innerHTML.includes('xlink:href="#my-id"') || !picture.outerHTML.includes('viewBox="0 0 10 10"'))
+          throw Error('parsed SVG attribute case and namespace')
+        picture.setAttribute('viewBox', '0 0 3 4')
+        if (picture.getAttribute('viewBox') !== '0 0 3 4' || picture.getAttributeNames().length !== 1)
+          throw Error('foreign attribute replacement')
+        const observer = new MutationObserver(()=>{})
+        observer.observe(picture, {attributes:true, attributeOldValue:true})
+        picture.setAttributeNS('urn:a','x','A')
+        picture.setAttributeNS('urn:b','x','B')
+        picture.setAttributeNS(null,'x','C')
+        const duplicate = picture.cloneNode(true)
+        if (!duplicate.isEqualNode(picture) || duplicate.getAttributeNS('urn:a','x') !== 'A' ||
+            duplicate.getAttributeNS('urn:b','x') !== 'B' || duplicate.getAttributeNS(null,'x') !== 'C' ||
+            duplicate.getAttribute('x') !== 'A' || !duplicate.outerHTML.includes(' x="A" x="B" x="C"'))
+          throw Error('namespace-specific attribute identity')
+        picture.removeAttributeNS('urn:a','x')
+        if (picture.isEqualNode(duplicate) || picture.hasAttributeNS('urn:a','x') ||
+            picture.getAttributeNS('urn:b','x') !== 'B' || picture.getAttribute('x') !== 'B')
+          throw Error('independent namespace removal')
+        const records = observer.takeRecords()
+        if (records.length !== 4 || records[3].attributeNamespace !== 'urn:a' ||
+            records[3].attributeName !== 'x' || records[3].oldValue !== 'A')
+          throw Error('namespace-aware attribute observation')
+        picture.removeAttribute('x')
+        if (picture.hasAttributeNS('urn:b','x') || picture.getAttribute('x') !== 'C')
+          throw Error('plain name removal must remove only the first match')
+        picture.setAttributeNS('urn:a','p:test','value')
+        if (picture.getAttribute('p:test') !== 'value' || picture.getAttributeNS('urn:a','test') !== 'value' ||
+            !picture.matches('[*|test]')) throw Error('prefixed attribute and wildcard selector')
+        const gradient = document.createElementNS(ns, 'linearGradient')
+        document.querySelector('svg').appendChild(gradient)
+        if (gradient.nodeName !== 'linearGradient' || gradient.tagName !== 'linearGradient' ||
+            gradient.localName !== 'linearGradient' || !gradient.matches('linearGradient') ||
+            gradient.matches('lineargradient') || document.querySelector('linearGradient') !== gradient ||
+            !gradient.cloneNode().matches('linearGradient')) throw Error('SVG case-sensitive local name')
+        const prefixed = document.createElementNS(ns, 'v:foreignObject').cloneNode()
+        if (prefixed.nodeName !== 'v:foreignObject' || prefixed.localName !== 'foreignObject' ||
+            prefixed.prefix !== 'v' || !prefixed.matches('foreignObject')) throw Error('SVG qualified name')
         const foreign = document.createElementNS(ns,'foreignObject')
         foreign.innerHTML = '<p>html</p>'
         if (!(foreign.firstChild instanceof HTMLElement)) throw Error('HTML integration point')
-    "#,
+    "##,
     )?;
     let nested = Rc::new(Vm::new(Document::empty(NEXT, VP)?)?);
     let mut nested_loader = HtmlLoader::new(nested.clone(), BASE, Some("utf-8"))?;

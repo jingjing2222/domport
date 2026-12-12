@@ -126,7 +126,7 @@
   }
   // Schedule immediately, at the mutation's place among Promise reaction jobs.
   // Parser input has separate checkpoints, including nested document.write.
-  for (const name of ['insert','remove','setText','setAttribute','setStyle','setProperty','parse']) {
+  for (const name of ['insert','remove','setText','setAttribute','setAttributeNS','setStyle','setProperty','parse']) {
     const native = port[name]
     if (native) port[name] = (...args) => { const result = native(...args); collect(); return result }
   }
