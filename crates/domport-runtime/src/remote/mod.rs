@@ -4,7 +4,7 @@
 mod page;
 use crate::{
     contract::*,
-    navigation::{Action, History, Navigation},
+    navigation::{Action, EntryKey, History, Navigation},
     network::{Client, Options, Profile},
     policy::DocumentPolicy,
     storage::Database,
@@ -67,6 +67,7 @@ struct Pending {
     owner: DocumentPolicy,
     client: Client,
     input: Navigation,
+    target: Option<EntryKey>,
     committed: bool,
     waiting: Option<ResponsePart>,
 }
@@ -102,7 +103,7 @@ pub(crate) struct Controller {
     pending: Option<Pending>,
     current: Option<Committed>,
     settings: Option<Settings>,
-    retry: Option<Navigation>,
+    retry: Option<(Navigation, Option<EntryKey>)>,
     events: VecDeque<Observation>,
     pub(crate) now: u64,
 }
@@ -243,7 +244,13 @@ impl Controller {
     }
     pub fn retry(&mut self) -> PortResult<RequestId> {
         let input = match &self.retry {
-            Some(input) => input.clone(),
+            Some((input, target)) => {
+                let mut request = input.clone();
+                if let Some(key) = target {
+                    request.action = self.history()?.resolve(key)?;
+                }
+                request
+            }
             None => self.history()?.traversal(0)?,
         };
         self.start(input, true)
@@ -354,6 +361,7 @@ impl Controller {
         if input.action == Action::Replace && self.current.is_none() {
             input.action = Action::Push
         }
+        let target = history.pin(&input.action)?;
         client.start_with(input.resource(owner, id), options)?;
         self.cancel(0)?;
         self.retry = None;
@@ -363,6 +371,7 @@ impl Controller {
             owner: policy,
             client,
             input,
+            target,
             committed: false,
             waiting: None,
         });
@@ -394,9 +403,25 @@ impl Controller {
                 .connect(policy.clone(), &url, headers.clone())?,
         );
         let mut history = self.history()?;
-        let effective = pending
-            .client
-            .effective_navigation(pending.id, pending.input.action.clone())?;
+        let action = match &pending.target {
+            Some(key) => match history.resolve(key) {
+                Ok(action) => action,
+                Err(PortError::Stale) => {
+                    // A push truncated the forward list or evicted the
+                    // oldest entry. Never commit over its replacement.
+                    self.notify(
+                        pending.id,
+                        Kind::Cancelled,
+                        pending.input.url.to_string(),
+                        0,
+                    );
+                    return Ok(false);
+                }
+                Err(error) => return Err(error),
+            },
+            None => pending.input.action.clone(),
+        };
+        let effective = pending.client.effective_navigation(pending.id, action)?;
         history.commit(id, effective.clone(), &url)?;
         client.restore_history(history)?;
         let host = Host {
@@ -511,7 +536,7 @@ impl Controller {
                     }
                 }
                 Err(_) => {
-                    self.retry = Some(pending.input.clone());
+                    self.retry = Some((pending.input.clone(), pending.target.clone()));
                     self.notify(pending.id, Kind::Failed, pending.input.url.to_string(), 0);
                     if pending.committed
                         && let Some(c) = &mut self.current

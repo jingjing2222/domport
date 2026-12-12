@@ -227,6 +227,36 @@ fn provisional_click_and_clock(site: &Site) -> PortResult<()> {
     assert_eq!(run.until(Kind::Fragment)?.generation, restored.generation);
     assert_eq!(run.until(Kind::Complete)?.request, second);
 
+    // The selected B entry must survive pushState on C while Back is
+    // fetching B. Reapplying the original delta would overwrite C instead.
+    run.surface.load_url(&url("/folder/next"))?;
+    run.until(Kind::Complete)?;
+    let back = run.surface.traverse(-1)?;
+    assert_eq!(run.until(Kind::Start)?.request, back);
+    run.surface
+        .vm()?
+        .eval::<()>("history.pushState(null,'', '#new')")?;
+    run.until(Kind::Fragment)?;
+    let done = run.until(Kind::Complete)?;
+    assert_eq!((done.request, done.url), (back, url("/slow")));
+    run.surface.traverse(-1)?;
+    assert_eq!(run.until(Kind::Complete)?.url, url("/folder/home#state"));
+
+    // A forward traversal can lose its selected entry entirely when the
+    // current page pushes new state. It cannot overwrite the replacement.
+    let forward = run.surface.traverse(1)?;
+    assert_eq!(run.until(Kind::Start)?.request, forward);
+    run.surface
+        .vm()?
+        .eval::<()>("history.pushState(null,'', '#truncate')")?;
+    run.until(Kind::Fragment)?;
+    assert_eq!(run.until(Kind::Cancelled)?.request, forward);
+    assert_eq!(
+        run.surface.effective_url().unwrap(),
+        url("/folder/home#truncate")
+    );
+    assert_eq!(run.surface.traverse(1), Err(PortError::NotFound));
+
     // Mobile callers pass process-independent uptime. A ten second timer in
     // the first response script must not be due on its registration turn.
     run.surface.load_url(&url("/timer"))?;
