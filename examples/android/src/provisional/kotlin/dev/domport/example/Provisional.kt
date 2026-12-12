@@ -90,6 +90,7 @@ private class Replay(
                 val result = JSONObject().put("stale", stale).put("received", received.size)
                     .put("target", received.singleOrNull()?.viewId)
                     .put("generation", received.singleOrNull()?.generation)
+                    .put("scroll", scrollGeometry(activity))
                 File(activity.filesDir, "root.json").writeText(result.toString())
             }
         }
