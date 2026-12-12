@@ -55,11 +55,19 @@ impl Realm {
             .empty(self.policy.id(), self.viewport.get())?;
         doc.set_native_scroll(self.host.native_scroll)?;
         doc.set_web_font_scope(self.fonts.scope)?;
-        // Both network and signed pages share these light control defaults.
+        // Both network and signed pages share the browser's default stylesheet.
         // Author styles always win, even at zero specificity. The local render
         // API lets apps manage their own edge-to-edge viewport.
         let mut defaults = StyleSheet::parse(
             "body { margin: 8px }
+             p { margin: 1em 0 }
+             h1 { font-size: 2em; margin: .67em 0 }
+             h2 { font-size: 1.5em; margin: .83em 0 }
+             h3 { font-size: 1.17em; margin: 1em 0 }
+             h4 { font-size: 1em; margin: 1.33em 0 }
+             h5 { font-size: .83em; margin: 1.67em 0 }
+             h6 { font-size: .67em; margin: 2.33em 0 }
+             a[href] { color: #0000ee; text-decoration: underline }
              button, input, textarea, select { color: #000 }
              textarea:disabled, input:disabled { color: #545454 }
              select:disabled { color: #808080 }
@@ -70,6 +78,15 @@ impl Realm {
         );
         defaults.origin = Origin::UserAgent;
         doc.styles_mut()?.add_sheet(defaults);
+        // The Android system browser uses the platform sans family for
+        // unspecified HTML text. A declaration on html or any descendant
+        // overrides this default through the ordinary cascade.
+        #[cfg(target_os = "android")]
+        {
+            let mut generic = StyleSheet::parse("html { font-family: sans-serif }");
+            generic.origin = Origin::UserAgent;
+            doc.styles_mut()?.add_sheet(generic);
+        }
         let owner = Rc::downgrade(self);
         doc.set_reference_policy(move |destination, url| {
             owner

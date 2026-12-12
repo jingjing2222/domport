@@ -115,6 +115,50 @@ fn view(batch: &MountBatch, text: &str) -> NodeId {
 }
 
 #[test]
+fn browser_heading_paragraph_and_link_defaults_preserve_authored_styles() -> PortResult<()> {
+    let mut f = Fixture::new(URL)?;
+    let vm = f.page.vm()?;
+    vm.with_document(|doc| doc.set_native_scroll(true))?;
+    f.feed(
+        r#"<!doctype html><style>
+       body{color: #123456} h1 {height:38px} p{height:19px}
+       :where(.custom){font-size:13px;margin:3px 0;color:inherit}
+       </style><body><main><h1 id=title>Title</h1><p id=first>One</p>
+       <p id=second>Two</p><a href='/next' id=link>Next</a>
+       <a href='/next' class=custom id=override>Other</a>
+       <h2 class=custom id=small>Small</h2><p class=custom id=third>End</p></main>"#,
+        true,
+    )?;
+    let properties = vm.eval::<Vec<String>>(
+        r#"
+      ['title','first','second','link','override','small','third'].map(id=>{
+        const style=getComputedStyle(document.getElementById(id))
+        return [style.fontSize,style.marginTop,style.color].join('/')
+      })
+    "#,
+    )?;
+    assert_eq!(
+        properties,
+        [
+            "32px/21.44px/rgb(18, 52, 86)",
+            "16px/16px/rgb(18, 52, 86)",
+            "16px/16px/rgb(18, 52, 86)",
+            "16px/0px/rgb(0, 0, 238)",
+            "13px/3px/rgb(18, 52, 86)",
+            "13px/3px/rgb(18, 52, 86)",
+            "13px/3px/rgb(18, 52, 86)",
+        ]
+    );
+    let tops = vm.eval::<Vec<f64>>(r#"
+        ['title','first','second','link'].map(id=>document.getElementById(id).getBoundingClientRect().top)
+    "#)?;
+    for (observed, expected) in tops.iter().zip([21.44, 80.88, 115.88, 150.88]) {
+        assert!((observed - expected).abs() < 0.01, "{tops:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn browser_form_foregrounds_follow_cascade_and_enabled_state() -> PortResult<()> {
     let mut f = Fixture::new(URL)?;
     f.feed(
