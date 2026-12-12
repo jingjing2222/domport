@@ -175,13 +175,21 @@ impl Document {
     }
 
     pub(crate) fn allocate(&mut self, kind: NodeKind) -> PortResult<NodeId> {
+        self.allocate_with_extra(kind, 0)
+    }
+
+    pub(super) fn allocate_with_extra(
+        &mut self,
+        kind: NodeKind,
+        extra: usize,
+    ) -> PortResult<NodeId> {
         self.check()?;
         if self.next_id >= HEAD || self.tree.nodes.len() >= self.limits.nodes {
             return Err(PortError::Quota);
         }
         match &kind {
             NodeKind::Element(s) | NodeKind::Comment(s) | NodeKind::Text(s) => {
-                self.resize_strings(0, s.len())?
+                self.resize_strings(0, s.len().checked_add(extra).ok_or(PortError::Quota)?)?
             }
             _ => {}
         }
