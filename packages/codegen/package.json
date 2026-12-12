@@ -1,0 +1,12 @@
+{
+  "name": "@domport/codegen",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./native": "./src/native/index.mjs",
+    "./native/registration": "./src/native/registration.mjs"
+  },
+  "dependencies": { "typescript": "5.9.3" }
+}

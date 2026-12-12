@@ -1,0 +1,9 @@
+{
+  "name": "@domport/ios",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": { "./probe": { "types": "./probe.d.ts", "import": "./probe.js" } },
+  "dependencies": { "@domport/client": "workspace:*" }
+}
