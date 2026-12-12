@@ -1,7 +1,10 @@
 //! One document-thread owner for the DOM, synchronous layout and native diffs.
 //! Node handles are scoped by DocumentId. A detached subtree still has the same
 //! DOM identities, attributes and listeners, even if its views were destroyed.
+mod limits;
 mod tree;
+pub use limits::DomLimits;
+use limits::Usage;
 pub use tree::TextAppend;
 
 use crate::block::{BlockLayout, LayoutStats};
@@ -74,6 +77,8 @@ pub struct Document {
     next_id: NodeId,
     tree: Tree,
     listeners: Listeners,
+    limits: DomLimits,
+    usage: Usage,
     mutations: Vec<Mutation>,
     sequence: u64,
     layout: BlockLayout,
@@ -109,6 +114,8 @@ impl Document {
             next_id: 2,
             tree: Tree::default(),
             listeners: Listeners::default(),
+            limits: DomLimits::default(),
+            usage: Usage::default(),
             mutations: Vec::new(),
             sequence: 0,
             layout: BlockLayout::default(),
@@ -157,6 +164,7 @@ impl Document {
     /// Deliver to observers and style invalidation consumers at the document
     /// checkpoint. A native flush/ACK must never consume DOM observations.
     pub fn take_mutations(&mut self) -> Vec<Mutation> {
+        self.usage.journal = 0;
         std::mem::take(&mut self.mutations)
     }
 
@@ -174,6 +182,9 @@ impl Document {
     }
 
     fn record(&mut self, target: NodeId, kind: MutationKind) {
+        self.usage.journal += self.change_size(target, &kind);
+        debug_assert!(self.usage.journal <= self.limits.journal);
+        debug_assert!(self.mutations.len() < self.limits.records);
         self.sequence += 1;
         self.mutations.push(Mutation {
             sequence: self.sequence,
@@ -201,9 +212,11 @@ impl Document {
         priority: &str,
     ) -> PortResult<()> {
         self.require_element(node)?;
-        let styles = self.tree.styles.entry(node).or_default();
+        let mut styles = self.tree.styles.get(&node).cloned().unwrap_or_default();
         if styles.set_property(name, value, priority) {
             let serialized = styles.serialize();
+            self.attribute_room(node, "style", Some(&serialized))?;
+            self.tree.styles.insert(node, styles);
             self.store_attribute(node, "style".into(), Some(serialized));
         }
         Ok(())
