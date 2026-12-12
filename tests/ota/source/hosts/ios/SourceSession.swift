@@ -54,7 +54,7 @@ final class RuntimePlaygroundController: UIViewController {
         if !changed { before = card }
         phase = (changed ? "edited" : "shown") + String(page)
         control.setTitle(phase, for: .normal)
-        event("ready", ["phase": phase, "same": same, "class": NSStringFromClass(type(of: card)),
+        event("ready", ["phase": phase, "same": same, "class": String(describing: type(of: card)),
                         "x": rect.minX, "y": rect.minY, "w": rect.width, "h": rect.height, "scale": 1])
     }
 
