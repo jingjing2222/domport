@@ -86,7 +86,7 @@
   function base(){
     const raw=document.querySelector?.('base[href]')?.getAttribute('href')
     const href=current()
-    if (raw!=null) try {return new URL(raw,href).href}catch{}
+    if (raw!=null) try {const url=new URL(raw,href).href;return call('base',{url})}catch{}
     return href
   }
   const absolute=path=>new URL(path,base()).href
@@ -133,6 +133,11 @@
   }
   class Navigator {
     get userAgent(){return 'Domport/1.0'}
+    get appVersion(){return '1.0 (Domport)'}
+    get appName(){return 'Netscape'}
+    get appCodeName(){return 'Mozilla'}
+    get vendor(){return ''}
+    get product(){return 'Gecko'}
     get language(){return 'en-US'}
     get languages(){return Object.freeze(['en-US','en'])}
     get cookieEnabled(){return origin!=='null'}
@@ -151,7 +156,8 @@
     referrer:{get:()=>'',configurable:true},
     cookie:{get:()=>call('cookie'),set:value=>call('setCookie',{value:String(value)}),configurable:true}
   })
-  installFetch({call, requests, absolute, parse, stringify})
+  const codecs=installFetch({call, requests, absolute, parse, stringify})
+  installStorage({call,absolute,parse,stringify,...codecs})
   return function deliver(id,kind,value){
     const receiver=requests.get(id)
     if(!receiver)return
