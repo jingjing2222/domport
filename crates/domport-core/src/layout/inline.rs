@@ -11,7 +11,8 @@ pub(super) struct Lines {
 }
 
 impl Lines {
-    pub fn collect(plan: &mut [Plan], tree: &Tree, can_shape: bool) -> Self {
+    pub fn collect(plan: &mut [Plan], tree: &Tree, inputs: &mut Inputs<'_>) -> PortResult<Self> {
+        let can_shape = inputs.text.available();
         let mut lines = Self {
             member: vec![None; plan.len()],
             styles: HashMap::new(),
@@ -67,10 +68,43 @@ impl Lines {
                     _ => AlignContent::START,
                 };
                 let nowrap = matches!(tree.style(pid, "white-space"), "pre" | "nowrap");
+                // The collapsed separator belongs between inline atoms.
+                // Let the line breaker discard it at both edges of a wrap.
+                let mut gap = Size {
+                    width: taffy::style::LengthPercentage::length(0.),
+                    height: taffy::style::LengthPercentage::length(0.),
+                };
+                if can_shape
+                    && run.len() > 1
+                    && run[1..].iter().all(|&idx| plan[idx].space_before)
+                    && let Some(style) = tree.css(pid)
+                    && style.font_size() > 0.
+                {
+                    let text = Paragraph {
+                        text: " ".into(),
+                        family: style.get("font-family").into(),
+                        size: style.font_size(),
+                        width: 1_000_000.,
+                        locale: tree
+                            .ancestors(pid)
+                            .find_map(|a| tree.nodes[&a].attributes.get("lang"))
+                            .cloned()
+                            .unwrap_or_default(),
+                        rtl: style.get("direction") == "rtl",
+                        font_revision: inputs.revision,
+                    };
+                    let space = inputs.text.layout_styled(&text, style.font_style())?;
+                    let advance = space
+                        .clusters
+                        .first()
+                        .map_or(0., |glyph| (glyph.trailing - glyph.leading).abs());
+                    gap.width = taffy::style::LengthPercentage::length(advance);
+                }
                 lines.styles.insert(
                     key,
                     Style {
                         display: Display::Flex,
+                        gap,
                         direction,
                         justify_content,
                         align_items: AlignItems::CENTER,
@@ -94,7 +128,7 @@ impl Lines {
             }
             Self::prepare(&mut p.style);
         }
-        lines
+        Ok(lines)
     }
 
     pub fn prepare(style: &mut Style) {

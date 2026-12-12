@@ -142,7 +142,9 @@ pub(super) enum Content {
 }
 impl Content {
     pub fn text(data: &str, css: &ComputedStyle, locale: &str, revision: u64) -> Option<Self> {
-        if data.trim().is_empty()
+        if data
+            .bytes()
+            .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 12))
             && !matches!(css.get("white-space"), "pre" | "pre-wrap" | "break-spaces")
         {
             return None;

@@ -605,6 +605,54 @@ fn iframe_is_an_atomic_inline_box_with_intrinsic_dimensions_and_css_priority() -
 }
 
 #[test]
+fn inline_flow_collapses_an_intervening_space_without_starting_a_line_with_it() -> PortResult<()> {
+    let backend = crate::text::NativeTextBackend::new(|packet| {
+        if packet.ends_with(&[1, 0, 0, 0, 1, 0, 0, 0]) {
+            let mut bytes = b"DPL1".to_vec();
+            bytes.extend(&packet[4..12]);
+            let px = f32::to_bits;
+            for n in [
+                1,
+                0,
+                0,
+                px(5.),
+                px(18.),
+                px(14.),
+                1,
+                0,
+                px(5.),
+                0,
+                1,
+                3,
+                0,
+                1,
+                4,
+            ] {
+                bytes.extend(n.to_le_bytes())
+            }
+            bytes.extend(b"face");
+            Ok(bytes)
+        } else {
+            Ok(four_glyphs(packet))
+        }
+    });
+    let mut doc = parse(
+        "<!doctype html><div id=root style='width:90px'><a id=l>walk</a>  \n  <a id=r>road</a></div>",
+    )?;
+    doc.set_text_backend(Some(&backend))?;
+    let [parent, l, r] = ["root", "l", "r"].map(|key| find(&doc, key));
+    let separator = doc.children(parent)?[1];
+    approx(doc.frame(r)?, [45., 0., 40., 18.]);
+    assert_eq!(doc.frame(separator)?, Frame::default());
+    doc.set_style(parent, "width", "83px")?;
+    approx(doc.frame(r)?, [0., 18., 40., 18.]);
+    doc.remove_child(parent, separator)?;
+    approx(doc.frame(r)?, [40., 0., 40., 18.]);
+    assert_eq!(doc.frame(l)?.width, 40.);
+    Ok(())
+}
+
+#[test]
 fn inline_flow_uses_native_advances_when_wrapping_and_returns_to_block_or_grid() -> PortResult<()> {
     let backend = crate::text::NativeTextBackend::new(|packet| Ok(four_glyphs(packet)));
     let mut doc = parse(

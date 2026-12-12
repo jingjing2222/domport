@@ -88,6 +88,7 @@ struct Topology {
 struct Plan {
     id: NodeId,
     parent: Option<NodeId>,
+    space_before: bool,
     anchor: Option<NodeId>,
     order: i32,
     style: Style,
@@ -164,6 +165,7 @@ impl Engine {
         let mut plan = vec![Plan {
             id: 0,
             parent: None,
+            space_before: false,
             anchor: None,
             order: 0,
             style: Style {
@@ -185,6 +187,7 @@ impl Engine {
         let mut pending = vec![(root, 0_usize, lang, 1_usize, None::<usize>)];
         let mut depth = 1;
         let mut adjustable = vec![];
+        let mut pending_spaces = HashSet::new();
         while let Some((id, parent, language, level, mut fixed_block)) = pending.pop() {
             #[cfg(feature = "engine-probe")]
             crate::counters::record(|c| c.layout_visits += 1);
@@ -241,12 +244,15 @@ impl Engine {
                             .parent
                             .and_then(|n| tree.css(n))
                             .ok_or(PortError::Hierarchy)?;
-                        if value.trim().is_empty()
+                        if value
+                            .bytes()
+                            .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 12))
                             && !matches!(
                                 css.get("white-space"),
                                 "pre" | "pre-wrap" | "break-spaces"
                             )
                         {
+                            pending_spaces.insert(parent);
                             continue;
                         }
                         if inputs.text.available() {
@@ -286,6 +292,7 @@ impl Engine {
                 plan.push(Plan {
                     id,
                     parent: Some(plan[parent].id),
+                    space_before: pending_spaces.remove(&parent),
                     anchor,
                     style,
                     order,
@@ -309,7 +316,7 @@ impl Engine {
             self.topology.clear();
             return Ok(1);
         }
-        let lines = inline::Lines::collect(&mut plan, tree, inputs.text.available());
+        let lines = inline::Lines::collect(&mut plan, tree, inputs)?;
         // Each anonymous row adds at most one stack frame on a DOM edge.
         depth += lines.styles.len().min(depth);
         // Grid has the largest stack frames. Measurements of an unoptimized
