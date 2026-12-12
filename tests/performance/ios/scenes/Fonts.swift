@@ -155,7 +155,8 @@ func checkedBlob(_ hash: String, in assets: URL) throws -> Data {
         // WebKit can shape the whole canvas string with kerning disabled,
         // including across script boundaries. Keep the two shaping modes
         // separate and require the same full raster and advance in either.
-        func compare(_ candidate: UIFont, kerning: String) throws {
+        let loaded = item["loaded"] as? Bool == true
+        @MainActor func compare(_ candidate: UIFont, kerning: String) throws {
             var attributes: [NSAttributedString.Key: Any] = [.font: candidate, .foregroundColor: UIColor.black]
             if kerning == "none" { attributes[.kern] = 0 }
             let native = NSAttributedString(string: text, attributes: attributes)
@@ -173,20 +174,25 @@ func checkedBlob(_ hash: String, in assets: URL) throws -> Data {
             var evidence: JSONRow = ["names": names, "files": files, "size": size,
                                      "advance": advance, "kerning": kerning]
             if abs(advance-width) <= 1.0/64, !files.isEmpty && !files.contains("unavailable") {
-                var bitmap = Data(count: w*h*4)
-                try bitmap.withUnsafeMutableBytes { (data: UnsafeMutableRawBufferPointer) in
-                    guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-                          let ctx = CGContext(data: data.baseAddress, width: w, height: h, bitsPerComponent: 8,
-                                              bytesPerRow: w*4, space: colorSpace,
-                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue |
-                                                CGBitmapInfo.byteOrder32Big.rawValue) else { throw ProbeError.display }
-                    ctx.setAllowsFontSmoothing(false)
-                    ctx.textPosition = CGPoint(x: 2, y: h-y)
-                    CTLineDraw(line, ctx)
-                }
-                let pixels = Data(stride(from: 3, to: bitmap.count, by: 4).map { bitmap[$0] })
+                // Core Graphics owns the buffer through the synchronous draw.
+                // Keep CTLine and its attributed string on the same actor.
+                guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                      let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                                          bytesPerRow: w*4, space: space,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue |
+                                            CGBitmapInfo.byteOrder32Big.rawValue) else { throw ProbeError.display }
+                ctx.clear(CGRect(x: 0, y: 0, width: w, height: h))
+                ctx.setAllowsFontSmoothing(false)
+                ctx.textPosition = CGPoint(x: 2, y: h-y)
+                CTLineDraw(line, ctx)
+                ctx.flush()
+                guard let base = ctx.data else { throw ProbeError.display }
+                let bitmap = UnsafeRawBufferPointer(start: base, count: w*h*4)
+                var pixels = Data(capacity: w*h)
+                for i in stride(from: 3, to: bitmap.count, by: 4) { pixels.append(bitmap[i]) }
+                withExtendedLifetime(ctx) {}
                 evidence["pixelSHA256"] = fingerprint(pixels)
-                if pixels == mask && mask.contains(where: { $0 > 0 }) && item["loaded"] as? Bool == true {
+                if pixels == mask && mask.contains(where: { $0 > 0 }) && loaded {
                     let identity = Set(files).sorted().joined(separator: ",")
                     if matches[identity] == nil { matches[identity] = native }
                 }
@@ -199,7 +205,7 @@ func checkedBlob(_ hash: String, in assets: URL) throws -> Data {
         }
         let matched = matches.count == 1
         webRows.append(["pixelSHA256": fingerprint(mask), "width": w, "height": h, "advance": width,
-                        "ink": mask.contains(where: { $0 > 0 }), "loaded": item["loaded"] as? Bool == true,
+                        "ink": mask.contains(where: { $0 > 0 }), "loaded": loaded,
                         "fontSHA256": fingerprint(Data(css.utf8)), "fontWeight": weight, "italic": italic,
                         "matched": matched, "candidates": descriptors])
         if matched, let text = matches.values.first { observe(text) }
