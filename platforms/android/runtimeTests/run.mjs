@@ -1,3 +1,4 @@
+import { foreground, wakeEmulator } from '../../../examples/android/window.mjs'
 import { bridge } from './bridge.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -55,12 +56,9 @@ function button(xml, selector) {
   const [x,y,right,bottom] = bounds(xml, selector)
   tap((x+right)/2, (y+bottom)/2)
 }
-function capture(key) {
-  shell('uiautomator', 'dump', tmp)
-  const xml = net('exec-out', 'cat', tmp)
-  save(key + '.xml', xml)
-  assert(xml.includes('package="' + pkg + '"'))
-  assert(!/WebView/.test(xml))
+async function capture(key) {
+  const xml = await foreground(net, pkg, tmp, save, key)
+  assert(!xml.includes('WebView'))
   const png = adb('exec-out', 'screencap', '-p')
   assert.equal(png.readUInt32BE(), 0x89504e47)
   save(key + '.png', png)
@@ -86,6 +84,7 @@ async function run(variant, throwObserver = false) {
     assert.match(net('uninstall', pkg), /Success/)
   }
   assert.match(net('install', '-t', apk), /Success/)
+  wakeEmulator(net)
   save(key + 'launch.txt', shell('am', 'start', '-W', '-n', pkg + '/dev.domport.example.MainActivity',
     '--ez', 'capture', 'true', '--ez', 'variant', String(variant), '--ez', 'throwObserver', String(throwObserver),
     '--es', 'runner', runner.replace(/[^A-Za-z0-9_.-]/g, '_'),
@@ -106,26 +105,26 @@ async function run(variant, throwObserver = false) {
     throw new Error('Missing ' + type + ' after ' + rows.map(row => row.type).join(','))
   }
   const initial = await until('initial-idle')
-  const before = capture(key + 'first')
+  const before = await capture(key + 'first')
   const panel = /content-desc="Domport native panel"/
   const [x,y,right,bottom] = bounds(before, panel)
   const first = one(initial, 'render-first').data
   assert.deepEqual([right-x,bottom-y], [first.widthPx,first.heightPx])
   tap(x + point.x * first.density, y + point.y * first.density)
   const tapped = await until('render-idle')
-  const after = capture(key + 'updated')
+  const after = await capture(key + 'updated')
   const [u,v,r,b] = bounds(after, panel)
   const update = one(tapped, 'render-update').data
   assert.deepEqual([r-u,b-v], [update.widthPx,update.heightPx])
   button(after, /text="Reload"/i)
   await until('reload-idle')
   await until('stale-input')
-  const loaded = capture(key + 'reloaded')
+  const loaded = await capture(key + 'reloaded')
   const [l,t,w,h] = bounds(loaded, panel)
   assert.deepEqual([w-l,h-t],[right-x,bottom-y])
   button(loaded, /text="Dispose"/i)
   const events = await until('execution-complete')
-  assert(!capture(key + 'disposed').includes('Domport native panel'))
+  assert(!(await capture(key + 'disposed')).includes('Domport native panel'))
   assert.equal(events[0].type, 'execution-start')
   assert.equal(events.at(-1).type, 'execution-complete')
   assert.notEqual(events[0].data.documentThread, events[0].data.uiThread)
