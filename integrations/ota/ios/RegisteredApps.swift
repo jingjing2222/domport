@@ -16,15 +16,18 @@ import Domport
     private let channel: String
     private let config: () throws -> Data
     private let observer: DomportLaunchObserver?
+    private let confirmedCrash: (() throws -> String?)?
     private var hosts: [ObjectIdentifier: Binding] = [:]
     public var didPresent: ((DomportView, DomportDocumentRuntime, HostEvent) -> Void)?
 
     public init(_ services: any DomportServices, app: String, channel: String,
-                observer: DomportLaunchObserver? = nil, config: @escaping () throws -> Data) {
+                observer: DomportLaunchObserver? = nil, confirmedCrash: (() throws -> String?)? = nil,
+                config: @escaping () throws -> Data) {
         self.services = services
         self.app = app
         self.channel = channel
         self.observer = observer
+        self.confirmedCrash = confirmedCrash
         self.config = config
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(background),
@@ -50,8 +53,10 @@ import Domport
                   body["app"] as? String == app, body["channel"] as? String == channel else {
                 throw HostFailure(generation: view.generation, code: "domport.app.config")
             }
+            let crash = try confirmedCrash?()
             if let observer { try binding.runtime.observeStartup(observer) }
             try binding.runtime.registerApp(configJSON: data)
+            if let crash { try binding.runtime.confirmStartupCrash(appId: app, ticket: crash) }
             binding.registered = true
         }
         try view.open(app)

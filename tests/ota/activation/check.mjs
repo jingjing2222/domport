@@ -27,6 +27,19 @@ export function checkLaunches(snapshots, receipts) {
     const tap = receipts.find(v => v.type === 'tap' && v.generation === generation)
     assert(BigInt(view.monotonicNs) <= BigInt(timeNs) && BigInt(timeNs) < BigInt(tap.monotonicNs))
   }
+  assert.deepEqual(snapshots.map(row => row.splashRejected), [true, true])
+  assert.deepEqual(first.markers, [])
+  assert.deepEqual(next.markers.map(row => row.active), [true, false])
+  const presented = receipts.find(v => v.type === 'presented' && v.generation === 2)
+  const [issued, retired] = next.markers
+  for (const entry of next.markers) {
+    assert.deepEqual(Object.keys(entry).sort(), ['active', 'app', 'generation', 'surface', 'timeNs'])
+    assert.equal(entry.app, 'catalog')
+    assert.equal(entry.surface, presented.surfaceId)
+    assert.equal(entry.generation, 2)
+  }
+  assert(BigInt(first.timeNs) < BigInt(issued.timeNs) && BigInt(issued.timeNs) < BigInt(presented.monotonicNs))
+  assert(BigInt(presented.monotonicNs) <= BigInt(retired.timeNs) && BigInt(retired.timeNs) <= BigInt(next.timeNs))
   assert.equal(first.snapshot.staged, 2)
   assert.notEqual(first.snapshot.stable, 2)
   assert(first.snapshot.launches.every(v => v.version === 1))
@@ -53,6 +66,9 @@ export function checkRegistered(out, sha, platform, deployment) {
     assert.throws(() => checkLaunches(copy, receipts))
   }
   altered(rows => rows[1].process++)
+  altered(rows => { rows[1].splashRejected = false })
+  altered(rows => rows[1].markers.pop())
+  altered(rows => { rows[1].markers[0].generation = 1 })
   altered(rows => { rows[0].snapshot.stable = 2 })
   altered(rows => { rows[1].snapshot.launches = rows[1].snapshot.launches.filter(v => v.action !== 'bodyPresented') })
   const { requests, channel } = deployment

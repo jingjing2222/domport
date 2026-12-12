@@ -16,6 +16,7 @@ class RegisteredApps(
     private val app: String,
     private val channel: String,
     private val observer: DomportLaunchObserver? = null,
+    private val confirmedCrash: (() -> String?)? = null,
     private val config: () -> ByteArray,
 ) : DomportServices {
     private class Binding(val runtime: NativeRuntime, var registered: Boolean = false)
@@ -33,8 +34,10 @@ class RegisteredApps(
             val data = config().copyOf()
             val body = JSONObject(data.decodeToString(throwOnInvalidSequence = true))
             require(body.getString("app") == app && body.getString("channel") == this.channel)
+            val crash = confirmedCrash?.invoke()
             observer?.let { binding.runtime.observeStartup(it) }
-            binding.runtime.registerApp(data)
+            try { binding.runtime.registerApp(data) } finally { data.fill(0) }
+            crash?.let { binding.runtime.confirmStartupCrash(app, it) }
             binding.registered = true
         }
         host.open(app)

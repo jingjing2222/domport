@@ -22,12 +22,44 @@ import UIKit
         return try JSONSerialization.data(withJSONObject: payload)
     }
 
+    // Keep only lifecycle receipts. Neither marker material nor registration
+    // secrets leave their native owner.
+    nonisolated private static func marker(_ value: DomportLaunchMarker) throws {
+        precondition(!Thread.isMainThread)
+        if let ticket = value.ticket { precondition(ticket.utf8.count == 64) }
+        let path = URL.documentsDirectory.appendingPathComponent("markers.json")
+        var rows = (try? JSONSerialization.jsonObject(with: Data(contentsOf: path))) as? [[String: Any]] ?? []
+        rows.append(["app": value.appId, "generation": value.generation, "surface": String(value.surfaceId),
+                     "active": value.ticket != nil, "timeNs": String(DispatchTime.now().uptimeNanoseconds)])
+        try JSONSerialization.data(withJSONObject: rows).write(to: path, options: .atomic)
+    }
+
     static func services(_ defaults: any DomportServices) -> RegisteredApps {
-        let registered = RegisteredApps(defaults, app: "catalog", channel: "stable", config: registration)
+        let registered = RegisteredApps(defaults, app: "catalog", channel: "stable",
+                                        observer: marker, config: registration)
         registered.didPresent = { view, runtime, frame in
             snapshot(view, runtime, generation: frame.generation)
         }
         return registered
+    }
+
+    private static func rejectSplash(_ view: DomportView) -> Bool {
+        let window = view.window!
+        let rect = view.convert(view.bounds, to: window).intersection(window.bounds)
+        func hasBody() -> Bool { BodyPresentation.hasBody(view, viewport: rect, window: window) }
+        precondition(hasBody())
+        let original = view.subviews.map { ($0, $0.alpha) }
+        let label = UILabel(frame: CGRect(x: 0, y: 0, width: 120, height: 48))
+        label.text = "Loading"
+        label.backgroundColor = .white
+        view.addSubview(label)
+        original.forEach { $0.0.alpha = 0 }
+        precondition(label.window === window && rect.intersects(label.convert(label.bounds, to: window)))
+        let rejected = !hasBody()
+        label.removeFromSuperview()
+        original.forEach { $0.0.alpha = $0.1 }
+        precondition(hasBody())
+        return rejected
     }
 
     private static func snapshot(_ view: DomportView, _ runtime: DomportDocumentRuntime, generation: UInt64) {
@@ -43,7 +75,10 @@ import UIKit
                 return
             }
             let path = URL.documentsDirectory.appendingPathComponent("launches.jsonl")
-            let row: [String: Any] = ["generation": generation, "process": ProcessInfo.processInfo.processIdentifier,
+            let markers = URL.documentsDirectory.appendingPathComponent("markers.json")
+            let activity = (try? JSONSerialization.jsonObject(with: Data(contentsOf: markers))) as? [[String: Any]] ?? []
+            let row: [String: Any] = ["generation": generation, "markers": activity,
+                 "process": ProcessInfo.processInfo.processIdentifier, "splashRejected": rejectSplash(view),
                  "timeNs": String(DispatchTime.now().uptimeNanoseconds), "snapshot": value]
             let prior = (try? Data(contentsOf: path)) ?? Data()
             try! (prior + JSONSerialization.data(withJSONObject: row) + Data([10])).write(to: path, options: .atomic)

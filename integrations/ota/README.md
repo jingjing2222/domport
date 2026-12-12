@@ -8,7 +8,7 @@ Process startup replays confirmed decisions. Only explicit app entry calls
 ## Native registration
 
 The registration payload uses strict UTF-8 JSON. Construct it in native
-code, pass it to `runtime.registerApp(configJSON)` on the host, then call
+code, pass it to `runtime.registerApp(configJSON: data)` in Swift or `runtime.registerApp(data)` in Kotlin, then call
 `view.open("catalog")`. Never expose the payload to page or React Native
 JavaScript, package files, command manifests, console output or build logs.
 
@@ -44,6 +44,31 @@ completion is insufficient. The authenticated journal persists a confirmed
 failure first. If recovery itself is interrupted, the next operation retries
 quarantine under the catalog lock. A newer candidate or already-promoted
 stable release cannot be demoted by that retry.
+
+## React Native host
+
+Wrap the existing native `DomportServices` with `RegisteredApps`. Supply
+the permitted app ID and channel and a native configuration closure. The
+wrapper registers once for each attached SDK surface. A React prop with
+`kind: "app"`, `appId: "catalog"` and `channel: "stable"` opens it.
+An explicit reload starts another document on the same surface. The
+registration, account and keys remain private to the native code.
+
+The optional `observer` closure runs synchronously on the document thread.
+Connect it to private crash diagnostics. A `confirmedCrash` closure can
+return the ticket matched to a confirmed process crash for the same account
+before the first entry. Supply each report once. The wrapper queues native
+registration, crash confirmation and open in that order. The owning scene
+or activity tracks background transitions and disposal retires live markers.
+The native `readLaunchLog` callback supplies redacted launch history and the
+current bundled, stable and staged versions.
+
+Run `node tests/ota/activation/run.mjs --stage integration --platform ios --sha "$(git rev-parse HEAD)" --out /absolute/new-directory`
+from a clean checkout. Use `--platform android` with a dedicated emulator
+for the Android lane. Each lane executes the recovery and command tests,
+interrupts real mobile processes and runs a registered React Native app.
+The trace checks one process, two document entries and the exact ordering
+of crash marker retirement, native frames and the version transition.
 
 ## Native command controller
 

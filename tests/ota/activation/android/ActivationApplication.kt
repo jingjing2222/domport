@@ -1,12 +1,15 @@
 package dev.domport.example
 
 import android.content.ComponentCallbacks2
+import dev.domport.DomportLaunchMarker
 import dev.domport.DomportView
 import dev.domport.NativeRuntime
+import dev.domport.rejectSplash
 import dev.domport.rn.DomportServices
 import dev.domport.rn.RegisteredApps
 import java.io.File
 import java.security.SecureRandom
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** Compiled only into a fresh emulator package. No native secret is bundled. */
@@ -28,8 +31,22 @@ class ActivationApplication : DomportApplication() {
         return config.toString().encodeToByteArray()
     }
 
+    // Only issuance and retirement go in the isolated test trace.
+    private fun marker(value: DomportLaunchMarker) {
+        check(android.os.Looper.myLooper() != android.os.Looper.getMainLooper())
+        value.ticket?.let { check(it.length == 64) }
+        val file = File(filesDir, "markers.json")
+        val entries = if (file.exists()) JSONArray(file.readText()) else JSONArray()
+        entries.put(JSONObject().put("app", value.appId).put("generation", value.generation)
+            .put("surface", value.surfaceId.toString()).put("active", value.ticket != null)
+            .put("timeNs", System.nanoTime().toString()))
+        val tmp = File(filesDir, "markers.tmp")
+        tmp.writeText(entries.toString())
+        check(tmp.renameTo(file))
+    }
+
     override fun services(defaults: DomportServices): DomportServices {
-        val registered = RegisteredApps(defaults, "catalog", "stable", config = ::registration)
+        val registered = RegisteredApps(defaults, "catalog", "stable", observer = ::marker, config = ::registration)
         catalog = registered
         registered.didPresent = { view, runtime, frame -> snapshot(view, runtime, frame.generation) }
         return registered
@@ -46,7 +63,11 @@ class ActivationApplication : DomportApplication() {
                 else -> error("Unexpected reload")
             }
             if (ready) {
-                val row = JSONObject().put("generation", generation).put("timeNs", System.nanoTime().toString())
+                val file = File(filesDir, "markers.json")
+                val markers = if (file.exists()) JSONArray(file.readText()) else JSONArray()
+                val row = JSONObject().put("generation", generation).put("markers", markers)
+                    .put("timeNs", System.nanoTime().toString())
+                    .put("splashRejected", rejectSplash(view))
                     .put("process", android.os.Process.myPid()).put("snapshot", value)
                 File(filesDir, "launches.jsonl").appendText(row.toString() + "\n")
             } else view.postDelayed({ snapshot(view, runtime, generation) }, 80)
