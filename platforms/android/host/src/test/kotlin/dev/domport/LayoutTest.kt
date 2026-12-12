@@ -1,0 +1,33 @@
+package dev.domport
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Test
+
+class LayoutTest {
+    private fun packet(key: Long = 42, kind: Byte = 3, component: Float = 17f, mask: Byte = 24): ByteBuffer =
+        ByteBuffer.allocate(128).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(0x314d5044).putInt(1).putLong(7).putLong(1).putLong(0).putLong(1)
+            put(1).putLong(2).put(kind).put(mask).putLong(key)
+            for (value in listOf(1f, 0f, 0f, 1f, 12f, component)) putFloat(value)
+            flip()
+        }
+
+    @Test fun layoutFieldsRequireNegotiationAndValidateEveryComponent() {
+        val valid = packet()
+        assertThrows(IllegalArgumentException::class.java) { Dpm1.decode(valid) }
+        val batch = Dpm1.decode(valid, layout = true)
+        assertEquals(setOf(42L), batch.imageKeys())
+        assertEquals(listOf(1f, 0f, 0f, 1f, 12f, 17f), (batch.ops.single() as Op.Create).props.transform)
+        for (length in 0 until valid.remaining()) {
+            val prefix = valid.duplicate().apply { limit(length) }
+            assertThrows(IllegalArgumentException::class.java) { Dpm1.decode(prefix, layout = true) }
+        }
+        for (invalid in listOf(packet(key = 0), packet(key = -1), packet(kind = 1), packet(mask = 56),
+            packet(component = Float.NaN), packet(component = Float.POSITIVE_INFINITY))) {
+            assertThrows(IllegalArgumentException::class.java) { Dpm1.decode(invalid, layout = true) }
+        }
+    }
+}

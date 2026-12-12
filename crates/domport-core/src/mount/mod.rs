@@ -19,6 +19,20 @@ impl MountState {
     pub fn busy(&self) -> bool {
         self.pending.is_some()
     }
+    pub fn applied_node(&self, view: NodeId) -> Option<NodeId> {
+        self.applied.views.get(&view)?.node
+    }
+    pub fn applied_view(&self, node: NodeId) -> Option<NodeId> {
+        if self.applied_node(HOST_ROOT) == Some(node) {
+            return Some(HOST_ROOT);
+        }
+        let view = if node == HOST_ROOT {
+            u32::MAX as u64 + 1
+        } else {
+            node
+        };
+        (self.applied_node(view) == Some(node)).then_some(view)
+    }
 
     pub fn target(&self, revision: Revision, view: NodeId) -> PortResult<NodeId> {
         if revision == 0 || revision != self.revision {
@@ -255,6 +269,9 @@ fn patch(old: &Props, new: &Props) -> Props {
         // Absent patch fields mean preserve, so clearing needs explicit values.
         background: (old.background != new.background).then_some(new.background.unwrap_or(0)),
         text: (old.text != new.text).then(|| new.text.clone().unwrap_or_default()),
+        image: (old.image != new.image).then_some(new.image.unwrap_or(0)),
+        transform: (old.transform != new.transform)
+            .then_some(new.transform.unwrap_or(crate::layout::Affine::IDENTITY.0)),
     }
 }
 

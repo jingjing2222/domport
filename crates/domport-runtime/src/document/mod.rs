@@ -6,7 +6,7 @@ use crate::{
     policy::{DocumentPolicy, Resource},
     vm::Vm,
 };
-use domport_core::{dom::Document, text::NativeTextBackend};
+use domport_core::{dom::Document, layout::ImageBackend, text::NativeTextBackend};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
@@ -42,6 +42,7 @@ pub struct Surface {
     next_request: RequestId,
     current: Option<Active>,
     text: Option<NativeTextBackend>,
+    images: Option<ImageBackend>,
 }
 
 impl Surface {
@@ -56,6 +57,7 @@ impl Surface {
             next_request: 1,
             current: None,
             text: None,
+            images: None,
         })
     }
     pub fn id(&self) -> SurfaceId {
@@ -101,6 +103,16 @@ impl Surface {
         self.text = backend;
         Ok(())
     }
+    pub fn set_image_backend(&mut self, backend: ImageBackend) -> PortResult<()> {
+        if self.images.is_some() || self.current.is_some() {
+            return Err(PortError::Busy);
+        }
+        self.images = Some(backend);
+        Ok(())
+    }
+    pub fn layout_enabled(&self) -> bool {
+        self.images.is_some()
+    }
     pub fn resize(&mut self, viewport: Viewport) -> PortResult<()> {
         if !viewport.valid() {
             return Err(PortError::Invalid);
@@ -133,6 +145,9 @@ impl Surface {
         )?;
         if let Some(text) = &self.text {
             document.set_text_backend(Some(text))?;
+        }
+        if let Some(images) = &self.images {
+            document.set_image_backend(Some(images))?;
         }
         let policy = admit(document.identity())?;
         let vm = Rc::new(Vm::with_budget(

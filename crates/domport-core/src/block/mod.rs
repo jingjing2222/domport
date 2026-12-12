@@ -4,11 +4,13 @@ mod values;
 
 use crate::contract::*;
 use crate::dom::{HOST_ROOT, Tree};
+use crate::layout::{self, Inputs};
 use crate::mount::Scene;
-use crate::text::{NativeTextPort, ParagraphLayout};
+use crate::text::ParagraphLayout;
 use std::collections::HashMap;
 use std::rc::Rc;
-use values::{BoxStyle, Edges, color};
+pub(crate) use values::color;
+use values::{BoxStyle, Edges};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct LayoutStats {
@@ -22,6 +24,8 @@ pub(crate) struct BlockLayout {
     dirty: bool,
     body: Option<NodeId>,
     boxes: HashMap<NodeId, Block>,
+    pub(crate) complex: Option<layout::Engine>,
+    scanned: bool,
 }
 
 struct Block {
@@ -41,6 +45,9 @@ enum Task {
 
 impl BlockLayout {
     pub fn paragraph(&self, node: NodeId) -> Option<Rc<ParagraphLayout>> {
+        if let Some(engine) = &self.complex {
+            return engine.paragraph(node);
+        }
         self.boxes.get(&node)?.paragraph.clone()
     }
     pub fn stats(&self) -> LayoutStats {
@@ -52,6 +59,9 @@ impl BlockLayout {
 
     pub fn invalidate(&mut self, tree: &Tree, node: NodeId) {
         self.dirty = true;
+        if self.complex.is_none() && self.scanned && layout::required(tree, node) {
+            self.complex = Some(layout::Engine::default());
+        }
         // Width flows down, automatic block height flows up. Keep other
         // branches cached, including siblings that may only change position.
         for ancestor in tree.ancestors(node) {
@@ -65,15 +75,34 @@ impl BlockLayout {
         &mut self,
         tree: &Tree,
         body: Option<NodeId>,
-        viewport: Viewport,
-        text: &mut NativeTextPort,
-        font_revision: u64,
+        mut inputs: Inputs<'_>,
     ) -> PortResult<()> {
         self.body = body;
         let Some(root) = body else {
+            self.complex = None;
+            self.scanned = false;
             self.dirty = false;
             return Ok(());
         };
+        if !self.scanned {
+            self.scanned = true;
+            if tree.nodes.keys().any(|id| layout::required(tree, *id)) {
+                self.complex = Some(layout::Engine::default())
+            }
+        }
+        if inputs.native_scroll && self.complex.is_none() {
+            self.complex = Some(layout::Engine::default())
+        }
+        if let Some(engine) = &mut self.complex {
+            self.boxes.clear();
+            self.stats.passes += 1;
+            self.stats.visits += engine.update(tree, root, &mut inputs)? as u64;
+            self.dirty = false;
+            return Ok(());
+        }
+        let viewport = inputs.viewport;
+        let text = inputs.text;
+        let font_revision = inputs.revision;
         // The body may inherit its language from html, outside the box tree.
         let locale = tree
             .ancestors(root)
@@ -212,6 +241,9 @@ impl BlockLayout {
     }
 
     pub fn frame(&self, tree: &Tree, node: NodeId) -> Frame {
+        if let Some(engine) = &self.complex {
+            return engine.frame(node);
+        }
         // A removed or hidden ancestor makes even a previously cached box
         // non-observable to offsetWidth/getBoundingClientRect.
         let mut result = Frame::default();
@@ -254,6 +286,9 @@ impl BlockLayout {
     }
 
     pub fn scene(&self, tree: &Tree) -> Scene {
+        if let Some(engine) = &self.complex {
+            return engine.scene(tree);
+        }
         let Some(body) = self.body.filter(|n| self.boxes[n].visible) else {
             return Scene::default();
         };
@@ -301,6 +336,7 @@ impl BlockLayout {
                         frame: Some(frame),
                         background: layout.background,
                         text,
+                        ..Default::default()
                     },
                 );
                 if kind == ViewKind::Box && !node.children.is_empty() {
@@ -312,7 +348,7 @@ impl BlockLayout {
     }
 }
 
-fn hidden(tree: &Tree, node: &NodeSnapshot) -> bool {
+pub(crate) fn hidden(tree: &Tree, node: &NodeSnapshot) -> bool {
     match &node.kind {
         NodeKind::Element(name) => {
             matches!(

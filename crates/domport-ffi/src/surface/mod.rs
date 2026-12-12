@@ -208,7 +208,10 @@ pub unsafe extern "C" fn dp_flush(handle: DpHandle, out: *mut DpBuffer) -> DpSta
                 }
                 return Ok(DP_EMPTY as DpStatus);
             };
-            let buffer = match batch.encode().and_then(buffers::retain) {
+            let buffer = match batch
+                .encode_with_layout(surface.layout_enabled())
+                .and_then(buffers::retain)
+            {
                 Ok(buffer) => buffer,
                 Err(error) => {
                     // No lease reached the adapter. Keep the changes eligible

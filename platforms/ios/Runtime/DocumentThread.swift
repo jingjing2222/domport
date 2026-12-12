@@ -17,7 +17,7 @@ enum DocumentOutput: Sendable {
     case trust(DocumentTrust?)
     case request(RuntimeCall)
     case event(RuntimeEvent)
-    case batch(generation: UInt64, data: Data)
+    case batch(generation: UInt64, batch: MountBatch, images: [UInt64: DomportImage], byteCount: Int)
 }
 
 /// Only the inbox crosses threads. The surface, VM and all borrowed C pointers
@@ -107,6 +107,9 @@ private struct Session {
         guard check(status, "create") else { return false }
 #if canImport(DomportTextCore)
         guard check(DomportText.register(handle: handle), "text") else { return false }
+#endif
+#if canImport(DomportImageCore)
+        guard check(DomportImages.register(handle: handle), "layout") else { return false }
 #endif
         emit(.started(documentThread: pthread_mach_thread_np(pthread_self())))
         return true
@@ -229,8 +232,16 @@ private struct Session {
             return
         }
         emit(.released(generation: generation, byteCount: bytes.count))
-        awaitingAck = true
-        deliver(.batch(generation: generation, data: bytes))
+        do {
+            let decoded = try MountBatch.decode(bytes, layout: true)
+            let images = try DomportImages.prepare(decoded, handle: handle)
+            awaitingAck = true
+            deliver(.batch(generation: generation, batch: decoded, images: images, byteCount: bytes.count))
+        } catch {
+            let base = (try? MountBatch.decode(bytes, layout: true).base) ?? 0
+            _ = dp_ack(handle, generation, base, 0)
+            emit(.failed(generation: generation, operation: "layout", status: DP_INVALID))
+        }
     }
 
     mutating func close() {
