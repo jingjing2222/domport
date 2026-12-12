@@ -1,6 +1,7 @@
 #include "domport.h"
 #include <jni.h>
 #include "domport_extensions.h"
+#include "domport_images_android.h"
 #if __has_include("domport_text_android.h")
 #include "domport_text_android.h"
 #endif
@@ -27,7 +28,13 @@ JNIEXPORT jlong JNICALL JNI_METHOD(create)(JNIEnv *env, jclass cls, jlong surfac
     status = dp_register_android_text(env, handle);
     if (status != DP_OK) { dp_close(handle); return status; }
 #endif
+    status = dp_register_android_images(env, handle);
+    if (status != DP_OK) { dp_close(handle); return status; }
     return (jlong)handle;
+}
+JNIEXPORT jbyteArray JNICALL JNI_METHOD(image)(JNIEnv *env,jclass cls,jlong h,jlong generation,jlong key) {
+    NO_CLASS;
+    return dp_android_image_bytes(env,h,generation,key);
 }
 JNIEXPORT jint JNICALL JNI_METHOD(resize)(JNIEnv *env, jclass cls, jlong h,
                                          jfloat width, jfloat height, jfloat scale) {

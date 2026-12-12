@@ -9,6 +9,7 @@ pub mod abi {
 }
 pub mod buffers;
 pub mod extensions;
+pub mod images;
 pub mod remote;
 pub mod sources;
 pub mod surface;

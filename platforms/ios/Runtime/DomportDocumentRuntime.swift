@@ -121,14 +121,14 @@ public enum RuntimeEvent: Sendable {
                 break
             }
             onEvent?(event)
-        case let .batch(generation, data):
+        case let .batch(generation, batch, images, byteCount):
             let previous = host.revision
             do {
                 guard generation == host.generation else { throw MountError.stale }
-                let revision = try host.apply(data)
+                let revision = try host.apply(batch, images: images)
                 inbox.send(.ack(generation: generation, revision: revision, applied: true))
                 if !disposed {
-                    onEvent?(.mounted(generation: generation, revision: revision, byteCount: data.count))
+                    onEvent?(.mounted(generation: generation, revision: revision, byteCount: byteCount))
                 }
             } catch {
                 inbox.send(.ack(generation: generation, revision: previous, applied: false))

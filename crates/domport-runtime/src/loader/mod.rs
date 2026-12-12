@@ -21,6 +21,10 @@ mod tests;
 #[path = "../../../../tests/css/runtime.rs"]
 mod style_tests;
 
+#[cfg(test)]
+#[path = "../../../../tests/layout/runtime.rs"]
+mod layout_tests;
+
 impl DomAccess for Vm<Document> {
     fn with_dom<T>(&self, f: impl FnOnce(&mut Document) -> PortResult<T>) -> PortResult<T> {
         self.with_document(f)

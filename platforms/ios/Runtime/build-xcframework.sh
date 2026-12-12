@@ -18,6 +18,8 @@ if [[ -f crates/domport-ffi/src/text/domport_text.h && -f platforms/ios/Text/Dom
     cp crates/domport-ffi/src/text/domport_text.h "$headers/"
     echo 'module DomportTextCore { header "domport_text.h" export * }' >> "$headers/module.modulemap"
 fi
+cp crates/domport-ffi/src/images/domport_images.h "$headers/"
+echo 'module DomportImageCore { header "domport_images.h" export * }' >> "$headers/module.modulemap"
 cargo build --locked -p domport-ffi --target aarch64-apple-ios --target aarch64-apple-ios-sim \
     --profile "$cargo_profile"
 lib="$(cd "${CARGO_TARGET_DIR:-target}" && pwd)"

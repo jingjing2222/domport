@@ -36,6 +36,7 @@ private enum Scenario: String, CaseIterable {
     let hash: String
     let run: [String: String]
     var sequence = 0
+    private var records = Data()
     var scenario = "setup"
 
     init() throws {
@@ -67,8 +68,19 @@ private enum Scenario: String, CaseIterable {
         ]
         do {
             let bytes = try JSONSerialization.data(withJSONObject: event, options: [.sortedKeys])
-            print("DOMPORT_SWIFT_EVENT " + bytes.base64EncodedString())
+            records.append(bytes)
+            records.append(0x0a)
         } catch { Issue.record(error) }
+    }
+
+    func persist() throws {
+        // Xcode multiplexes test stdout and system diagnostics, even within
+        // one write. Save the actual ordered stream in this test's staging
+        // directory. A missing record must still fail the verifier.
+        guard run["capture"] == "extensions" else { return }
+        let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let file = directory.appendingPathComponent("../../../extension-events.jsonl")
+        try records.write(to: file, options: .withoutOverwriting)
     }
 }
 
@@ -263,5 +275,6 @@ private enum Scenario: String, CaseIterable {
     for scenario in Scenario.allCases { try await exercise(scenario, trace: trace) }
     trace.scenario = "complete"
     trace.record("execution-complete", ["exit": 0])
+    try trace.persist()
 }
 #endif
