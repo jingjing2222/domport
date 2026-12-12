@@ -72,6 +72,17 @@ try {
   const rows = await read(4)
   assert(!capture('disposed').includes('Provisional blue view'))
   verify(rows, sha)
+  // Exercise the Android posted-click queue separately from the UI tap.
+  adb('shell', 'am', 'start', '-S', '-W', '-n', pkg + '/dev.domport.example.MainActivity', '--ez', 'testStaleRoot', 'true')
+  let root
+  const deadline = Date.now() + 20000
+  while (!root && Date.now() < deadline) {
+    const text = net('exec-out', 'run-as', pkg, 'cat', 'files/root.json')
+    if (text.startsWith('{') && text.endsWith('}')) root = JSON.parse(text)
+    else await delay(100)
+  }
+  assert.deepEqual(root, { stale: 0, received: 1, target: 1, generation: 3 })
+  save('root.json', JSON.stringify(root))
   save('result.json', JSON.stringify({ sha, apkHash, status: 'PASS', evidence: 'trace.jsonl', engine: 'contract', provisional: true }, null, 2))
   console.log('Provisional Android ViewGroup, one object, one real input at view 2, 300 to 200 CSS px, removed', sha)
 } finally {

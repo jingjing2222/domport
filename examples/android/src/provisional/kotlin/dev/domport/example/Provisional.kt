@@ -3,6 +3,9 @@ package dev.domport.example
 import android.app.Activity
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
+import android.os.SystemClock
+import android.view.MotionEvent
+import java.nio.ByteOrder
 import android.view.View
 import android.widget.TextView
 import dev.domport.DomportView
@@ -30,12 +33,16 @@ private class Replay(
 
     override fun start() {
         trace.writeText("")
+        if (activity.intent.getBooleanExtra("testStaleRoot", false)) {
+            host.post { verifyRootReplacement() }
+            return
+        }
         host.commitGeneration(7, 1)
         host.onTap = { event ->
+            tap = event
+            taps++
+            record("tap")
             if (host.revision == 1L && event.viewId == 2L) {
-                tap = event
-                taps++
-                record("tap")
                 host.applyBatch(ByteBuffer.wrap(buffers[1]))
                 status.text = "Updated the same view"
             }
@@ -52,6 +59,42 @@ private class Replay(
         }
     }
 
+    /** A separate lifecycle regression. Never append synthetic touches to the
+     * real tap trace. Each replacement gets a new generation in its DPM1 header. */
+    private fun verifyRootReplacement() {
+        val received = mutableListOf<NativeTap>()
+        host.onTap = { received.add(it) }
+        fun replace(generation: Long) {
+            host.commitGeneration(7, generation)
+            val first = ByteBuffer.wrap(buffers.first().copyOf()).order(ByteOrder.LITTLE_ENDIAN)
+            first.putLong(16, generation)
+            host.applyBatch(first)
+        }
+        fun dispatch(action: Int) {
+            val now = SystemClock.uptimeMillis()
+            val event = MotionEvent.obtain(now, now, action, host.width - 4f, host.height - 4f, 0)
+            try { host.dispatchTouchEvent(event) } finally { event.recycle() }
+        }
+        replace(1)
+        dispatch(MotionEvent.ACTION_DOWN)
+        dispatch(MotionEvent.ACTION_UP) // Android posts its click to the UI queue.
+        replace(2)
+        dispatch(MotionEvent.ACTION_DOWN)
+        replace(3)
+        dispatch(MotionEvent.ACTION_UP) // No matching DOWN in generation 3.
+        host.post {
+            val stale = received.size
+            dispatch(MotionEvent.ACTION_DOWN)
+            dispatch(MotionEvent.ACTION_UP)
+            host.post {
+                val result = JSONObject().put("stale", stale).put("received", received.size)
+                    .put("target", received.singleOrNull()?.viewId)
+                    .put("generation", received.singleOrNull()?.generation)
+                File(activity.filesDir, "root.json").writeText(result.toString())
+            }
+        }
+    }
+
     override fun finish() {
         if (host.revision == 2L) {
             host.applyBatch(ByteBuffer.wrap(buffers[2]))
@@ -63,13 +106,14 @@ private class Replay(
     private fun record(type: String) {
         val position = IntArray(2)
         child.getLocationOnScreen(position)
+        val input = tap.takeIf { type == "tap" }
         val event = JSONObject()
             .put("type", type).put("sequence", ++sequence).put("monotonicNs", System.nanoTime().toString())
             .put("sha", activity.intent.getStringExtra("buildSha") ?: "local")
             .put("runner", activity.intent.getStringExtra("runner") ?: "local")
             .put("engine", "contract").put("adapter", "android-view").put("bundleSha256", hash)
-            .put("surfaceId", host.surfaceId.toString()).put("generation", host.generation.toString())
-            .put("requestId", JSONObject.NULL).put("elementId", "2")
+            .put("surfaceId", (input?.surfaceId ?: host.surfaceId).toString()).put("generation", (input?.generation ?: host.generation).toString())
+            .put("requestId", JSONObject.NULL).put("elementId", (input?.viewId ?: 2L).toString())
             .put("device", Build.MODEL).put("osBuild", Build.FINGERPRINT)
             .put("origin", "domport-fixture://contracts")
         val data = JSONObject()

@@ -116,6 +116,10 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private fun clearViews() {
         tree?.let { extensions?.close(it.generation) }
         views.values.forEach { view ->
+            // The surface survives document replacement. Android may already
+            // have posted a PerformClick to this view for the old document.
+            view.cancelPendingInputEvents()
+            view.isPressed = false
             view.setOnClickListener(null)
             view.setOnTouchListener(null)
         }
@@ -149,10 +153,17 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
                 MotionEvent.ACTION_DOWN -> { touch = null; downRevision = revision }
                 MotionEvent.ACTION_CANCEL -> { touch = null; downRevision = null }
                 MotionEvent.ACTION_UP -> {
+                    val start = downRevision
+                    downRevision = null
+                    if (start == null || start != revision || owner !== tree) {
+                        view.isPressed = false
+                        touch = null
+                        return@setOnTouchListener true
+                    }
                     val location = IntArray(2)
                     getLocationOnScreen(location)
                     val scale = resources.displayMetrics.density
-                    touch = NativeTap(surfaceId, generation, downRevision ?: revision, id,
+                    touch = NativeTap(surfaceId, generation, start, id,
                         (event.rawX - location[0]) / scale, (event.rawY - location[1]) / scale,
                         event.eventTime * 1_000_000L)
                 }
@@ -230,6 +241,8 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
                 }
                 is Op.Destroy -> {
                     val view = views.remove(id)!!
+                    view.cancelPendingInputEvents()
+                    view.isPressed = false
                     view.setOnClickListener(null)
                     view.setOnTouchListener(null)
                     params.remove(id)

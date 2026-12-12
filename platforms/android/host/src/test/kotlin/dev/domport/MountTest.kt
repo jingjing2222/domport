@@ -67,6 +67,20 @@ class MountTest {
             Op.Update(1, Props(null, 0x0000ffff, null))), 1f).commit()
         assertEquals(2L, tree.revision)
     }
+    @Test fun absoluteOverflowAfterAncestorMoveCannotChangeTheRevision() {
+        val tree = MountTree(7, 1)
+        fun position(x: Float) = Props(CssFrame(x, 0f, 10f, 10f), null, null)
+        val near = position(700_000_000f)
+        val parent = Op.Create(2, ViewKind.BOX, empty)
+        val child = Op.Create(3, ViewKind.BOX, near)
+        val neighbor = Op.Create(4, ViewKind.BOX, near)
+        tree.Transaction(tx(0, parent, child, neighbor, Op.Insert(2, 1, 0, false),
+            Op.Insert(3, 2, 0, false), Op.Insert(4, 1, 1, false)), 1f).commit()
+        reject { tree.Transaction(tx(1, Op.Update(2, near)), 1f) }
+        reject { tree.Transaction(tx(1, Op.Insert(2, 4, 0, true)), 1f) }
+        assertEquals(1L, tree.revision)
+        tree.Transaction(tx(1, Op.Update(2, position(20f))), 1f).commit()
+    }
     @Test fun edgeRoundingIncludesNegativeHalves() {
         assertEquals(788, pixel(300f, 2.625f))
         assertEquals(525, pixel(200f, 2.625f))
