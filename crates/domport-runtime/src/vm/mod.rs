@@ -39,6 +39,7 @@ struct Realm {
 pub struct Vm<D: DocumentPort + 'static> {
     realm: RefCell<Option<Realm>>,
     revoked: Cell<bool>,
+    entered: Cell<bool>,
     document: Rc<RefCell<D>>,
     id: DocumentId,
     diagnostics: Rc<RefCell<Vec<String>>>,
@@ -79,6 +80,7 @@ impl<D: DocumentPort + 'static> Vm<D> {
         let budget = TurnBudget::install(&runtime, limits.turn_timeout);
         Ok(Self {
             revoked: Cell::new(false),
+            entered: Cell::new(false),
             realm: RefCell::new(Some(Realm {
                 dispatch,
                 context,
@@ -118,6 +120,17 @@ impl<D: DocumentPort + 'static> Vm<D> {
         }
         result
     }
+    /// Only a pristine realm may receive lexical host grants. A failed script
+    /// can already have run arbitrary code, so it consumes its first turn too.
+    pub(crate) fn first_turn<T>(
+        &self,
+        run: impl for<'js> FnOnce(&Ctx<'js>) -> rquickjs::Result<T>,
+    ) -> PortResult<T> {
+        if self.entered.get() {
+            return Err(PortError::Denied);
+        }
+        self.turn(run)
+    }
     /// Never export the bridge to author code. Trusted, in-crate integrations
     /// install a scoped function or execute a module through this boundary.
     pub(crate) fn turn<T>(
@@ -134,6 +147,7 @@ impl<D: DocumentPort + 'static> Vm<D> {
             {
                 return Err(PortError::Stale);
             }
+            self.entered.set(true);
             let _turn = realm.budget.enter();
             realm.context.with(|ctx| {
                 let result = run(&ctx).catch(&ctx).map_err(exception);
