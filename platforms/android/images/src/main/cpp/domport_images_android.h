@@ -45,7 +45,8 @@ static inline DpStatus dp_register_android_images(JNIEnv *env,DpHandle handle) {
         (*env)->ExceptionClear(env);
         return DP_INCOMPATIBLE;
     }
-    return dp_enable_layout(handle,(DpImageBackend){env,dp_android_inspect_image});
+    DpStatus status = dp_enable_layout(handle,(DpImageBackend){env,dp_android_inspect_image});
+    return status == DP_OK ? dp_enable_clipping(handle) : status;
 }
 
 /* On every successful lease the release follows the copy, including OOM. */

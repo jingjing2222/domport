@@ -24,6 +24,7 @@ internal class ScrollCoordinator(
     private var plan: InputPlan? = null
     private val scrolls = mutableMapOf<Long, NativeViewport>()
     private var nativeCancelled = false
+    private var overflowTarget: View? = null
 
     fun container(id: Long) = scrolls[id]?.content
     private var pins = emptyMap<Long, List<InputPlan.Row>>()
@@ -55,9 +56,10 @@ internal class ScrollCoordinator(
         target = 0
         intercept = false
         nativeCancelled = false
+        overflowTarget = null
         scrolls.clear()
         host.allowsTouches = true
-        host.clipChildren = false
+        applyCssClip(host, 0)
         plan = null
         pins = emptyMap()
         ids.clear()
@@ -102,7 +104,7 @@ internal class ScrollCoordinator(
             if (id !in next.rows) {
                 val view = views[id]
                 if (view is NativeBox) {
-                    view.clipChildren = false
+                    applyCssClip(view, 0)
                     view.allowsTouches = true
                 } else if (prior?.rows?.get(id)?.skipHit == true) view?.isClickable = true
                 if (id == active) stop(false)
@@ -116,7 +118,7 @@ internal class ScrollCoordinator(
                 if (row.skipHit || prior?.rows?.get(id)?.skipHit == true) view.isClickable = !row.skipHit
                 continue
             }
-            view.clipChildren = row.flags and 48 != 0
+            applyCssClip(view, (row.flags ushr 4) and 3)
             view.allowsTouches = !row.skipHit
             if (row.limit(0, density) == 0 && row.limit(1, density) == 0) continue
             val viewport = scrolls.getOrPut(id) { NativeViewport(id, view) }
@@ -223,10 +225,10 @@ internal class ScrollCoordinator(
     }
 
     /** Reverse paint order with per-ancestor inverse transforms and offsets. */
-    private fun hit(view: View, x: Float, y: Float): Long? {
+    private fun hit(view: View, x: Float, y: Float, down: Boolean): Long? {
         val id = ids[view] ?: return null
         val row = plan?.rows?.get(id)
-        if (view.visibility != View.VISIBLE || row?.skipHit == true) return null
+        if (view.visibility != View.VISIBLE) return null
         val insideX = x >= 0 && x < view.width
         val insideY = y >= 0 && y < view.height
         val clip = row?.flags ?: 0
@@ -242,9 +244,42 @@ internal class ScrollCoordinator(
                 if (!child.matrix.invert(inverse)) continue
                 inverse.mapPoints(point)
             }
-            hit(child, point[0], point[1])?.let { return it }
+            hit(child, point[0], point[1], down)?.let {
+                if (down && (!insideX || !insideY)) overflowTarget = views[it]
+                return it
+            }
         }
-        return if (insideX && insideY) id else null
+        return if (insideX && insideY && row?.skipHit != true) id else null
+    }
+
+    /** ViewGroup rejects points outside a child before checking that child's
+     * descendants, even with clipChildren disabled. Only for visible overflow,
+     * forward the original contact to the native target in its current local
+     * coordinates. It retains its usual press, cancellation and click logic. */
+    private fun deliver(event: MotionEvent, native: (MotionEvent) -> Boolean): Boolean {
+        val recipient = overflowTarget ?: return native(event)
+        val path = mutableListOf<View>()
+        var view = recipient
+        while (view !== host) {
+            path.add(view)
+            view = view.parent as? View ?: return true
+        }
+        val local = MotionEvent.obtain(event)
+        try {
+            for (child in path.asReversed()) {
+                val parent = child.parent as View
+                local.offsetLocation((parent.scrollX - child.left).toFloat(), (parent.scrollY - child.top).toFloat())
+                if (!child.matrix.isIdentity) {
+                    val inverse = Matrix()
+                    if (!child.matrix.invert(inverse)) {
+                        local.action = MotionEvent.ACTION_CANCEL
+                        break
+                    }
+                    local.transform(inverse)
+                }
+            }
+            return recipient.dispatchTouchEvent(local)
+        } finally { local.recycle() }
     }
 
     private fun owner(delta: Float): Long {
@@ -277,8 +312,9 @@ internal class ScrollCoordinator(
         if (phase != 1 && pointer !in contacts) return
         val x = event.getX(index)
         val y = event.getY(index)
-        val view = hit(host, x, y) ?: 1L
-        if (phase == 1 && event.getPointerId(index) == primary) target = view
+        val initial = phase == 1 && event.getPointerId(index) == primary
+        val view = hit(host, x, y, initial) ?: if (phase == 1) return else 1L
+        if (initial) target = view
         val device = when (event.getToolType(index)) {
             MotionEvent.TOOL_TYPE_MOUSE -> 3
             MotionEvent.TOOL_TYPE_STYLUS, MotionEvent.TOOL_TYPE_ERASER -> 2
@@ -314,6 +350,8 @@ internal class ScrollCoordinator(
             velocity?.recycle()
             velocity = VelocityTracker.obtain()
             primary = event.getPointerId(index)
+            target = 0
+            overflowTarget = null
             startX = event.x
             startY = event.y
             lastX = startX
@@ -345,7 +383,7 @@ internal class ScrollCoordinator(
                             // without turning into a native PerformClick on up.
                             nativeCancelled = true
                             val cancellation = MotionEvent.obtain(event)
-                            try { cancellation.action = MotionEvent.ACTION_CANCEL; native(cancellation) }
+                            try { cancellation.action = MotionEvent.ACTION_CANCEL; deliver(cancellation, native) }
                             finally { cancellation.recycle() }
                         }
                     }
@@ -374,14 +412,15 @@ internal class ScrollCoordinator(
             }
             MotionEvent.ACTION_CANCEL -> { cancel(event.eventTime * 1_000_000L); stop(true) }
         }
-        val consumed = intercept || nativeCancelled
+        val consumed = intercept || nativeCancelled || deliver(event, native)
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             primary = -1
+            overflowTarget = null
             velocity?.recycle()
             velocity = null
             intercept = false
             nativeCancelled = false
         }
-        return consumed || native(event)
+        return consumed
     }
 }

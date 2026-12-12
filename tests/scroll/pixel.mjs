@@ -38,6 +38,17 @@ export function pixel(path, x, y) {
   return Array.from(raw.subarray(index, index + 3))
 }
 
+export function overflowPixels(first, originX, originY, scale) {
+  const sample = (x, y) => pixel(first, Math.round(originX + x * scale), Math.round(originY + y * scale))
+  const nested = sample(85, 170)
+  const card = sample(120, 264)
+  const below = sample(120, 300)
+  assert.deepEqual(nested, [244, 162, 97], 'The visible child was hidden with its parent')
+  assert.deepEqual(card, [21, 85, 207], 'Horizontal overflow was clipped')
+  assert.deepEqual(below, [200, 228, 231], 'The transformed card covered the lower strip')
+  return { nested, card, below }
+}
+
 export function stickyPixels(first, final, x, y) {
   const colors = [first, final].map(file => pixel(file, Math.round(x), Math.round(y)))
   for (const color of colors) assert.deepEqual(color, [32, 49, 89], 'Pinned view is obscured')

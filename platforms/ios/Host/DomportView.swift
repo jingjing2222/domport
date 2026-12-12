@@ -1,6 +1,64 @@
 #if canImport(UIKit)
 import UIKit
 
+@MainActor private final class OverflowBox: UIView {
+    var clipAxes: UInt8 = 0
+    var allowsDirectHit = true
+
+    func refreshClip() {
+        clipsToBounds = clipAxes == 3
+        guard clipAxes == 1 || clipAxes == 2 else {
+            layer.mask = nil
+            return
+        }
+        // A one-axis clip extends through the visible plane on the other
+        // axis. Convert it into local space so translated and scaled boxes
+        // do not clip at the edges of their untransformed frame.
+        let canvas: UIView = window ?? superview ?? self
+        let visible = convert(canvas.bounds, from: canvas)
+        let plane = visible.isInfinite || visible.isNull ? bounds : bounds.union(visible)
+        let mask = layer.mask ?? CALayer()
+        mask.backgroundColor = UIColor.black.cgColor
+        mask.frame = clipAxes == 1
+            ? CGRect(x: bounds.minX, y: plane.minY, width: bounds.width, height: plane.height)
+            : CGRect(x: plane.minX, y: bounds.minY, width: plane.width, height: bounds.height)
+        layer.mask = mask
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        refreshClip()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        refreshClip()
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, isUserInteractionEnabled, alpha > 0.01 else { return nil }
+        if bounds.contains(point) {
+            let hit = super.hitTest(point, with: event)
+            return hit === self && !allowsDirectHit ? nil : hit
+        }
+        if clipAxes & 1 != 0 && (point.x < bounds.minX || point.x >= bounds.maxX) { return nil }
+        if clipAxes & 2 != 0 && (point.y < bounds.minY || point.y >= bounds.maxY) { return nil }
+        for child in subviews.reversed() {
+            if let hit = child.hitTest(child.convert(point, from: self), with: event) { return hit }
+        }
+        return nil
+    }
+}
+
+@MainActor func applyCSSClip(_ view: UIView, _ axes: UInt8) {
+    guard let box = view as? OverflowBox else {
+        view.clipsToBounds = axes == 3
+        return
+    }
+    box.clipAxes = axes
+    box.refreshClip()
+}
+
 /// One document surface. The document engine owns semantics and CSS geometry.
 /// This view owns the last successfully applied UIKit transaction.
 @MainActor public final class DomportView: UIView, DocumentHost, UIGestureRecognizerDelegate {
@@ -33,6 +91,20 @@ import UIKit
         (mountedView(id: id) as? EditorBox)?.input
     }
     func installEditors(_ plan: EditorPlan) throws { try editors?.apply(plan) }
+
+    private var allowsDirectHit = true
+
+    // A child may override inherited pointer-events or visibility.
+    func setDirectHit(_ view: UIView, enabled: Bool) {
+        if let box = view as? OverflowBox { box.allowsDirectHit = enabled }
+        else if view === self { allowsDirectHit = enabled }
+        else { view.isUserInteractionEnabled = enabled }
+    }
+
+    public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self && !allowsDirectHit ? nil : hit
+    }
 
     func inputId(_ starting: UIView?) -> UInt64? {
         var current = starting
@@ -212,7 +284,7 @@ import UIKit
     private func makeView(_ kind: ViewKind) -> UIView {
         let view: UIView
         switch kind {
-        case .box: view = UIView()
+        case .box: view = OverflowBox()
         case .text:
             let label = UILabel()
             label.numberOfLines = 0
@@ -232,6 +304,9 @@ import UIKit
         }
         if let matrix = patch.transform {
             view.transform = matrix
+        }
+        if let axes = patch.clipping {
+            applyCSSClip(view, axes)
         }
         if let rgba = patch.background {
             func channel(_ shift: Int) -> CGFloat { CGFloat((rgba >> shift) & 255) / 255 }
@@ -274,6 +349,7 @@ import UIKit
                 view.layer.anchorPoint = .zero
                 view.bounds.size = frame.size
                 view.layer.position = frame.origin
+                (view as? OverflowBox)?.refreshClip()
             }
             let origin = CGPoint(x: parent.x + node.frame.origin.x, y: parent.y + node.frame.origin.y)
             for child in node.children { pending.append((child, origin)) }

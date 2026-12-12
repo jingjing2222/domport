@@ -142,6 +142,65 @@ fn transforms_compose_with_scrolling_position_origin_and_hit_testing() -> PortRe
 }
 
 #[test]
+fn independent_clipping_updates_without_frame_or_view_replacement() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><div id=panel style="width:45px;height:33px;transform:translateX(4px);overflow-x:clip"><div id=child style="width:100px;height:100px"></div></div>"#,
+    )?;
+    let backend = ImageBackend::new(|_| Err(PortError::Invalid));
+    doc.set_image_backend(Some(&backend))?;
+    let [panel, child] = ["panel", "child"].map(|n| find(&doc, n));
+    for axes in [1, 2, 3, 0] {
+        doc.set_style(
+            panel,
+            "overflow-x",
+            if axes & 1 == 0 { "visible" } else { "clip" },
+        )?;
+        doc.set_style(
+            panel,
+            "overflow-y",
+            if axes & 2 == 0 { "visible" } else { "clip" },
+        )?;
+        assert_eq!(doc.hit_test(13., 8.)?, Some(child));
+        assert_eq!(doc.hit_test(77., 8.)? == Some(child), axes & 1 == 0);
+        assert_eq!(doc.hit_test(13., 54.)? == Some(child), axes & 2 == 0);
+        let mut batch = doc.flush()?.unwrap();
+        let props = batch
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                MountOp::Create { id, initial, .. } if *id == panel => Some(initial),
+                MountOp::Update { id, patch } if *id == panel => Some(patch),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(props.clipping, Some(axes));
+        if axes != 1 {
+            assert_eq!(batch.ops.len(), 1);
+            assert!(props.frame.is_none())
+        }
+        assert_eq!(
+            batch.encode_with_clipping(true, true)?.len(),
+            batch.encode_with_layout(true)?.len() + 1
+        );
+        doc.ack(ID.generation, batch.revision, true)?;
+        for op in &mut batch.ops {
+            if let MountOp::Create { initial, .. } | MountOp::Update { patch: initial, .. } = op {
+                initial.clipping = Some(4);
+            }
+        }
+        assert_eq!(
+            batch.encode_with_clipping(true, true),
+            Err(PortError::Invalid)
+        );
+        assert_eq!(
+            batch.encode_with_clipping(false, true),
+            Err(PortError::Invalid)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn image_delivery_is_generation_and_source_scoped_and_size_is_intrinsic() -> PortResult<()> {
     let backend = ImageBackend::new(|data| ImageSize::checked(data[0] as u32, data[1] as u32));
     let mut doc = parse("<!doctype html><img id=pic src='a.png'>")?;
@@ -383,5 +442,344 @@ fn named_grid_areas_and_incremental_style_changes_match_full_layout() -> PortRes
         assert_eq!(doc.offset_width(body)?, 256);
     }
     assert_eq!(doc.layout_stats(), before);
+    Ok(())
+}
+
+#[test]
+fn intrinsic_controls_keep_labels_editable_without_author_dimensions() -> PortResult<()> {
+    for container in ["", "main{position:relative}"] {
+        let mut doc = parse(&format!(
+            r#"<!doctype html><style>{container}</style><body><main>
+            <form action=visit method=post><label id=label>Walk <input id=walk name=walk></label><button id=save>Save</button></form>
+            <textarea id=notes rows=3 cols=10></textarea><input id=check type=checkbox>
+            <select id=list size=2><option>One</option><option>Two</option></select>
+            <input id=hidden type=hidden><input id=sized size=8>
+            <input id=styled style="width:93px;height:18px">
+            <input id=zero style="height:0;width:0">
+            <input id=limit style="max-height:27px;max-width:101px">
+            <input id=larger style="font-size:20px;line-height:28px">
+        </main>"#
+        ))?;
+        let ids = [
+            "label", "walk", "save", "notes", "check", "list", "hidden", "sized", "styled", "zero",
+            "limit", "larger",
+        ]
+        .map(|name| find(&doc, name));
+        let [
+            label,
+            walk,
+            save,
+            notes,
+            check,
+            list,
+            hidden,
+            sized,
+            styled,
+            zero,
+            limit,
+            larger,
+        ] = ids;
+        let mut size = |id| -> PortResult<[f32; 2]> {
+            let frame = doc.frame(id)?;
+            Ok([frame.width, frame.height])
+        };
+        assert_eq!(size(walk)?, [176., 40.]);
+        assert!(size(label)?[1] >= 40.);
+        assert!(size(save)?[1] >= 40.);
+        assert_eq!(size(notes)?, [96., 80.]);
+        assert_eq!(size(check)?, [16., 16.]);
+        assert_eq!(size(list)?[1], 60.);
+        assert_eq!(size(hidden)?, [0., 0.]);
+        assert_eq!(size(sized)?, [80., 40.]);
+        assert_eq!(size(styled)?, [93., 18.]);
+        assert_eq!(size(zero)?, [0., 0.]);
+        assert_eq!(size(limit)?, [101., 27.]);
+        assert_eq!(size(larger)?, [220., 53.]);
+        assert!(doc.frame(save)?.y >= doc.frame(label)?.height);
+        let batch = doc.flush()?.unwrap();
+        assert!(batch.ops.iter().any(|op|matches!(op,MountOp::Create{id,view:ViewKind::Editor,initial} if *id==walk && initial.frame.is_some_and(|f|f.height==40.))));
+        doc.ack(ID.generation, batch.revision, true)?;
+        doc.set_attribute(walk, "size", Some("12"))?;
+        doc.set_attribute(notes, "rows", Some("5"))?;
+        assert_eq!(doc.frame(walk)?.width, 112.);
+        assert_eq!(doc.frame(notes)?.height, 120.);
+        let patch = doc.flush()?.unwrap();
+        assert!(
+            !patch
+                .ops
+                .iter()
+                .any(|op| matches!(op, MountOp::Create { .. }))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn stable_order_values_follow_the_current_formatting_context() -> PortResult<()> {
+    for (first, next) in [
+        ("block", "flex"),
+        ("block", "grid"),
+        ("flex", "block"),
+        ("grid", "block"),
+    ] {
+        let mut doc = parse(&format!(
+            r#"<!doctype html><style>
+          #host{{display:{first};overflow:hidden;grid-template-columns:20px 20px}}
+          #host div{{height:12px;width:20px}}
+          #a{{order:2}}#b{{order:1}}
+          </style><div id=host><div id=a></div><div id=b></div></div>"#
+        ))?;
+        let [host, a, b] = ["host", "a", "b"].map(|name| find(&doc, name));
+        for mode in [first, next, first] {
+            doc.set_style(host, "display", mode)?;
+            if mode == "block" {
+                approx(doc.frame(a)?, [0., 0., 20., 12.]);
+                approx(doc.frame(b)?, [0., 12., 20., 12.]);
+            } else {
+                approx(doc.frame(a)?, [20., 0., 20., 12.]);
+                approx(doc.frame(b)?, [0., 0., 20., 12.]);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn paint_order_grid_subtrees_follow_stable_order_and_live_reordering() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><style>
+          #grid{display:grid;grid-template-columns:90px;grid-template-rows:60px}
+          #grid>div{grid-column:1;grid-row:1}
+          #a{order:2} #b{order:1}
+          #a div,#b div{height:25px;width:50px}
+          </style><div id=grid><div id=a><div id=aa></div></div><div id=b><div id=bb></div></div></div>"#,
+    )?;
+    let [grid, a, aa, b, bb] = ["grid", "a", "aa", "b", "bb"].map(|n| find(&doc, n));
+    for (order, front, descendant) in [("2", a, aa), ("1", b, bb), ("3", a, aa)] {
+        doc.set_style(a, "order", order)?;
+        assert_eq!(doc.hit_test(5., 5.)?, Some(descendant));
+        assert_eq!(doc.hit_test(70., 40.)?, Some(front));
+        let batch = doc.flush()?.unwrap();
+        let back = if front == a { b } else { a };
+        assert!(batch.ops.iter().any(|op| matches!(op,
+            MountOp::Insert{parent,id,index:0} | MountOp::Move{parent,id,index:0} if *parent==grid && *id==back
+        )), "unexpected paint edits {:?}", batch.ops);
+        doc.ack(ID.generation, batch.revision, true)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn paint_order_pointer_override_preserves_ancestor_clips_and_transforms() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><style>
+          #panel{pointer-events:none;overflow:hidden;transform:translateX(40px);height:50px;width:60px}
+          #panel div{height:20px;width:100px}
+          #enabled{pointer-events:auto}
+          </style><div id=panel><div id=enabled></div><div id=disabled></div></div>"#,
+    )?;
+    let [panel, enabled, disabled] = ["panel", "enabled", "disabled"].map(|n| find(&doc, n));
+    assert_eq!(doc.hit_test(43., 7.)?, Some(enabled));
+    assert_ne!(doc.hit_test(110., 7.)?, Some(enabled));
+    assert_ne!(doc.hit_test(43., 27.)?, Some(disabled));
+    assert_ne!(doc.hit_test(43., 47.)?, Some(panel));
+    doc.set_style(panel, "transform", "scale(0)")?;
+    assert_ne!(doc.hit_test(30., 25.)?, Some(enabled));
+    Ok(())
+}
+
+#[test]
+fn viewport_fixed_escapes_scrolled_wrappers_and_their_clips() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><style>
+      #offset{height:70px}
+      #panel{height:110px;overflow:auto}
+      #wrapper{height:500px;position:relative}
+      #fixed{position:fixed;left:11px;top:29px;width:40px;height:19px}
+      #tail{height:1500px}
+      </style><div id=offset></div><div id=panel><div id=wrapper><div id=fixed></div></div></div><div id=tail></div>"#,
+    )?;
+    let [panel, fixed] = ["panel", "fixed"].map(|n| find(&doc, n));
+    let root = doc.body()?;
+    for (page, inside) in [(0., 0.), (0., 90.), (110., 90.), (130., 0.)] {
+        doc.set_scroll(root, 0., page)?;
+        doc.set_scroll(panel, 0., inside)?;
+        approx(doc.frame(fixed)?, [11., 29., 40., 19.]);
+        approx(doc.bounding_rect(fixed)?, [11., 29., 40., 19.]);
+        assert!(doc.is_viewport_fixed(fixed)?);
+        assert_eq!(doc.layout_parent(fixed)?, Some(root));
+        assert_eq!(doc.hit_test(14., 34.)?, Some(fixed));
+    }
+    let batch = doc.flush()?.unwrap();
+    assert!(
+        batch
+            .ops
+            .iter()
+            .any(|op| matches!(op,MountOp::Insert{parent:HOST_ROOT,id,..} if *id==fixed))
+    );
+    let frame = batch
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            MountOp::Create { id, initial, .. } if *id == fixed => initial.frame,
+            _ => None,
+        })
+        .unwrap();
+    approx(frame, [11., 29., 40., 19.]);
+    Ok(())
+}
+
+#[test]
+fn reviewed_visibility_override_paints_only_visible_descendants_with_clips() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><style>
+        #panel {visibility:hidden; background:red;transform:translate(13px,4px);overflow:hidden;width:65px;height:42px}
+        #mask {height:40px;background:blue}
+        #visible {visibility:visible;background:green;width:120px;height:18px}
+        #hidden {background:orange;height:12px}
+        </style><div id=panel><div id=mask><div id=visible></div><div id=hidden>secret</div></div></div>"#,
+    )?;
+    let [panel, mask, visible, hidden] =
+        ["panel", "mask", "visible", "hidden"].map(|n| find(&doc, n));
+    assert_eq!(doc.hit_test(19., 7.)?, Some(visible));
+    assert_ne!(doc.hit_test(85., 7.)?, Some(visible));
+    assert_ne!(doc.hit_test(19., 27.)?, Some(hidden));
+    assert_ne!(doc.hit_test(19., 41.)?, Some(mask));
+    let first = doc.flush()?.unwrap();
+    for (id, parent) in [(panel, HOST_ROOT), (mask, panel), (visible, mask)] {
+        assert!(
+            first
+                .ops
+                .iter()
+                .any(|op| matches!(op,MountOp::Insert{id:n,parent:p,..} if *n==id && *p==parent))
+        );
+        let initial = first
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                MountOp::Create { id: n, initial, .. } if *n == id => Some(initial),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(initial.background.is_some(), id == visible);
+    }
+    assert!(!first.ops.iter().any(|op|matches!(op,MountOp::Create{id,initial,..} if *id==hidden || initial.text.as_deref()==Some("secret"))));
+    doc.ack(ID.generation, first.revision, true)?;
+    doc.set_style(visible, "visibility", "hidden")?;
+    assert_ne!(doc.hit_test(19., 7.)?, Some(visible));
+    let removed = doc.flush()?.unwrap();
+    doc.ack(ID.generation, removed.revision, true)?;
+    doc.set_style(visible, "visibility", "visible")?;
+    assert_eq!(doc.hit_test(19., 7.)?, Some(visible));
+    assert!(doc.flush()?.is_some());
+    Ok(())
+}
+
+#[test]
+fn visibility_hidden_plain_blocks_and_button_titles_respect_inheritance() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><style>
+        .mask{visibility:hidden;background:red}
+        .reveal{visibility:visible;height:15px;width:20px}
+        </style><main class=mask id=main><div id=child class=reveal></div></main><button id=button>One<span class=mask>secret<span class=reveal>Two</span></span></button>"#,
+    )?;
+    let [child, button] = ["child", "button"].map(|n| find(&doc, n));
+    assert_eq!(doc.hit_test(1., 1.)?, Some(child));
+    let first = doc.flush()?.unwrap();
+    assert!(first.ops.iter().any(|op|matches!(op,MountOp::Create{id,initial,..} if *id==button && initial.text.as_deref()==Some("OneTwo"))));
+    Ok(())
+}
+
+#[test]
+fn transformed_fixed_static_position_tracks_flex_alignment_and_dynamic_size() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><style>
+        #box{transform:translate(2px,3px);height:170px;width:220px}
+        #line{display:flex;align-items:center;justify-content:center;width:180px;height:120px}
+        #item{position:fixed;width:20px;height:30px}
+        </style><div id=box><div id=line><div id=item></div></div></div>"#,
+    )?;
+    let [item, line] = ["item", "line"].map(|n| find(&doc, n));
+    approx(doc.bounding_rect(item)?, [82., 48., 20., 30.]);
+    doc.set_style(item, "width", "60px")?;
+    approx(doc.bounding_rect(item)?, [62., 48., 60., 30.]);
+    doc.set_style(line, "justify-content", "end")?;
+    approx(doc.bounding_rect(item)?, [122., 48., 60., 30.]);
+    Ok(())
+}
+
+#[test]
+fn reviewed_fixed_auto_axes_keep_the_static_anchor_across_wrappers() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><style>
+        #offset{height:30px}
+        #anchor{transform:translate(3px,4px);overflow:auto;margin-left:20px;width:200px;height:140px}
+        #wrapper{position:relative;margin-left:15px;padding:21px 0 0 13px;width:230px;height:300px}
+        #prefix{height:17px}#child{position:fixed;width:25%;height:12px}
+        #tail{height:1200px}
+        </style><div id=offset></div><div id=anchor><div id=wrapper><div id=prefix></div><div id=child></div></div></div><div id=tail></div>"#,
+    )?;
+    let [anchor, child, wrapper] = ["anchor", "child", "wrapper"].map(|n| find(&doc, n));
+    assert_eq!(doc.layout_parent(child)?, Some(anchor));
+    for (right, bottom, x, y) in [
+        ("auto", "auto", 48., 68.),
+        ("7px", "auto", 163., 68.),
+        ("auto", "9px", 48., 149.),
+        ("7px", "9px", 163., 149.),
+        ("auto", "auto", 48., 68.),
+    ] {
+        doc.set_style(child, "right", right)?;
+        doc.set_style(child, "bottom", bottom)?;
+        approx(doc.frame(child)?, [x, y, 50., 12.]);
+        approx(doc.bounding_rect(child)?, [x + 3., y + 4., 50., 12.]);
+    }
+    doc.set_style(wrapper, "padding-left", "17px")?;
+    doc.set_style(child, "top", "14px")?;
+    approx(doc.frame(child)?, [52., 44., 50., 12.]);
+    doc.set_style(child, "top", "auto")?;
+    doc.set_style(child, "left", "18px")?;
+    doc.set_scroll(anchor, 0., 10.)?;
+    doc.set_scroll(doc.body()?, 0., 14.)?;
+    approx(doc.frame(child)?, [38., 68., 50., 12.]);
+    approx(doc.bounding_rect(child)?, [41., 48., 50., 12.]);
+    assert_eq!(doc.hit_test(43., 50.)?, Some(child));
+    Ok(())
+}
+
+#[test]
+fn a_transform_claims_fixed_descendants_across_positioned_wrappers() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><style>
+      #offset{height:50px}
+      #anchor{margin-left:20px;width:160px;height:120px;overflow:auto;transform:translate(7px,11px)}
+      #wrapper{width:310px;height:260px;position:relative}
+      #fixed{position:fixed;left:10px;top:20px;width:50%;height:19px}
+      #tail{height:1500px}
+      </style><div id=offset></div><div id=anchor><div id=wrapper><div id=fixed></div></div></div><div id=tail></div>"#,
+    )?;
+    let [anchor, fixed] = ["anchor", "fixed"].map(|n| find(&doc, n));
+    let root = doc.body()?;
+    approx(doc.frame(fixed)?, [30., 70., 80., 19.]);
+    assert!(!doc.is_viewport_fixed(fixed)?);
+    assert_eq!(doc.layout_parent(fixed)?, Some(anchor));
+    approx(doc.bounding_rect(fixed)?, [37., 81., 80., 19.]);
+    doc.set_scroll(root, 0., 30.)?;
+    doc.set_scroll(anchor, 0., 15.)?;
+    approx(doc.bounding_rect(fixed)?, [37., 36., 80., 19.]);
+    assert_eq!(doc.hit_test(45., 39.)?, Some(fixed));
+    let batch = doc.flush()?.unwrap();
+    assert!(
+        batch
+            .ops
+            .iter()
+            .any(|op| matches!(op,MountOp::Insert{parent,id,..} if *parent==anchor && *id==fixed))
+    );
+    doc.set_style(anchor, "transform", "none")?;
+    assert!(doc.is_viewport_fixed(fixed)?);
+    approx(doc.bounding_rect(fixed)?, [10., 20., 180., 19.]);
+    assert_eq!(doc.hit_test(15., 25.)?, Some(fixed));
+    doc.set_style(anchor, "transform", "translate(0px)")?;
+    assert!(!doc.is_viewport_fixed(fixed)?);
+    approx(doc.bounding_rect(fixed)?, [30., 25., 80., 19.]);
     Ok(())
 }

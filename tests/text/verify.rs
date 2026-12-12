@@ -209,6 +209,33 @@ fn main() -> PortResult<()> {
         assert_eq!(hit, 2);
         println!("native reference {family} selection={left}..{right} x={x} hit={hit}");
     }
+    if reference.iter().any(|a| a.ends_with("instrument.sh")) {
+        p.family = "sans-serif".into();
+        p.text = "a\tb\t한글".into();
+        let measured = port.layout(&p)?;
+        let offsets = run(&reference, "reference-tabs", "TABS:");
+        let expected: Vec<f32> = offsets
+            .split_whitespace()
+            .map(|v| v.parse().unwrap())
+            .collect();
+        assert_eq!(expected.len(), 7);
+        for (index, x) in expected.iter().enumerate() {
+            let caret = measured.caret_rect(TextPosition {
+                utf16: index as u32,
+                affinity: Affinity::Downstream,
+            })?;
+            assert!(
+                (caret.x - x).abs() < 0.25,
+                "tab caret {index}: {} vs {x}",
+                caret.x
+            );
+            assert_eq!(measured.hit_test(*x, 1.)?.utf16, index as u32);
+        }
+        let rects = measured.selection_rects(1..5)?;
+        assert_eq!(rects.len(), 1);
+        assert!((rects[0].width - (expected[5] - expected[1])).abs() < 0.25);
+        println!("Android tab boundaries {offsets}");
+    }
     p.width = 1.;
     p.text = "한👨‍👩‍👧‍👦a".into();
     let overflow = port.layout(&p)?;
