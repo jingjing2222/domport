@@ -79,3 +79,11 @@ path = "../../tests/ota/store/main.rs"
 [[example]]
 name = "version-probe"
 path = "../../tests/ota/store/probe.rs"
+
+[[test]]
+name = "update-client"
+path = "../../tests/ota/update/main.rs"
+
+[[example]]
+name = "update-probe"
+path = "../../tests/ota/update/probe.rs"
