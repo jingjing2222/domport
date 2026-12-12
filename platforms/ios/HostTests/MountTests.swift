@@ -132,6 +132,20 @@ private func third() -> Data { packet([op(5, 2), op(6, 2)], base: 2) }
     }
     let clear = try MountBatch.decode(packet([op(3, 2) + Data([8]) + le(UInt64(0))]), layout: true)
     #expect(clear.imageKeys.isEmpty)
+    for axes: UInt8 in 0...3 {
+        let update = packet([op(3, 2) + Data([64, axes])])
+        #expect(throws: MountError.self) { try MountBatch.decode(update, layout: true) }
+        let decoded = try MountBatch.decode(update, layout: true, clipping: true)
+        guard case let .update(_, mask) = decoded.operations.first else {
+            Issue.record("missing clip update")
+            return
+        }
+        #expect(mask.clipping == axes)
+    }
+    for bad in [op(3, 2) + Data([64]), op(3, 2) + Data([64, 4]),
+                op(3, 2) + Data([128, 1]), op(1, 3) + Data([2, 64, 1])] {
+        #expect(throws: MountError.self) { try MountBatch.decode(packet([bad]), layout: true, clipping: true) }
+    }
 }
 
 @Test func decodesUnalignedSlicesAndUnicode() throws {

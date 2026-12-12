@@ -61,6 +61,7 @@ pub enum Event {
     Submitted(Revision),
     Acknowledged(Revision),
     Replaced,
+    Aborted,
     Closed,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -104,6 +105,7 @@ pub struct Page {
     submitted: Option<Revision>,
     blocked: bool,
     displayed: bool,
+    aborted: bool,
     closed: bool,
     trace: VecDeque<Trace>,
     sequence: u64,
@@ -182,6 +184,7 @@ impl Page {
             submitted: None,
             blocked: false,
             displayed: false,
+            aborted: false,
             closed: false,
             trace: Default::default(),
             sequence: 0,
@@ -289,7 +292,7 @@ impl Page {
         part: &ResponsePart,
     ) -> PortResult<usize> {
         self.active()?;
-        if self.identity() != document || self.request() != request {
+        if self.aborted || self.identity() != document || self.request() != request {
             return Err(PortError::Stale);
         }
         let result = self.stream.receive(document, request, part);
@@ -321,6 +324,7 @@ impl Page {
         self.dcl = false;
         self.blocked = false;
         self.displayed = false;
+        self.aborted = false;
         self.submitted = None;
         self.clock.elapsed = 0;
         self.note(Event::Replaced);
@@ -336,6 +340,7 @@ impl Page {
         let vm = self.vm()?;
         let mut progress = false;
         if !self.stream.replacement_pending() {
+            vm.set_task_clock(monotonic_ns, time)?;
             progress |= self.requests.receive(&self.realm, &self.graph, &vm)?;
             if !self.stream.replacement_pending() {
                 progress |= self.realm.client.pump_web(&vm)?;
@@ -473,7 +478,8 @@ impl Page {
         if persisted && !self.cacheable() {
             return Err(PortError::Busy);
         }
-        self.clock.advance(monotonic_ns)?;
+        let time = self.clock.advance(monotonic_ns)?;
+        self.stream.vm().set_task_clock(monotonic_ns, time)?;
         self.transition(false, persisted)?;
         for child in self.children.values_mut() {
             child.page.hide(persisted, monotonic_ns)?;
@@ -487,32 +493,52 @@ impl Page {
         Ok(())
     }
     pub fn cacheable(&self) -> bool {
-        self.complete()
+        !self.aborted
+            && self.complete()
             && self.submitted.is_none()
             && self.realm.client.pending() == 0
             && !self.stream.replacement_pending()
             && self.children.values().all(|child| child.page.cacheable())
     }
     pub fn restore(&mut self, monotonic_ns: u64) -> PortResult<()> {
+        self.restore_into(monotonic_ns, self.realm.viewport.get())
+    }
+    pub(crate) fn restore_into(&mut self, monotonic_ns: u64, viewport: Viewport) -> PortResult<()> {
         self.check()?;
+        if !viewport.valid() {
+            return Err(PortError::Invalid);
+        }
         if !self.clock.frozen {
             return Err(PortError::Stale);
         }
-        self.clock.advance(monotonic_ns)?;
+        let time = self.clock.advance(monotonic_ns)?;
         self.stream.vm().suspend(false)?;
         self.clock.frozen = false;
+        self.stream.vm().set_task_clock(monotonic_ns, time)?;
+        // A cached page may have missed a rotation. Make the new viewport
+        // visible to synchronous reads in visibilitychange and pageshow.
+        let resized = self.set_viewport(viewport)?;
         self.transition(true, true)?;
         for child in self.children.values_mut() {
             child.page.restore(monotonic_ns)?;
         }
+        if resized && !self.stream.replacement_pending() {
+            self.vm()?.dispatch_web_event(WebTarget::Window, "resize")?;
+        }
         Ok(())
     }
-    pub fn resize(&mut self, viewport: Viewport) -> PortResult<()> {
+    fn set_viewport(&mut self, viewport: Viewport) -> PortResult<bool> {
         let vm = self.vm()?;
-        if self.realm.viewport.get() != viewport {
-            vm.with_document(|doc| doc.resize(viewport))?;
-            self.realm.viewport.set(viewport);
-            vm.dispatch_web_event(WebTarget::Window, "resize")?;
+        if self.realm.viewport.get() == viewport {
+            return Ok(false);
+        }
+        vm.with_document(|doc| doc.resize(viewport))?;
+        self.realm.viewport.set(viewport);
+        Ok(true)
+    }
+    pub fn resize(&mut self, viewport: Viewport) -> PortResult<()> {
+        if self.set_viewport(viewport)? {
+            self.vm()?.dispatch_web_event(WebTarget::Window, "resize")?;
         }
         Ok(())
     }
@@ -537,8 +563,9 @@ impl Page {
         if self.stream.replacement_pending() {
             return Ok(false);
         }
-        self.refresh()?;
         let vm = self.vm()?;
+        vm.set_task_clock(monotonic_ns, time)?;
+        self.refresh()?;
         let has_body = vm.with_document(|doc| match doc.body() {
             Ok(_) => Ok(true),
             Err(PortError::NotFound) => Ok(false),
@@ -611,6 +638,28 @@ impl Page {
         if applied {
             self.note(Event::Acknowledged(revision))
         }
+        Ok(())
+    }
+    /// Stop only the current navigation. Preserve handlers, mounted views,
+    /// the acknowledged revision and the VM for subsequent user actions.
+    /// End readiness without manufacturing DOMContentLoaded, load or pageshow.
+    pub(crate) fn abort_loading(&mut self) -> PortResult<()> {
+        let vm = self.vm()?;
+        if self.aborted {
+            return Ok(());
+        }
+        self.aborted = true;
+        self.stream.abort_input();
+        self.requests = Default::default();
+        vm.with_document(|doc| self.graph.borrow_mut().abort_loading(doc))?;
+        for child in self.children.values_mut() {
+            child.abort_loading()?;
+        }
+        self.scripts.abort_loading()?;
+        self.realm.client.abort_loading(&vm)?;
+        self.ready = ReadyState::Complete;
+        vm.set_ready_state(self.ready)?;
+        self.note(Event::Aborted);
         Ok(())
     }
     pub fn close(&mut self) {

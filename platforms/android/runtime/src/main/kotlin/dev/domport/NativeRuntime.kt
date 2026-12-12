@@ -157,7 +157,8 @@ class NativeRuntime(
         main.post {
             if (!stopped.get() && (event.kind == DomportNavigation.Kind.START ||
                     event.kind == DomportNavigation.Kind.DOWNLOADING ||
-                    event.generation == 0L || view.get()?.generation == event.generation)) {
+                    event.generation == 0L || (active.get() == event.generation &&
+                    view.get()?.generation == event.generation))) {
                 onNavigation?.invoke(event)
             }
         }
@@ -202,13 +203,18 @@ class NativeRuntime(
         retired.clear()
         widthSequence = 0
         main.post {
-            if (stopped.get() || active.get() != generation) return@post
+            if (stopped.get()) return@post
+            // The document thread can commit B and return to A before this
+            // Looper runs. Apply every structural transition in order so B
+            // parks the very hierarchy that the next callback will restore.
+            // Only the current generation may expose grants or presentation.
             pending.clear()
             revoked.clear()
             accessByOperation.clear()
-            host?.registrations?.forEach { accessByOperation[it.operation] = it.access }
             view.get()?.let { document ->
                 document.commitGeneration(id, generation, park, restore)
+                if (stopped.get() || active.get() != generation) return@post
+                host?.registrations?.forEach { accessByOperation[it.operation] = it.access }
                 if (restore != 0L) {
                     presentation.schedule(document, HostEvent(id, generation, document.revision, System.nanoTime())) { frame ->
                         presented(document, frame)
@@ -387,7 +393,7 @@ class NativeRuntime(
         var base = 0L
         val released: Int
         val prepared = try {
-            val batch = Dpm1.decode(bytes, layout = true, fonts = true)
+            val batch = Dpm1.decode(bytes, layout = true, fonts = true, clipping = true)
             base = batch.base
             require(batch.generation == generation && batch.surface == id)
             val images = batch.prepareImages { key -> SurfaceNative.image(handle, generation, key) }

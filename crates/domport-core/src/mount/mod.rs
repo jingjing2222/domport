@@ -293,6 +293,7 @@ fn patch(old: &Props, new: &Props) -> Props {
         transform: (old.transform != new.transform)
             .then_some(new.transform.unwrap_or(crate::layout::Affine::IDENTITY.0)),
         font: (old.font != new.font).then(|| new.font.clone()).flatten(),
+        clipping: (old.clipping != new.clipping).then_some(new.clipping.unwrap_or(0)),
     }
 }
 

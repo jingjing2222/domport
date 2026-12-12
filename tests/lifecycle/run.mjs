@@ -7,7 +7,7 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { digest, runners } from '../harness/evidence.mjs'
+import { androidImage, digest } from '../harness/evidence.mjs'
 import { withSimulator, xc } from '../../platforms/ios/RuntimeTests/simulator.mjs'
 
 process.chdir(fileURLToPath(new URL('../../', import.meta.url)))
@@ -25,16 +25,26 @@ const work = mkdtempSync(join(tmpdir(), 'domport-lifecycle-'))
 const events = join(work, 'http.jsonl')
 const assets = join(work, 'assets')
 const phases = ['Before EOF', 'Interactive', 'Ready', 'Styled first', 'Restored']
+if (platform === 'android') phases.push('Returned')
 const save = (name, value) => writeFileSync(join(out, name), value)
 const json = (name, value) => save(name, JSON.stringify(value, null, 2) + '\n')
 
 function verify(frames) {
   assert.deepEqual(frames.map(f => f.phase), phases)
   const [first, second, ready, css, restored] = frames
+  for (const [i, frame] of frames.entries()) {
+    assert(frame.presentationRevision > 0 && frame.presentationRevision <= frame.revision)
+    assert(BigInt(frame.presentationNs) > 0n)
+    if (i === 0) continue
+    const old = frames[i - 1]
+    if (old.generation === frame.generation) assert.equal(frame.presentationNs, old.presentationNs)
+    else assert(BigInt(frame.presentationNs) > BigInt(old.presentationNs))
+  }
   assert(first.generation > 0 && first.generation === second.generation && first.generation === ready.generation)
   assert(first.revision > 0 && first.revision < second.revision && second.revision < ready.revision)
   assert(css.generation > first.generation && css.revision > 0)
   assert(restored.generation > css.generation && restored.revision > ready.revision)
+  assert(restored.completeRequest > 0)
   assert.equal(restored.created, ready.created)
   assert.equal(restored.images, 2)
   assert.equal(platform === 'ios' ? restored.font : restored.advance, platform === 'ios' ? ready.font : ready.advance)
@@ -44,7 +54,18 @@ function verify(frames) {
     assert.notEqual(first.font, 'DomportTestSquare')
     assert.equal(ready.font, 'DomportTestSquare')
   } else {
-    assert(Math.abs(first.advance - 76) > 1 && Math.abs(ready.advance - 76) <= 1)
+    assert(Math.abs(first.advance - 76) > 1 && Math.abs(first.emAdvance - 76) > 1)
+    const returned = frames[5]
+    assert.equal(returned.generation, restored.generation + 2)
+    assert.equal(returned.queuedGeneration, returned.generation)
+    assert(returned.completeRequest > restored.completeRequest)
+    assert.equal(returned.created, ready.created)
+    assert(returned.revision > restored.revision)
+    assert.equal(returned.images, ready.images)
+    for (const frame of [ready, restored, returned]) {
+      assert(Math.abs(frame.emAdvance - 76) < .1)
+      assert(frame.density > 0 && Math.abs(frame.advance - 76) * frame.density <= 4)
+    }
   }
   assert(frames.slice(0, 3).every(f => Math.abs(f.width - 208) < 1))
   assert(Math.abs(css.width - 123) < 1 && Math.abs(css.height - 63) < 1)
@@ -56,6 +77,7 @@ function verify(frames) {
     return entries[0].ms
   }
   assert(!log.some(e => e.name.startsWith('error')))
+  if (platform === 'android') assert(at('request /bounce') > at('end /held.css'))
   for (const path of ['early.png', 'hero.png', 'square.woff2', 'delayed.js']) {
     assert(at('request /' + path) < at('open tail'))
   }
@@ -110,10 +132,7 @@ async function android(config) {
     assert.equal(prop('sys.boot_completed'), '1')
     const abi = prop('ro.product.cpu.abi')
     const fingerprint = prop('ro.build.fingerprint')
-    const pin = runners.android.avdImages.find(p => p.abi === abi && p.fingerprint === fingerprint)
-    assert(pin, 'Unrecognized Android image')
-    assert(shell('wm', 'size').endsWith(pin.screen))
-    assert(shell('wm', 'density').endsWith(' ' + pin.dpi))
+    androidImage({ stage, abi, osBuild: fingerprint, screen: shell('wm', 'size'), density: shell('wm', 'density') })
     mkdirSync(assets)
     writeFileSync(join(assets, 'lifecycle.json'), JSON.stringify(config))
     const args = ['--max-workers=2', '-PdomportAbi=' + abi, '-PdomportBuildSha=' + sha,

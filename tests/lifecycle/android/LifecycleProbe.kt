@@ -24,7 +24,10 @@ private class LifecycleProbe(val activity: Activity, val host: DomportView, val 
     private val runtime = NativeRuntime()
     private val records = JSONArray()
     private val density = host.resources.displayMetrics.density
-    private val phases = listOf("Before EOF", "Interactive", "Ready", "Styled first", "Restored")
+    private val phases = listOf("Before EOF", "Interactive", "Ready", "Styled first", "Restored", "Returned")
+    private val completed = mutableMapOf<Long, Long>()
+    private val presented = mutableMapOf<Long, HostEvent>()
+    private var queuedGeneration = 0L
     private var original: Button? = null
     private var originalText: TextView? = null
     private var originalGeneration = 0L
@@ -48,6 +51,23 @@ private class LifecycleProbe(val activity: Activity, val host: DomportView, val 
     override fun start() {
         status.text = "Waiting for document"
         host.onError = { fail(it.code) }
+        host.onFirstContentPresented = { event ->
+            if (host.generation != event.generation || presented.put(event.generation, event) != null) {
+                fail("duplicate or stale frame")
+            }
+            host.invalidate()
+        }
+        runtime.onNavigation = { event ->
+            if (event.kind == DomportNavigation.Kind.COMPLETE) {
+                if (completed.put(event.generation, event.request) != null) fail("duplicate completion")
+                host.invalidate()
+            }
+        }
+        host.onTap = { tap ->
+            if (records.length() == 5) {
+                runCatching { holdMainQueue(tap.generation) }.onFailure { fail(it.stackTraceToString()) }
+            }
+        }
         host.attach(runtime)
         host.viewTreeObserver.addOnPreDrawListener(this)
         val config = JSONObject(activity.assets.open("lifecycle.json").bufferedReader().use { it.readText() })
@@ -55,6 +75,21 @@ private class LifecycleProbe(val activity: Activity, val host: DomportView, val 
         runtime.configureRemote(directory.absolutePath, "reader", config.getString("ca").toByteArray(), true)
         host.loadURL(URI(config.getString("url")))
         save()
+    }
+    // Debug probe only. The tap has already reached the document queue.
+    // Hold this traversal until both commits exist, without mutating the
+    // runtime or depending on network speed for a fixed-duration sleep.
+    private fun holdMainQueue(before: Long) {
+        val active = NativeRuntime::class.java.getDeclaredField("active").run {
+            isAccessible = true
+            get(runtime) as java.util.concurrent.atomic.AtomicLong
+        }
+        val deadline = System.nanoTime() + 2_500_000_000L
+        while (active.get() < before + 2 && System.nanoTime() < deadline) Thread.sleep(2)
+        queuedGeneration = active.get()
+        check(host.generation == before && queuedGeneration == before + 2) {
+            "expected two document commits before main delivery"
+        }
     }
     override fun onPreDraw(): Boolean {
         if (!disposed && failure == null) runCatching { inspect() }.onFailure { fail(it.stackTraceToString()) }
@@ -76,6 +111,11 @@ private class LifecycleProbe(val activity: Activity, val host: DomportView, val 
         val width = button.width / density
         val height = button.height / density
         val advance = (line?.paint?.measureText("IIII") ?: 0f) / density
+        // Independently verify the face's exact em advance at an integer
+        // pixel size. The screen rasterizer can round each fractional glyph.
+        val emAdvance = line?.let {
+            android.graphics.Paint(it.paint).apply { textSize = 19f }.measureText("IIII")
+        } ?: 0f
         check(label in phases) { "unexpected button $label" }
         if (label == "Styled first") {
             check(originalGeneration != host.generation && button !== original)
@@ -87,15 +127,20 @@ private class LifecycleProbe(val activity: Activity, val host: DomportView, val 
             }
             if (originalText == null) originalText = line
             if (label == "Ready" && records.length() == 4 && originalGeneration != host.generation) return
-            check(original === button && (label == "Restored") == (originalGeneration != host.generation) && abs(width - 208) < 1)
+            val restored = label == "Restored" || label == "Returned"
+            check(original === button && restored == (originalGeneration != host.generation) && abs(width - 208) < 1)
+            if (restored && host.generation !in completed) return
+            if (label == "Returned") check(queuedGeneration == host.generation)
             check(line == null || originalText === line)
             if (label == "Before EOF" && (line == null || images == 0)) return
-            if ((label == "Ready" || label == "Restored") && (line == null || images != 2 || abs(advance - 76) > 1)) {
+            if ((label == "Ready" || restored) && (line == null || images != 2 ||
+                    abs(emAdvance - 76) > .1 || abs(advance - 76) * density > 4 || abs(line.textSize - 19 * density) > .01)) {
                 val observation = "$label images=$images advance=$advance size=${line?.textSize} density=$density tracking=${line?.letterSpacing}"
                 if (pending != observation) { pending = observation; save() }
                 return
             }
         }
+        val frame = presented[host.generation] ?: return
         if (records.length() > 0 && records.getJSONObject(records.length()-1).getString("phase") == label) return
         check(phases[records.length()] == label)
         val pos = IntArray(2)
@@ -103,6 +148,9 @@ private class LifecycleProbe(val activity: Activity, val host: DomportView, val 
         check(button.isShown)
         records.put(JSONObject().put("phase", label).put("generation", host.generation).put("revision", host.revision)
             .put("width",width).put("height",height).put("images", images).put("advance",advance).put("created",host.creationCount)
+            .put("emAdvance", emAdvance).put("density", density)
+            .put("completeRequest", completed[host.generation] ?: 0L).put("queuedGeneration", queuedGeneration)
+            .put("presentationRevision", frame.revision).put("presentationNs", frame.monotonicNs.toString())
             .put("tapX",pos[0]+button.width/2).put("tapY",pos[1]+button.height/2))
         pending = null
         status.text = "$label revision " + host.revision

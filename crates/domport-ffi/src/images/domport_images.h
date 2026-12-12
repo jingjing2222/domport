@@ -14,6 +14,9 @@ typedef struct DpImageBackend { void *context; DpImageInspect inspect; } DpImage
 /* Register once, before the first load. Success opts this surface into DPM1
  * image keys and affine transforms. Unregistered hosts get original DPM1. */
 DpStatus dp_enable_layout(DpHandle handle,DpImageBackend backend);
+/* Separately opt in to DPM1 bit 6 after dp_enable_layout and before any
+ * document. Box views read one byte, x=1 and y=2. Zero clears both axes. */
+DpStatus dp_enable_clipping(DpHandle handle);
 /* Resolve a nonzero key from this generation on the document thread.
  * Successful calls return an owned buffer. Release it with dp_release_buffer
  * on any thread, even after the originating document or surface closes. */

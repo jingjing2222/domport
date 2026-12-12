@@ -31,10 +31,10 @@ enum DocumentOutput: Sendable {
 #if canImport(DomportAppCore)
     case registrationFailed(String)
 #endif
-    case batch(generation: UInt64, batch: MountBatch, images: [UInt64: DomportImage], byteCount: Int)
 #if canImport(DomportRemoteCore)
     case navigation(DomportNavigation)
 #endif
+    case batch(generation: UInt64, batch: MountBatch, images: [UInt64: DomportImage], byteCount: Int)
 }
 
 /// Only the inbox crosses threads. The surface, VM and all borrowed C pointers
@@ -325,12 +325,12 @@ private struct Session {
         }
         emit(.released(generation: generation, byteCount: bytes.count))
         do {
-            let decoded = try MountBatch.decode(bytes, layout: true, fonts: true)
+            let decoded = try MountBatch.decode(bytes, layout: true, fonts: true, clipping: true)
             let images = try DomportImages.prepare(decoded, handle: handle)
             awaitingAck = true
             deliver(.batch(generation: generation, batch: decoded, images: images, byteCount: bytes.count))
         } catch {
-            let base = (try? MountBatch.decode(bytes, layout: true, fonts: true).base) ?? 0
+            let base = (try? MountBatch.decode(bytes, layout: true, fonts: true, clipping: true).base) ?? 0
             _ = dp_ack(handle, generation, base, 0)
             emit(.failed(generation: generation, operation: "layout", status: DP_INVALID))
         }

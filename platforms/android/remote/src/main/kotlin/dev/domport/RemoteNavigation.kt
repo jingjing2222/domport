@@ -94,10 +94,13 @@ internal class RemoteNavigation(
                     ?: run { failure(-9); return }
                 val beginning = kind == DomportNavigation.Kind.START || kind == DomportNavigation.Kind.DOWNLOADING
                 if (beginning) activeRequest = fields[1]
-                if (activeRequest == null || activeRequest == fields[1]) {
+                // Same-document navigations have their own IDs. They neither
+                // replace nor complete the transport that committed this document.
+                val local = kind == DomportNavigation.Kind.FRAGMENT
+                if (local || activeRequest == null || activeRequest == fields[1]) {
                     receive(DomportNavigation(fields[1], fields[2], kind, fields[4].toInt(),
                         bytes?.decodeToString(throwOnInvalidSequence = true).orEmpty(), fields[7], fields[8]))
-                    if (!beginning && kind != DomportNavigation.Kind.COMMIT) {
+                    if (!local && !beginning && kind != DomportNavigation.Kind.COMMIT) {
                         activeRequest = null
                     }
                 }

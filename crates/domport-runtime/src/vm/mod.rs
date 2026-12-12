@@ -223,7 +223,12 @@ impl<D: DocumentPort + 'static> Vm<D> {
         let dispatch = self.in_realm(|realm| Ok(realm.dispatch.clone()))?;
         self.turn(|ctx| {
             let deliver = dispatch.restore(ctx)?;
-            deliver.call((path.nodes, tap.x, tap.y, tap.monotonic_ns as f64 / 1e6))
+            deliver.call((
+                path.nodes,
+                tap.x,
+                tap.y,
+                self.event_timestamp_ms(tap.monotonic_ns),
+            ))
         })
     }
     /// Keep the RefCell and its guards private. The caller cannot retain a
