@@ -7,8 +7,8 @@ Run commands from the checkout under test. Keep output in new absolute directori
 | Required status | Trigger | What it verifies |
 |---|---|---|
 | `domport / fast` | Pull requests to `integration/domport` or `main`, using the exact PR head | Locked dependency restore, Rust format and lint, contracts, C ABI, targeted core and VM tests, generation, harness and implemented shared checks |
-| `domport / integration / ios` | Every integration push, using the merge SHA | ARM64 iOS and simulator linkage, Swift generation, iOS SDK build, eligible device checks and pinned browser references |
-| `domport / integration / android` | Every integration push, using the merge SHA | ARM64 Android linkage, Kotlin and JNI, Gradle SDK build and unit tests, eligible device checks and HTTPS WordPress setup |
+| `domport / integration / ios` | Every integration push and same-repository changes to the hosted runner, using the exact tested SHA | ARM64 iOS and simulator linkage, Swift generation, iOS SDK build, eligible device checks and pinned browser references |
+| `domport / integration / android` | Every integration push and same-repository changes to the hosted runner, using the exact tested SHA | ARM64 Android linkage, Kotlin and JNI, Gradle SDK build and unit tests, eligible device checks and HTTPS WordPress setup |
 | `domport / acceptance` | Ready W13 PR, ready integration PR, default-branch merge group and actual main push | Both physical runs and the entire matrix at one stage and exact commit. A draft or skipped job never supplies acceptance. |
 
 The hosted jobs run with read-only repository access. They never run PR code on a personal runner. Fast and integration jobs upload per-attempt logs on failure too. Each collected result has its own host label. A missing future entry is `NOT RUN` in discovery. An unavailable simulator or emulator is `BLOCKED` for that step. The integration build can still pass the available build and test checks. Inspect the unexecuted list in `run.json`. Requested individual tasks and full gates fail closed. Exit codes are 0 for a completed scope, 1 for failure and 2 for unavailable required execution. The paired gate exits nonzero on any missing or invalid record.
@@ -33,7 +33,7 @@ For iOS, select Xcode in `DEVELOPER_DIR` and its toolchain library directory in 
 node scripts/ci/run.mjs integration --platform ios --sha "$sha" --out "$runs/ios"
 ```
 
-For Android, set `JAVA_HOME` to JDK 17 and `ANDROID_HOME` to the SDK with API 36, Build Tools 36.0.0 and NDK 27.1.12297006. Install the `aarch64-linux-android` Rust target and add `x86_64-linux-android` for x86 emulators. Set `ANDROID_SERIAL` to a dedicated emulator. The replay installs and removes its sample app. The hosted x86_64 emulator uses KVM if accessible to the runner and bounded software emulation otherwise. It supplies only a development check.
+For Android, set `JAVA_HOME` to JDK 17 and `ANDROID_HOME` to the SDK with API 36, Build Tools 36.0.0 and NDK 27.1.12297006. Install the `aarch64-linux-android` Rust target and add `x86_64-linux-android` for x86 emulators. Set `ANDROID_SERIAL` to a dedicated emulator. The replay installs and removes its sample app. The hosted x86_64 emulator uses KVM if available. On a disposable GitHub-hosted Linux VM where the runner lacks the device group, the system setpriv tool starts just the emulator as the same unprivileged user with the existing KVM group. The job never changes device permissions or account membership. Software emulation has a separate boot deadline. A boot failure records the emulator log and fails the job. It supplies only a development check.
 
 ```sh
 node scripts/ci/run.mjs integration --platform android --sha "$sha" --out "$runs/android"

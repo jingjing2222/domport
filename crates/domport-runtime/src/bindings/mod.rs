@@ -8,7 +8,7 @@ use std::{
     rc::Rc,
 };
 
-fn bridge<T>(ctx: &Ctx<'_>, result: PortResult<T>) -> JsResult<T> {
+pub(crate) fn bridge<T>(ctx: &Ctx<'_>, result: PortResult<T>) -> JsResult<T> {
     result.map_err(|error| Exception::throw_message(ctx, &error.to_string()))
 }
 
@@ -19,9 +19,10 @@ pub struct WidthRead {
     pub width: i32,
 }
 
-pub(crate) fn install<'js>(
+pub(crate) fn install<'js, D: DocumentPort + 'static>(
     ctx: &Ctx<'js>,
-    doc: SharedDocument,
+    doc: Rc<RefCell<D>>,
+    state: &crate::web::State,
     diagnostics: Rc<RefCell<Vec<String>>>,
     reads: Rc<Cell<Option<WidthRead>>>,
 ) -> JsResult<Function<'js>> {
@@ -148,5 +149,6 @@ pub(crate) fn install<'js>(
         })?,
     )?;
     let boot: Function = ctx.eval(include_str!("dom.js"))?;
-    boot.call((port,))
+    let dom = boot.call((port.clone(),))?;
+    crate::web::install(ctx, state, port, dom, doc)
 }
