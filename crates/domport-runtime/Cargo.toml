@@ -21,3 +21,11 @@ encoding_rs.workspace = true
 
 [dev-dependencies]
 domport-core = { workspace = true, features = ["test-ports"] }
+
+[[test]]
+name = "vm"
+path = "tests/vm/main.rs"
+
+[[example]]
+name = "vm-probe"
+path = "tests/vm/probe.rs"

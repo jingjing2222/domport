@@ -79,6 +79,11 @@ pub struct EventPath {
 /// A node ID stays unique for its generation, including while detached.
 pub trait DocumentPort {
     fn identity(&self) -> DocumentId;
+    /// A parser can have a Document node before it has an HTML or body element.
+    /// Minimal script-only test doubles may expose only their mounted body.
+    fn root_document_node(&self) -> Option<NodeId> {
+        None
+    }
     fn body(&self) -> PortResult<NodeId>;
     fn node(&self, id: NodeId) -> PortResult<NodeSnapshot>;
     fn create_element(&mut self, local_name: &str) -> PortResult<NodeId>;
