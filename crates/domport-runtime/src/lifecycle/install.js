@@ -1,8 +1,18 @@
 (function pageHooks(port, dom) {
   'use strict'
   const {dispatch, targets, events, id, failure, handler, wrap} = dom
-  dom.setupPage = (post, child, parentIsTop, origin, sheet) => {
+  dom.setupPage = (post, child, parentIsTop, origin, sheet, allowed) => {
     const scope = globalThis, doc = document
+    const compile = Function, defer = queueMicrotask
+    dom.compileHandler = (element, name, source) => {
+      if (allowed(id(element), name, source)) return compile('event',source)
+      defer(() => {
+        const event = new Event('securitypolicyviolation',{bubbles:true})
+        Object.assign(event,{blockedURI:'inline',effectiveDirective:'script-src-attr',disposition:'enforce'})
+        dispatch([doc],event,true)
+      })
+      return null
+    }
     const codec = port.structuredData(port.isProxy,
       value => targets.has(value) || events.has(value) || remotes.has(value),
       () => failure('DataCloneError','This object cannot be cloned'))

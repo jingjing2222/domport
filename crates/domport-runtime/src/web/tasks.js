@@ -24,21 +24,47 @@
     return dispatch(path, new Event(type, { bubbles: type === 'DOMContentLoaded', cancelable: type === 'beforeunload' }), true)
   }
 
-  const handlers = new WeakMap()
+  const handlers = new WeakMap(), attributes = new WeakMap(), htmlHandlers = new Set()
+  function update(target,name,value,start) {
+    const old = handlers.get(target)?.get(name)
+    if (typeof value !== 'function') {
+      if (old) {
+        target.removeEventListener(name, old.run)
+        handlers.get(target).delete(name)
+      }
+      return
+    }
+    if (old) { old.value = value; return }
+    if (!handlers.has(target)) handlers.set(target, new Map())
+    const record = {value,run:event => {if (record.value.call(target, event) === false) event.preventDefault()}}
+    handlers.get(target).set(name, record)
+    target.addEventListener(name, record.run)
+    start?.(target)
+  }
+  function sync(target,name,replace=false) {
+    if (!dom.compileHandler || !htmlHandlers.has(name) || !(target instanceof HTMLElement)) return
+    const raw=port.attribute(dom.id(target),'on'+name) ?? null
+    const previous=attributes.get(target)?.get(name) ?? null
+    if (raw===previous) return
+    if (!attributes.has(target)) attributes.set(target,new Map())
+    attributes.get(target).set(name,raw)
+    if (replace) return
+    let value=null
+    if (raw!==null) {
+      try { value=dom.compileHandler(target,'on'+name,raw) }
+      catch (error) { report(error) }
+    }
+    update(target,name,value)
+  }
+  dom.syncHandler = sync
   function handler(prototype, name, start) {
+    if (prototype===HTMLElement.prototype) htmlHandlers.add(name)
     Object.defineProperty(prototype, 'on' + name, {
       configurable: true, enumerable: true,
-      get() { return handlers.get(this)?.get(name)?.value ?? null },
+      get() { sync(this,name); return handlers.get(this)?.get(name)?.value ?? null },
       set(value) {
-        const old = handlers.get(this)?.get(name)
-        if (old) this.removeEventListener(name, old.run)
-        if (!handlers.has(this)) handlers.set(this, new Map())
-        handlers.get(this).delete(name)
-        if (typeof value !== 'function') return
-        const run = event => { if (value.call(this, event) === false) event.preventDefault() }
-        handlers.get(this).set(name, { value, run })
-        this.addEventListener(name, run)
-        start?.(this)
+        sync(this,name,true)
+        update(this,name,value,start)
       }
     })
   }

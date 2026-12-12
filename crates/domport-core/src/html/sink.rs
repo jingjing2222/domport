@@ -42,6 +42,7 @@ pub(super) struct Sink<A> {
     pub access: A,
     pub document: DocumentId,
     pub root: NodeId,
+    pub scripted_input: std::cell::Cell<bool>,
     pub metadata: RefCell<HtmlMetadata>,
     error: RefCell<Option<PortError>>,
 }
@@ -52,6 +53,7 @@ impl<A: DomAccess> Sink<A> {
             access,
             document,
             root,
+            scripted_input: std::cell::Cell::new(false),
             metadata: RefCell::default(),
             error: RefCell::default(),
         }
@@ -166,6 +168,7 @@ impl<A: DomAccess> TreeSink for Sink<A> {
                 id,
                 flags.had_duplicate_attributes,
                 matches!(&*name.local, "style" | "link"),
+                self.root == doc.document_node() && !self.scripted_input.get(),
             );
             let added = add_attrs(doc, id, attrs);
             doc.end_parser_attributes();

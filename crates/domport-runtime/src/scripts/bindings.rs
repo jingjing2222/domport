@@ -74,7 +74,7 @@ pub(crate) fn install<'js>(
                     // No document, queue or Ctx userdata borrow survives author code.
                     // This is the same JS stack as appendChild, not a new VM turn.
                     let result = web::classic(&cx, node, &source, &url).catch(&cx);
-                    owner.observe(
+                    owner.observe_classic(
                         node,
                         Queue::Blocking,
                         match result {

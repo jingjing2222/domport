@@ -292,6 +292,11 @@ impl<A: DomAccess> ParserPort for HtmlParser<A> {
         if self.pauses.len() >= 32 {
             return Err(PortError::Quota);
         }
+        // A write may end inside a token completed by later response bytes.
+        // Never grant an installed app's response provenance to mixed input.
+        if !markup.is_empty() {
+            self.sink().scripted_input.set(true);
+        }
         self.pauses.last().unwrap().writes.push_back(markup.into());
         self.pump()?;
         Ok(())

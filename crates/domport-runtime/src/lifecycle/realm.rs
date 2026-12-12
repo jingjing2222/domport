@@ -92,7 +92,7 @@ impl Realm {
         )?);
         self.policy.attach(&vm)?;
         self.client.install(&vm)?;
-        self.endpoint.install(&vm)?;
+        self.endpoint.install(&vm, self)?;
 
         let resources = Rc::new(RefCell::new(Resources::new(
             self.policy.clone(),

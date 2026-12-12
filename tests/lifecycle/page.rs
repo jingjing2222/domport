@@ -1109,3 +1109,81 @@ fn committed_cancel_keeps_the_live_scene_but_retires_old_work_before_or_after_eo
     }
     Ok(())
 }
+
+#[test]
+fn attribute_handlers_observe_csp_listener_order_and_replacement() -> PortResult<()> {
+    for (directive, enabled) in [("'none'", false), ("'unsafe-inline'", true)] {
+        let mut f = Fixture::with_headers(
+            URL,
+            vec![(
+                "Content-Security-Policy".into(),
+                format!("script-src 'nonce-ok'; script-src-attr {directive}"),
+            )],
+        )?;
+        f.feed(r#"<!doctype html><button id=b onclick="order.push(this.id+':'+event.type);return false">tap</button>
+        <script nonce=ok>
+          const order=globalThis.order=[], btn=document.getElementById('b')
+          document.addEventListener('securitypolicyviolation',e=>order.push(e.effectiveDirective))
+          btn.addEventListener('click',()=>order.push('listener'))
+          const fire=()=>btn.dispatchEvent(new Event('click',{cancelable:true}))
+          order.push(String(fire()))
+          btn.onclick=()=>order.push('assigned')
+          fire()
+          btn.removeAttribute('onclick')
+          fire()
+        </script>"#, true)?;
+        let seen = f.page.vm()?.eval::<Vec<String>>("order")?;
+        if enabled {
+            assert_eq!(
+                seen,
+                [
+                    "b:click", "listener", "false", "assigned", "listener", "listener"
+                ]
+            );
+        } else {
+            assert_eq!(
+                seen,
+                [
+                    "listener",
+                    "true",
+                    "listener",
+                    "assigned",
+                    "listener",
+                    "script-src-attr"
+                ]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn parser_script_reports_before_microtasks_and_load_writes_at_the_same_insertion_point()
+-> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/index"))?;
+    f.feed(r#"<!doctype html><script>globalThis.log=[];onerror=()=>log.push("error")</script>
+        <body><script src="/script" onload="log.push('load');document.write('&lt;i&gt;added&lt;/i&gt;')"></script><b>tail</b>"#,true)?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/script"))
+    })?;
+    server.send(
+        "/script",
+        200,
+        "Content-Type: text/javascript\r\n",
+        b"log.push('body'); queueMicrotask(()=>log.push('job'));throw Error('authored')",
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.complete())
+    })?;
+    assert_eq!(f.log()?, ["body", "error", "job", "load"]);
+    assert_eq!(
+        f.page
+            .vm()?
+            .eval::<String>("document.body.textContent.trim()")?,
+        "addedtail"
+    );
+    Ok(())
+}

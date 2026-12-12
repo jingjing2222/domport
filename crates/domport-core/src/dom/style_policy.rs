@@ -24,7 +24,8 @@ pub(super) struct StylePolicy {
     check: Option<Rc<Check>>,
     reference: Option<Rc<ReferenceCheck>>,
     parsed_owners: HashMap<NodeId, bool>,
-    parser_attribute: Option<(NodeId, bool)>,
+    parser_attribute: Option<(NodeId, bool, bool)>,
+    authored_handlers: HashMap<NodeId, std::collections::HashSet<String>>,
 }
 impl Document {
     /// Synchronous CSP check shared by the parser, stylesheet owners and
@@ -67,10 +68,16 @@ impl Document {
         self.tree.style_policy.check = Some(Rc::new(check));
         Ok(())
     }
-    pub(crate) fn parser_attributes(&mut self, id: NodeId, duplicate: bool, sheet: bool) {
+    pub(crate) fn parser_attributes(
+        &mut self,
+        id: NodeId,
+        duplicate: bool,
+        sheet: bool,
+        authored: bool,
+    ) {
         let policy = &mut self.tree.style_policy;
         if policy.check.is_some() {
-            policy.parser_attribute = Some((id, duplicate));
+            policy.parser_attribute = Some((id, duplicate, authored));
             if sheet {
                 policy.parsed_owners.insert(id, duplicate);
             }
@@ -78,6 +85,31 @@ impl Document {
     }
     pub(crate) fn end_parser_attributes(&mut self) {
         self.tree.style_policy.parser_attribute = None;
+    }
+    pub(super) fn mark_handler_origin(&mut self, id: NodeId, name: &str) {
+        let policy = &mut self.tree.style_policy;
+        if policy
+            .parser_attribute
+            .is_some_and(|(node, _, authored)| node == id && authored)
+        {
+            policy
+                .authored_handlers
+                .entry(id)
+                .or_default()
+                .insert(name.to_owned());
+        } else if let Some(names) = policy.authored_handlers.get_mut(&id) {
+            names.remove(name);
+        }
+    }
+    /// Installed applications may only compile handler attributes proven to
+    /// originate in the original response. A DOM write revokes provenance.
+    pub fn response_handler(&self, id: NodeId, name: &str, source: &str) -> bool {
+        self.tree
+            .style_policy
+            .authored_handlers
+            .get(&id)
+            .is_some_and(|names| names.contains(name))
+            && self.attribute(id, name).ok().flatten() == Some(source)
     }
     pub(crate) fn allow_style(&self, node: NodeId, kind: InlineKind, source: &str) -> bool {
         let policy = &self.tree.style_policy;

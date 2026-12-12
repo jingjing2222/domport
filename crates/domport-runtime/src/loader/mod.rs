@@ -154,6 +154,18 @@ impl HtmlLoader {
     pub(crate) fn take_written_errors(&self) -> Vec<(InsertionPoint, String)> {
         self.stream.written_errors.take()
     }
+    /// Deliver the parser-inserted script's completion event at its current
+    /// insertion point. A load listener can synchronously write more tokens.
+    pub(crate) fn script_event<T>(
+        &self,
+        point: InsertionPoint,
+        fire: impl FnOnce() -> PortResult<T>,
+    ) -> PortResult<T> {
+        let previous = self.stream.active.replace(Some(point));
+        let result = fire();
+        self.stream.active.set(previous);
+        result
+    }
     pub fn script(&self, point: InsertionPoint) -> PortResult<ParserScript> {
         self.stream.parser.borrow().script(point)
     }
@@ -342,8 +354,8 @@ impl Stream {
                         crate::web::classic(ctx, point.script, &script.source, "document.write");
                     self.active.set(Some(outer));
                     if policy.is_some() {
-                        // Script exceptions are reported after the active turn, not
-                        // thrown from document.write into the inserting script.
+                        // The error was reported in this turn. Retain it for
+                        // the trace without throwing into the inserting script.
                         if let Err(error) = result.catch(ctx) {
                             self.written_errors
                                 .borrow_mut()

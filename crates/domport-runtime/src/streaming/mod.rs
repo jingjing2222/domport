@@ -414,7 +414,9 @@ impl DocumentStream {
                                 }
                                 Err(error) => return Err(error),
                             }
-                            self.scripts.completed(point, successful)?;
+                            self.loader.script_event(point, || {
+                                self.scripts.completed(point, successful)
+                            })?;
                         }
                     }
                     self.completed.push(point);
