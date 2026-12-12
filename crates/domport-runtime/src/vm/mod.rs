@@ -270,6 +270,30 @@ mod tests {
     use crate::contract::doubles::DocumentDouble;
 
     #[test]
+    fn ports_without_native_mutation_journals_keep_and_retire_wrappers() -> PortResult<()> {
+        let vm = Vm::new(DocumentDouble::default())?;
+        vm.execute(
+            r#"
+          let seen = 0
+          const survivor = (() => {
+            const child = document.body.appendChild(document.createElement('button'))
+            child.saved = 42
+            child.addEventListener('click', () => { seen += child.saved })
+            return new WeakRef(child)
+          })()
+        "#,
+        )?;
+        vm.collect_garbage()?;
+        assert!(vm.eval::<bool>("survivor.deref() === document.body.firstChild")?);
+        vm.execute("document.body.firstChild.dispatchEvent(new Event('click'))")?;
+        assert_eq!(vm.eval::<i32>("seen")?, 42);
+        vm.execute("document.body.firstChild.remove()")?;
+        vm.collect_garbage()?;
+        assert!(vm.eval::<bool>("survivor.deref() === undefined")?);
+        Ok(())
+    }
+
+    #[test]
     fn drop_always_closes_the_document_and_releases_handlers() -> PortResult<()> {
         for _ in 0..32 {
             let vm = Vm::new(DocumentDouble::default())?;

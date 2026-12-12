@@ -135,7 +135,20 @@
   // Parser input has separate checkpoints, including nested document.write.
   for (const name of ['insert','remove','setText','setAttribute','setAttributeNS','setStyle','setProperty','parse']) {
     const native = port[name]
-    if (native) port[name] = (...args) => { const result = native(...args); collect(); return result }
+    if (native) port[name] = (...args) => {
+      // The base DocumentPort can supply just the tree operations. Keep
+      // wrappers reachable across those edits without an observer journal.
+      let moved
+      if (!port.changes) {
+        if (name === 'setText') moved = port.children(args[0])
+        else if (name === 'insert' && port.kind(args[1]) === 11) moved = port.children(args[1])
+        else if (name === 'insert' || name === 'remove') moved = [args[1]]
+      }
+      const result = native(...args)
+      if (moved) dom.relink(moved)
+      collect()
+      return result
+    }
   }
   class MutationObserver {
     constructor(callback) {
