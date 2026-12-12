@@ -1,0 +1,358 @@
+//! One document-thread owner for the DOM, synchronous layout and native diffs.
+//! Node handles are scoped by DocumentId. A detached subtree still has the same
+//! DOM identities, attributes and listeners, even if its views were destroyed.
+mod inline;
+mod tree;
+
+use crate::block::{BlockLayout, LayoutStats};
+use crate::contract::*;
+use crate::events::Listeners;
+use crate::mount::MountState;
+use inline::Declarations;
+use std::collections::HashMap;
+
+#[cfg(test)]
+#[path = "../../tests/base/mod.rs"]
+mod tests;
+
+// Keep the script source's existing host root at 1 and the first authored
+// node at 2. Synthetic nodes remain exact in both JS numbers and a u32.
+pub const DOCUMENT_NODE: NodeId = u32::MAX as u64;
+const HTML: NodeId = DOCUMENT_NODE - 1;
+const HEAD: NodeId = HTML - 1;
+pub(crate) const HOST_ROOT: NodeId = 1;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Mutation {
+    pub sequence: u64,
+    pub target: NodeId,
+    pub kind: MutationKind,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MutationKind {
+    Attributes {
+        name: String,
+        old_value: Option<String>,
+        value: Option<String>,
+    },
+    CharacterData {
+        old_value: String,
+        value: String,
+    },
+    ChildList {
+        added: Vec<NodeId>,
+        removed: Vec<NodeId>,
+        previous_sibling: Option<NodeId>,
+        next_sibling: Option<NodeId>,
+    },
+}
+
+#[derive(Default)]
+pub(crate) struct Tree {
+    pub nodes: HashMap<NodeId, NodeSnapshot>,
+    styles: HashMap<NodeId, Declarations>,
+}
+
+impl Tree {
+    pub fn style(&self, id: NodeId, name: &str) -> &str {
+        self.styles.get(&id).map_or("", |s| s.get(name))
+    }
+
+    pub fn ancestors(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        std::iter::successors(Some(id), |node| self.nodes[node].parent)
+    }
+}
+
+pub struct Document {
+    id: DocumentId,
+    viewport: Viewport,
+    closed: bool,
+    next_id: NodeId,
+    tree: Tree,
+    listeners: Listeners,
+    mutations: Vec<Mutation>,
+    sequence: u64,
+    layout: BlockLayout,
+    mount: MountState,
+    render_dirty: bool,
+}
+
+impl Document {
+    /// A script entry starts with an empty standards-mode HTML document.
+    pub fn new(id: DocumentId, viewport: Viewport) -> PortResult<Self> {
+        let mut d = Self::empty(id, viewport)?;
+        for (node, name, parent) in [
+            (HTML, "html", DOCUMENT_NODE),
+            (HEAD, "head", HTML),
+            (HOST_ROOT, "body", HTML),
+        ] {
+            d.install_node(node, NodeKind::Element(name.into()), Some(parent));
+        }
+        d.invalidate(HOST_ROOT);
+        Ok(d)
+    }
+
+    /// Parser entry. No html, head or body exists before the tree builder
+    /// inserts it, so scripts cannot observe a synthetic later element.
+    pub fn empty(id: DocumentId, viewport: Viewport) -> PortResult<Self> {
+        if id.surface == 0 || id.generation == 0 || !viewport.valid() {
+            return Err(PortError::Invalid);
+        }
+        let mut result = Self {
+            id,
+            viewport,
+            closed: false,
+            next_id: 2,
+            tree: Tree::default(),
+            listeners: Listeners::default(),
+            mutations: Vec::new(),
+            sequence: 0,
+            layout: BlockLayout::default(),
+            mount: MountState::default(),
+            render_dirty: false,
+        };
+        result.install_node(DOCUMENT_NODE, NodeKind::Document, None);
+        Ok(result)
+    }
+
+    /// Leave any old SharedDocument permanently closed when advancing a
+    /// script source. Parser-driven navigation can instead prepare empty()
+    /// separately and close the old generation only on commit.
+    pub fn replacement(&mut self, generation: Generation) -> PortResult<Self> {
+        self.check()?;
+        if generation <= self.id.generation {
+            return Err(PortError::Stale);
+        }
+        let new = Self::new(
+            DocumentId {
+                generation,
+                ..self.id
+            },
+            self.viewport,
+        )?;
+        self.close();
+        Ok(new)
+    }
+
+    pub fn viewport(&self) -> Viewport {
+        self.viewport
+    }
+    pub fn applied_revision(&self) -> Revision {
+        self.mount.revision()
+    }
+    pub fn layout_stats(&self) -> LayoutStats {
+        self.layout.stats()
+    }
+    pub fn mutation_version(&self) -> u64 {
+        self.sequence
+    }
+    pub fn mutations(&self) -> &[Mutation] {
+        &self.mutations
+    }
+
+    /// Deliver to observers and style invalidation consumers at the document
+    /// checkpoint. A native flush/ACK must never consume DOM observations.
+    pub fn take_mutations(&mut self) -> Vec<Mutation> {
+        std::mem::take(&mut self.mutations)
+    }
+
+    fn check(&self) -> PortResult<()> {
+        if self.closed {
+            Err(PortError::Closed)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn invalidate(&mut self, node: NodeId) {
+        self.layout.invalidate(&self.tree, node);
+        self.render_dirty = true;
+    }
+
+    fn record(&mut self, target: NodeId, kind: MutationKind) {
+        self.sequence += 1;
+        self.mutations.push(Mutation {
+            sequence: self.sequence,
+            target,
+            kind,
+        });
+        self.invalidate(target);
+    }
+
+    /// Test immediately before invoking a listener from a path snapshot.
+    /// The VM removes a once registration before entering the JS callback.
+    pub fn has_listener(&self, kind: &str, listener: &Listener) -> bool {
+        self.listeners.contains(kind, listener)
+    }
+
+    fn update_layout(&mut self) -> PortResult<()> {
+        self.check()?;
+        if self.layout.dirty() {
+            let body = self.body().ok();
+            self.layout.update(&self.tree, body, self.viewport)?;
+        }
+        Ok(())
+    }
+}
+
+impl DocumentPort for Document {
+    fn identity(&self) -> DocumentId {
+        self.id
+    }
+
+    fn body(&self) -> PortResult<NodeId> {
+        let html = self.document_element()?.ok_or(PortError::NotFound)?;
+        self.node_ref(html)?.children.iter().copied().find(|child| {
+            matches!(&self.tree.nodes[child].kind, NodeKind::Element(name) if name == "body" || name == "frameset")
+        }).ok_or(PortError::NotFound)
+    }
+
+    fn node(&self, id: NodeId) -> PortResult<NodeSnapshot> {
+        self.node_ref(id).cloned()
+    }
+
+    fn create_element(&mut self, name: &str) -> PortResult<NodeId> {
+        self.check()?;
+        let mut chars = name.chars();
+        if !chars
+            .next()
+            .is_some_and(|c| c.is_alphabetic() || c == '_' || c == ':')
+            || !chars
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_' | ':') || !c.is_ascii())
+        {
+            return Err(PortError::Syntax);
+        }
+        self.allocate(NodeKind::Element(name.to_ascii_lowercase()))
+    }
+
+    fn create_text(&mut self, data: &str) -> PortResult<NodeId> {
+        self.allocate(NodeKind::Text(data.into()))
+    }
+
+    fn insert_before(
+        &mut self,
+        parent: NodeId,
+        child: NodeId,
+        before: Option<NodeId>,
+    ) -> PortResult<()> {
+        self.pre_insert(parent, child, before)
+    }
+
+    fn remove_child(&mut self, parent: NodeId, child: NodeId) -> PortResult<()> {
+        self.detach(parent, child)
+    }
+
+    fn set_attribute(&mut self, node: NodeId, name: &str, value: Option<&str>) -> PortResult<()> {
+        self.write_attribute(node, name, value)
+    }
+
+    fn set_text(&mut self, node: NodeId, data: &str) -> PortResult<()> {
+        self.write_text(node, data)
+    }
+
+    fn set_style(&mut self, node: NodeId, name: &str, value: &str) -> PortResult<()> {
+        self.require_element(node)?;
+        let styles = self.tree.styles.entry(node).or_default();
+        if styles.set(name, value) {
+            let serialized = styles.serialize();
+            self.store_attribute(node, "style".into(), Some(serialized));
+        }
+        Ok(())
+    }
+
+    fn style(&self, node: NodeId, name: &str) -> PortResult<String> {
+        self.require_element(node)?;
+        Ok(self.tree.style(node, name).into())
+    }
+
+    fn frame(&mut self, node: NodeId) -> PortResult<Frame> {
+        self.node_ref(node)?;
+        self.update_layout()?;
+        Ok(self.layout.frame(&self.tree, node))
+    }
+
+    fn add_listener(
+        &mut self,
+        node: NodeId,
+        kind: &str,
+        id: ListenerId,
+        options: ListenerOptions,
+    ) -> PortResult<()> {
+        self.node_ref(node)?;
+        self.listeners.add(kind, Listener { id, node, options });
+        Ok(())
+    }
+
+    fn remove_listener(&mut self, node: NodeId, kind: &str, id: ListenerId) -> PortResult<()> {
+        self.node_ref(node)?;
+        self.listeners.remove(node, kind, id);
+        Ok(())
+    }
+
+    fn event_path(&self, node: NodeId, kind: &str) -> PortResult<EventPath> {
+        self.node_ref(node)?;
+        Ok(self
+            .listeners
+            .snapshot(self.tree.ancestors(node).collect(), kind))
+    }
+
+    fn click(&self, tap: Tap) -> PortResult<EventPath> {
+        self.check()?;
+        if !tap.x.is_finite() || !tap.y.is_finite() {
+            return Err(PortError::Invalid);
+        }
+        if tap.surface_id != self.id.surface || tap.generation != self.id.generation {
+            return Err(PortError::Stale);
+        }
+        let target = self.mount.target(tap.revision, tap.view_id)?;
+        let body = self.body().map_err(|_| PortError::Stale)?;
+        if !self.contains(body, target)? {
+            return Err(PortError::Stale);
+        }
+        self.event_path(target, "click")
+    }
+
+    fn resize(&mut self, viewport: Viewport) -> PortResult<()> {
+        self.check()?;
+        if !viewport.valid() {
+            return Err(PortError::Invalid);
+        }
+        if viewport != self.viewport {
+            self.viewport = viewport;
+            self.invalidate(self.body().unwrap_or(DOCUMENT_NODE));
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> PortResult<Option<MountBatch>> {
+        self.check()?;
+        if !self.render_dirty || self.mount.busy() {
+            return Ok(None);
+        }
+        self.update_layout()?;
+        let batch = self.mount.submit(self.id, self.layout.scene(&self.tree))?;
+        self.render_dirty = false;
+        Ok(batch)
+    }
+
+    fn ack(&mut self, generation: Generation, revision: Revision, applied: bool) -> PortResult<()> {
+        self.check()?;
+        if generation != self.id.generation {
+            return Err(PortError::Stale);
+        }
+        self.mount.ack(revision, applied)?;
+        self.render_dirty |= !applied;
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        self.closed = true;
+        self.tree = Tree::default();
+        self.listeners = Listeners::default();
+        self.layout = BlockLayout::default();
+        self.mount = MountState::default();
+        self.mutations = Vec::new();
+        self.render_dirty = false;
+    }
+}
