@@ -6,6 +6,18 @@ import { fixtureLock, read } from './assets.mjs'
 import { certificates, exchange, safePath, withGateway } from './gateway.mjs'
 import { cases, withAndroidOrigin, withSite } from './site.mjs'
 import { checkSecrets, compare } from './verify.mjs'
+import { scriptFailure } from './browser.mjs'
+
+test('browser diagnostics preserve failure classes without printing script inputs or URLs', () => {
+  const detail = scriptFailure({ name: 'TypeError', message: 'Load failed?password=SECRET',
+    stack: 'handler@https://SECRET.invalid/a/footer.js?nonce=SECRET:10:17\n' }, 'sessions', 'complete')
+  assert.deepEqual(detail, { type: 'TypeError', phase: 'sessions', category: 'network', source: 'footer.js',
+    line: 10, lifecycle: 'complete' })
+  const other = scriptFailure({ name: 'SECRET', message: 'SECRET', stack: '/SECRET.js:1:3' }, 'entry', 'navigated')
+  assert.equal(other.type, 'Error')
+  assert.equal(other.source, 'unknown')
+  assert(!JSON.stringify(other).includes('SECRET'))
+})
 
 test('reviewed site inputs include all six configurations and pinned assets', async () => {
   assert.deepEqual(fixtureLock(), JSON.parse(read('lock.json')))

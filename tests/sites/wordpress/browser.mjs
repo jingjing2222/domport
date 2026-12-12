@@ -198,6 +198,25 @@ async function sessions(site, page, account, mode, secrets) {
     distinctNonces: true, rotatedNonces: true, logoutRemovedCookies: true }
 }
 
+// A thrown message can include cookie values, nonces or a complete URL.
+// Only emit closed categories and coordinates from recognised script names.
+export function scriptFailure(error, phase, lifecycle) {
+  const names = ['SyntaxError', 'AbortError', 'TypeError', 'RangeError', 'ReferenceError',
+    'NetworkError', 'SecurityError', 'InvalidStateError', 'NotAllowedError']
+  const categories = [
+    ['aborted', /abort|cancel/i], ['policy', /cors|cross.origin|content security|not allowed/i],
+    ['module', /import|module|specifier/i], ['network', /fetch|network|load failed/i],
+    ['missing', /not defined|can't find variable|undefined|null is not an object/i],
+    ['json', /JSON|unexpected token/i], ['worker', /worker/i], ['context', /context|document|frame/i]
+  ]
+  const file = /\/(counter\.mjs|(?:header|footer|deferred|async|index\.min|jquery\.min|zxcvbn(?:\.min)?|wp-emoji-loader\.min)\.js)(?:[?#][^\s:]*)?:(\d{1,6}):\d+(?=\s|$)/m
+    .exec(String(error.stack))
+  return { phase, lifecycle,
+    type: names.includes(error.name) ? error.name : 'Error',
+    category: categories.find(([, pattern]) => pattern.test(String(error.message)))?.[0] ?? 'other',
+    source: file?.[1] ?? 'unknown', line: file ? Number(file[2]) : null }
+}
+
 export async function exercise(site, browser, account, mode, javaScriptEnabled, secrets) {
   // Playwright's browser context has no per-origin CA store. Restrict that
   // context to this one private endpoint. site.fetch used strict CA checks.
@@ -213,7 +232,17 @@ export async function exercise(site, browser, account, mode, javaScriptEnabled, 
   })
   const page = await context.newPage()
   page.setDefaultTimeout(12_000)
-  page.on('pageerror', error => errors.push(error.name))
+  let phase = 'entry', lifecycle = 'new'
+  page.on('framenavigated', frame => {
+    if (frame === page.mainFrame()) lifecycle = 'navigated'
+  })
+  page.on('domcontentloaded', () => { lifecycle = 'interactive' })
+  page.on('load', () => { lifecycle = 'complete' })
+  page.on('pageerror', error => {
+    const detail = scriptFailure(error, phase, lifecycle)
+    errors.push(detail)
+    console.error('Browser script exception', JSON.stringify(detail))
+  })
   const assets = new Set()
   page.on('response', response => {
     const path = new URL(response.url()).pathname
@@ -225,8 +254,11 @@ export async function exercise(site, browser, account, mode, javaScriptEnabled, 
     await text(page, '#reader', 'Visitor')
     await text(page, '#steps', '0')
     const observation = {}
+    phase = 'interactions'
     if (javaScriptEnabled) observation.initial = await interactions(site, page)
+    phase = 'documents'
     observation.documents = await documents(site, page)
+    phase = 'sessions'
     if (javaScriptEnabled) observation.sessions = await sessions(site, page, account, mode, secrets)
     assert.deepEqual(errors, [], 'Unexpected script exceptions')
     assert.deepEqual(denied, [], 'Unexpected external requests')
