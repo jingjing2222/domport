@@ -55,6 +55,9 @@ pub struct Props {
     /// Only carried by explicitly font-aware consumers of DPM1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font: Option<TextFont>,
+    /// Negotiated unpremultiplied 0xRRGGBBAA foreground for text-bearing views.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreground: Option<u32>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextFont {
@@ -135,6 +138,15 @@ impl MountBatch {
         fonts: bool,
         clipping: bool,
     ) -> PortResult<Vec<u8>> {
+        self.encode_with_styles(layout, fonts, clipping, false)
+    }
+    pub fn encode_with_styles(
+        &self,
+        layout: bool,
+        fonts: bool,
+        clipping: bool,
+        foreground: bool,
+    ) -> PortResult<Vec<u8>> {
         use super::PortError;
         use MountOp::*;
         if clipping && !layout {
@@ -146,6 +158,7 @@ impl MountBatch {
             layout: bool,
             fonts: bool,
             clipping: bool,
+            foreground: bool,
         ) -> PortResult<()> {
             out.push(
                 u8::from(p.frame.is_some())
@@ -154,7 +167,8 @@ impl MountBatch {
                     | (u8::from(layout && p.image.is_some()) << 3)
                     | (u8::from(layout && p.transform.is_some()) << 4)
                     | (u8::from(fonts && p.font.is_some()) << 5)
-                    | (u8::from(clipping && p.clipping.is_some()) << 6),
+                    | (u8::from(clipping && p.clipping.is_some()) << 6)
+                    | (u8::from(foreground && p.foreground.is_some()) << 7),
             );
             if let Some(f) = p.frame {
                 if f.width < 0. || f.height < 0. {
@@ -213,6 +227,9 @@ impl MountBatch {
                 }
                 out.push(axes);
             }
+            if foreground && let Some(color) = p.foreground {
+                out.extend(color.to_le_bytes());
+            }
             Ok(())
         }
         if self.surface_id == 0
@@ -267,8 +284,8 @@ impl MountBatch {
                     {
                         return Err(PortError::Invalid);
                     }
-                    if fonts
-                        && initial.font.is_some()
+                    if (fonts && initial.font.is_some()
+                        || foreground && initial.foreground.is_some())
                         && !matches!(view, ViewKind::Text | ViewKind::Button | ViewKind::Editor)
                     {
                         return Err(PortError::Invalid);
@@ -276,7 +293,7 @@ impl MountBatch {
                     if clipping && initial.clipping.is_some() && *view != ViewKind::Box {
                         return Err(PortError::Invalid);
                     }
-                    props(&mut bytes, initial, layout, fonts, clipping)?;
+                    props(&mut bytes, initial, layout, fonts, clipping, foreground)?;
                 }
                 Insert { parent, index, .. } | Move { parent, index, .. } => {
                     if *parent == 0 || parent == id {
@@ -285,7 +302,9 @@ impl MountBatch {
                     bytes.extend(parent.to_le_bytes());
                     bytes.extend(index.to_le_bytes());
                 }
-                Update { patch, .. } => props(&mut bytes, patch, layout, fonts, clipping)?,
+                Update { patch, .. } => {
+                    props(&mut bytes, patch, layout, fonts, clipping, foreground)?
+                }
                 Remove { .. } | Destroy { .. } => {}
             }
         }

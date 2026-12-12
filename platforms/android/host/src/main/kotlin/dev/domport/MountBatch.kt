@@ -21,7 +21,8 @@ internal fun pixel(edge: Float, scale: Float): Int {
     return (if (scaled >= 0) floor(scaled + 0.5) else ceil(scaled - 0.5)).toInt()
 }
 internal data class Props(val frame: CssFrame?, val rgba: Int?, val text: String?,
-    val image: Long? = null, val transform: List<Float>? = null, val font: ViewFont? = null, val clipping: Int? = null)
+    val image: Long? = null, val transform: List<Float>? = null, val font: ViewFont? = null,
+    val clipping: Int? = null, val foreground: Int? = null)
 internal data class ViewFont(val revision: Long, val size: Float, val family: String,
     val face: android.graphics.Typeface?)
 internal sealed class Op(val id: Long) {
@@ -36,7 +37,8 @@ internal data class Batch(val surface: Long, val generation: Long, val base: Lon
 
 /** Reads a bounded slice without mutating the caller's position or byte order. */
 internal object Dpm1 {
-    fun decode(source: ByteBuffer, layout: Boolean = false, fonts: Boolean = false, clipping: Boolean = false): Batch {
+    fun decode(source: ByteBuffer, layout: Boolean = false, fonts: Boolean = false,
+               clipping: Boolean = false, foreground: Boolean = false): Batch {
         val b = source.slice().order(ByteOrder.LITTLE_ENDIAN)
         try {
             require(b.int == 0x314d5044) { "DPM1 magic" }
@@ -53,14 +55,15 @@ internal object Dpm1 {
                 when (tag) {
                     1 -> {
                         val kind = ViewKind.entries.getOrNull(b.byte() - 1) ?: errorFormat("view kind")
-                        val props = b.props(layout, fonts, clipping)
+                        val props = b.props(layout, fonts, clipping, foreground)
                         if (props.clipping != null) require(kind == ViewKind.BOX)
                         if (props.image != null) require(props.image > 0 && kind == ViewKind.IMAGE)
-                        if (props.font != null) require(kind in listOf(ViewKind.TEXT, ViewKind.BUTTON, ViewKind.EDITOR))
+                        if (props.font != null || props.foreground != null)
+                            require(kind in listOf(ViewKind.TEXT, ViewKind.BUTTON, ViewKind.EDITOR))
                         Op.Create(id, kind, props)
                     }
                     2, 4 -> Op.Insert(id, b.id(), b.int.also { require(it >= 0) }, tag == 4)
-                    3 -> Op.Update(id, b.props(layout, fonts, clipping))
+                    3 -> Op.Update(id, b.props(layout, fonts, clipping, foreground))
                     5 -> Op.Remove(id)
                     6 -> Op.Destroy(id)
                     else -> errorFormat("operation tag")
@@ -77,10 +80,10 @@ internal object Dpm1 {
     private fun errorFormat(field: String): Nothing = throw IllegalArgumentException("DPM1 $field")
     private fun ByteBuffer.byte() = get().toInt() and 255
     private fun ByteBuffer.id() = long.also { require(it > 0) }
-    private fun ByteBuffer.props(layout: Boolean, fonts: Boolean, clipping: Boolean): Props {
+    private fun ByteBuffer.props(layout: Boolean, fonts: Boolean, clipping: Boolean, foreground: Boolean): Props {
         val mask = byte()
         val allowed = (if (layout) 31 else 7) or (if (fonts) 32 else 0) or
-            (if (layout && clipping) 64 else 0)
+            (if (layout && clipping) 64 else 0) or (if (foreground) 128 else 0)
         require(mask and allowed == mask)
         val frame = if (mask and 1 != 0) CssFrame(float, float, float, float) else null
         val rgba = if (mask and 2 != 0) int else null
@@ -109,6 +112,7 @@ internal object Dpm1 {
             ViewFont(revision, size, family, face)
         } else null
         val axes = if (mask and 64 != 0) byte().also { require(it <= 3) } else null
-        return Props(frame, rgba, text, key, affine, font, axes)
+        val color = if (mask and 128 != 0) int else null
+        return Props(frame, rgba, text, key, affine, font, axes, color)
     }
 }

@@ -79,6 +79,24 @@ private func third() -> Data { packet([op(5, 2), op(6, 2)], base: 2) }
     for bad in invalid { #expect(throws: MountError.self) { try MountBatch.decode(bad) } }
 }
 
+@Test func foregroundRequiresASeparateOptInAndTextBearingViews() throws {
+    for kind in UInt8(1)...6 {
+        let bytes = packet([op(1, 2) + Data([kind, 128]) + le(UInt32(0x3152ae80))])
+        #expect(throws: MountError.self) { try MountBatch.decode(bytes, layout: true, fonts: true, clipping: true) }
+        if [2, 4, 5].contains(kind) {
+            let batch = try MountBatch.decode(bytes, foreground: true)
+            guard case let .create(_, _, props) = batch.operations.first else {
+                Issue.record("missing text view")
+                return
+            }
+            #expect(props.foreground == 0x3152ae80)
+        } else {
+            #expect(throws: MountError.self) { try MountBatch.decode(bytes, foreground: true) }
+        }
+        #expect(throws: MountError.self) { try MountBatch.decode(bytes.dropLast(), foreground: true) }
+    }
+}
+
 @Test func fontNegotiationRejectsStaleOrMalformedFaces() throws {
     func font(_ kind: UInt8 = 2, revision: UInt64 = 7 << 32, size: Float = 19,
               family: Data = Data("serif".utf8)) -> Data {
@@ -205,6 +223,29 @@ private func third() -> Data { packet([op(5, 2), op(6, 2)], base: 2) }
 }
 
 #if canImport(UIKit)
+@Test @MainActor func appliesStylesToNativeLabelsButtonsAndEditors() throws {
+    let host = DomportView(surfaceId: 7)
+    try host.commit(generation: 1)
+    var ops: [Data] = []
+    for (index, kind) in [UInt8(2), 5, 4].enumerated() {
+        let id = UInt64(index + 2)
+        ops.append(op(1, id) + Data([kind, 128]) + le(UInt32(0x3152ae80)))
+        ops.append(insert(id, 1, UInt32(index)))
+    }
+    try host.apply(MountBatch.decode(packet(ops), foreground: true), images: [:])
+    let label = try #require(host.mountedView(id: 2) as? UILabel)
+    let button = try #require(host.mountedView(id: 3) as? UIButton)
+    let editor = try #require(host.mountedView(id: 4) as? UITextField)
+    let color = UIColor(red: 49/255.0, green: 82/255.0, blue: 174/255.0, alpha: 128/255.0)
+    #expect(label.textColor == color)
+    #expect(button.titleColor(for: .normal) == color)
+    #expect(editor.textColor == color)
+    let update = packet([op(3, 2) + Data([128]) + le(UInt32(255))], base: 1)
+    try host.apply(MountBatch.decode(update, foreground: true), images: [:])
+    #expect(host.mountedView(id: 2) === label)
+    #expect(label.textColor == UIColor(red: 0, green: 0, blue: 0, alpha: 1))
+}
+
 @Test @MainActor func realViewsStayAtomicAndRetainIdentity() throws {
     let host = DomportView(surfaceId: 7)
     var mounts: [HostEvent] = []

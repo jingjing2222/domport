@@ -335,10 +335,18 @@ import UIKit
         if let axes = patch.clipping {
             applyCSSClip(view, axes)
         }
-        if let rgba = patch.background {
+        func color(_ rgba: UInt32) -> UIColor {
             func channel(_ shift: Int) -> CGFloat { CGFloat((rgba >> shift) & 255) / 255 }
-            view.backgroundColor = UIColor(red: channel(24), green: channel(16),
-                                           blue: channel(8), alpha: channel(0))
+            return UIColor(red: channel(24), green: channel(16), blue: channel(8), alpha: channel(0))
+        }
+        if let rgba = patch.background { view.backgroundColor = color(rgba) }
+        if let rgba = patch.foreground {
+            switch view {
+            case let label as UILabel: label.textColor = color(rgba)
+            case let button as UIButton: button.setTitleColor(color(rgba), for: .normal)
+            case let editor as UITextField: editor.textColor = color(rgba)
+            default: break
+            }
         }
         if let text = patch.text {
             switch view {

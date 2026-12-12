@@ -7,6 +7,27 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class LayoutTest {
+    @Test fun foregroundRequiresASeparateOptInAndTextBearingViews() {
+        for (kind in 1..6) {
+            val bytes = ByteBuffer.allocate(55).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putInt(0x314d5044).putInt(1).putLong(7).putLong(1).putLong(0).putLong(1)
+                put(1).putLong(2).put(kind.toByte()).put(128.toByte()).putInt(0x3152ae80)
+                flip()
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                Dpm1.decode(bytes, layout = true, fonts = true, clipping = true)
+            }
+            if (kind in listOf(2, 4, 5)) {
+                val decoded = Dpm1.decode(bytes, foreground = true)
+                assertEquals(0x3152ae80, (decoded.ops.single() as Op.Create).props.foreground)
+            } else {
+                assertThrows(IllegalArgumentException::class.java) { Dpm1.decode(bytes, foreground = true) }
+            }
+            val prefix = bytes.duplicate().apply { limit(54) }
+            assertThrows(IllegalArgumentException::class.java) { Dpm1.decode(prefix, foreground = true) }
+        }
+    }
+
     @Test fun fontNegotiationRejectsStaleOrMalformedFaces() {
         fun font(kind: Byte = 2, revision: Long = 7L shl 32, size: Float = 19f,
                  family: ByteArray = "serif".encodeToByteArray()): ByteBuffer =

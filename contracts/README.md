@@ -52,3 +52,9 @@ The matrix fixes the selection and thresholds before testing. Record each run wi
 Calling `dp_flush_with_fonts` from [the text backend header](../crates/domport-ffi/src/text/domport_text.h) opts that flush into property mask bit 5. Ordinary `dp_flush` keeps its original encoding. The field applies only to text, button and editor views. In little-endian order it carries a u64 revision, f32 CSS size from 0 to 16384, u32 UTF-8 byte length from 1 to 4096 and that many bytes of family name. The size must be finite. Reject embedded NULs, invalid UTF-8, unknown mask bits and truncated data.
 
 The upper 32 revision bits identify a nonzero document scope. A zero lower half uses system fallback families. A positive lower half requires a registered face in that scope. Resolve on the document thread and retain the immutable native face through presentation, including during a provisional navigation. Drop registry entries on retirement. A persisted page retains its registry during suspension.
+
+### Optional text foreground
+
+`dp_flush_with_text_styles` includes the font negotiation and opts into property bit 7 on text, button and editor views. Read one little-endian u32 containing unpremultiplied sRGB `0xRRGGBBAA` after any other fields. A color of zero is fully transparent. An absent field preserves the prior foreground. A reset to the initial CSS color transmits opaque black. The document resolves inherited text colors before mounting. Apply the value directly to the displayed text, including a title on a button. Reject malformed packets and foreground updates targeting other view kinds before committing any operation.
+
+Use the same flush entry point throughout the surface lifetime. The existing `dp_flush` and `dp_flush_with_fonts` entry points never emit bit 7. Image, transform and clipping negotiation remain independent.

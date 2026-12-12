@@ -27,9 +27,16 @@ impl DocumentBackends {
 impl Document {
     pub(super) fn composite_scene(&self) -> PortResult<Scene> {
         let mut scene = self.layout.scene(&self.tree);
-        if self.web_scope != 0 {
-            scene.project_fonts(|node| self.mounted_font(node));
-        }
+        // Text nodes use the computed style of their nearest element. Apply
+        // the resolved foreground even without a downloadable font registry.
+        scene.project_text(|node, props| {
+            if let Some(css) = self.mounted_text_style(node) {
+                props.foreground = crate::block::color(css.get("color"));
+                if self.web_scope != 0 {
+                    props.font = Some(self.mounted_font(css));
+                }
+            }
+        });
         for (&owner, child) in &self.frames {
             scene.embed(owner, child)?;
         }

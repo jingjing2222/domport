@@ -30,6 +30,10 @@ DpStatus dp_set_text_backend(DpHandle handle, DpTextBackend backend);
  * thread before delivering immutable font handles to the native UI. */
 DpStatus dp_flush_with_fonts(DpHandle handle, DpBuffer *out);
 
+/* Like dp_flush_with_fonts, additionally opt in to the little-endian
+ * foreground RGBA value at DPM1 mask bit 7. Use consistently per surface. */
+DpStatus dp_flush_with_text_styles(DpHandle handle, DpBuffer *out);
+
 /* Register once before loading. The context remains owned by the host until
  * dp_close returns. Both callbacks run on the registering document thread,
  * synchronously, with borrowed data. Do not reenter the surface. Copy any

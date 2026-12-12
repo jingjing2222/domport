@@ -269,14 +269,16 @@ impl Document {
             .insert(family.to_lowercase(), Rc::from(data));
         Ok(())
     }
-    fn mounted_font(&self, node: NodeId) -> Option<TextFont> {
+    fn mounted_text_style(&self, node: NodeId) -> Option<&ComputedStyle> {
         let source = &self.tree.nodes[&node];
         let styled = if matches!(source.kind, NodeKind::Text(_)) {
             source.parent?
         } else {
             node
         };
-        let css = self.tree.css(styled)?;
+        self.tree.css(styled)
+    }
+    fn mounted_font(&self, css: &ComputedStyle) -> TextFont {
         let size = css.font_size().clamp(0., 16384.);
         let list = css.get("font-family");
         for name in list.split(',').map(|v| v.trim().trim_matches(['\'', '"'])) {
@@ -284,11 +286,11 @@ impl Document {
                 && name.len() <= 4096
                 && !name.contains('\0')
             {
-                return Some(TextFont {
+                return TextFont {
                     revision,
                     size,
                     family: name.into(),
-                });
+                };
             }
         }
         let family = if list.is_empty() || list.len() > 4096 || list.contains('\0') {
@@ -296,11 +298,11 @@ impl Document {
         } else {
             list
         };
-        Some(TextFont {
+        TextFont {
             revision: self.font_revision & (!0u64 << 32),
             size,
             family: family.into(),
-        })
+        }
     }
     pub fn text_layout(&mut self, node: NodeId) -> PortResult<Rc<ParagraphLayout>> {
         if self.frame(node)?.height == 0. {

@@ -119,7 +119,7 @@ impl Default for Scene {
 }
 
 impl Scene {
-    pub(crate) fn project_fonts(&mut self, font: impl Fn(NodeId) -> Option<TextFont>) {
+    pub(crate) fn project_text(&mut self, apply: impl Fn(NodeId, &mut Props)) {
         for view in self.views.values_mut() {
             if let Some(node) = view.node
                 && matches!(
@@ -127,7 +127,7 @@ impl Scene {
                     ViewKind::Text | ViewKind::Button | ViewKind::Editor
                 )
             {
-                view.props.font = font(node);
+                apply(node, &mut view.props);
             }
         }
     }
@@ -294,6 +294,8 @@ fn patch(old: &Props, new: &Props) -> Props {
             .then_some(new.transform.unwrap_or(crate::layout::Affine::IDENTITY.0)),
         font: (old.font != new.font).then(|| new.font.clone()).flatten(),
         clipping: (old.clipping != new.clipping).then_some(new.clipping.unwrap_or(0)),
+        foreground: (old.foreground != new.foreground)
+            .then_some(new.foreground.unwrap_or(0x0000_00ff)),
     }
 }
 

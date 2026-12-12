@@ -318,6 +318,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             view.requestLayout()
         }
         props.rgba?.let { view.setBackgroundColor(Integer.rotateRight(it, 8)) }
+        props.foreground?.let { (view as TextView).setTextColor(Integer.rotateRight(it, 8)) }
         if (view !is DomportEditText) props.text?.let { (view as TextView).text = it }
         props.font?.let { font ->
             val label = view as TextView

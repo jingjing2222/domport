@@ -199,7 +199,7 @@ pub unsafe extern "C" fn dp_load(
 /// releasing thread. Never read the data after dp_release_buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dp_flush(handle: DpHandle, out: *mut DpBuffer) -> DpStatus {
-    unsafe { flush(handle, out, false) }
+    unsafe { flush(handle, out, false, false) }
 }
 
 /// # Safety
@@ -207,11 +207,23 @@ pub unsafe extern "C" fn dp_flush(handle: DpHandle, out: *mut DpBuffer) -> DpSta
 /// must understand the additional font bit and resolve faces before delivery.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dp_flush_with_fonts(handle: DpHandle, out: *mut DpBuffer) -> DpStatus {
-    unsafe { flush(handle, out, true) }
+    unsafe { flush(handle, out, true, false) }
 }
 const _: unsafe extern "C" fn(DpHandle, *mut DpBuffer) -> DpStatus =
     crate::abi::dp_flush_with_fonts;
-unsafe fn flush(handle: DpHandle, out: *mut DpBuffer, fonts: bool) -> DpStatus {
+/// # Safety
+/// Apply the buffer ownership and thread rules of dp_flush_with_fonts. The
+/// decoder must additionally understand negotiated DPM1 foreground colors.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dp_flush_with_text_styles(
+    handle: DpHandle,
+    out: *mut DpBuffer,
+) -> DpStatus {
+    unsafe { flush(handle, out, true, true) }
+}
+const _: unsafe extern "C" fn(DpHandle, *mut DpBuffer) -> DpStatus =
+    crate::abi::dp_flush_with_text_styles;
+unsafe fn flush(handle: DpHandle, out: *mut DpBuffer, fonts: bool, foreground: bool) -> DpStatus {
     guarded_status(|| {
         check_out(out)?;
         with_surface(handle, |surface| {
@@ -222,7 +234,12 @@ unsafe fn flush(handle: DpHandle, out: *mut DpBuffer, fonts: bool) -> DpStatus {
                 return Ok(DP_EMPTY as DpStatus);
             };
             let buffer = match batch
-                .encode_negotiated(surface.layout_enabled(), fonts, surface.clipping_enabled())
+                .encode_with_styles(
+                    surface.layout_enabled(),
+                    fonts,
+                    surface.clipping_enabled(),
+                    foreground,
+                )
                 .and_then(buffers::retain)
             {
                 Ok(buffer) => buffer,

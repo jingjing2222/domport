@@ -31,6 +31,68 @@ fn approx(frame: Frame, want: [f32; 4]) {
     }
 }
 #[test]
+fn foreground_inherits_and_updates_without_remounting_either_layout() -> PortResult<()> {
+    for display in ["block", "flex"] {
+        let mut doc = parse(&format!(
+            r#"<!doctype html><main id=wrap style="display:{display};color:#3b75a980"><span>ink</span><button id=button style="color:#e34b28">Go</button><input id=editor style="color:transparent"></main>"#
+        ))?;
+        let button = find(&doc, "button");
+        let editor = find(&doc, "editor");
+        let wrap = find(&doc, "wrap");
+        let batch = doc.flush()?.unwrap();
+        let mut count = 0;
+        let mut text_id = None;
+        for op in &batch.ops {
+            if let MountOp::Create { id, view, initial } = op {
+                let expected = match view {
+                    ViewKind::Text => {
+                        assert_eq!(initial.text.as_deref(), Some("ink"));
+                        text_id = Some(*id);
+                        Some(0x3b75_a980)
+                    }
+                    ViewKind::Button => {
+                        assert_eq!(button, *id);
+                        Some(0xe34b_28ff)
+                    }
+                    ViewKind::Editor => {
+                        assert_eq!(editor, *id);
+                        Some(0)
+                    }
+                    _ => None,
+                };
+                assert_eq!(initial.foreground, expected);
+                count += usize::from(expected.is_some());
+            }
+        }
+        assert_eq!(count, 3);
+        doc.ack(ID.generation, batch.revision, true)?;
+        doc.set_style(wrap, "color", "hsl(120 100% 50%)")?;
+        let next = doc.flush()?.unwrap();
+        let [MountOp::Update { id, patch }] = next.ops.as_slice() else {
+            panic!(
+                "expected a single inherited foreground update: {:?}",
+                next.ops
+            )
+        };
+        assert_eq!(Some(*id), text_id);
+        assert_eq!(
+            *patch,
+            Props {
+                foreground: Some(0x00ff_00ff),
+                ..Default::default()
+            }
+        );
+        doc.ack(ID.generation, next.revision, true)?;
+        doc.set_style(wrap, "color", "")?;
+        let cleared = doc.flush()?.unwrap();
+        assert!(
+            matches!(cleared.ops.as_slice(),[MountOp::Update {patch, ..}] if patch.foreground==Some(0x0000_00ff))
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn empty_inline_follows_the_last_inline_atom_in_the_current_line() -> PortResult<()> {
     let mut doc = parse(
         r#"<!doctype html><style>

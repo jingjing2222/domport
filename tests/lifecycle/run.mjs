@@ -107,7 +107,7 @@ function ios(config) {
     const bundle = sim('get_app_container', 'dev.domport.playground', 'app')
     const binary = join(bundle, 'DomportPlayground.debug.dylib')
     const symbols = xc('nm', '-gj', binary).split('\n')
-    for (const symbol of ['dp_flush_with_fonts', 'dp_image_bytes', 'dp_click']) {
+    for (const symbol of ['dp_flush_with_text_styles', 'dp_image_bytes', 'dp_click']) {
       assert(symbols.includes('_' + symbol), 'Missing ' + symbol)
     }
     return { ...verify(frames), device, sdk: names, uiTest: testName, binary: digest(readFileSync(binary)) }

@@ -55,6 +55,12 @@ impl MockMount {
                 if patch.background.is_some() {
                     p.background = patch.background
                 }
+                if patch.foreground.is_some() {
+                    p.foreground = patch.foreground
+                }
+                if patch.font.is_some() {
+                    p.font.clone_from(&patch.font)
+                }
                 if patch.text.is_some() {
                     p.text.clone_from(&patch.text)
                 }

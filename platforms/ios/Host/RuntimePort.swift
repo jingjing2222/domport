@@ -1,5 +1,6 @@
 #if canImport(UIKit)
 import UIKit
+#endif
 
 public struct NativeTap: Sendable {
     public let surfaceId: UInt64
@@ -11,6 +12,7 @@ public struct NativeTap: Sendable {
     public let monotonicNs: UInt64
 }
 
+#if canImport(UIKit)
 public struct HostViewport: Equatable, Sendable {
     public let size: CGSize
     public let scale: CGFloat

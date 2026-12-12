@@ -872,6 +872,7 @@ impl Engine {
                     },
                     transform: (self.extended && matrix != Affine::IDENTITY).then_some(matrix.0),
                     font: None,
+                    foreground: None,
                     clipping: (self.extended
                         && kind == ViewKind::Box
                         && item.clipped != [false; 2])
