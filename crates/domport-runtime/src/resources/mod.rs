@@ -402,13 +402,16 @@ impl Resources {
         href: &str,
         attrs: &Attributes,
         delay_load: bool,
+        parser_inserted: bool,
     ) -> PortResult<Ticket> {
         let flags = Blockers {
             load: delay_load,
             ..Default::default()
         };
         let resource = request(self.document(), base, href, "module", attrs, flags, false)?;
-        self.discover_with(resource, options(attrs))
+        let mut security = options(attrs);
+        security.parser_inserted = parser_inserted;
+        self.discover_with(resource, security)
     }
     pub fn activate_lazy(&mut self, node: NodeId) -> PortResult<()> {
         self.check()?;

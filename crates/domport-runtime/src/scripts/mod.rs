@@ -374,8 +374,16 @@ impl Scripts {
             Input::Failed(Failure::Decode)
         } else if kind == Kind::Module {
             let key = if external {
-                q.modules
-                    .request(&vm, &mut resources, &base, href, attrs.clone(), true)
+                q.modules.request(
+                    &vm,
+                    &mut resources,
+                    &base,
+                    href,
+                    attrs.clone(),
+                    modules::Initiator::Element {
+                        parser: point.is_some(),
+                    },
+                )
             } else {
                 q.modules
                     .inline(&vm, &mut resources, &base, &source, attrs.clone())

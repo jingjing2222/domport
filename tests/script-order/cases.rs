@@ -708,3 +708,8 @@ fn disabled_scripting_preserves_noscript_content_without_starting_fetches() -> P
     assert!(resources.borrow_mut().next_command().is_none());
     Ok(())
 }
+
+#[path = "http.rs"]
+mod http;
+#[path = "../resources/server.rs"]
+mod server;

@@ -24,6 +24,11 @@ pub(super) struct Modules {
     inline: u64,
 }
 
+pub(super) enum Initiator {
+    Element { parser: bool },
+    Import { delay_load: bool },
+}
+
 fn inherited(attrs: &Attributes) -> Attributes {
     attrs
         .iter()
@@ -47,8 +52,12 @@ impl Modules {
         base: &Url,
         url: &str,
         mut attrs: Attributes,
-        delay_load: bool,
+        initiator: Initiator,
     ) -> Result<String, Failure> {
+        let (parser, delay_load) = match initiator {
+            Initiator::Element { parser } => (parser, true),
+            Initiator::Import { delay_load } => (false, delay_load),
+        };
         let key = base.join(url).map_err(|_| Failure::Decode)?.to_string();
         if !attrs.contains_key("integrity")
             && let Some(integrity) = vm.module_integrity(&key)
@@ -70,7 +79,7 @@ impl Modules {
         if self.records.len() >= 4096 {
             return Err(PortError::Quota.into());
         }
-        let ticket = resources.module_dependency(base, &key, &attrs, delay_load)?;
+        let ticket = resources.module_dependency(base, &key, &attrs, delay_load, parser)?;
         self.records.insert(
             key.clone(),
             Record {
@@ -124,7 +133,14 @@ impl Modules {
         let mut dependencies = vec![];
         for name in names {
             let target = vm.resolve_module(base.as_str(), &name)?;
-            let child = self.request(vm, resources, base, &target, attrs.clone(), delay_load)?;
+            let child = self.request(
+                vm,
+                resources,
+                base,
+                &target,
+                attrs.clone(),
+                Initiator::Import { delay_load },
+            )?;
             dependencies.push(child);
         }
         vm.register_script_module(key, base.as_str(), text)?;
@@ -211,6 +227,13 @@ impl Modules {
             .unwrap_or_default();
         let url = vm.resolve_module(base, name)?;
         let base = network_url(base).unwrap_or_else(|_| resources.base().clone());
-        self.request(vm, resources, &base, &url, attrs, false)
+        self.request(
+            vm,
+            resources,
+            &base,
+            &url,
+            attrs,
+            Initiator::Import { delay_load: false },
+        )
     }
 }

@@ -28,7 +28,8 @@ try {
   if (run.error) throw run.error
   assert.equal(run.status, 0, log.slice(-4000))
   const result = log.match(/test result: ok\. (\d+) passed; 0 failed; 0 ignored;/)
-  assert(Number(result?.[1]) >= 13, 'Missing mandatory script tests')
+  assert(Number(result?.[1]) >= 14, 'Missing mandatory script tests')
+  assert.match(log, /Live HTTP module graph, strict-dynamic CSP, SRI refusal/)
   const match=log.match(/S04 differential (.+)/)
   assert(match,'Missing Domport script order observations')
   const observed=await compare(JSON.parse(match[1]))
