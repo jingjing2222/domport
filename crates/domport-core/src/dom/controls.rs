@@ -51,6 +51,9 @@ impl Document {
         Ok(self.checked(id))
     }
     fn assign_checked(&mut self, id: NodeId, value: bool) {
+        if !value {
+            self.tree.explicit_radios.remove(&id);
+        }
         self.tree.computed.set_state(id, "checked", Some(value));
         self.render_dirty = true;
     }
@@ -88,7 +91,47 @@ impl Document {
             }
         }
     }
+    /// In a connected tree the first element with the requested ID wins,
+    /// including when a non-form shadows a later form. Detached controls
+    /// fall back to their nearest ancestor form during subtree construction.
+    pub fn form_owner(&self, id: NodeId) -> PortResult<Option<NodeId>> {
+        self.require_element(id)?;
+        if let Some(key) = self.tree.nodes[&id].attributes.get("form")
+            && self.is_connected(id)?
+        {
+            return Ok(self
+                .get_element_by_id(key)?
+                .filter(|&p| self.tag_is(p, "form")));
+        }
+        Ok(self
+            .tree
+            .ancestors(id)
+            .skip(1)
+            .find(|&p| self.tag_is(p, "form")))
+    }
+    fn update_form_links(&mut self) {
+        // An ID change, insertion or removal can reset an external control's
+        // owner without changing its attributes. Only re-group controls whose
+        // owner actually changed. Most documents have no such radios.
+        let changes = self
+            .tree
+            .explicit_radios
+            .iter()
+            .filter_map(|(&id, &prev)| {
+                let owner = self.form_owner(id).ok()?;
+                (owner != prev).then_some(id)
+            })
+            .collect::<Vec<_>>();
+        for id in changes {
+            if self.checked(id) {
+                self.clear_radios(id);
+            } else {
+                self.tree.explicit_radios.remove(&id);
+            }
+        }
+    }
     fn clear_radios(&mut self, id: NodeId) {
+        self.tree.explicit_radios.remove(&id);
         let attrs = &self.tree.nodes[&id].attributes;
         let Some(name) = attrs.get("name").filter(|n| !n.is_empty()) else {
             return;
@@ -99,7 +142,10 @@ impl Document {
         {
             return;
         }
-        let form = |node| self.tree.ancestors(node).find(|&p| self.tag_is(p, "form"));
+        let owner = self.form_owner(id).ok().flatten();
+        if attrs.contains_key("form") {
+            self.tree.explicit_radios.insert(id, owner);
+        }
         let root = self.tree.ancestors(id).last().unwrap_or(id);
         let peers = self
             .tree
@@ -112,10 +158,9 @@ impl Document {
                     && a.get("name") == Some(name)
                     && a.get("type")
                         .is_some_and(|t| t.eq_ignore_ascii_case("radio"))
-                    && a.get("form") == attrs.get("form")
-                    && form(other) == form(id)
+                    && self.checked(other)
                     && self.tree.ancestors(other).last() == Some(root)
-                    && self.checked(other))
+                    && self.form_owner(other) == Ok(owner))
                 .then_some(other)
             })
             .collect::<Vec<_>>();
@@ -221,7 +266,15 @@ impl Document {
             {
                 self.clear_radios(target);
             }
+            MutationKind::Attributes {
+                namespace: None,
+                name,
+                ..
+            } if name == "id" => {
+                self.update_form_links();
+            }
             MutationKind::ChildList { added, removed, .. } => {
+                self.update_form_links();
                 if added
                     .iter()
                     .chain(removed)

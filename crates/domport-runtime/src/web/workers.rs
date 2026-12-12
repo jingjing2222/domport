@@ -13,7 +13,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc::{self, Receiver, SyncSender},
+        mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread,
     time::{Duration, Instant},
@@ -77,7 +77,13 @@ impl Packet {
     }
 }
 
-type Response = (u32, Result<Packet, String>);
+enum Notice {
+    Message(Packet),
+    Exception(String),
+    Fatal(String),
+    Closed,
+}
+type Response = (u32, Notice);
 
 struct Worker {
     stop: Arc<AtomicBool>,
@@ -131,17 +137,24 @@ impl Job {
             let result = (|| -> JsResult<()> {
                 let id = self.id;
                 let output = self.output;
+                let reports = output.clone();
+                let report = Function::new(ctx.clone(), move |message: String| {
+                    // A reported event-handler exception is not a fatal entry
+                    // script error. Reporting never waits for the parent thread.
+                    let _ = reports.try_send((id, Notice::Exception(message)));
+                })?;
                 let send = Function::new(ctx.clone(), move |cx: Ctx<'_>, value: Value<'_>| {
                     let packet = Packet::encode(value)?;
                     output
-                        .try_send((id, Ok(packet)))
+                        .try_send((id, Notice::Message(packet)))
                         .map_err(|_| Exception::throw_range(&cx, "Worker queue full"))
                 })?;
                 let stop = self.stop.clone();
                 let close =
                     Function::new(ctx.clone(), move || stop.store(true, Ordering::Release))?;
                 let boot: Function = ctx.eval(include_str!("worker-global.js"))?;
-                let receive: Function = boot.call((send, close, self.name, self.url.clone()))?;
+                let receive: Function =
+                    boot.call((send, close, self.name, self.url.clone(), report))?;
                 if self.module {
                     let evaluation = Module::import(&ctx, self.url)?;
                     evaluation.finish::<()>()?;
@@ -209,9 +222,11 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, port: &Object<'js>, sources: Sources)
                     .name(format!("domport-worker-{id}"))
                     .spawn(move || {
                         let _permit = permit;
-                        if let Err(error) = job.run() {
-                            let _ = errors.try_send((id, Err(error)));
-                        }
+                        let final_notice = match job.run() {
+                            Err(error) => Notice::Fatal(error),
+                            Ok(()) => Notice::Closed,
+                        };
+                        let _ = errors.try_send((id, final_notice));
                     });
                 bridge(&cx, thread.map_err(|_| PortError::Io))?;
                 spawn.borrow_mut().insert(id, Worker { input, stop });
@@ -227,7 +242,10 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, port: &Object<'js>, sources: Sources)
             move |cx: Ctx<'js>, id: u32, value: Value<'js>| {
                 let packet = Packet::encode(value)?;
                 let result = send.borrow().get(&id).map_or(Ok(()), |worker| {
-                    worker.input.try_send(packet).map_err(|_| PortError::Quota)
+                    match worker.input.try_send(packet) {
+                        Ok(()) | Err(TrySendError::Disconnected(_)) => Ok(()),
+                        Err(TrySendError::Full(_)) => Err(PortError::Quota),
+                    }
                 });
                 bridge(&cx, result)
             },
@@ -244,8 +262,13 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, port: &Object<'js>, sources: Sources)
                 let response = Object::new_proto(cx.clone(), None)?;
                 response.set("id", id)?;
                 match outcome {
-                    Ok(value) => response.set("data", value.decode(&cx)?)?,
-                    Err(error) => response.set("error", error)?,
+                    Notice::Message(value) => response.set("data", value.decode(&cx)?)?,
+                    Notice::Exception(error) => response.set("error", error)?,
+                    Notice::Fatal(error) => {
+                        response.set("error", error)?;
+                        response.set("closed", true)?;
+                    }
+                    Notice::Closed => response.set("closed", true)?,
                 }
                 return Ok(Some(response));
             }

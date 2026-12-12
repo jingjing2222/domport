@@ -136,8 +136,8 @@
       if (response.error !== undefined) {
         const event = new ErrorEvent('error', { cancelable: true, message: response.error })
         if (dispatch([worker], event, true)) dom.report(response.error)
-        worker.terminate()
-      } else message(worker, response.data)
+      } else if (!response.closed) message(worker, response.data)
+      if (response.closed) worker.terminate()
     }
     return true
   }

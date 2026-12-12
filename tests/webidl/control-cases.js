@@ -71,6 +71,28 @@
     wrap.appendChild(group)
     const radio = group.querySelector('input')
     expect('insert radio subtree',[a.checked,b.checked,radio.checked,radio.matches(':checked')],[false,false,true,true])
+    const forms = document.createElement('div')
+    forms.innerHTML = '<form id="f"><input type="radio" name="s"><input type="radio" name="s" form="absent"></form>'+
+      '<input type="radio" name="s" form="f"><input type="radio" name="s">'
+    const [inside,missing,outside,loose] = forms.querySelectorAll('input')
+    const form = forms.firstElementChild
+    expect('detached form fallback',[inside.form === form,missing.form === form,outside.form === null],[true,true,true])
+    wrap.appendChild(forms)
+    const members = form.elements
+    expect('external form members',[members.length,members[0] === inside,members[1] === outside,missing.form === null],[2,true,true,true])
+    inside.checked = true
+    outside.checked = true
+    missing.checked = true
+    const states = () => Array.from(forms.querySelectorAll('input'), n => [n.checked, n.matches(':checked')])
+    expect('radio with explicit form',states(),[[false,false],[true,true],[true,true],[false,false]])
+    form.id = 'new'
+    expect('changed owner', [members.length, outside.form === null, missing.checked, outside.checked],[1,true,false,true])
+    loose.checked = true
+    expect('ownerless radios',states(),[[false,false],[false,false],[false,false],[true,true]])
+    form.id = 'f'
+    outside.checked = true
+    inside.checked = true
+    expect('restored owner',states(),[[true,true],[false,false],[false,false],[true,true]])
     let reads = 0
     const obj = {get value() {return ++reads}}
     const cyclic = {obj,ref:obj,map:new Map([[obj,obj]])}
