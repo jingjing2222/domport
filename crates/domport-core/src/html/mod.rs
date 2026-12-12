@@ -207,6 +207,7 @@ impl<A: DomAccess> HtmlParser<A> {
             context,
             markup,
             namespace.as_deref(),
+            None,
             self.scripting,
         )
     }
@@ -313,7 +314,26 @@ pub fn parse_fragment<A: DomAccess>(
     context: NodeId,
     markup: &str,
 ) -> PortResult<HtmlFragment> {
-    fragment_in(access, context, markup, None, true)
+    fragment_in(access, context, markup, None, None, true)
+}
+
+/// Parse DOM fragment APIs in the original element namespace. The local
+/// name can have SVG casing that is not preserved by HTML element creation.
+pub fn parse_fragment_qualified<A: DomAccess>(
+    access: A,
+    context: NodeId,
+    markup: &str,
+    namespace: &str,
+    local_name: &str,
+) -> PortResult<HtmlFragment> {
+    fragment_in(
+        access,
+        context,
+        markup,
+        Some(namespace),
+        Some(local_name),
+        true,
+    )
 }
 
 fn fragment_in<A: DomAccess>(
@@ -321,6 +341,7 @@ fn fragment_in<A: DomAccess>(
     context: NodeId,
     markup: &str,
     namespace: Option<&str>,
+    local_name: Option<&str>,
     scripting: bool,
 ) -> PortResult<HtmlFragment> {
     let (id, root, context, form) = access.with_dom(|doc| {
@@ -336,6 +357,9 @@ fn fragment_in<A: DomAccess>(
         let mut context = Handle::context(doc, context)?;
         if let Some(ns) = namespace {
             context.name.ns = ns.into();
+        }
+        if let Some(name) = local_name {
+            context.name.local = name.into();
         }
         Ok((doc.identity(), doc.create_fragment()?, context, form))
     })?;
