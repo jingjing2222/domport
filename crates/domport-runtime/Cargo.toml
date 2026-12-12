@@ -18,6 +18,7 @@ flate2.workspace = true
 brotli.workspace = true
 base64.workspace = true
 encoding_rs.workspace = true
+cssparser.workspace = true
 
 [dev-dependencies]
 domport-core = { workspace = true, features = ["test-ports"] }
