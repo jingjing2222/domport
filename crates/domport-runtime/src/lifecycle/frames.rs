@@ -60,6 +60,8 @@ impl Page {
     }
     pub(super) fn open_child(&mut self, node: NodeId, ticket: Ticket) -> PortResult<()> {
         let id = self.realm.host.allocate(self.identity())?;
+        self.vm()?
+            .turn(|ctx| web::call::<()>(ctx, "isolateFrame", (node,)))?;
         let (response, info, policy) = {
             let mut graph = self.graph.borrow_mut();
             let response = graph
@@ -67,13 +69,35 @@ impl Page {
                 .ok_or(PortError::Stale)?
                 .map_err(|_| PortError::Io)?;
             let info = graph.frame_info(node, ticket)?;
-            if !response.mime().eq_ignore_ascii_case("text/html") {
-                return Err(PortError::Unsupported);
-            }
             let policy = graph.admit_child(node, ticket, id)?;
             (response, info, policy)
         };
         let url = info.base.to_string();
+        let mime = response.mime().to_ascii_lowercase();
+        if mime != "text/html" {
+            let origin = &policy.principal().origin;
+            if !matches!(
+                mime.as_str(),
+                "text/xml" | "application/xml" | "application/xhtml+xml" | "image/svg+xml"
+            ) || self.realm.policy.realm() != crate::policy::Realm::Web
+                || origin == "null"
+                || *origin != self.realm.policy.principal().origin
+            {
+                return Err(PortError::Unsupported);
+            }
+            // The child has already passed response and sandbox checks. XML
+            // documents are inert and live in the embedding document arena.
+            let source = std::str::from_utf8(response.bytes()).map_err(|_| PortError::Syntax)?;
+            self.vm()?.turn(|ctx| {
+                web::call::<()>(
+                    ctx,
+                    "attachResponse",
+                    (node, id.generation, url, mime, source),
+                )
+            })?;
+            self.frame_list()?;
+            return self.graph.borrow_mut().finish_frame(node, ticket, Ok(()));
+        }
         let mut headers = response.headers.clone();
         // Local responses inherit the embedding document's policies. Their
         // opaque principal and storage restrictions remain independent.
@@ -124,6 +148,8 @@ impl Page {
         self.frame_list()
     }
     pub(super) fn detach_child(&mut self, node: NodeId, id: DocumentId) -> PortResult<()> {
+        self.vm()?
+            .turn(|ctx| web::call::<()>(ctx, "detachResponse", (node, id.generation)))?;
         if self
             .children
             .get(&node)

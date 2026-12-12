@@ -1,6 +1,6 @@
 (function pageHooks(port, dom) {
   'use strict'
-  const {dispatch, targets, events, id, failure, handler} = dom
+  const {dispatch, targets, events, id, failure, handler, wrap} = dom
   dom.setupPage = (post, child, parentIsTop, origin, sheet) => {
     const scope = globalThis, doc = document
     const codec = port.structuredData(port.isProxy,
@@ -20,6 +20,20 @@
           postMessage: {value:send(key)}, self:{get:()=>proxy}, window:{get:()=>proxy},
           closed: {get:()=>key>0 && proxies.get(key)!==proxy}
         })
+        if (key>0) {
+          // A retained WindowProxy must resolve the active document at access
+          // time. A later navigation can revoke access without replacing it.
+          const active = () => {
+            const current = proxies.get(key)===proxy && dom.frameDocument(wrap(key))
+            if (!current) failure('SecurityError','Frame is outside the active origin')
+            return current
+          }
+          Object.defineProperty(proxy,'document',{get:active})
+          for (const name of ['Window','Document','XMLDocument','Node','Element','HTMLElement',
+            'DocumentFragment','DOMException','Event','EventTarget','Text','Range','getComputedStyle']) {
+            Object.defineProperty(proxy,name,{get(){ active(); return scope[name] }})
+          }
+        }
         remotes.add(proxy)
         proxies.set(key,Object.freeze(proxy))
       }
@@ -32,16 +46,28 @@
       length:{get:()=>doc.querySelectorAll('iframe').length}
     })
     handler(scope,'message')
-    Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
-      configurable:true, get() { return this.isConnected ? remote(id(this)) : null }
+    Object.defineProperties(HTMLIFrameElement.prototype, {
+      contentWindow:{configurable:true,get(){return this.isConnected ? remote(id(this)) : null}},
+      contentDocument:{configurable:true,get(){return dom.frameDocument(this)}}
     })
-    let count = 0
+    dom.indexedFrame = index => doc.querySelectorAll('iframe')[index]?.contentWindow
+    const attached = new Map()
+    dom.isolateFrame = node => {
+      attached.delete(node)
+      dom.retireFrame(wrap(node))
+    }
+    dom.attachResponse = (node, generation, url, type, source) => {
+      dom.installFrame(wrap(node), url, type, source)
+      attached.set(node,generation)
+    }
+    dom.detachResponse = (node, generation) => {
+      if (attached.get(node)!==generation) return
+      attached.delete(node)
+      dom.retireFrame(wrap(node))
+    }
     dom.frameList = handles => {
       const live = new Set(handles)
       for (const key of proxies.keys()) if (key>0 && !live.has(key)) proxies.delete(key)
-      for (let i=0;i<count;i++) delete scope[i]
-      count=handles.length
-      handles.forEach((key,index)=>Object.defineProperty(scope,index,{configurable:true,get:()=>remote(key)}))
     }
     dom.receiveMessage = (key, origin, packet) => {
       const event = new MessageEvent('message',{origin,source:remote(key),data:codec.read(packet)})

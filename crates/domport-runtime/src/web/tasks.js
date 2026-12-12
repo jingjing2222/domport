@@ -174,8 +174,11 @@
     // IDs on demand, including elements inserted by the streaming parser.
     const root = document
     const inherited = Object.create(EventTarget.prototype)
-    const lookup = key => typeof key === 'string' && key && !key.startsWith('__dp_')
-      ? root.getElementById(key) : null
+    const lookup = key => {
+      if (typeof key !== 'string' || !key || key.startsWith('__dp_')) return null
+      if (/^(0|[1-9]\d*)$/.test(key)) return dom.indexedFrame?.(key)
+      return root.getElementById(key)
+    }
     Object.setPrototypeOf(Window.prototype, new Proxy(inherited, {
       has(target,key) { return Reflect.has(target,key) || !!lookup(key) },
       get(target,key,receiver) {

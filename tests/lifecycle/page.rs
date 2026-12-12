@@ -378,6 +378,43 @@ fn replacement_from_a_timer_after_load_invalidates_old_input_and_ack() -> PortRe
 }
 
 #[test]
+fn attached_frame_requires_an_active_same_origin_document() -> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/owner"))?;
+    f.feed(r#"<!doctype html><body><iframe id=plain></iframe>
+        <iframe id=blocked sandbox></iframe>
+        <iframe id=xml src="/doc.xml"></iframe>
+        <script>
+          const plainFrame=document.getElementById('plain'), xmlFrame=document.getElementById('xml')
+          globalThis.initial = frames[0]===plainFrame.contentWindow &&
+            frames[0].document===plainFrame.contentDocument && !!plainFrame.contentDocument.body &&
+            document.getElementById('blocked').contentDocument===null && xmlFrame.contentDocument===null
+        </script>"#, true)?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/doc.xml"))
+    })?;
+    server.send(
+        "/doc.xml",
+        200,
+        "Content-Type: application/xml\r\n",
+        b"<root>inert</root>",
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.complete())
+    })?;
+    let vm = f.page.vm()?;
+    assert!(vm.eval::<bool>("initial && frames.length===3 && frames[2]===xmlFrame.contentWindow")?);
+    vm.execute("const prior=frames[2], inert=prior.document")?;
+    assert!(vm.eval::<bool>("inert.defaultView===prior && inert.documentElement instanceof prior.Element && inert.documentElement.textContent==='inert'")?);
+    vm.execute("xmlFrame.src='data:text/html,<p>opaque</p>'")?;
+    f.drain()?;
+    assert!(vm.eval::<bool>("inert.defaultView===null && xmlFrame.contentDocument===null && (()=>{try { return !prior.document } catch(e) {return e.name==='SecurityError'}})()")?);
+    Ok(())
+}
+
+#[test]
 fn child_document_origin_visibility_message_and_native_identity_are_scoped() -> PortResult<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let data=STANDARD.encode(r#"<!doctype html><button id=b>child</button><script>
