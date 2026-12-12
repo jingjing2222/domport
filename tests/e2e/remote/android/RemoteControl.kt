@@ -171,7 +171,7 @@ class RemoteControl(private val host: DomportView, private val runtime: NativeRu
                 .put("visible",visible && view.isShown).put("cx",box.centerX()).put("cy",box.centerY())
             // Only expose editable contents when an explicitly public control was requested.
             if (view is EditText) {
-                if (selector == "#editor") native.put("text",view.text.toString())
+                if (selector == "#root #note") native.put("text",view.text.toString())
             } else if (view is TextView) native.put("text",view.text.toString().take(384))
             node.put("native",native)
         }

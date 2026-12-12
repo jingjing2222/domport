@@ -208,7 +208,7 @@ import UIKit
             ]
             if let label = view as? UILabel { data["text"] = String((label.text ?? "").prefix(384)) }
             if let button = view as? UIButton { data["text"] = button.title(for:.normal) ?? "" }
-            if name == "#editor", let field = editor as? UITextField { data["text"] = field.text ?? "" }
+            if name == "#root #note", let field = editor as? UITextField { data["text"] = field.text ?? "" }
             node["native"] = data
             nodes[name] = node
         }
