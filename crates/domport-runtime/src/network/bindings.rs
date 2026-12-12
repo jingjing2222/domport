@@ -97,6 +97,16 @@ fn url_value(url: &Url) -> Value {
         "search":url.query().filter(|s|!s.is_empty()).map(|v|format!("?{v}")).unwrap_or_default()})
 }
 impl Client {
+    pub(super) fn document_url(&self) -> PortResult<Url> {
+        self.policy.require_live()?;
+        self.web
+            .history
+            .try_borrow()
+            .map_err(|_| PortError::Busy)?
+            .current()
+            .cloned()
+            .ok_or(PortError::Closed)
+    }
     pub fn history(&self) -> PortResult<History> {
         self.policy.require_live()?;
         Ok(self.web.history.borrow().clone())
@@ -309,7 +319,9 @@ impl Client {
         vm.turn(|ctx| {
             let port = self.make_port(ctx)?;
             let init: Function = ctx.eval(concat!(
-                "(function(){const installFetch=",
+                "(function(){const installURL=",
+                include_str!("url.js"),
+                ";const installFetch=",
                 include_str!("fetch.js"),
                 ";const installStorage=",
                 include_str!("../storage/web.js"),
