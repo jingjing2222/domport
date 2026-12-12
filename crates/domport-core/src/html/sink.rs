@@ -100,8 +100,12 @@ fn attribute_name(attr: &Attribute) -> String {
 fn add_attrs(doc: &mut Document, id: NodeId, attrs: Vec<Attribute>) -> PortResult<()> {
     for attr in attrs {
         let name = attribute_name(&attr);
-        if !doc.node_ref(id)?.attributes.contains_key(&name) {
-            doc.parsed_attribute(id, name, attr.value.to_string())?;
+        let ns = attr.name.ns.as_ref();
+        if doc
+            .attribute_ns(id, ns, attr.name.local.as_ref())?
+            .is_none()
+        {
+            doc.set_attribute_ns(id, ns, &name, Some(&attr.value))?;
         }
     }
     Ok(())
@@ -157,7 +161,7 @@ impl<A: DomAccess> TreeSink for Sink<A> {
 
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> Handle {
         let id = self.apply(|doc| {
-            let id = doc.allocate(NodeKind::Element(name.local.to_string()))?;
+            let id = doc.allocate_element(&name.local, &name.ns, true)?;
             add_attrs(doc, id, attrs)?;
             let mut metadata = self.metadata.borrow_mut();
             if flags.template {
@@ -167,7 +171,6 @@ impl<A: DomAccess> TreeSink for Sink<A> {
                 metadata.duplicates.insert(id);
             }
             if name.ns != ns!(html) {
-                doc.parser_namespace(id, &name.ns);
                 metadata.namespaces.insert(id, name.ns.to_string());
             }
             Ok(id)
