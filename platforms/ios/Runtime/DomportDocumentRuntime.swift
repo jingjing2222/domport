@@ -59,7 +59,12 @@ public enum RuntimeEvent: Sendable {
         case .load(let document):
             inbox.send(.load(document, kind: DP_HTML))
 #if canImport(DomportRemoteCore)
-        case .navigate(let url): inbox.send(.remote(.navigate(url)))
+        case .navigate(let url):
+            guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  url.host?.isEmpty == false, url.user == nil, url.password == nil else {
+                throw HostFailure(generation: host?.generation ?? 0, code: "domport.runtime.invalidURL")
+            }
+            inbox.send(.remote(.navigate(url)))
         case .back: inbox.send(.remote(.back))
         case .forward: inbox.send(.remote(.forward))
         case .retry: inbox.send(.remote(.retry))
