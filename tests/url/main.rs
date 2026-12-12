@@ -118,7 +118,7 @@ fn owners_and_traversal(site: &Site) -> PortResult<()> {
         let original = run.surface.vm()?;
         original.eval::<()>("document.getElementById('send').click()")?;
         let submitted = run.until(Kind::Complete)?;
-        assert_eq!(submitted.url, url("/get-fragment#result"));
+        assert_eq!(submitted.url, url("/get-fragment?#result"));
         assert!(submitted.generation > before.generation);
         assert_ne!(submitted.request, before.request);
         assert_eq!(submitted.http_status, 200);
