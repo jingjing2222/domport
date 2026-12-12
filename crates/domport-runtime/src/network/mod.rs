@@ -226,6 +226,23 @@ impl Client {
         queue.push_back(exchange);
         Ok(id)
     }
+    /// Snapshot on the accepted Head, before End removes the exchange. The
+    /// original action survives, while body, authorization and method reflect
+    /// every redirect since the provisional request was created.
+    pub fn effective_navigation(
+        &self,
+        id: RequestId,
+        action: crate::navigation::Action,
+    ) -> PortResult<crate::navigation::Navigation> {
+        self.policy.require_live()?;
+        self.pending
+            .try_borrow()
+            .map_err(|_| PortError::Busy)?
+            .iter()
+            .find(|item| item.id() == id)
+            .ok_or(PortError::Stale)?
+            .navigation(action)
+    }
     pub fn cancel(&self, id: RequestId) {
         self.pending.borrow_mut().retain(|v| v.id() != id)
     }

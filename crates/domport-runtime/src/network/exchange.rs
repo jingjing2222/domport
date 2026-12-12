@@ -121,6 +121,23 @@ impl Exchange {
             false
         }
     }
+    pub(super) fn navigation(
+        &self,
+        action: crate::navigation::Action,
+    ) -> PortResult<crate::navigation::Navigation> {
+        if !self.top() {
+            return Err(PortError::Invalid);
+        }
+        let q = &self.r.request;
+        Ok(crate::navigation::Navigation {
+            url: self.url.clone(),
+            action,
+            method: q.method.clone(),
+            headers: q.headers.clone(),
+            body: q.body.clone(),
+            form: self.opts.form,
+        })
+    }
     pub fn id(&self) -> RequestId {
         self.r.request.id
     }

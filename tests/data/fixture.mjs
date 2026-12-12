@@ -48,6 +48,8 @@ try {
       case '/wildcard':res.setHeader('access-control-allow-origin','*');return echo()
       case '/twice':res.setHeader('access-control-allow-origin',[first,first]);return echo()
       case '/redirect':return redirect(302,'/echo')
+      case '/convert':return redirect(303,'/echo')
+      case '/preserve-cross':return redirect(307,second+'/echo')
       case '/preserve':return redirect(307,'/echo')
       case '/cross':return redirect(302,second+'/cors')
       case '/deny':return redirect(302,second+'/echo')

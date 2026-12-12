@@ -143,6 +143,54 @@ pub fn run(config: &str) -> PortResult<()> {
             assert_eq!(body["body"], "original")
         }
     }
+    for (path, expect) in [("/convert", "GET"), ("/preserve-cross", "POST")] {
+        use domport_runtime::navigation::{Action, History, Navigation};
+        let mut original = Navigation::get(&format!("{}{path}", s.first))?;
+        original.method = "POST".into();
+        original.body = b"test".to_vec();
+        original.headers = vec![
+            ("authorization".into(), "Basic fixture".into()),
+            ("content-type".into(), "text/plain".into()),
+        ];
+        let token = c.start(original.resource(id(1), 0))?;
+        let start = Instant::now();
+        let final_url = loop {
+            assert!(start.elapsed() < Duration::from_secs(8));
+            match c.poll()? {
+                Some((received, ResponsePart::Head { final_url, .. })) => {
+                    assert_eq!(token, received);
+                    break final_url;
+                }
+                None => thread::sleep(Duration::from_millis(2)),
+                other => panic!("expected navigation head, got {other:?}"),
+            }
+        };
+        let final_request = c.effective_navigation(token, Action::Push)?;
+        let mut history = History::default();
+        history.commit(id(1), final_request, &final_url)?;
+        let stored = history.traversal(0)?;
+        assert_eq!(stored.method, expect);
+        if expect == "GET" {
+            assert!(stored.body.is_empty());
+            assert!(
+                stored
+                    .headers
+                    .iter()
+                    .all(|(name, _)| name != "content-type")
+            );
+        } else {
+            assert_eq!(stored.body, b"test");
+            assert!(
+                stored
+                    .headers
+                    .iter()
+                    .all(|(name, _)| name != "authorization")
+            );
+        }
+        history.commit(id(2), Navigation::get(&s.first)?, &s.first)?;
+        assert_eq!(history.traversal(-1)?.method, expect);
+        c.cancel(token)
+    }
     send(&c, first("/loop"))?.failed("redirect");
     send(&c, first("/cleartext"))?.failed("mixed content");
     let mut duplicate = first("/echo");
