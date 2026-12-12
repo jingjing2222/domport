@@ -82,3 +82,8 @@ conformance = []
 name = "conformance"
 path = "../../tests/conformance/runner.rs"
 required-features = ["conformance"]
+
+[[example]]
+name = "wpt-probe"
+path = "../../tests/conformance/wpt/probe.rs"
+required-features = ["conformance"]

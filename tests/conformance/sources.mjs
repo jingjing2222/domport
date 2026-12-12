@@ -4,11 +4,12 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
+import { wptSupport } from './wpt/support.mjs'
 
 export const pins=JSON.parse(readFileSync(new URL('../../contracts/matrix/standards.json',import.meta.url)))
 const supporting = {
   test262:['harness/', 'test/language/expressions/dynamic-import/', 'test/language/module-code/'],
-  wpt:['resources/testharness.js','resources/testharnessreport.js','resources/testdriver.js',
+  wpt:[...wptSupport,'resources/testharness.js','resources/testharnessreport.js','resources/testdriver.js',
     'resources/testdriver-vendor.js','common/utils.js','dom/nodes/MutationObserver-helper.js',
     'dom/nodes/Node-constants.js','dom/nodes/Document-createElement-namespace.js',
     'html/semantics/scripting-1/the-script-element/execution-timing/',
