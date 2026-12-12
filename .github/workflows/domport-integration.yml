@@ -2,10 +2,17 @@ name: Domport integration
 on:
   push:
     branches: [integration/domport]
+  pull_request:
+    branches: [integration/domport]
+    paths:
+      - .github/workflows/domport-integration.yml
+      - scripts/ci/hosted.sh
+    types: [opened, reopened, synchronize]
 permissions:
   contents: read
 jobs:
   integration:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     name: domport / integration / ${{ matrix.platform }}
     strategy:
       fail-fast: false
@@ -18,12 +25,12 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 55
     env:
-      DOMPORT_SHA: ${{ github.sha }}
+      DOMPORT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       PLATFORM: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ env.DOMPORT_SHA }}
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
