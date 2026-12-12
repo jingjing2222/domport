@@ -71,7 +71,7 @@ class MainActivity : Activity() {
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_UP) {
-            current?.touch(event.eventTimeNanos, now(), event.displayId)
+            current?.touch(event.eventTimeNanos, now(), window.decorView.display?.displayId ?: -1)
         }
         return super.dispatchTouchEvent(event)
     }
