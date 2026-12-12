@@ -1,4 +1,4 @@
-//! Compute absolute and font-relative dimensions without consulting the host.
+//! Evaluate typed CSS calculations without consulting the host.
 //! Percentages remain relative until the containing block is known.
 use crate::contract::Viewport;
 use cssparser::{ParseError, Parser, Token};
@@ -108,27 +108,51 @@ impl Units {
             _ => return None,
         })
     }
+    pub fn pixels(self, text: &str) -> Option<f32> {
+        Expression::Length(self).parse(text)?.pixels()
+    }
+    pub fn css(self, text: &str) -> Option<String> {
+        Expression::Length(self).parse(text)?.css()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Expression {
+    Length(Units),
+    Alpha,
+}
+
+impl Expression {
     fn atom(self, p: &mut Parser<'_>, depth: u8) -> Result<Quantity> {
         if depth > 48 {
             return Err(invalid());
         }
         match p.next()? {
             Token::Number { value, .. } => Ok(Quantity::Scalar(*value)),
-            Token::Dimension { value, unit, .. } => Ok(Quantity::Length {
-                px: *value * self.factor(unit).ok_or_else(invalid)?,
-                percent: 0.,
-            }),
-            Token::Percentage { unit_value, .. } => match self.basis {
-                Some(basis) => Ok(Quantity::Length {
+            Token::Dimension { value, unit, .. } => {
+                let Self::Length(units) = self else {
+                    return Err(invalid());
+                };
+                Ok(Quantity::Length {
+                    px: *value * units.factor(unit).ok_or_else(invalid)?,
+                    percent: 0.,
+                })
+            }
+            Token::Percentage { unit_value, .. } => match self {
+                Self::Length(Units {
+                    basis: Some(basis), ..
+                }) => Ok(Quantity::Length {
                     px: *unit_value * basis,
                     percent: 0.,
                 }),
-                None => Ok(Quantity::Length {
+                _ => Ok(Quantity::Length {
                     px: 0.,
                     percent: *unit_value,
                 }),
             },
-            Token::ParenthesisBlock => p.parse_nested_block(|nested| self.sum(nested, depth + 1)),
+            Token::ParenthesisBlock if depth > 0 => {
+                p.parse_nested_block(|nested| self.sum(nested, depth + 1))
+            }
             Token::Function(name) => {
                 let name = name.to_ascii_lowercase();
                 p.parse_nested_block(|nested| {
@@ -216,12 +240,16 @@ impl Units {
         let quantity = self.atom(&mut p, 0).ok()?;
         p.is_exhausted().then_some(quantity)
     }
-    pub fn pixels(self, text: &str) -> Option<f32> {
-        self.parse(text)?.pixels()
-    }
-    pub fn css(self, text: &str) -> Option<String> {
-        self.parse(text)?.css()
-    }
+}
+
+/// Alpha accepts a number or a percentage. Preserve that distinction through
+/// the entire calculation, so e.g. adding a number to a percentage is invalid.
+pub(super) fn opacity(text: &str) -> Option<f32> {
+    let value = match Expression::Alpha.parse(text)? {
+        Quantity::Scalar(n) => n,
+        Quantity::Length { percent, .. } => percent,
+    };
+    value.is_finite().then_some(value.clamp(0., 1.))
 }
 
 /// Resolve a computed <length-percentage> at layout time. Use an indefinite
