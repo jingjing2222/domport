@@ -57,9 +57,9 @@ private class MountedScrollView(context: Context) : ScrollView(context) {
         val frame = child.layoutParams as FrameParams
         frame.measure(child, layoutParams as FrameParams, resources.displayMetrics.density)
         // ScrollView counts padding, but ignores child margins when clamping
-        // its range. Put the signed top inset in the scrollable extent once.
-        if (paddingTop != frame.topMargin) setPadding(0, frame.topMargin, 0, 0)
-        frame.topMargin = 0
+        // its range. Reserve the signed inset at the far edge so FrameLayout
+        // still places the child at its CSS margin, including negative origins.
+        if (paddingBottom != frame.topMargin) setPadding(0, 0, 0, frame.topMargin)
     }
 }
 
