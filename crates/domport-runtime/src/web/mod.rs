@@ -144,6 +144,16 @@ impl<D: DocumentPort + 'static> Vm<D> {
         Ok(monotonic_ns as f64 / 1e6)
     }
 
+    /// Install the host timestamp before a parser or network callback can
+    /// register timers. Advancing time here must not dispatch queued tasks.
+    pub(crate) fn set_task_clock(&self, monotonic_ns: u64) -> PortResult<()> {
+        if self.web.now.get() == monotonic_ns {
+            return Ok(());
+        }
+        let time = self.advance(monotonic_ns)?;
+        self.turn(|ctx| call(ctx, "setTaskClock", (time,)))
+    }
+
     /// A single task and its complete microtask checkpoint. The caller can
     /// interleave other event sources without draining recursive timer chains.
     pub fn run_one_task(&self, monotonic_ns: u64) -> PortResult<bool> {

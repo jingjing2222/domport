@@ -44,6 +44,8 @@ export async function withServer(run, {holdNext=false}={}) {
             res.writeHead(302,{location:'/folder/home','set-cookie':'session=visit; Path=/; Secure; HttpOnly; SameSite=Lax'})
             return res.end()
           case '/folder/home':return page(home)
+          case '/timer':return page(html('Timer',
+            '<script>globalThis.fired=false; setTimeout(()=>{fired=true},10000)</script>'))
           case '/owners':return page(html('Owners',
             '<input form="primary" name="external" value="one">'+
             '<form id="primary" action="/owned" method="post">'+

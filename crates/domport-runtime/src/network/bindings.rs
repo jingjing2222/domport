@@ -21,6 +21,7 @@ struct Hooks<'js>(Function<'js>);
 pub(super) struct State {
     history: RefCell<History>,
     navigations: RefCell<VecDeque<Navigation>>,
+    local_navigation: Cell<bool>,
     vm: RefCell<Weak<Vm<Document>>>,
     requests: RefCell<HashSet<RequestId>>,
     keepalive: Cell<usize>,
@@ -30,6 +31,7 @@ impl State {
         Self {
             history: RefCell::new(History::new(id, url)),
             navigations: RefCell::new(VecDeque::new()),
+            local_navigation: Cell::new(false),
             vm: RefCell::new(Weak::new()),
             requests: RefCell::default(),
             keepalive: Cell::new(0),
@@ -38,6 +40,7 @@ impl State {
     pub fn clear(&self) {
         self.requests.borrow_mut().clear();
         self.navigations.borrow_mut().clear();
+        self.local_navigation.set(false);
     }
     pub fn owns(&self, id: RequestId) -> bool {
         self.requests.borrow().contains(&id)
@@ -121,6 +124,16 @@ impl Client {
         self.web.history.replace(h);
         Ok(())
     }
+    // A same-document navigation changes history synchronously. The
+    // controller must still supersede older provisional responses. History
+    // API state changes intentionally do not set this flag.
+    fn navigated_locally(&self) {
+        self.web.navigations.borrow_mut().clear();
+        self.web.local_navigation.set(true);
+    }
+    pub(crate) fn take_local_navigation(&self) -> bool {
+        self.web.local_navigation.replace(false)
+    }
     pub fn take_navigation(&self) -> PortResult<Option<Navigation>> {
         self.policy.require_live()?;
         Ok(self.web.navigations.borrow_mut().pop_front())
@@ -173,6 +186,7 @@ impl Client {
                     return Ok(Value::Null);
                 }
                 drop(h);
+                self.navigated_locally();
                 Ok(self.history_info())
             }
             "navigate" => {
@@ -207,6 +221,7 @@ impl Client {
                         .history
                         .borrow_mut()
                         .state_change(doc, nav.url, None, replace)?;
+                    self.navigated_locally();
                     return Ok(self.history_info());
                 }
                 self.enqueue(nav)?;
