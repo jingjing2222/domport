@@ -48,7 +48,7 @@ try {
     json('observations.json', { ...read('observations.json'), ...proof, requests: 'requests.json' })
     json('result.json', { sha, status: 'PASS', evidence: 'observations.json' })
     console.log(platform, sha, proof)
-  })
+  }, {holdNext:true})
 } catch (error) {
   mkdirSync(out, { recursive: true })
   writeFileSync(join(out, 'failure.log'), String(error.stack ?? error))
