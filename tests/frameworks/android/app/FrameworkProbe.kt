@@ -116,7 +116,6 @@ private class FrameworkProbe(
         check(initial["action"] is Button)
         val editor = initial["note"] as EditText
         val label = if (snapshot.isNull("report")) {
-            editor.showSoftInputOnFocus = false
             editor.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             editor.addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}

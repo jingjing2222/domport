@@ -103,6 +103,16 @@ export async function android({out, stage, platform, sha}, referenceDirectory, f
         tap(state.records.at(-1).native.action.center)
         state = await observe(name,label)
       }
+      // Android may keep the IME open after a button tap. Dismiss it
+      // using the system key before tapping the bottom host control.
+      const keyboard = () => /\bmInputShown=true\b/.test(shell('dumpsys','input_method'))
+      if (keyboard()) {
+        shell('input','keyevent','KEYCODE_BACK')
+        const deadline = Date.now() + 5000
+        while (keyboard() && Date.now() < deadline) await delay(80)
+        assert(!keyboard(), 'On-screen keyboard still covers disposal control')
+        await delay(300)
+      }
       tap(state.close)
       traces[name] = await observe(name,'closed')
       checkNative(traces[name],fixtures[name],observations)
