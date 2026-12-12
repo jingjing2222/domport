@@ -13,7 +13,7 @@ pub struct CachedViews {
 pub(super) struct Resume {
     pub request: RequestId,
     pub url: String,
-    history: History,
+    target: EntryKey,
 }
 pub(super) fn eligible(headers: &Headers, status: u16, nav: &Navigation) -> bool {
     if status != 200 || nav.method != "GET" || nav.form || !nav.body.is_empty() {
@@ -73,6 +73,7 @@ impl Controller {
             return Ok(false);
         };
         let policy = cached.page.policy();
+        let target = history.pin(&nav.action)?.ok_or(PortError::Invalid)?;
         if !self.cache_enabled
             || !cached.eligible
             || policy.require_live().is_err()
@@ -95,7 +96,7 @@ impl Controller {
         self.restoring = Some(Resume {
             request,
             url,
-            history: std::mem::take(history),
+            target,
         });
         Ok(true)
     }
@@ -104,15 +105,26 @@ impl Controller {
         resume: Resume,
         viewport: Viewport,
     ) -> PortResult<()> {
+        // Preserve pushState changes made by the active page after Start.
+        // The selected entry can move or disappear before we resume it.
+        let mut history = self.history()?;
         let mut previous = self.parked.take().ok_or(PortError::Stale)?;
         let identity = previous.page.identity();
+        let selected = match history.resolve(&resume.target) {
+            Ok(Action::Traverse(delta)) => history.traverse_local(identity, delta)?,
+            Err(PortError::Stale) | Ok(_) => false,
+            Err(error) => return Err(error),
+        };
+        if !selected || previous.page.policy().require_live().is_err() {
+            self.notify(resume.request, Kind::Cancelled, resume.url, 0);
+            return Ok(());
+        }
         let generation = self.generation_id()?;
         let restore = previous.page.presentation();
         let old = previous.url.clone();
         let status = previous.status;
         let request = resume.request;
-        previous.page.policy().require_live()?;
-        previous.client.restore_history(resume.history)?;
+        previous.client.restore_history(history)?;
         let park = self.leave_current(true);
         previous.page.restore(self.now, generation, viewport)?;
         if previous.url != resume.url {

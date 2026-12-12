@@ -187,7 +187,7 @@ impl Surface {
         if !self.layout_enabled() {
             return Err(PortError::Invalid);
         }
-        if self.clipping || self.last_generation != 0 {
+        if self.clipping || self.remote.get_mut().has_allocated_generation() {
             return Err(PortError::Busy);
         }
         self.clipping = true;

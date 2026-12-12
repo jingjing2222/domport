@@ -189,6 +189,9 @@ impl Controller {
         self.next_request = id.checked_add(1).ok_or(PortError::Quota)?;
         Ok(id)
     }
+    pub(crate) fn has_allocated_generation(&self) -> bool {
+        self.generations.get() != 0
+    }
     pub fn generation_id(&self) -> PortResult<Generation> {
         let id = self
             .generations
@@ -570,6 +573,24 @@ impl Controller {
             ResponsePart::Failed(_) | ResponsePart::Cancelled => Err(PortError::Io),
         }
     }
+    fn observe_state_change(&mut self) -> PortResult<bool> {
+        let Some(doc) = &mut self.current else {
+            return Ok(false);
+        };
+        let href = doc
+            .client
+            .history()?
+            .current()
+            .map(|u| u.to_string())
+            .ok_or(PortError::Closed)?;
+        if href == doc.url {
+            return Ok(false);
+        }
+        doc.url = href.clone();
+        let request = doc.request;
+        self.notify(request, Kind::Fragment, href, 0);
+        Ok(true)
+    }
     fn dispatch_page_navigation(&mut self) -> PortResult<bool> {
         if self.observe_local_navigation()? {
             return Ok(true);
@@ -590,6 +611,11 @@ impl Controller {
         // Drain a native click before polling the former request, even if
         // its response head became available while the event was dispatched.
         if self.dispatch_page_navigation()? {
+            return Ok(true);
+        }
+        // A script can push an entry while the host is handling Start.
+        // Report that same-document change before resolving any traversal.
+        if self.observe_state_change()? {
             return Ok(true);
         }
         let mut work = false;
@@ -642,25 +668,16 @@ impl Controller {
                 return Ok(true);
             }
         }
-        if self.dispatch_page_navigation()? {
+        if self.dispatch_page_navigation()? || self.observe_state_change()? {
             return Ok(true);
         }
-        if let Some(doc) = &mut self.current {
-            let href = doc
-                .client
-                .history()?
-                .current()
-                .map(|u| u.to_string())
-                .ok_or(PortError::Closed)?;
-            if href != doc.url {
-                doc.url = href.clone();
-                let request = doc.request;
-                self.notify(request, Kind::Fragment, href, 0);
-            } else if doc.page.complete() && !doc.complete {
-                doc.complete = true;
-                let (request, url, status) = (doc.request, doc.url.clone(), doc.status);
-                self.notify(request, Kind::Complete, url, status);
-            }
+        if let Some(doc) = &mut self.current
+            && doc.page.complete()
+            && !doc.complete
+        {
+            doc.complete = true;
+            let (request, url, status) = (doc.request, doc.url.clone(), doc.status);
+            self.notify(request, Kind::Complete, url, status);
         }
         Ok(work)
     }

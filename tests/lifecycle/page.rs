@@ -294,7 +294,7 @@ fn persisted_restore_reuses_vm_dom_ack_and_timer_without_reinitializing() -> Por
         &format!(
             r#"{OBSERVE}<body><button>same</button><script>
         globalThis.saved=document.querySelector('button')
-        saved.onclick=()=>mark('tapped')
+        saved.onclick=e=>(globalThis.tapTime=[e.timeStamp,performance.now(),e.isTrusted],mark('tapped'))
         setTimeout(()=>mark('timer'),20)
         mark('init')</script>"#
         ),
@@ -327,7 +327,11 @@ fn persisted_restore_reuses_vm_dom_ack_and_timer_without_reinitializing() -> Por
     assert!(retained.eval::<bool>("!document.hidden&&saved===document.querySelector('button')")?);
     f.drain()?;
     assert!(f.render()?.is_none());
-    f.page.click(click(&first, view(&first, "same")))?;
+    f.page.click(Tap {
+        monotonic_ns: f.time,
+        ..click(&first, view(&first, "same"))
+    })?;
+    assert!(retained.eval::<bool>("tapTime[0]===tapTime[1]&&tapTime[0]<1&&tapTime[2]")?);
     f.time += 21_000_000;
     f.drain()?;
     assert_eq!(
@@ -1043,6 +1047,61 @@ fn drive_restoration(config: &str) -> PortResult<()> {
             std::thread::sleep(Duration::from_millis(2));
         }
     }
+}
+
+#[test]
+fn cached_traversals_follow_live_entry_keys_through_push_and_eviction() -> PortResult<()> {
+    use crate::{document::Surface, remote::Kind};
+    let mut server = Server::new();
+    let mut surface = Surface::new(DOC.surface, VIEW)?;
+    let mut now = 0;
+    let mut step = |s: &mut Surface| {
+        now += 1_000_000;
+        s.remote_step_with_cache(now, true)
+    };
+    let mut pages = vec![];
+    for path in ["/first", "/second"] {
+        let request = surface.load_url(&server.url(path))?;
+        server.until(|s| {
+            step(&mut surface)?;
+            Ok::<_, PortError>(s.requested(path))
+        })?;
+        server.send(
+            path,
+            200,
+            "Content-Type: text/html\r\nCache-Control: private, max-age=90\r\n",
+            b"<!doctype html><body>entry",
+        );
+        server.until(|_| {
+            let event = step(&mut surface)?;
+            assert!(event.request == request || event.kind == Kind::None);
+            Ok::<_, PortError>(event.kind == Kind::Complete)
+        })?;
+        pages.push(surface.vm()?);
+    }
+    let back = surface.traverse(-1)?;
+    assert_eq!(step(&mut surface)?.kind, Kind::Start);
+    pages[1].eval::<()>("history.pushState(null,'','#additional')")?;
+    assert_eq!(step(&mut surface)?.kind, Kind::Fragment);
+    let restored = step(&mut surface)?;
+    assert_eq!((restored.kind, restored.request), (Kind::Commit, back));
+    assert_ne!(restored.views.park, 0);
+    assert_ne!(restored.views.restore, 0);
+    assert_eq!(step(&mut surface)?.kind, Kind::Complete);
+    assert!(Rc::ptr_eq(&pages[0], &surface.vm()?));
+    assert_eq!(pages[0].eval::<u32>("history.length")?, 3);
+
+    let forward = surface.traverse(1)?;
+    assert_eq!(step(&mut surface)?.kind, Kind::Start);
+    pages[0].eval::<()>("history.pushState(null,'','#truncate')")?;
+    assert_eq!(step(&mut surface)?.kind, Kind::Fragment);
+    let stopped = step(&mut surface)?;
+    assert_eq!((stopped.kind, stopped.request), (Kind::Cancelled, forward));
+    assert!(Rc::ptr_eq(&pages[0], &surface.vm()?));
+    assert_eq!(surface.traverse(1), Err(PortError::NotFound));
+    assert_eq!(surface.effective_url(), Some(server.url("/first#truncate")));
+    assert_eq!(server.requests.len(), 2);
+    Ok(())
 }
 
 #[test]

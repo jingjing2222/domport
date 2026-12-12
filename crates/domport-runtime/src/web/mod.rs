@@ -170,6 +170,12 @@ impl<D: DocumentPort + 'static> Vm<D> {
         self.turn(|ctx| call(ctx, "setTaskClock", (time,)))
     }
 
+    /// Native input arrives on the same host uptime clock as frame ticks.
+    /// Expose its original sample instant on this realm's paused timeline.
+    pub(crate) fn event_timestamp_ms(&self, host_ns: u64) -> f64 {
+        host_ns.saturating_sub(self.web.host_offset.get()) as f64 / 1e6
+    }
+
     /// A single task and its complete microtask checkpoint. The caller can
     /// interleave other event sources without draining recursive timer chains.
     pub fn run_one_task(&self, monotonic_ns: u64) -> PortResult<bool> {
