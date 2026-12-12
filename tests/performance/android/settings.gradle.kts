@@ -11,4 +11,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "performance"
 include(":domport-android")
-project(":domport-android").projectDir = file("../../../platforms/android/host")
+project(":domport-android").projectDir = file(providers.gradleProperty("benchRoot").get()).resolve("sdk/platforms/android/host")

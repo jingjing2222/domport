@@ -19,7 +19,15 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** The upper bound is the PixelCopy callback clock, never a host callback. */
-internal class Display(private val activity: Activity, private val root: View) : Choreographer.FrameCallback {
+internal class Display(private val activity: Activity, private val root: View, private val web:Boolean) : Choreographer.FrameCallback {
+    var runtime:dev.domport.NativeRuntime?=null
+    private val reader=SceneScope()
+    val lastReading:JSONObject get()=reader.last
+
+    private fun sample(document:View, target:JSONObject, tap:Boolean, done:(JSONObject?)->Unit) {
+        if (web && document !is android.webkit.WebView) reader.read(document,root,runtime,target,tap,done)
+        else inspect(document,root,target,done)
+    }
     private val scheduler = Choreographer.getInstance()
     private val handler = Handler(Looper.getMainLooper())
     private val density = root.resources.displayMetrics.density
@@ -100,6 +108,7 @@ internal class Display(private val activity: Activity, private val root: View) :
     }
     fun close() {
         live = false
+        runtime = null
         pending = null
         endScroll()
         activity.window.removeOnFrameMetricsAvailableListener(metric)
@@ -139,6 +148,30 @@ internal class Display(private val activity: Activity, private val root: View) :
         return buffer.array()
     }
 
+    private fun observeLabels(document:View,scope:JSONObject):Boolean {
+        val element=scope.getJSONObject("element")
+        if(document is dev.domport.DomportView && (element.getLong("generation")!=document.generation ||
+            element.getLong("revision")!=document.revision))return false
+        val labels=scope.getJSONArray("labels")
+        for(i in 0 until labels.length()){
+            val item=labels.getJSONObject(i)
+            reader.last.put("fault","pixels").put("view",item.getString("view"))
+            val clip=crop(item.getJSONArray("rect").rect())?:return false
+            val data=bytes(pixels,clip)
+            val source=ByteBuffer.wrap(data).asIntBuffer()
+            val expected=css(item.getString("color"))
+            var ink=0
+            while(source.hasRemaining()){
+                val c=source.get()
+                if(abs(Color.red(c)-Color.red(expected))<=28 && abs(Color.green(c)-Color.green(expected))<=28
+                    && abs(Color.blue(c)-Color.blue(expected))<=28)ink++
+            }
+            if(ink==0 || ink==source.capacity())return false
+            item.put("pixelSHA256",digest(data)).put("ink",ink).put("area",source.capacity())
+        }
+        return true
+    }
+
     // Measure both edges from the window itself. A width-only mutation
     // leaves the centre unchanged, so a centre pixel is insufficient.
     private fun solid(r: Rect, expected: Int): Rect? {
@@ -171,7 +204,7 @@ internal class Display(private val activity: Activity, private val root: View) :
         attempts = 0
         pending = {
             busy = true
-            inspect(document,root,target) read@{ observed ->
+            sample(document,target,phase=="control"||phase=="primer") read@{ observed ->
                 if (!live || observed == null || ((phase=="control" || phase=="primer") && (!observed.getBoolean("enabled")
                         || !observed.optBoolean("fontsReady",true)))) {
                     busy = false
@@ -181,6 +214,7 @@ internal class Display(private val activity: Activity, private val root: View) :
                 val actual = observed.getString("text").filterNot(Char::isWhitespace)
                 val region = crop(observed.getJSONArray("rect").rect())
                 if (actual != expected || region == null) {
+                    reader.last.put("fault","text").put("length",actual.length).put("digest",digest(actual.toByteArray()))
                     busy = false
                     return@read
                 }
@@ -197,6 +231,8 @@ internal class Display(private val activity: Activity, private val root: View) :
                         return@request
                     }
                     if (result != PixelCopy.SUCCESS || !activity.hasWindowFocus()) return@request
+                    val scope=observed.optJSONObject("scope")
+                    if(scope!=null && !observeLabels(document,scope))return@request
                     val rgb = css(observed.getString(if (actual.isEmpty()) "background" else "color"))
                     val area = bytes(pixels,region)
                     val data = ByteBuffer.wrap(area).asIntBuffer()

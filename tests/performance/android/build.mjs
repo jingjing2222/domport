@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync,execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { openSync,closeSync,mkdirSync,readFileSync,writeFileSync,readdirSync,lstatSync } from 'node:fs'
+import { openSync,closeSync,mkdirSync,readFileSync,writeFileSync,readdirSync,lstatSync,cpSync,existsSync } from 'node:fs'
 import { join,resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runtimeDigest } from '../../harness/android-runtime.mjs'
@@ -12,6 +12,26 @@ const task=fileURLToPath(new URL('.',import.meta.url))
 const tools=()=>resolve(process.env.ANDROID_HOME??process.env.ANDROID_SDK_ROOT,'build-tools','36.0.0')
 export const digest=bytes=>createHash('sha256').update(bytes).digest('hex')
 export const viewOnly=()=>({protocol:1,platform:'android',trials:[]})
+
+// Copy only the SDK's source inputs. The observer belongs to the private
+// benchmark process. Production AARs have neither the JNI method nor a way to
+// obtain a document handle. Never copy installed artifacts or packaged SOs.
+export function privateSDK(work) {
+  const directory=join(work,'sdk/platforms/android')
+  mkdirSync(directory,{recursive:true,mode:0o700})
+  cpSync(join(root,'generated/extensions/android'),join(work,'sdk/generated/extensions/android'),{recursive:true})
+  for(const part of ['host','runtime','extensions','text','images','scroll','editing','accessibility','remote','appsource','recovery']){
+    for(const path of ['src/main/kotlin','src/main/AndroidManifest.xml','src/main/res','host.gradle.kts','sources.gradle','build.gradle.kts']){
+      const source=join(root,'platforms/android',part,path)
+      if(existsSync(source))cpSync(source,join(directory,part,path),{recursive:true,errorOnExist:true,force:false})
+    }
+  }
+  const path=join(directory,'runtime/src/main/kotlin/dev/domport/NativeRuntime.kt')
+  const source=readFileSync(path,'utf8')
+  const anchor='    fun observeStartup('
+  assert.equal(source.split(anchor).length,2)
+  writeFileSync(path,source.replace(anchor,readFileSync(join(task,'Observation.kt.in'),'utf8')+'\n'+anchor))
+}
 
 function installAssets({assets,schedule,work,nonce,sha}) {
   const folder=join(work,'assets'),raw=join(work,'res','raw')
@@ -86,6 +106,7 @@ export async function build({assets,schedule=viewOnly(),work,out,appId,sha,nonce
   assert.match(sha,/^[a-f0-9]{40}$/)
   assert.match(nonce,/^[a-f0-9]{64}$/)
   const probe=!schedule.trials.length
+  privateSDK(work)
   mkdirSync(join(work,'res','xml'),{recursive:true})
   const files=installAssets({assets,schedule,work,nonce,sha})
   const log=openSync(join(out,probe?'android-viewport-build.log':'android-build.log'),'wx',0o600)

@@ -19,6 +19,7 @@ import java.io.File
 import kotlin.math.roundToInt
 
 internal class PaintedBox(context: Context, item: JSONObject): View(context) {
+    val foreground = css(item.optString("color","#00000000"))
     private val element = item.optString("tag")
     private val identifier = item.optString("id")
     fun represents(marker: JSONObject): Boolean = element.isNotEmpty() &&
@@ -69,6 +70,7 @@ internal class NativeScene(
     var reads = 0
         private set
     private val mounted = mutableListOf<Pair<JSONObject,View>>()
+    val painted: List<Pair<JSONObject,View>> get() = mounted
 
     private fun px(x: Float) = (x*scale).roundToInt()
     private fun params(r: RectF) = LayoutParams((px(r.right)-px(r.left)).coerceAtLeast(1),
@@ -180,6 +182,7 @@ internal class NativeScene(
         for (i in mounted.indices) {
             val (prior, child) = mounted[i]
             val next = changes[i]
+            mounted[i] = next to child
             if (prior.getJSONArray("rect").toString()!=next.getJSONArray("rect").toString())
                 child.layoutParams = params(next.getJSONArray("rect").rect())
             if (child is PaintedBox) child.fill = css(next.optString("background","#00000000"))

@@ -42,7 +42,8 @@ internal class Trial(
     private val emptyIcons = AtomicInteger()
     private val scrolling = trial.getString("scene") == "scroll-200ms"
     private val scale = root.resources.displayMetrics.density
-    private val display = Display(activity,root)
+    private val display = Display(activity,root,web)
+    private val revisions = JSONArray()
     private val typography = Typography(driver.path,scale)
     private val clock = record("apiWait" to "0")
     private val captures = record("quantized" to true, "method" to "PixelCopy.window")
@@ -232,6 +233,8 @@ internal class Trial(
             if (active===host) {
                 if (!priming) {
                     mounts++
+                    revisions.put(record("kind" to "mount","generation" to event.generation.toString(),
+                        "revision" to event.revision.toString(),"time" to event.monotonicNs.toString()))
                     if (!clock.has("mount")) clock.put("mount",event.monotonicNs.toString())
                     stage("mount",event.monotonicNs,now())
                 }
@@ -263,6 +266,7 @@ internal class Trial(
             }
         }
         host.onError = { if (active===host) fail("Domport failure "+it.code) }
+        display.runtime = runtime
         host.attach(runtime)
         if (web) {
             runtime.configureRemote(File(driver.path,"profile").absolutePath,"performance",
@@ -565,7 +569,8 @@ internal class Trial(
             "contacts" to contacts,"windowFrames" to display.windowFrames,"server" to null,
             "stages" to stages,"counters" to counters,"unavailable" to unavailable,
             "jank" to display.jank,"lostInput" to if (taps==1 && replied) 0 else 1)
-        if (reason!=null) row.put("reason",reason)
+        if (host=="domport" && web) row.put("events",revisions)
+        if (reason!=null) row.put("reason",reason).put("lastReading",display.lastReading)
         if (calibration != null) row.put("calibration",calibration).put("calibrationScripts",scripts)
         if (api.length()>0) row.put("api",api)
         if (scrolling) row.put("scroll",scroll.put("observations",events))

@@ -2,6 +2,29 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../scenes/observer.h"
+
+JNIEXPORT jbyteArray JNICALL
+Java_dev_domport_NativeRuntime_measureScene(JNIEnv *env, jobject owner, jlong handle,
+                                           jlong generation, jlong revision, jbyteArray input) {
+    (void)owner;
+    if (!input || handle <= 0 || generation <= 0 || revision <= 0) return NULL;
+    jsize length = (*env)->GetArrayLength(env, input);
+    if (length <= 0 || length > 512) return NULL;
+    uint8_t selector[512];
+    (*env)->GetByteArrayRegion(env, input, 0, length, (jbyte *)selector);
+    if ((*env)->ExceptionCheck(env)) return NULL;
+    DpBuffer buffer = {0};
+    DpBytes argument = {selector, (size_t)length};
+    if (dp_scene_observe(handle, generation, revision, argument, &buffer) != DP_OK) return NULL;
+    jbyteArray result = NULL;
+    if (buffer.data && buffer.len > 0 && buffer.len <= (1u << 20)) {
+        result = (*env)->NewByteArray(env, (jsize)buffer.len);
+        if (result) (*env)->SetByteArrayRegion(env, result, 0, (jsize)buffer.len,
+                                               (const jbyte *)buffer.data);
+    }
+    return dp_release_buffer(buffer.token) == DP_OK ? result : NULL;
+}
 
 int32_t dp_web_scene(const char *request, char *dest, size_t capacity);
 int32_t dp_scene_font(const uint8_t *src, size_t length, uint8_t *dest, size_t capacity);

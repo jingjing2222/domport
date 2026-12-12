@@ -12,6 +12,10 @@ The Release APK uses a fresh application ID, an ephemeral private sandbox and a 
 
 ## Observations
 
+For web scenes the private benchmark copies the SDK sources into the disposable build directory. Only this copy can ask the document queue for the acknowledged marker and its label IDs. An outstanding mount, a changed revision or a replaced document invalidates the observation. The ordinary SDK and its production binary expose no scene observer.
+
+The driver measures each mapped widget's actual bounds, text and color. Every visible owner label, generated list marker and nested document label needs its own window pixel sample. The container's text excludes generated labels and embedded documents. The verifier checks these separately against the authenticated calibration inventory. A stale presentation, missing child or mismatched foreground fails validation.
+
 The separate calibration pass launches each remote scene once in a fresh system WebView. It archives the visible hierarchy, tap rectangle, display bounds, platform and font observations, and the digest of each executed collector. The streaming collector runs before release of the tail. The observed control location drives the real device tap. Collector source code stays in the private calibration APK. The release builder checks that measured APKs contain no collector file. Calibration rows cannot be reused as performance samples.
 
 For local documents the WebView disables network loads. The browser may request an implicit site icon. Only an exact same-origin GET of an uncaptured `/favicon.ico` receives an empty in-process 204 response. The trial records the count separately. Captured icon routes use the regular replay server.

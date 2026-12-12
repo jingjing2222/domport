@@ -43,3 +43,26 @@ export function verifyScope(marker,host,events,viewport) {
   assert.equal(clean(members.map(label=>label.text).join(' ')),marker.text)
   return scope
 }
+
+// Compare against the independently authenticated peer frame. The extra
+// runs are still mandatory even though innerText excludes generated list
+// labels and the contents of child documents. Adjacent line fragments of
+// the same style may be split differently by the native text backends.
+export function verifyInventory(scope,frame) {
+  const {element,labels}=scope
+  const {marker,items}=frame
+  for(const name of ['tag','id','selector'])assert.equal(element[name],marker[name])
+  const extras=rows=>{
+    const groups=new Map()
+    for (const run of rows){
+      if(run.owner || (!run.marker && !run.frameDepth) || !intersects(run.rect,marker.rect))continue
+      const text=clean(run.text)
+      if(!text)continue
+      const key=[run.frameDepth,Boolean(run.marker),run.color].join('/')
+      groups.set(key,(groups.get(key)??'')+text.replace(/\s/g,''))
+    }
+    return groups
+  }
+  assert.deepEqual(extras(labels),extras(items.filter(item=>item.kind==='text')),
+    'Missing or different mounted list label or nested document text')
+}

@@ -1,0 +1,15 @@
+    private external fun measureScene(handle: Long, generation: Long, revision: Long, selector: ByteArray): ByteArray?
+
+    fun observeScene(generation: Long, revision: Long, selector: String, done: (ByteArray?) -> Unit) {
+        checkMain()
+        if (generation <= 0 || revision <= 0 || stopped.get()) { done(null); return }
+        whenReady {
+            val bytes = if (active.get() == generation)
+                measureScene(handle, generation, revision, selector.encodeToByteArray()) else null
+            main.post {
+                val host = view.get()
+                done(if (!stopped.get() && host?.generation == generation && host.revision == revision)
+                    bytes else null)
+            }
+        }
+    }

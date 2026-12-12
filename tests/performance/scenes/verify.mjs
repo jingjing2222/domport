@@ -4,6 +4,7 @@ import { comparison, frameStats, nearestRank } from '../../bench-startup/verify.
 import { hosts, protocol } from '../../bench-startup/plan.mjs'
 import { runners } from '../../harness/evidence.mjs'
 import { verifyWebTrial } from '../web/verify.mjs'
+import { verifyInventory } from './scope.mjs'
 
 const hash = /^[0-9a-f]{64}$/
 const sum = values => values.reduce((a, b) => a + b, 0)
@@ -179,6 +180,10 @@ export function observe(row, trial, schedule, scene, identity) {
     assert.match(identity.caSHA256, hash)
     assert.match(identity.leafSHA256, hash)
     network = verifyWebTrial(scene, trial, row.server, identity).requests
+    if (trial.host !== 'webview') {
+      verifyInventory(row.display.before.scope, scene.view.first ?? scene.view.before)
+      verifyInventory(row.display.after.scope, scene.view.after)
+    }
   } else {
     assert.equal(row.server, null)
     assert.equal(identity, null)

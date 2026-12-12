@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { target } from '../../conformance/target.mjs'
 import { canonical } from '../web/visual.mjs'
+import { verifyScope } from '../scenes/scope.mjs'
 import { build, digest } from './build.mjs'
 import { withDevice, device } from './control.mjs'
 
@@ -209,6 +210,18 @@ function corroborate(row,controls,viewport) {
   assert.equal(row.memory.metric,'pss')
   assert.deepEqual(row.environment.viewport,[viewport.width,viewport.height])
   assert.equal(row.environment.scale,viewport.scale)
+  if(row.trial.source==='web'&&row.trial.host!=='webview'){
+    for(const key of ['before','control','after']){
+      const sample=row.display[key]
+      const scope=verifyScope(sample,row.trial.host,row.events,viewport)
+      for(const label of scope.labels)assert(Number.isSafeInteger(label.area)&&label.ink<label.area)
+      if(row.trial.host==='domport'){
+        const latest=row.events.filter(e=>e.kind==='mount'&&BigInt(e.time)<=BigInt(sample.latestNs)).at(-1)
+        assert(latest&&latest.generation===scope.element.generation&&latest.revision===scope.element.revision,
+          'Stale Android scene receipt')
+      }
+    }
+  }
   if(row.trial.host==='webview')for(const phase of ['before','control','after']){
     const sample=row.display[phase]
     assert.deepEqual(sample.viewport,row.environment.viewport,'WebView inner dimensions changed at '+phase)
@@ -345,6 +358,12 @@ function corroborate(row,controls,viewport) {
       // the exact measured files even when platform Canvas hinting differs.
       // Recompute that evidence independently from the native comparison.
       const binding=mask.binding
+      if(mask.bindingFailure!==undefined){
+        assert.equal(binding,undefined)
+        assert.equal(mask.matched,false)
+        assert(['navigation','timeout','receipt','sample','request','bytes','buffer','digest','sfnt',
+          'descriptors','font','render'].includes(mask.bindingFailure))
+      }
       if(binding!==undefined){
         assert.equal(mask.matched,false)
         for(const item of [binding.pixelSHA256,binding.textSHA256])assert.match(item,hash)

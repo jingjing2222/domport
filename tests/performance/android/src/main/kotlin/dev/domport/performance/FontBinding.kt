@@ -47,8 +47,12 @@ internal class FontBinding {
         var ok = true
         for ((index,run) in masks.withIndex()) {
             val sample = rows.optJSONObject(index)
-            if (sample==null) { ok=false;continue }
             val mask = run.getJSONObject("raster")
+            if (sample==null || sample.has("failure")) {
+                mask.put("bindingFailure",sample?.optString("failure","sample") ?: "sample")
+                ok=false
+                continue
+            }
             val proof = sample.getJSONArray("files")
             val ids = requests.getJSONObject(index).getJSONArray("ids")
             val valid = proof.length()==ids.length() && proof.length()>0 && (0 until ids.length()).all {
@@ -73,9 +77,14 @@ internal class FontBinding {
     private fun serve(sha: String): WebResourceResponse {
         val bytes = runCatching {
             val font = files[sha] ?: return@runCatching null
-            val buffer = font.buffer.duplicate().apply { rewind() }
-            check(buffer.remaining() in 1..(48 shl 20))
-            ByteArray(buffer.remaining()).also { buffer.get(it);check(digest(it)==sha) }
+            val file=font.file
+            if(file!=null && file.isFile && file.canRead() && file.length() in 1L..(48L shl 20)) {
+                file.readBytes().also { check(digest(it)==sha) }
+            } else {
+                val buffer = font.buffer.duplicate().apply { rewind() }
+                check(buffer.remaining() in 1..(48 shl 20))
+                ByteArray(buffer.remaining()).also { buffer.get(it);check(digest(it)==sha) }
+            }
         }.getOrNull()
         return if(bytes!=null) WebResourceResponse("application/octet-stream",null,200,"OK",
             mapOf("Cache-Control" to "no-store"),ByteArrayInputStream(bytes))
@@ -90,12 +99,16 @@ internal class FontBinding {
         val base = "https://"+UUID.randomUUID()+".invalid/"
         var ended = false
         var started = false
-        fun finish(valid: Boolean) {
+        fun finish(valid: Boolean, stage:String="receipt") {
             if (ended) return
             ended=true
             handler.removeCallbacksAndMessages(null)
             web.stopLoading()
             web.destroy()
+            if(!valid) for(run in masks){
+                val mask=run.getJSONObject("raster")
+                if(!mask.has("binding")&&!mask.has("bindingFailure"))mask.put("bindingFailure",stage)
+            }
             done(valid)
         }
         fun read() {
@@ -117,19 +130,25 @@ internal class FontBinding {
         web.webViewClient = object: WebViewClient() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
                 val url=request.url.toString()
+                if(request.method=="GET" && request.isForMainFrame && url==base) {
+                    val policy="default-src 'none';connect-src 'self';font-src 'self';base-uri 'none';frame-ancestors 'none'"
+                    return WebResourceResponse("text/html","utf-8",200,"OK",mapOf("Cache-Control" to "no-store",
+                        "Content-Security-Policy" to policy),ByteArrayInputStream("<!doctype html><title>Font measurement</title>".encodeToByteArray()))
+                }
                 return serve(if(request.method=="GET" && url.startsWith(base)) url.removePrefix(base) else "")
             }
             override fun onPageFinished(view: WebView, url: String?) {
                 if (ended || started) return
                 started=true
                 val data=record("input" to inputs,"runs" to requests)
-                web.evaluateJavascript("("+bindingScript+")("+data+").then(v=>globalThis.proof=v,()=>globalThis.proof=[]);void 0",null)
+                val program="("+bindingScript+")("+data+").then(v=>globalThis.proof=v,"+
+                    "()=>globalThis.proof=Array("+masks.size+").fill({failure:'render'}));void 0"
+                web.evaluateJavascript(program,null)
                 handler.postDelayed(::read,25)
             }
         }
-        handler.postDelayed({finish(false)},15000)
-        web.loadDataWithBaseURL(base,"<!doctype html><meta http-equiv=Content-Security-Policy content=\"default-src 'none'; connect-src 'self';font-src 'self'\">",
-            "text/html","UTF-8",null)
+        handler.postDelayed({finish(false,if(started)"timeout" else "navigation")},15000)
+        web.loadUrl(base)
     }
 }
 
@@ -169,25 +188,34 @@ async ({input,runs})=>{
     return out.buffer
   }
   const loaded=await Promise.all(input.map(async ({sha,index},i)=>{
+    let failure='request'
     try {
-      const body=await (await fetch(sha,{credentials:'omit',cache:'no-store'})).arrayBuffer()
+      const response=await fetch('/'+sha,{credentials:'omit',cache:'no-store'})
+      if(response.status!==200)return {failure:'bytes'}
+      failure='buffer'
+      const body=await response.arrayBuffer()
+      failure='digest'
       const decodedSHA256=await hash(body)
       if(sha!==decodedSHA256)throw Error()
+      failure='sfnt'
       const bytes=sfnt(body,index),sfntSHA256=await hash(bytes)
       const faceNames=[]
       for(const factor of ['100%','137%']){
         const name='dp'+i+'x'+faceNames.length
-        const face=new FontFace(name,bytes,{weight:'1 1000',sizeAdjust:factor})
+        failure='descriptors'
+        const face=new FontFace(name,bytes.slice(0),{weight:'1 1000',sizeAdjust:factor})
+        failure='font'
         await face.load();document.fonts.add(face);faceNames.push(name)
       }
       return {decodedSHA256,sfntSHA256,ttcIndex:index,faceNames}
-    }catch{return null}
+    }catch{return {failure}}
   }))
   const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true})
   const results=[]
   for(const run of runs){
     const {ids,text,size,weight,italic,direction,w,h,y}=run
-    if(ids.some(i=>!loaded[i])){results.push(null);continue}
+    const failed=ids.find(i=>loaded[i].failure)
+    if(failed!==undefined){results.push({failure:loaded[failed].failure});continue}
     async function draw(changed){
       canvas.width=w;canvas.height=h
       const families=ids.map(i=>loaded[i].faceNames[Number(i===changed)]).join(',')

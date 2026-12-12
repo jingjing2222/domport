@@ -2,12 +2,12 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { mkdtempSync, writeFileSync, rmSync, appendFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, rmSync, appendFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { viewportOf, controlGesture, validateSchedule, verifyAndroid } from './index.mjs'
 import { device, focused, processSample } from './control.mjs'
-import { digest } from './build.mjs'
+import { digest, privateSDK } from './build.mjs'
 
 const observed={bounds:[1080,2424],insets:[0,85,0,185],content:[1078,2152],remainder:[2,2],scale:2.625}
 const viewport={width:411,height:820,scale:2.625}
@@ -15,6 +15,22 @@ const key='dev.domport.performance.r'+('ab'.repeat(16))
 const sha='a'.repeat(40),hash='f'.repeat(64),archive='b'.repeat(64)
 const trial={index:914,cell:4,host:'native',scene:'render',source:'local',cache:'cold-reset',payloadSHA256:hash}
 const schedule={protocol:1,sha,platform:'android',physical:false,stage:'integration',cell:4,viewport,trials:[trial]}
+
+test('the presentation observer is injected only in the private SDK copy',()=>{
+  const out=mkdtempSync(join(tmpdir(),'dp-android-observer-'))
+  const path='platforms/android/runtime/src/main/kotlin/dev/domport/NativeRuntime.kt'
+  const source=new URL('../../../'+path,import.meta.url)
+  const original=readFileSync(source,'utf8')
+  try{
+    privateSDK(out)
+    const measured=readFileSync(join(out,'sdk',path),'utf8')
+    const hook=readFileSync(new URL('Observation.kt.in',import.meta.url),'utf8')
+    assert.equal(measured.replace(hook+'\n',''),original)
+    assert.doesNotMatch(original,/measureScene|observeScene/)
+    assert.match(measured,/host\.revision == revision/)
+    assert.equal(readFileSync(source,'utf8'),original)
+  }finally{rmSync(out,{recursive:true,force:true})}
+})
 
 test('calibration accepts only one cold WebView launch per remote input',()=>{
   const item={...trial,index:0,cell:0,host:'webview',source:'web',warmup:false,hz:60,key:'streaming',scene:'streaming'}
