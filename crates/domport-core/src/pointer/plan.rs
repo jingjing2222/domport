@@ -1,0 +1,165 @@
+//! The acknowledged scene is the only source of host IDs. Serialize immutable
+//! gesture permissions and clamp constraints, never DOM or selector strings.
+use super::{AUTO, touch_action};
+use crate::{contract::*, dom::Document};
+use std::collections::HashSet;
+
+pub const OVERFLOW_X: u32 = 1;
+pub const PAN_ALLOWED_X: u32 = 4;
+pub const CLIP_X: u32 = 16;
+pub const SKIP_HIT: u32 = 64;
+pub const STICKY: u32 = 128;
+pub const FIXED: u32 = 256;
+pub const CONTAIN_X: u32 = 512;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Version {
+    revision: u64,
+    layout: u64,
+    mutation: u64,
+    scroll: u64,
+}
+impl Version {
+    pub fn current(doc: &Document) -> Self {
+        Self {
+            revision: doc.applied_revision(),
+            layout: doc.layout_stats().passes,
+            mutation: doc.mutation_version(),
+            scroll: doc.scroll_version(),
+        }
+    }
+    pub fn observe_native_position(&mut self, old: u64, new: u64) {
+        if self.scroll == old {
+            self.scroll = new
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Plan {
+    pub bytes: Vec<u8>,
+    pub scrollers: HashSet<NodeId>,
+}
+
+impl Plan {
+    pub fn prepare(doc: &mut Document, sequence: u64) -> PortResult<Self> {
+        let mut plan = Self::default();
+        let id = doc.presentation_id();
+        plan.bytes.extend(*b"DPS1");
+        plan.bytes.extend(0u32.to_le_bytes());
+        for value in [id.surface, id.generation, doc.applied_revision(), sequence] {
+            plan.bytes.extend(value.to_le_bytes());
+        }
+        if let Ok(body) = doc.body() {
+            let ids: Vec<_> = doc
+                .subtree(body)?
+                .filter(|node| matches!(node.kind, NodeKind::Element(_)))
+                .map(|node| node.id)
+                .collect();
+            for node in ids {
+                if let Some(view) = doc.applied_view(node)? {
+                    plan.push(doc, node, view, node == body)?;
+                }
+            }
+        }
+        let count = u32::try_from((plan.bytes.len() - 40) / 80).map_err(|_| PortError::Quota)?;
+        plan.bytes[4..8].copy_from_slice(&count.to_le_bytes());
+        Ok(plan)
+    }
+
+    fn push(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+        view: NodeId,
+        root: bool,
+    ) -> PortResult<()> {
+        let clip = doc.clip_axes(node)?;
+        let style = doc.computed_style(node)?;
+        let action = touch_action(style.get("touch-action"));
+        let mut flags = 0;
+        for (axis, (overflow, behavior)) in [
+            ("overflow-x", "overscroll-behavior-x"),
+            ("overflow-y", "overscroll-behavior-y"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let value = style.get(overflow);
+            if root || matches!(value, "auto" | "scroll" | "overlay" | "hidden") {
+                flags |= OVERFLOW_X << axis;
+                if !matches!(value, "hidden" | "clip") {
+                    flags |= PAN_ALLOWED_X << axis;
+                }
+            }
+            if clip[axis] {
+                flags |= CLIP_X << axis;
+            }
+            if matches!(style.get(behavior), "none" | "contain") {
+                flags |= CONTAIN_X << axis;
+            }
+        }
+        if style.get("pointer-events") == "none" || style.get("visibility") == "hidden" {
+            flags |= SKIP_HIT;
+        }
+        let fixed = style.get("position") == "fixed";
+        let sticky = style.get("position") == "sticky";
+        if flags == 0 && action == AUTO && !sticky && !fixed {
+            return Ok(());
+        }
+
+        let mut owner = 0;
+        let mut constraints = [0f32; 8];
+        if fixed
+            && let Some(parent) = doc.layout_parent(node)?
+            && let Some(id) = doc.applied_view(parent)?
+        {
+            owner = id;
+            flags |= FIXED;
+        } else if sticky
+            && let Some(insets) = doc.sticky_insets(node)?
+            && let Some(parent) = doc.layout_parent(node)?
+            && let Some(scroller) = doc.scroll_ancestor(node)?
+            && let Some(id) = doc.applied_view(scroller)?
+        {
+            flags |= STICKY;
+            owner = id;
+            let container = doc.frame(scroller)?;
+            let block = doc.frame(parent)?;
+            let frame = doc.frame(node)?;
+            let metrics = doc.scroll_metrics(scroller)?;
+            for axis in 0..2 {
+                let (at, size, origin, start, length) = if axis == 0 {
+                    (frame.x, frame.width, container.x, block.x, block.width)
+                } else {
+                    (frame.y, frame.height, container.y, block.y, block.height)
+                };
+                let length = if parent == scroller {
+                    metrics[axis + 4]
+                } else {
+                    length
+                };
+                constraints[axis] = (start - at).min(0.);
+                constraints[axis + 2] = (start + length - at - size).max(0.);
+                constraints[axis + 4] = insets[axis].map_or(f32::MIN, |x| origin + x - at);
+                constraints[axis + 6] = insets[axis + 2]
+                    .map_or(f32::MAX, |x| origin + metrics[axis + 2] - x - at - size);
+            }
+        }
+        if flags & 3 != 0 {
+            self.scrollers.insert(view);
+        }
+        let metrics = doc.scroll_metrics(node)?;
+        self.bytes.extend(view.to_le_bytes());
+        self.bytes.extend(owner.to_le_bytes());
+        self.bytes.extend(flags.to_le_bytes());
+        self.bytes.extend(action.to_le_bytes());
+        for v in metrics.into_iter().chain(constraints) {
+            if !v.is_finite() {
+                return Err(PortError::Invalid);
+            }
+            self.bytes.extend(v.to_le_bytes());
+        }
+        Ok(())
+    }
+}

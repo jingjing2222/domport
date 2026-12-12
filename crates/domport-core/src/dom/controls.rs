@@ -54,6 +54,9 @@ impl Document {
         if !value {
             self.tree.explicit_radios.remove(&id);
         }
+        if self.checked(id) != value {
+            self.semantics_version = self.semantics_version.wrapping_add(1);
+        }
         self.tree.computed.set_state(id, "checked", Some(value));
         self.render_dirty = true;
     }

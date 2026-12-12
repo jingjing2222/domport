@@ -6,7 +6,7 @@ mod style;
 mod transform;
 
 use crate::{
-    block::{color, hidden},
+    block::{color, hidden, input_view},
     contract::*,
     dom::{HOST_ROOT, Tree},
     mount::Scene,
@@ -622,7 +622,7 @@ impl Engine {
                 NodeKind::Text(value) => (ViewKind::Text, Some(value.clone())),
                 NodeKind::Element(tag) => match tag.as_str() {
                     "img" => (ViewKind::Image, None),
-                    "input" => (ViewKind::Editor, node.attributes.get("value").cloned()),
+                    "input" => input_view(node),
                     "textarea" => (
                         ViewKind::Editor,
                         Some(

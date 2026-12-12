@@ -1,11 +1,14 @@
 pub use domport_core::contract;
+pub mod accessibility;
 pub mod bindings;
 pub mod document;
 pub mod extensions;
+pub mod forms;
 pub mod lifecycle;
 pub mod loader;
 pub mod navigation;
 pub mod network;
+pub mod pointer;
 pub mod policy;
 pub mod recovery;
 pub mod remote;

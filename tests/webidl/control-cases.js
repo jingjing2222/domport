@@ -4,6 +4,122 @@
     if (JSON.stringify(observed) !== JSON.stringify(expected)) throw Error(label + ' got ' + JSON.stringify(observed))
     report.push([label, observed])
   }
+  const inert = document.implementation.createHTMLDocument('Sandbox')
+  expect('inert document', [inert instanceof Document, inert !== document, inert.title,
+    inert.defaultView, inert.ownerDocument, inert.documentElement.ownerDocument === inert,
+    inert.implementation === inert.implementation, inert.implementation !== document.implementation],
+    [true,true,'Sandbox',null,null,true,true,true])
+  inert.body.innerHTML = '<form><input /></form><form></form><script>throw Error("inert")</script>'
+  expect('fragment in a secondary document', [inert.forms.length, inert.forms[0].firstChild.ownerDocument === inert,
+    inert.body.parentNode === inert.documentElement, inert.body.isConnected, document.contains(inert.body)],
+    [2,true,true,true,false])
+  {
+    const root = inert.createElement('section')
+    root.innerHTML = '<b>A</b><aside><i>B</i></aside><div><em>C</em><!--d--><u>E</u></div>'
+    const tree = inert.createTreeWalker(root)
+    expect('tree walker defaults', [tree instanceof TreeWalker, tree.root === root, tree.currentNode === root,
+      tree.whatToShow, tree.filter, tree.parentNode()], [true,true,true,4294967295,null,null])
+    const filter = { acceptNode(node) {
+      if (this !== filter) throw Error('NodeFilter callback receiver')
+      return node.localName === 'aside' ? NodeFilter.FILTER_REJECT :
+        node.localName === 'div' ? NodeFilter.FILTER_SKIP : NodeFilter.FILTER_ACCEPT
+    }}
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, filter)
+    expect('pruning and skipping', [walker.firstChild().localName, walker.nextSibling().localName,
+      walker.nextSibling().localName, walker.nextSibling(), walker.currentNode.localName,
+      walker.parentNode() === root, walker.lastChild().localName, walker.previousSibling().localName,
+      walker.previousSibling().localName, walker.previousSibling()], ['b','em','u',null,'u',true,'u','em','b',null])
+    walker.currentNode = root
+    const fwd = [], rev = []
+    for (let n; n = walker.nextNode();) fwd.push(n.localName)
+    for (let n; n = walker.previousNode();) rev.push(n.localName)
+    expect('both tree orders',[fwd,rev],[['b','em','u'],['em','b','section']])
+    const text = document.createTreeWalker(root, NodeFilter.SHOW_COMMENT | NodeFilter.SHOW_TEXT)
+    expect('non-element nodes', [text.firstChild().data,text.nextSibling().data,text.nextNode().data,
+      text.nextSibling().data,text.currentNode.nodeType,text.nextNode().data],['A','B','C','d',8,'E'])
+    const extra = inert.createTextNode('new')
+    root.appendChild(extra)
+    expect('live tree edges', [text.nextNode() === extra,text.nextNode(),text.currentNode === extra],[true,null,true])
+    let recursive = true
+    const reentrant = document.createTreeWalker(root, -1, () => {
+      if (recursive) reentrant.nextNode()
+      return NodeFilter.FILTER_ACCEPT
+    })
+    let problem
+    try { reentrant.nextNode() } catch (error) { problem = error.name }
+    recursive = false
+    expect('active filter reset',[problem,reentrant.currentNode === root,
+      reentrant.nextNode() === root.firstChild],['InvalidStateError',true,true])
+    const assign = []
+    for (const value of [null, {}, 1]) {
+      try { walker.currentNode = value } catch (error) { assign.push(error.name) }
+    }
+    expect('walker current node conversion', assign, ['TypeError','TypeError','TypeError'])
+  }
+  {
+    const element = inert.createElement('div')
+    const attrs = element.attributes
+    element.setAttribute('data-tag','one')
+    const attr = element.getAttributeNode('DATA-TAG')
+    expect('attribute identity', [attrs instanceof NamedNodeMap, attrs === element.attributes,
+      attrs.item(0) === attr, attrs[0] === attr, attrs['data-tag'] === attr, attr instanceof Attr,
+      attr instanceof Node, attr.nodeType, attr.name, attr.nodeValue, attr.ownerDocument === inert,
+      attr.ownerElement === element, attr.isConnected, !!attr.firstChild], [true,true,true,true,true,
+      true,true,2,'data-tag','one',true,true,false,false])
+    attr.value = 'two'
+    expect('through attribute',element.getAttribute('data-tag'),'two')
+    element.setAttribute('data-tag', 'three')
+    expect('through element',attr.value,'three')
+    element.removeAttribute('data-tag')
+    element.setAttribute('data-tag', 'four')
+    expect('detached attribute', [attrs.length, attr.ownerElement, attr.textContent, attr === attrs[0]],
+      [1,null,'three',false])
+    expect('replacement',[element.setAttributeNode(attr).value, element.getAttribute('data-tag'),
+      attrs[0] === attr],['four','three',true])
+    const ns = document.createAttributeNS('urn:test','x:label')
+    ns.nodeValue = 42
+    attrs.setNamedItemNS(ns)
+    expect('namespaced attributes', [ns.prefix, ns.localName, attrs.getNamedItemNS('urn:test','label') === ns,
+      ns.ownerDocument === inert, [...attrs].map(node => [node.name,node.value]),attrs.item(2)],
+      ['x','label',true,true,[['data-tag','three'],['x:label','42']],null])
+    const attempts = []
+    for (const action of [() => inert.body.setAttributeNode(attr), () => attrs.removeNamedItem('missing'),
+      () => inert.body.appendChild(attr)]) {
+      try { action() } catch (error) { attempts.push(error.name) }
+    }
+    expect('attribute failures',attempts,['InUseAttributeError','NotFoundError','HierarchyRequestError'])
+    const copy = ns.cloneNode()
+    expect('attribute clone', [copy.isEqualNode(ns),copy.ownerElement,copy.name,copy.nodeValue,
+      attrs.removeNamedItemNS('urn:test','label') === ns,ns.ownerElement], [true,null,'x:label','42',true,null])
+  }
+  const isolated = inert.createElement('article')
+  isolated.textContent = 'retained'
+  inert.body.appendChild(isolated)
+  isolated.remove()
+  expect('retained secondary owner', [isolated.ownerDocument === inert, isolated.isConnected,
+    isolated.firstChild.ownerDocument === inert, isolated.cloneNode(true).ownerDocument === inert],
+    [true,false,true,true])
+  const imported = document.importNode(isolated,true)
+  const adopted = document.adoptNode(isolated)
+  expect('adoption and import', [adopted === isolated, adopted.firstChild.ownerDocument === document,
+    imported !== isolated, imported.ownerDocument === document, imported.firstChild.ownerDocument === document],
+    [true,true,true,true,true])
+  inert.body.appendChild(adopted)
+  expect('cross-document insertion', [adopted.ownerDocument === inert, adopted.firstChild.ownerDocument === inert,
+    inert.getElementsByTagName('article')[0] === adopted], [true,true,true])
+  const base = inert.createElement('base')
+  base.href = 'https://EXAMPLE.test:443/one/page.html'
+  inert.head.appendChild(base)
+  const anchor = inert.createElement('a')
+  anchor.href = '../other path?q=1#two'
+  expect('hyperlink resolution', [String(anchor),anchor.origin,anchor.protocol,anchor.host,
+    anchor.getAttribute('href')], ['https://example.test/other%20path?q=1#two','https://example.test',
+    'https:','example.test','../other path?q=1#two'])
+  anchor.port = '8443'
+  anchor.search = 'x=2'
+  anchor.hash = 'new place'
+  expect('hyperlink setters', [anchor.href,anchor.pathname,anchor.hostname,anchor.port],
+    ['https://example.test:8443/other%20path?x=2#new%20place','/other%20path','example.test','8443'])
   const node = document.createElement('div')
   node.setAttributeNS('urn:test', 'a:x', '1')
   node.setAttributeNS('urn:test', 'b:x', '2')

@@ -1,4 +1,7 @@
 -keep class dev.domport.SurfaceNative { *; }
+-keep class dev.domport.ScrollNative { *; }
+-keep class dev.domport.EditorNative { *; }
+-keep class dev.domport.AccessibilityNative { *; }
 -keep class dev.domport.RemoteNative { *; }
 -keep class dev.domport.DomportText { *; }
 -keep class dev.domport.DomportWebFonts { *; }

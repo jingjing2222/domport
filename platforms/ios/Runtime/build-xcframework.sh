@@ -12,19 +12,24 @@ case "$profile" in
 esac
 headers="$(mktemp -d "${TMPDIR:-/tmp}/domport-headers.XXXXXXXX")"
 trap 'rm -rf "$headers"' EXIT
-cp contracts/include/domport.h crates/domport-ffi/src/extensions/domport_extensions.h "$headers/"
-echo 'module DomportCore { header "domport.h" header "domport_extensions.h" export * }' > "$headers/module.modulemap"
+cp contracts/include/domport.h crates/domport-ffi/src/extensions/domport_extensions.h crates/domport-ffi/src/pointer/domport_pointer.h crates/domport-ffi/src/forms/domport_forms.h crates/domport-ffi/src/accessibility/domport_accessibility.h "$headers/"
+echo 'module DomportCore { header "domport.h" header "domport_extensions.h" header "domport_pointer.h" header "domport_forms.h" header "domport_accessibility.h" export * }' > "$headers/module.modulemap"
 if [[ -f crates/domport-ffi/src/text/domport_text.h && -f platforms/ios/Text/DomportText.swift ]]; then
     cp crates/domport-ffi/src/text/domport_text.h "$headers/"
     echo 'module DomportTextCore { header "domport_text.h" export * }' >> "$headers/module.modulemap"
 fi
 cp crates/domport-ffi/src/images/domport_images.h "$headers/"
 echo 'module DomportImageCore { header "domport_images.h" export * }' >> "$headers/module.modulemap"
+features=()
+if [[ "${DOMPORT_FRAMEWORK_FIXTURES:-0}" == "1" ]]; then
+    cp crates/domport-ffi/src/frameworks/domport_frameworks.h "$headers/"
+    echo 'module DomportFrameworkCore { header "domport_frameworks.h" export * }' >> "$headers/module.modulemap"
+    features=(--features framework-fixtures)
+fi
 cp crates/domport-ffi/src/remote/domport_remote.h "$headers/"
 echo 'module DomportRemoteCore { header "domport_remote.h" export * }' >> "$headers/module.modulemap"
-features=()
 if [[ "${DOMPORT_REMOTE_TEST_CA:-0}" == "1" ]]; then
-    features=(--features remote-test-ca)
+    features+=(--features remote-test-ca)
 fi
 cargo build --locked -p domport-ffi ${features[@]+"${features[@]}"} --target aarch64-apple-ios --target aarch64-apple-ios-sim \
     --profile "$cargo_profile"

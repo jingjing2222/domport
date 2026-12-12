@@ -47,6 +47,7 @@
     if (name === 'Window') return value === globalThis
     if (name === 'EventTarget') return targets.has(value)
     if (!is(C, value)) return false
+    if (name === 'Attr' || (name === 'Node' && brands.Attr?.has(value))) return brands.Attr?.has(value)
     if (name === 'Node' || (classes.Node && is(classes.Node, C.prototype))) return ids.has(value) || value === document
     if (name === 'Event' || (classes.Event && is(classes.Event, C.prototype))) return events.has(value)
     if (brands[name]) return brands[name].has(value)

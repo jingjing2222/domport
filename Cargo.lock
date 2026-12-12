@@ -488,6 +488,7 @@ dependencies = [
  "encoding_rs",
  "flate2",
  "httpdate",
+ "libc",
  "percent-encoding",
  "psl",
  "reqwest",

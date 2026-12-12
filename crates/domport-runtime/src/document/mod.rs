@@ -19,6 +19,8 @@ struct Active {
     vm: Rc<Vm<Document>>,
     loader: Option<HtmlLoader>,
     dispose: Vec<Box<dyn FnOnce()>>,
+    #[cfg(feature = "framework-fixtures")]
+    fixture: Option<crate::web_integration::Session>,
 }
 
 impl Drop for Active {
@@ -228,6 +230,8 @@ impl Surface {
             vm,
             loader: None,
             dispose: Vec::new(),
+            #[cfg(feature = "framework-fixtures")]
+            fixture: None,
         };
         prepare(&mut candidate)?;
         candidate.policy.require_live()?;
@@ -281,11 +285,48 @@ impl Surface {
             Ok(())
         })
     }
+    #[cfg(feature = "framework-fixtures")]
+    pub fn load_framework_fixture(&mut self, input: &[u8]) -> PortResult<Generation> {
+        self.stage(Document::empty, DocumentPolicy::local, |candidate| {
+            let _bytes = candidate
+                .policy
+                .budget()
+                .reserve(Resource::ResponseBytes, input.len() as u64)?;
+            let (loader, fixture) = crate::web_integration::Session::stage(&candidate.vm, input)?;
+            candidate.loader = Some(loader);
+            candidate.fixture = Some(fixture);
+            Ok(())
+        })
+    }
+
+    #[cfg(feature = "framework-fixtures")]
+    pub fn inspect_framework_fixture(
+        &mut self,
+        generation: Generation,
+        text: &str,
+    ) -> PortResult<Vec<u8>> {
+        let active = self.current.as_mut().ok_or(PortError::Closed)?;
+        if active.vm.identity().generation != generation {
+            return Err(PortError::Stale);
+        }
+        let fixture = active.fixture.as_mut().ok_or(PortError::Denied)?;
+        if !text.is_empty() {
+            fixture.release_entry(&active.vm, text)?;
+        }
+        fixture.snapshot(&active.vm)
+    }
+
     pub fn click(&self, tap: Tap) -> PortResult<bool> {
         if let Some(page) = self.remote.borrow_mut().page_mut() {
             return page.click(tap);
         }
-        self.vm()?.click(tap)
+        let vm = self.vm()?;
+        let accepted = vm.click(tap)?;
+        #[cfg(feature = "framework-fixtures")]
+        if let Some(fixture) = self.current.as_ref().and_then(|a| a.fixture.as_ref()) {
+            fixture.advance(&vm)?;
+        }
+        Ok(accepted)
     }
     pub fn flush(&self) -> PortResult<Option<MountBatch>> {
         let Some(active) = &self.current else {

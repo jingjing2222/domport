@@ -32,7 +32,7 @@ function certificates(directory) {
   return readFileSync(join(directory, 'ca.pem'))
 }
 
-function stack() {
+function stack(memoryStorage) {
   const credentials = {
     WORDPRESS_DB_HOST: 'db', WORDPRESS_DB_NAME: 'domport', WORDPRESS_DB_USER: 'domport',
     WORDPRESS_DB_PASSWORD: randomBytes(24).toString('hex'),
@@ -41,10 +41,16 @@ function stack() {
   const content = { environment: credentials, volumes: ['site:/var/www/html'], networks: ['data'] }
   return {
     networks: { data: { internal: true }, front: {} },
-    volumes: { site: {} },
+    // The Linux Docker daemon mounts the shared site once, across both the
+    // server and CLI. A new project owns every mount. Removing it destroys the
+    // data. No host paths, global Docker settings or unrelated volumes change.
+    volumes: { site: memoryStorage ? {
+      driver: 'local', driver_opts: { type: 'tmpfs', device: 'tmpfs', o: 'size=256m,uid=33,gid=33,mode=0755' }
+    } : {} },
     services: {
       db: {
         image: pin.db, networks: ['data'],
+        ...(memoryStorage && { tmpfs: ['/var/lib/mysql:rw,size=512m'] }),
         environment: { MARIADB_DATABASE: 'domport', MARIADB_USER: 'domport',
           MARIADB_PASSWORD: credentials.WORDPRESS_DB_PASSWORD,
           MARIADB_ROOT_PASSWORD: randomBytes(24).toString('hex') },
@@ -52,6 +58,7 @@ function stack() {
           interval: '2s', timeout: '5s', retries: 40 }
       },
       site: {
+        ...(memoryStorage && { tmpfs: ['/tmp:rw,size=64m,mode=1777'] }),
         image: pin.server, ...content, depends_on: { db: { condition: 'service_healthy' } },
         healthcheck: { test: ['CMD', 'php', '-r', 'exit(is_file("wp-config.php") ? 0 : 1);'],
           interval: '2s', timeout: '5s', retries: 40 }
@@ -84,7 +91,7 @@ function request(url, ca) {
 /** A short-lived HTTPS installation for a harness check or a controlled S06 run.
  * Keep cookies, CA keys, generated credentials and raw Docker output out of artifacts.
  */
-export async function withWordPress(use) {
+export async function withWordPress(use, { memoryStorage = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'domport-wp-'))
   const project = 'domport' + randomBytes(8).toString('hex')
   const compose = (args, input) => invoke('docker',
@@ -99,7 +106,7 @@ export async function withWordPress(use) {
       'location / { proxy_pass http://site:80; proxy_set_header Host $http_host;',
       'proxy_set_header X-Forwarded-Proto https; proxy_redirect off; } }'
     ].join('\n'))
-    writeFileSync(join(dir, 'site.json'), JSON.stringify(stack()), { mode: 0o600 })
+    writeFileSync(join(dir, 'site.json'), JSON.stringify(stack(memoryStorage)), { mode: 0o600 })
     started = true
     compose(['up', '--wait', '--wait-timeout', '120', '--detach'])
     const address = compose(['port', 'proxy', '443'])

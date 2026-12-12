@@ -81,6 +81,7 @@ impl Page {
             return Err(PortError::Stale);
         }
         self.inner.restore(now)?;
+        self.inner.vm()?.resume_presentation(generation)?;
         self.presentation = generation;
         self.inner.resize(viewport)
     }
@@ -120,3 +121,7 @@ impl Page {
         self.inner.take_resource_trace()
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/lifecycle/reactivation.rs"]
+mod reactivation;

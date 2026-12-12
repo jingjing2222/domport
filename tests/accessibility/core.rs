@@ -1,0 +1,180 @@
+use super::*;
+
+fn document() -> PortResult<Document> {
+    Document::new(
+        DocumentId {
+            surface: 16,
+            generation: 4,
+        },
+        Viewport {
+            width: 320.,
+            height: 640.,
+            scale: 2.,
+        },
+    )
+}
+fn element(
+    doc: &mut Document,
+    parent: NodeId,
+    tag: &str,
+    attrs: &[(&str, &str)],
+) -> PortResult<NodeId> {
+    let node = doc.create_element(tag)?;
+    doc.set_style(node, "width", "190px")?;
+    doc.set_style(node, "height", "38px")?;
+    for (key, value) in attrs {
+        doc.set_attribute(node, key, Some(value))?;
+    }
+    doc.append_child(parent, node)?;
+    Ok(node)
+}
+fn flush(doc: &mut Document) -> PortResult<()> {
+    if let Some(batch) = doc.flush()? {
+        doc.ack(4, batch.revision, true)?;
+    }
+    Ok(())
+}
+fn request(doc: &Document, tree: &Tree, id: NodeId) -> Request {
+    Request {
+        document: doc.identity(),
+        revision: doc.applied_revision(),
+        sequence: tree.sequence,
+        node: id,
+        action: action::ACTIVATE,
+        monotonic_ns: 12,
+    }
+}
+
+#[test]
+fn logical_order_and_actions_survive_view_flattening() -> PortResult<()> {
+    let mut doc = document()?;
+    let mut tree = Tree::default();
+    let mut editors = Editors::default();
+    doc.set_native_scroll(true)?;
+    let body = doc.body()?;
+    let heading = element(
+        &mut doc,
+        body,
+        "h1",
+        &[("id", "page"), ("aria-label", "Reader")],
+    )?;
+    let target = element(
+        &mut doc,
+        body,
+        "div",
+        &[
+            ("role", "button"),
+            ("aria-pressed", "true"),
+            ("aria-labelledby", "page page"),
+            ("aria-label", "fallback"),
+        ],
+    )?;
+    let child = element(&mut doc, target, "div", &[])?;
+    let disabled = element(
+        &mut doc,
+        body,
+        "button",
+        &[("disabled", ""), ("aria-label", "Later")],
+    )?;
+    let hidden = element(&mut doc, body, "div", &[("aria-hidden", "true")])?;
+    element(&mut doc, hidden, "button", &[("aria-label", "Never read")])?;
+    flush(&mut doc)?;
+    let first = tree.snapshot(&mut doc, &mut editors, Ok)?.unwrap();
+    assert_eq!(&first[..4], b"DPA1");
+    assert_eq!(
+        tree.entries.iter().map(|x| x.node).collect::<Vec<_>>(),
+        [heading, target, disabled]
+    );
+    assert_eq!(tree.entries[1].name, "Reader");
+    assert_eq!(tree.entries[1].view, Some(target));
+    assert_ne!(tree.entries[1].flags & state::PRESSED, 0);
+    let stale = request(&doc, &tree, target);
+    tree.validate(&doc, &editors, stale)?;
+    assert_eq!(
+        tree.validate(&doc, &editors, request(&doc, &tree, disabled)),
+        Err(PortError::Denied)
+    );
+    assert!(tree.snapshot(&mut doc, &mut editors, Ok)?.is_none());
+    doc.set_style(target, "display", "contents")?;
+    doc.set_style(child, "transform", "translateX(12px)")?;
+    flush(&mut doc)?;
+    assert_eq!(tree.validate(&doc, &editors, stale), Err(PortError::Stale));
+    assert!(tree.snapshot(&mut doc, &mut editors, Ok)?.is_some());
+    assert_eq!(tree.entries[1].view, None);
+    assert_eq!(tree.entries[1].node, target);
+    assert_eq!(tree.entries[1].frame, doc.bounding_rect(child)?);
+    tree.validate(&doc, &editors, request(&doc, &tree, target))?;
+    doc.remove_child(body, target)?;
+    flush(&mut doc)?;
+    tree.snapshot(&mut doc, &mut editors, Ok)?;
+    assert_eq!(
+        tree.validate(&doc, &editors, request(&doc, &tree, target)),
+        Err(PortError::Stale)
+    );
+    Ok(())
+}
+
+#[test]
+fn explicit_labels_descriptions_dynamic_checks_and_secure_redaction() -> PortResult<()> {
+    let mut doc = document()?;
+    let body = doc.body()?;
+    let label = element(&mut doc, body, "label", &[("for", "username")])?;
+    let text = doc.create_text("  User   name  ")?;
+    doc.append_child(label, text)?;
+    let note = element(&mut doc, body, "span", &[("id", "note"), ("hidden", "")])?;
+    let detail = doc.create_text("This is help")?;
+    doc.append_child(note, detail)?;
+    let field = element(
+        &mut doc,
+        body,
+        "input",
+        &[
+            ("id", "username"),
+            ("placeholder", "Wrong"),
+            ("required", ""),
+            ("aria-describedby", "note"),
+        ],
+    )?;
+    let secure = element(
+        &mut doc,
+        body,
+        "input",
+        &[
+            ("aria-label", "Passcode"),
+            ("type", "password"),
+            ("value", "private-token"),
+        ],
+    )?;
+    let check = element(
+        &mut doc,
+        body,
+        "input",
+        &[("type", "checkbox"), ("aria-label", "Subscribe")],
+    )?;
+    flush(&mut doc)?;
+    let mut editors = Editors::default();
+    editors.plan(&doc, Ok)?;
+    let mut tree = Tree::default();
+    let bytes = tree.snapshot(&mut doc, &mut editors, Ok)?.unwrap();
+    assert!(!bytes.windows(13).any(|word| word == b"private-token"));
+    assert_eq!(
+        tree.entries.iter().map(|row| row.node).collect::<Vec<_>>(),
+        [field, secure, check]
+    );
+    assert_eq!(tree.entries[0].name, "User name");
+    assert_eq!(tree.entries[0].hint, "This is help");
+    assert_eq!(tree.entries[0].flags & state::REQUIRED, state::REQUIRED);
+    assert_eq!(tree.entries[1].value, "");
+    assert_eq!(tree.entries[1].flags & state::SECURE, state::SECURE);
+    let old = request(&doc, &tree, check);
+    doc.set_control_checked(check, true)?;
+    editors.write(&doc, field, "Reader")?;
+    flush(&mut doc)?;
+    assert_eq!(tree.validate(&doc, &editors, old), Err(PortError::Stale));
+    let failed = tree.snapshot::<()>(&mut doc, &mut editors, |_| Err(PortError::Quota));
+    assert_eq!(failed, Err(PortError::Quota));
+    assert!(tree.snapshot(&mut doc, &mut editors, Ok)?.is_some());
+    assert_eq!(tree.entries[0].value, "Reader");
+    assert_ne!(tree.entries[2].flags & state::CHECKED, 0);
+    Ok(())
+}

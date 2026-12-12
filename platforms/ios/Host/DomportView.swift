@@ -13,6 +13,40 @@ import UIKit
     public var onFirstContentPresented: ((HostEvent) -> Void)?
     public var onError: ((HostFailure) -> Void)?
     public var onTap: ((NativeTap) -> Void)?
+    public var onScrollObservation: ((ScrollObservation) -> Void)?
+    private var scroll: ScrollCoordinator?
+    private var editors: EditorCoordinator?
+    private var semantics: AccessibilityCoordinator?
+    public var onAccessibilityObservation: ((AccessibilityObservation) -> Void)?
+    public var accessibilityFocusedNode: UInt64? { semantics?.focused }
+    func installAccessibility(_ plan: AccessibilityPlan) { semantics?.apply(plan) }
+    func externalAccessibilityElements() -> [NSObject] {
+        views.keys.sorted().compactMap { id in
+            guard let view = views[id], view.isAccessibilityElement,
+                  let key = view.accessibilityIdentifier, !key.hasPrefix("domport.node.") else { return nil }
+            return view
+        }
+    }
+    public var onEditorObservation: ((EditorObservation) -> Void)?
+
+    public func nativeEditor(id: UInt64) -> UIView? {
+        (mountedView(id: id) as? EditorBox)?.input
+    }
+    func installEditors(_ plan: EditorPlan) throws { try editors?.apply(plan) }
+
+    func inputId(_ starting: UIView?) -> UInt64? {
+        var current = starting
+        while let view = current {
+            if view === self { return 1 }
+            if let id = ids[ObjectIdentifier(view)] { return id }
+            current = view.superview
+        }
+        return nil
+    }
+    func isMounted(_ view: UIView) -> Bool { ids[ObjectIdentifier(view)] != nil }
+    func inputParent(_ id: UInt64) -> UInt64? { tree.nodes[id]?.parent }
+    func cancelInputTap() { touchTarget = nil }
+    func installInput(_ plan: InputPlan) throws { try scroll?.apply(plan) }
 
     private var runtime: (any DomportRuntime)?
     private var extensions: (any DomportExtensionPort)?
@@ -40,6 +74,11 @@ import UIKit
         self.runtime = runtime
         self.extensions = extensions
         super.init(frame: .zero)
+        if let port = runtime as? any NativeInputPort { scroll = ScrollCoordinator(host: self, port: port) }
+        if let port = runtime as? any NativeEditorPort { editors = EditorCoordinator(host: self, port: port) }
+        if let port = runtime as? any NativeAccessibilityPort {
+            semantics = AccessibilityCoordinator(host: self, port: port)
+        }
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         tap.delegate = self
         tap.cancelsTouchesInView = false
@@ -78,6 +117,7 @@ import UIKit
         let incoming = restore == 0 ? nil : parked
         parked = nil
         if park != 0 {
+            for case let editor as EditorBox in views.values { editor.retirePresentation() }
             endEditing(true)
             let roots = subviews.filter { ids[ObjectIdentifier($0)] != nil }
             parked = Parked(generation: generation, tree: tree, views: views, ids: ids, roots: roots,
@@ -103,6 +143,9 @@ import UIKit
 
     private func clearDocument() {
         touchTarget = nil
+        semantics?.clear()
+        editors?.clear()
+        scroll?.clear()
         for view in views.values { view.removeFromSuperview() }
         views.removeAll()
         ids.removeAll()
@@ -122,6 +165,12 @@ import UIKit
         extensions = nil
         clearDocument()
         onTap = nil
+        onScrollObservation = nil
+        scroll = nil
+        onEditorObservation = nil
+        editors = nil
+        semantics = nil
+        onAccessibilityObservation = nil
         onFirstMount = nil
         onFirstContentPresented = nil
         onError = nil
@@ -145,6 +194,8 @@ import UIKit
         // Validation and topology planning are complete before touching UIKit.
         try tree.accept(batch, surface: surfaceId, generation: generation)
         UIView.performWithoutAnimation {
+            scroll?.beforeMount()
+            defer { scroll?.afterMount() }
             var geometry = Set<UInt64>()
             for operation in batch.operations {
                 switch operation {
@@ -158,7 +209,8 @@ import UIKit
                 case let .insert(id, parent, index), let .move(id, parent, index):
                     let view = views[id]!
                     view.removeFromSuperview()
-                    mountedView(id: parent)!.insertSubview(view, at: index)
+                    let container = scroll?.container(parent) ?? mountedView(id: parent)!
+                    container.insertSubview(view, at: index)
                     geometry.insert(id)
                 case let .update(id, props):
                     configure(mountedView(id: id)!, props, images)
@@ -202,7 +254,7 @@ import UIKit
             label.numberOfLines = 0
             view = label
         case .image: view = UIImageView()
-        case .editor: view = UITextField()
+        case .editor: view = editors == nil ? UITextField() : EditorBox()
         case .button: view = UIButton(type: .custom)
         case .scroll: view = UIScrollView()
         }
@@ -236,6 +288,7 @@ import UIKit
             case let label as UILabel: label.text = text
             case let button as UIButton: button.setTitle(text, for: .normal)
             case let editor as UITextField: editor.text = text
+            case is EditorBox: break // Only acknowledged editor commands may set live text.
             default: view.accessibilityLabel = text
             }
         }

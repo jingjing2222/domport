@@ -4,6 +4,9 @@ import DomportCore
 import DomportTextCore
 #endif
 import Foundation
+#if canImport(DomportFrameworkCore)
+import DomportFrameworkCore
+#endif
 
 enum DocumentCommand: Sendable {
     case resize(HostViewport)
@@ -12,8 +15,16 @@ enum DocumentCommand: Sendable {
     case reply(RuntimeCall, ExtensionResponse)
     case access(UInt64, RuntimeMethod, RuntimeAccess, UInt64)
     case tap(NativeTap)
+    case pointer(NativePointer)
+    case edit(NativeEdit)
+    case accessibility(AccessibilityRequest)
+    case scroll(NativePosition)
     case ack(generation: UInt64, revision: UInt64, applied: Bool)
     case frame
+#if canImport(DomportFrameworkCore)
+    case framework(Data)
+    case inspect(UInt64, Data)
+#endif
 #if canImport(DomportRemoteCore)
     case remote(RemoteCommand)
     case remoteTick
@@ -25,6 +36,10 @@ enum DocumentOutput: Sendable {
     case trust(DocumentTrust?)
     case request(RuntimeCall)
     case event(RuntimeEvent)
+    case input(InputPlan)
+    case editors(EditorPlan)
+    case accessibility(AccessibilityPlan)
+    case processed(generation: UInt64, ScrollObservation)
     case batch(generation: UInt64, batch: MountBatch, images: [UInt64: DomportImage], byteCount: Int)
 #if canImport(DomportRemoteCore)
     case navigation(DomportNavigation)
@@ -43,6 +58,15 @@ final class DocumentInbox: @unchecked Sendable {
         defer { lock.unlock() }
         guard !stopped else { return }
         if case .resize = command, case .resize = commands.last { commands.removeLast() }
+        if case .scroll(let next) = command, !next.finished,
+           case .scroll(let prior) = commands.last, !prior.finished,
+           prior.position.viewId == next.position.viewId,
+           prior.position.generation == next.position.generation,
+           prior.position.revision == next.position.revision { commands.removeLast() }
+        if case .pointer(let next) = command, next.phase == DP_POINTER_MOVE,
+           case .pointer(let prior) = commands.last, prior.phase == DP_POINTER_MOVE,
+           prior.pointer == next.pointer, prior.hit.generation == next.hit.generation,
+           prior.hit.revision == next.hit.revision { commands.removeLast() }
         commands.append(command)
         lock.signal()
     }
@@ -87,8 +111,16 @@ final class DocumentInbox: @unchecked Sendable {
         }
         thread.name = "Domport.Document.\(surface)"
         thread.qualityOfService = .userInitiated
+        // Leave headroom for UIKit adapters, DOM and CSS below QuickJS.
         thread.stackSize = 4 * 1024 * 1024
         thread.start()
+    }
+}
+
+private extension NativeTap {
+    var native: DpClick {
+        DpClick(surface_id: surfaceId, generation: generation, revision: revision,
+                view_id: viewId, x: x, y: y, monotonic_ns: monotonicNs)
     }
 }
 
@@ -168,6 +200,34 @@ private struct Session {
 #if canImport(DomportRemoteCore)
             navigation.replaced()
 #endif
+#if canImport(DomportFrameworkCore)
+        case .framework(let bytes):
+            var next: UInt64 = 0
+            let status = bytes.withUnsafeBytes { data in
+                dp_framework_load(handle, DpBytes(data: data.bindMemory(to: UInt8.self).baseAddress,
+                                                  len: data.count), &next)
+            }
+            guard check(status, "frameworkLoad") else { return }
+            commit(next, trusted: nil)
+#if canImport(DomportRemoteCore)
+            navigation.replaced()
+#endif
+        case let .inspect(target, editor):
+            var raw = DpBuffer()
+            let status = editor.withUnsafeBytes { data in
+                dp_framework_inspect(handle, target, DpBytes(data: data.bindMemory(to: UInt8.self).baseAddress,
+                                                              len: data.count), &raw)
+            }
+            guard check(status, "frameworkInspect") else { return }
+            let data = raw.data.map { Data(bytes: $0, count: raw.len) }
+            guard check(dp_release_buffer(raw.token), "frameworkRelease"), let data else { return }
+            if editor.isEmpty {
+                emit(.frameworkSnapshot(data: data, stackSize: pthread_get_stacksize_np(pthread_self())))
+            } else {
+                observeRead()
+                requestedFrame = true
+            }
+#endif
         case .trusted(let input):
             var next: UInt64 = 0
             guard check(input.load(handle: handle, generation: &next), "trustedLoad") else { return }
@@ -185,6 +245,44 @@ private struct Session {
             let status = dp_extension_access(handle, target, method.rawValue, access.rawValue)
             guard status != DP_STALE, check(status, "extensionAccess") else { return }
             accessRevisions[method] = revision
+            observeRead()
+        case .accessibility(let request):
+            let status = dp_accessibility_action(handle, DpAccessibilityAction(
+                surface_id: request.surface, generation: request.generation, revision: request.revision,
+                sequence: request.sequence, node_id: request.node, monotonic_ns: request.monotonicNs,
+                action: request.action.rawValue))
+            guard status != DP_STALE, check(status, "accessibilityAction") else { return }
+            observeRead()
+        case .edit(let edit):
+            let text = edit.text
+            let status = Data(text.value.utf8).withUnsafeBytes { raw in
+                dp_edit(handle, DpEdit(source: edit.source.native, sequence: edit.sequence, based_on: edit.basedOn,
+                    intent: edit.intent.rawValue, selection_start: UInt32(text.selection.lowerBound),
+                    selection_end: UInt32(text.selection.upperBound), backward: 0,
+                    marked_start: text.marked.map { UInt32($0.lowerBound) } ?? .max,
+                    marked_end: text.marked.map { UInt32($0.upperBound) } ?? .max,
+                    value: DpBytes(data: raw.bindMemory(to: UInt8.self).baseAddress, len: raw.count)))
+            }
+            guard status != DP_STALE, check(status, "edit") else { return }
+            observeRead()
+        case .pointer(let pointer):
+            let sample = DpPointerSample(hit: pointer.hit.native, pointer: pointer.pointer,
+                                        phase: pointer.phase, device: pointer.device, buttons: pointer.buttons,
+                                        pressure: pointer.pressure, width: pointer.width, height: pointer.height)
+            let status = dp_pointer(handle, sample)
+            guard status != DP_STALE, check(status, "pointer") else { return }
+            observeRead()
+        case .scroll(let value):
+            let tap = value.position
+            let start = DispatchTime.now().uptimeNanoseconds
+            let sample = DpScrollSample(position: tap.native, sequence: value.sequence, finished: value.finished ? 1 : 0)
+            let status = dp_scroll(handle, sample)
+            let duration = DispatchTime.now().uptimeNanoseconds - start
+            guard status != DP_STALE, check(status, "scroll") else { return }
+            deliver(.processed(generation: generation,
+                               ScrollObservation(phase: value.finished ? "processedEnd" : "processed",
+                               viewId: tap.viewId, sequence: value.sequence, monotonicNs: start,
+                               durationNs: duration, x: tap.x, y: tap.y)))
             observeRead()
         case .tap(let tap):
             let status = dp_click(handle, DpClick(
@@ -249,6 +347,7 @@ private struct Session {
         lastRead = 0
         awaitingAck = false
         requestedFrame = false
+        guard check(dp_enable_native_scroll(handle, next), "nativeScroll") else { return }
         deliver(.trust(trust))
         emit(.committed(generation: next))
         observeRead()
@@ -279,6 +378,45 @@ private struct Session {
                         sequence: observation.sequence, width: observation.width))
     }
 
+    func accessibilityPlan() {
+        var buffer = DpBuffer()
+        let status = dp_accessibility_plan(handle, generation, &buffer)
+        guard status != DP_EMPTY, check(status, "accessibilityPlan") else { return }
+        let bytes = buffer.data.map { Data(bytes: $0, count: buffer.len) }
+        guard check(dp_release_buffer(buffer.token), "accessibilityRelease") else { return }
+        guard let bytes, let plan = try? AccessibilityPlan.decode(bytes) else {
+            emit(.failed(generation: generation, operation: "accessibilityDecode", status: DP_INVALID))
+            return
+        }
+        deliver(.accessibility(plan))
+    }
+
+    func editorPlan() {
+        var buffer = DpBuffer()
+        let status = dp_editor_plan(handle, generation, &buffer)
+        guard status != DP_EMPTY, check(status, "editorPlan") else { return }
+        let bytes = buffer.data.map { Data(bytes: $0, count: buffer.len) }
+        guard check(dp_release_buffer(buffer.token), "editorRelease") else { return }
+        guard let bytes, let plan = try? EditorPlan.decode(bytes) else {
+            emit(.failed(generation: generation, operation: "editorDecode", status: DP_INVALID))
+            return
+        }
+        deliver(.editors(plan))
+    }
+
+    func inputPlan() {
+        var buffer = DpBuffer()
+        let status = dp_input_plan(handle, generation, &buffer)
+        guard status != DP_EMPTY, check(status, "inputPlan") else { return }
+        let bytes = buffer.data.map { Data(bytes: $0, count: buffer.len) }
+        guard check(dp_release_buffer(buffer.token), "inputRelease") else { return }
+        guard let bytes, let plan = try? InputPlan.decode(bytes) else {
+            emit(.failed(generation: generation, operation: "inputDecode", status: DP_INVALID))
+            return
+        }
+        deliver(.input(plan))
+    }
+
     mutating func flush() {
         guard generation > 0, !awaitingAck else { return }
         var batch = DpBuffer()
@@ -288,6 +426,9 @@ private struct Session {
         let status = dp_flush(handle, &batch)
         #endif
         if status == DP_EMPTY {
+            inputPlan()
+            editorPlan()
+            accessibilityPlan()
             if requestedFrame { emit(.idle(generation: generation)) }
             requestedFrame = false
             return

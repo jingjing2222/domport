@@ -66,6 +66,9 @@ pub enum MutationKind {
 #[derive(Default)]
 pub(crate) struct Tree {
     pub nodes: HashMap<NodeId, NodeSnapshot>,
+    // Ordinary nodes belong to DOCUMENT_NODE. Keep only exceptions for inert
+    // HTML documents, including nodes retained after their removal.
+    detached_owners: HashMap<NodeId, NodeId>,
     explicit_radios: HashMap<NodeId, Option<NodeId>>,
     dirty_controls: std::collections::HashSet<NodeId>,
     attribute_order: HashMap<NodeId, Vec<attributes::Entry>>,
@@ -89,6 +92,7 @@ impl Tree {
 
 pub struct Document {
     id: DocumentId,
+    presentation: Generation,
     viewport: Viewport,
     closed: bool,
     next_id: NodeId,
@@ -106,6 +110,7 @@ pub struct Document {
     images: Images,
     native_scroll: bool,
     scroll_version: u64,
+    pub(crate) semantics_version: u64,
     font_revision: u64,
     web_scope: u32,
     web_fonts: HashMap<String, u64>,
@@ -134,6 +139,7 @@ impl Document {
         }
         let mut result = Self {
             id,
+            presentation: id.generation,
             viewport,
             closed: false,
             next_id: 2,
@@ -151,6 +157,7 @@ impl Document {
             images: Images::default(),
             native_scroll: false,
             scroll_version: 0,
+            semantics_version: 0,
             font_revision: 0,
             web_scope: 0,
             web_fonts: Default::default(),
@@ -375,6 +382,22 @@ impl Document {
     pub fn applied_node(&self, view: NodeId) -> PortResult<Option<NodeId>> {
         self.check()?;
         Ok(self.mount.applied_node(view))
+    }
+    /// Restoring the native hierarchy does not replace the JavaScript realm.
+    /// Only the active presentation may supply native input and plan replies.
+    pub fn presentation_id(&self) -> DocumentId {
+        DocumentId {
+            generation: self.presentation,
+            ..self.id
+        }
+    }
+    pub fn resume_presentation(&mut self, generation: Generation) -> PortResult<()> {
+        self.check()?;
+        if generation <= self.presentation {
+            return Err(PortError::Stale);
+        }
+        self.presentation = generation;
+        Ok(())
     }
     pub fn set_native_scroll(&mut self, enabled: bool) -> PortResult<()> {
         self.check()?;
@@ -622,6 +645,7 @@ impl Document {
     }
     pub fn styles_mut(&mut self) -> PortResult<&mut StyleEngine> {
         self.resolve_styles(self.viewport)?;
+        self.semantics_version = self.semantics_version.wrapping_add(1);
         self.render_dirty = true;
         Ok(&mut self.tree.computed)
     }
