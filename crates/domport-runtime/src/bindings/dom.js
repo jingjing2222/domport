@@ -156,7 +156,7 @@
     const e = events.get(event)
     if (!ids.has(document) && ids.has(path.at(-1)) && path.at(-1) === document.body && !path.includes(document)) path.push(document)
     if (path.at(-1) === document && e.type !== 'load') path.push(globalThis)
-    Object.assign(e, { trusted, target: path[0], path, dispatching: true })
+    Object.assign(e, { trusted, target: path[0], path, dispatching: true, listenerThrew: false })
     function invoke(target, capture, phase) {
       if (e.stop) return
       e.phase = phase
@@ -173,7 +173,7 @@
         try {
           if (typeof entry.callback === 'function') entry.callback.call(target, event)
           else entry.callback.handleEvent(event)
-        } catch (error) { report(error) }
+        } catch (error) { e.listenerThrew = true; report(error) }
         finally { e.passive = false }
       }
     }
