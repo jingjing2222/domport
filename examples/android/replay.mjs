@@ -81,8 +81,15 @@ try {
     if (text.startsWith('{') && text.endsWith('}')) root = JSON.parse(text)
     else await delay(100)
   }
-  assert.deepEqual(root, { stale: 0, received: 1, target: 1, generation: 3 })
   save('root.json', JSON.stringify(root))
+  const { scroll, ...clicks } = root
+  assert.deepEqual(clicks, { stale: 0, received: 1, target: 1, generation: 3 })
+  const viewport = [8, 7, 160, 100]
+  assert.deepEqual(scroll, [
+    { viewport, content: [13, 12, 114, 360], nested: [4, 5, 26, 31], range: 272 },
+    { viewport, content: [12, 11, 115, 361], nested: [5, 6, 25, 30], range: 272 },
+    { viewport, content: [6, 9, 140, 220], nested: [5, 6, 25, 30], range: 129 }
+  ])
   save('result.json', JSON.stringify({ sha, apkHash, status: 'PASS', evidence: 'trace.jsonl', engine: 'contract', provisional: true }, null, 2))
   console.log('Provisional Android ViewGroup, one object, one real input at view 2, 300 to 200 CSS px, removed', sha)
 } finally {
