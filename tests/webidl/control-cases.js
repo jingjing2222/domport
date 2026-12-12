@@ -4,6 +4,43 @@
     if (JSON.stringify(observed) !== JSON.stringify(expected)) throw Error(label + ' got ' + JSON.stringify(observed))
     report.push([label, observed])
   }
+  const inert = document.implementation.createHTMLDocument('Sandbox')
+  expect('inert document', [inert instanceof Document, inert !== document, inert.title,
+    inert.defaultView, inert.ownerDocument, inert.documentElement.ownerDocument === inert,
+    inert.implementation === inert.implementation, inert.implementation !== document.implementation],
+    [true,true,'Sandbox',null,null,true,true,true])
+  inert.body.innerHTML = '<form><input /></form><form></form><script>throw Error("inert")</script>'
+  expect('fragment in a secondary document', [inert.forms.length, inert.forms[0].firstChild.ownerDocument === inert,
+    inert.body.parentNode === inert.documentElement, inert.body.isConnected, document.contains(inert.body)],
+    [2,true,true,true,false])
+  const isolated = inert.createElement('article')
+  isolated.textContent = 'retained'
+  inert.body.appendChild(isolated)
+  isolated.remove()
+  expect('retained secondary owner', [isolated.ownerDocument === inert, isolated.isConnected,
+    isolated.firstChild.ownerDocument === inert, isolated.cloneNode(true).ownerDocument === inert],
+    [true,false,true,true])
+  const imported = document.importNode(isolated,true)
+  const adopted = document.adoptNode(isolated)
+  expect('adoption and import', [adopted === isolated, adopted.firstChild.ownerDocument === document,
+    imported !== isolated, imported.ownerDocument === document, imported.firstChild.ownerDocument === document],
+    [true,true,true,true,true])
+  inert.body.appendChild(adopted)
+  expect('cross-document insertion', [adopted.ownerDocument === inert, adopted.firstChild.ownerDocument === inert,
+    inert.getElementsByTagName('article')[0] === adopted], [true,true,true])
+  const base = inert.createElement('base')
+  base.href = 'https://EXAMPLE.test:443/one/page.html'
+  inert.head.appendChild(base)
+  const anchor = inert.createElement('a')
+  anchor.href = '../other path?q=1#two'
+  expect('hyperlink resolution', [String(anchor),anchor.origin,anchor.protocol,anchor.host,
+    anchor.getAttribute('href')], ['https://example.test/other%20path?q=1#two','https://example.test',
+    'https:','example.test','../other path?q=1#two'])
+  anchor.port = '8443'
+  anchor.search = 'x=2'
+  anchor.hash = 'new place'
+  expect('hyperlink setters', [anchor.href,anchor.pathname,anchor.hostname,anchor.port],
+    ['https://example.test:8443/other%20path?x=2#new%20place','/other%20path','example.test','8443'])
   const node = document.createElement('div')
   node.setAttributeNS('urn:test', 'a:x', '1')
   node.setAttributeNS('urn:test', 'b:x', '2')

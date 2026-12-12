@@ -5,8 +5,8 @@
   const readyStates = ['loading','interactive','complete']
   let currentScript = null, readyState = 'loading'
   define(Document.prototype, {
-    get currentScript() { return currentScript },
-    get readyState() { return readyState }
+    get currentScript() { return this === document ? currentScript : null },
+    get readyState() { return this === document ? readyState : 'complete' }
   })
   dom.currentScript = handle => {
     const previous = currentScript ? dom.id(currentScript) : 0

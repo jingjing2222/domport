@@ -279,7 +279,16 @@
       "parent": "Node"
     },
     {
+      "attributes": [],
+      "name": "DOMImplementation",
+      "operations": [
+        "createHTMLDocument"
+      ],
+      "parent": null
+    },
+    {
       "attributes": [
+        "implementation",
         "documentElement",
         "head",
         "body",
@@ -304,6 +313,7 @@
         "getElementsByTagName",
         "getElementsByClassName",
         "importNode",
+        "adoptNode",
         "prepend",
         "append",
         "replaceChildren",
@@ -398,6 +408,6 @@
       "parent": "EventTarget"
     }
   ],
-  "sha256": "1b09d0f0b980cfa5b285b2bb6cbd931504fb178d98cba1307b4102592f133166",
+  "sha256": "80dde043c4b9711595e79ec505357dd0393191ff56a77b0229484ca3cb9ed684",
   "source": "packages/codegen/src/webidl/dom.webidl"
 }

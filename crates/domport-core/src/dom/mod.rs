@@ -62,6 +62,9 @@ pub enum MutationKind {
 #[derive(Default)]
 pub(crate) struct Tree {
     pub nodes: HashMap<NodeId, NodeSnapshot>,
+    // Ordinary nodes belong to DOCUMENT_NODE. Keep only exceptions for inert
+    // HTML documents, including nodes retained after their removal.
+    detached_owners: HashMap<NodeId, NodeId>,
     explicit_radios: HashMap<NodeId, Option<NodeId>>,
     dirty_controls: std::collections::HashSet<NodeId>,
     attribute_order: HashMap<NodeId, Vec<attributes::Entry>>,

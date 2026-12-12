@@ -225,7 +225,11 @@ Element includes ChildNode;
   Element? getElementById(DOMString elementId);
 };
 DocumentFragment includes ParentNode;
+[Exposed=Window] interface DOMImplementation {
+  Document createHTMLDocument(optional DOMString title);
+};
 [Exposed=Window] interface Document : Node {
+  [SameObject] readonly attribute DOMImplementation implementation;
   readonly attribute Element? documentElement;
   readonly attribute HTMLElement? head;
   readonly attribute HTMLElement? body;
@@ -243,6 +247,7 @@ DocumentFragment includes ParentNode;
   HTMLCollection getElementsByTagName(DOMString qualifiedName);
   HTMLCollection getElementsByClassName(DOMString classNames);
   Node importNode(Node node, optional boolean subtree = false);
+  Node adoptNode(Node node);
 };
 Document includes ParentNode;
 [Exposed=Window] interface CSSStyleDeclaration {
