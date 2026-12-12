@@ -206,3 +206,59 @@ fn document_provides_the_identical_layout_to_input_accessibility_and_mount() -> 
     next.close();
     Ok(())
 }
+
+#[test]
+fn rtl_and_inherited_language_follow_current_css_and_subtree_parent() -> PortResult<()> {
+    let recorded = Rc::new(std::cell::RefCell::new(vec![]));
+    let requests = recorded.clone();
+    let backend = NativeTextBackend::new(move |request| {
+        let rtl = request[20] == 1;
+        let word = |at: usize| u32::from_le_bytes(request[at..at + 4].try_into().unwrap()) as usize;
+        let lang = 28 + word(24);
+        let locale = String::from_utf8(request[lang + 4..lang + 4 + word(lang)].to_vec()).unwrap();
+        requests.borrow_mut().push((rtl, locale));
+        Ok(reply(u64::from_le_bytes(
+            request[4..12].try_into().unwrap(),
+        )))
+    });
+    let mut doc = Document::new(
+        DocumentId {
+            surface: 8,
+            generation: 1,
+        },
+        Viewport {
+            width: 200.,
+            height: 400.,
+            scale: 2.,
+        },
+    )?;
+    doc.set_text_backend(Some(&backend))?;
+    let html = doc.document_element()?.unwrap();
+    doc.set_attribute(html, "lang", Some("ko"))?;
+    doc.set_attribute(html, "dir", Some("rtl"))?;
+    let wrapper = doc.create_element("div")?;
+    doc.set_style(wrapper, "direction", "ltr")?;
+    let other = doc.create_element("div")?;
+    doc.set_attribute(other, "lang", Some("ja"))?;
+    let text = doc.create_text(&paragraph().text)?;
+    doc.append_child(doc.body()?, wrapper)?;
+    doc.append_child(doc.body()?, other)?;
+    doc.append_child(wrapper, text)?;
+    doc.text_layout(text)?;
+    doc.set_attribute(html, "lang", Some("he"))?;
+    doc.text_layout(text)?;
+    doc.append_child(other, wrapper)?;
+    doc.text_layout(text)?;
+    doc.set_style(wrapper, "direction", "rtl")?;
+    doc.text_layout(text)?;
+    assert_eq!(
+        *recorded.borrow(),
+        vec![
+            (false, "ko".into()),
+            (false, "he".into()),
+            (false, "ja".into()),
+            (true, "ja".into())
+        ]
+    );
+    Ok(())
+}
