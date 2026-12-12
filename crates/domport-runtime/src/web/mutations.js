@@ -8,6 +8,7 @@
   const records = brands.MutationRecord = new WeakMap()
   const registered = new Set()
   const pending = new Set()
+  let creationOrder = 0
   let queued = false
   let batch = null
 
@@ -30,7 +31,9 @@
   }
   function notify() {
     queued = false
-    const delivery = [...pending]
+    // Observers can be registered and receive their first records in any
+    // order. Notify the current snapshot in construction order.
+    const delivery = [...pending].sort((a,b) => observers.get(a).order - observers.get(b).order)
     pending.clear()
     for (const observer of delivery) {
       const state = observers.get(observer)
@@ -133,7 +136,7 @@
   }
   class MutationObserver {
     constructor(callback) {
-      observers.set(this, { callback, records: [], roots: new Map(), transient: new Set() })
+      observers.set(this, { callback, order: ++creationOrder, records: [], roots: new Map(), transient: new Set() })
     }
     observe(root, options) {
       const { attributeFilter, attributeOldValue, characterDataOldValue } = options
