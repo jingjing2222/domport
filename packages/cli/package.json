@@ -1,0 +1,9 @@
+{
+  "name": "@domport/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": { "pngjs": "7.0.0" },
+  "exports": "./index.js",
+  "bin": { "domport": "./bin.mjs" }
+}

@@ -6,7 +6,7 @@ use crate::{
     policy::{DocumentPolicy, Resource},
     vm::Vm,
 };
-use domport_core::dom::Document;
+use domport_core::{dom::Document, layout::ImageBackend, text::NativeTextBackend};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
@@ -17,6 +17,8 @@ struct Active {
     vm: Rc<Vm<Document>>,
     loader: Option<HtmlLoader>,
     dispose: Vec<Box<dyn FnOnce()>>,
+    #[cfg(feature = "framework-fixtures")]
+    fixture: Option<crate::web_integration::Session>,
 }
 
 impl Drop for Active {
@@ -41,6 +43,8 @@ pub struct Surface {
     last_generation: Generation,
     next_request: RequestId,
     current: Option<Active>,
+    text: Option<NativeTextBackend>,
+    images: Option<ImageBackend>,
 }
 
 impl Surface {
@@ -54,6 +58,8 @@ impl Surface {
             last_generation: 0,
             next_request: 1,
             current: None,
+            text: None,
+            images: None,
         })
     }
     pub fn id(&self) -> SurfaceId {
@@ -90,6 +96,25 @@ impl Surface {
             .push(Box::new(callback));
         Ok(())
     }
+    pub fn set_text_backend(&mut self, backend: Option<NativeTextBackend>) -> PortResult<()> {
+        if let Some(current) = &self.current {
+            current
+                .vm
+                .with_document(|doc| doc.set_text_backend(backend.as_ref()))?;
+        }
+        self.text = backend;
+        Ok(())
+    }
+    pub fn set_image_backend(&mut self, backend: ImageBackend) -> PortResult<()> {
+        if self.images.is_some() || self.current.is_some() {
+            return Err(PortError::Busy);
+        }
+        self.images = Some(backend);
+        Ok(())
+    }
+    pub fn layout_enabled(&self) -> bool {
+        self.images.is_some()
+    }
     pub fn resize(&mut self, viewport: Viewport) -> PortResult<()> {
         if !viewport.valid() {
             return Err(PortError::Invalid);
@@ -113,13 +138,19 @@ impl Surface {
             .checked_add(1)
             .ok_or(PortError::Quota)?;
         self.last_generation = generation;
-        let document = create(
+        let mut document = create(
             DocumentId {
                 surface: self.id,
                 generation,
             },
             self.viewport,
         )?;
+        if let Some(text) = &self.text {
+            document.set_text_backend(Some(text))?;
+        }
+        if let Some(images) = &self.images {
+            document.set_image_backend(Some(images))?;
+        }
         let policy = admit(document.identity())?;
         let vm = Rc::new(Vm::with_budget(
             document,
@@ -132,6 +163,8 @@ impl Surface {
             vm,
             loader: None,
             dispose: Vec::new(),
+            #[cfg(feature = "framework-fixtures")]
+            fixture: None,
         };
         prepare(&mut candidate)?;
         candidate.policy.require_live()?;
@@ -184,8 +217,41 @@ impl Surface {
             Ok(())
         })
     }
+    #[cfg(feature = "framework-fixtures")]
+    pub fn load_framework_fixture(&mut self, input: &[u8]) -> PortResult<Generation> {
+        self.stage(Document::empty, DocumentPolicy::local, |candidate| {
+            let (loader, fixture) = crate::web_integration::Session::stage(&candidate.vm, input)?;
+            candidate.loader = Some(loader);
+            candidate.fixture = Some(fixture);
+            Ok(())
+        })
+    }
+
+    #[cfg(feature = "framework-fixtures")]
+    pub fn inspect_framework_fixture(
+        &mut self,
+        generation: Generation,
+        text: &str,
+    ) -> PortResult<Vec<u8>> {
+        let active = self.current.as_mut().ok_or(PortError::Closed)?;
+        if active.vm.identity().generation != generation {
+            return Err(PortError::Stale);
+        }
+        let fixture = active.fixture.as_mut().ok_or(PortError::Denied)?;
+        if !text.is_empty() {
+            fixture.release_entry(&active.vm, text)?;
+        }
+        fixture.snapshot(&active.vm)
+    }
+
     pub fn click(&self, tap: Tap) -> PortResult<bool> {
-        self.vm()?.click(tap)
+        let vm = self.vm()?;
+        let accepted = vm.click(tap)?;
+        #[cfg(feature = "framework-fixtures")]
+        if let Some(fixture) = self.current.as_ref().and_then(|a| a.fixture.as_ref()) {
+            fixture.advance(&vm)?;
+        }
+        Ok(accepted)
     }
     pub fn flush(&self) -> PortResult<Option<MountBatch>> {
         let Some(active) = &self.current else {

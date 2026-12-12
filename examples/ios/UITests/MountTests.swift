@@ -4,6 +4,7 @@ import XCTest
     func testFixtureTapAndRemoval() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
+        app.launchArguments.append("--contract-replay")
         app.launch()
         let box = app.buttons["mount.box"]
         let status = app.staticTexts["mount.status"]

@@ -6,6 +6,9 @@ rust-version.workspace = true
 publish.workspace = true
 
 
+[features]
+framework-fixtures = []
+
 [dependencies]
 domport-core.workspace = true
 rquickjs.workspace = true
@@ -71,3 +74,8 @@ path = "../../tests/ota/update/main.rs"
 [[example]]
 name = "update-probe"
 path = "../../tests/ota/update/probe.rs"
+
+[[example]]
+name = "framework-probe"
+required-features = ["framework-fixtures"]
+path = "../../tests/frameworks/probe.rs"
