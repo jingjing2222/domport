@@ -6,7 +6,7 @@ export const scenarios = [
 ]
 
 export const pixel = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=', 'base64')
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64')
 export const marker = [36, 113, 76]
 const early = '<div id="early" style="background:#24714c;color:white;padding:36px">Early body • 맑음</div>'
 const html = '<!doctype html><html><head><meta charset="utf-8">' +
