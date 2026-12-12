@@ -12,3 +12,10 @@ decisions, a blocked inline and external script, a mismatched SHA-384, a
 dynamic module, and an imported child. The server completes B and the graph
 before A. The test requires A, its microtask, the graph, B and DOMContentLoaded
 in that order.
+
+Use `Resources::for_client` with the document's W11 client. A static import can
+consume one matching parser modulepreload when every effective script policy
+treats those initiators alike. The actual request keeps its parser flag. A
+client change, a different nonce, credentials, integrity or referrer policy,
+a cache change or strict-dynamic blocks this reuse. A plain `Resources::new`
+graph keeps parser and import requests separate.

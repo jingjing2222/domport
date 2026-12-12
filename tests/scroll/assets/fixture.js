@@ -10,8 +10,8 @@ function box(parent, style, name = 'div') {
 const outer = box(document.body, 'width:300px;height:410px;overflow:auto;touch-action:pan-y')
 const sticky = box(outer, 'width:300px;height:44px;position:sticky;top:0;background:#203159')
 const locked = box(outer, 'width:300px;height:76px;touch-action:none;background:#a8dbcf')
-const inner = box(outer, 'width:300px;height:120px;overflow:auto;touch-action:pan-y;background:#eaefd8')
-const nested = box(inner, 'width:260px;height:490px;background:#f4a261')
+const inner = box(outer, 'width:300px;height:120px;overflow:auto;touch-action:pan-y;background:#eaefd8;visibility:hidden;pointer-events:none')
+const nested = box(inner, 'width:260px;height:490px;background:#f4a261;visibility:visible;pointer-events:auto')
 nested.setAttribute('tabindex', '0')
 const card = box(outer, 'width:96px;height:48px;transform-origin:0 0;transform:translate(60px,0) scale(1.5);background:#1555cf')
 card.setAttribute('tabindex', '0')
@@ -19,6 +19,11 @@ const result = box(document.body, 'width:300px;height:44px', 'button')
 for (let i = 0; i < 64; ++i) {
   box(outer, 'width:300px;height:80px;background:' + (i % 2 === 0 ? '#c8e4e7' : '#e7f1f2'))
 }
+// The card extends beyond its parent's right edge. Its lower edge is
+// clipped, but the horizontal overflow must accept the transformed tap.
+const clip = box(outer, 'width:80px;height:48px;overflow-y:clip;overflow-x:visible')
+outer.insertBefore(clip, card)
+clip.append(card)
 const stats = {
   down: 0, capture: 0, moved: 0, released: 0, cancelled: 0, touchCancelled: 0,
   nestedHits: [], nestedFocus: [],
@@ -61,6 +66,7 @@ card.onpointerdown = event => {
 card.onclick = event => {
   if (!event.isTrusted || event.target !== card) return
   stats.clicks++
+  stats.clickPoint = [event.clientX, event.clientY]
   stats.focus = document.activeElement === card
   stats.beforeOuter = outer.scrollTop
   inner.scrollTop = 37

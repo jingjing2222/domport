@@ -149,6 +149,26 @@ async function privileges(page, kind) {
   return response
 }
 
+// WebKit can satisfy an import from memory in just one half of a pair.
+// Finish the page's module graph, then check the advertised preloads over
+// the network in the same browser and cookie jar. This gives the replay
+// a real response for each session, without reading or updating the cache.
+async function checkSessionModules(page) {
+  await page.waitForFunction(() => window.walkLog?.includes('counter'))
+  const checked = await page.evaluate(async () => {
+    const links = [...document.querySelectorAll('link[rel~="modulepreload"]')]
+    const urls = new Set(links.map(link => link.href))
+    for (const url of urls) {
+      const response = await fetch(url, { mode: 'same-origin', credentials: 'same-origin',
+        cache: 'no-store', redirect: 'error' })
+      if (response.status !== 200 || !/^(?:text|application)\/javascript\b/i.test(response.headers.get('content-type')) ||
+          !(await response.arrayBuffer()).byteLength) return false
+    }
+    return urls.size > 0
+  })
+  assert.equal(checked, true)
+}
+
 async function login(site, page, account, secrets) {
   const url = await page.locator('#sign-in').getAttribute('href')
   assert.equal(urlPath(site, url), new URL('wp-login.php', site.coreURL).pathname)
@@ -160,6 +180,7 @@ async function login(site, page, account, secrets) {
   await page.locator('#user_pass').fill(account.password)
   await visit(page, '#wp-submit')
   await text(page, '#reader', 'Subscriber')
+  await checkSessionModules(page)
   const cookies = await page.context().cookies()
   for (const cookie of cookies) if (cookie.value.length > 16) secrets.add(cookie.value)
   const loggedIn = cookies.filter(c => c.name.startsWith('wordpress_logged_in_'))
@@ -185,6 +206,7 @@ async function sessions(site, page, account, mode, secrets) {
   await visit(page, '#sign-out')
   await text(page, '#reader', 'Visitor')
   assert.ok(!(await page.context().cookies()).some(c => c.name.startsWith('wordpress_logged_in_')))
+  await checkSessionModules(page)
   const signedOut = await privileges(page, 'visitor')
   await login(site, page, account, secrets)
   const second = await nonces()
@@ -245,6 +267,8 @@ export async function exercise(site, browser, account, mode, javaScriptEnabled, 
   })
   const assets = new Set()
   page.on('response', response => {
+    // Session probes must not count as the page's own asset loads.
+    if (response.request().resourceType() === 'fetch') return
     const path = new URL(response.url()).pathname
     if (response.status() === 200 && mainPaths.some(p => path.includes(p))) assets.add(path)
   })
