@@ -1,4 +1,4 @@
-(function installNetwork(invoke, origin) {
+(function installNetwork(invoke, origin, dom, activation) {
   'use strict'
   const parse = JSON.parse, stringify = JSON.stringify, define = Object.defineProperty
   const requests = new Map()
@@ -128,6 +128,8 @@
     Object.assign(globalThis,{ServiceWorkerRegistration,ServiceWorkerContainer})
     Object.defineProperty(navigator,'serviceWorker',{value:new ServiceWorkerContainer()})
   }
+  activation(dom,{call,current,absolute,navigate})
+  dom.locationChange=(oldURL,newURL,pop)=>announce(oldURL,{...active(),href:newURL},pop)
   return function deliver(id,kind,value){
     const receiver=requests.get(id)
     if(!receiver)return

@@ -472,6 +472,8 @@ dependencies = [
  "bindgen",
  "domport-core",
  "domport-runtime",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
