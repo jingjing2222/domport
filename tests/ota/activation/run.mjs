@@ -5,6 +5,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, 
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { parseArgs } from 'node:util'
+import { boot } from '../../../examples/rn/ios/boot.mjs'
 import { json, root, text } from '../../../examples/rn/native.mjs'
 import { serveRegistered } from './deployment.mjs'
 import { checkRegistered } from './check.mjs'
@@ -47,8 +48,7 @@ function mobile() {
   assert.match(device, /^[A-F0-9-]{36}$/i)
   const sim = command => text('xcrun', 'simctl', command, device)
   try {
-    sim('boot')
-    sim('bootstatus')
+    boot(device, output('probe-boot.log'))
     run('mobile.log', process.execPath, ['tests/ota/activation/mobile.mjs', platform], { DOMPORT_SIMULATOR: device })
   } finally {
     try { sim('shutdown') } finally { sim('delete') }

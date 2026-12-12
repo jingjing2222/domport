@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { copyFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { boot } from './boot.mjs'
 import { extractFrameworks } from './artifacts.mjs'
 import { digest, logged, runners, text } from '../native.mjs'
 
@@ -30,7 +31,7 @@ export async function ios({ sha, standard, work, out, app, sourceBytes, bundle, 
   const build = join(work, 'build')
   let attempted = false
   try {
-    if (!existing) { sim('boot'); sim('bootstatus') }
+    if (!existing) boot(device, join(out, 'rn-boot.log'))
     assert.ok(!sim('listapps').includes(app), 'Application namespace occupied')
     attempted = true
     logged(join(out, 'xcodebuild.log'), 'xcodebuild', ['-project', join(work, 'DomportRN.xcodeproj'),
