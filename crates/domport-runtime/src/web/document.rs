@@ -174,6 +174,8 @@ pub(super) fn install<'js>(
     bind!("priority", |d, id: u64, key: String| {
         Ok(d.inline_style(id).map_or("", |s| s.priority(&key)))
     });
+    bind!("setCssText", |d, id: u64, value: String| d
+        .set_css_text(id, &value));
     bind!("cssText", |d, id: u64| {
         Ok(d.inline_style(id)
             .map(|s| s.serialize())

@@ -3,10 +3,14 @@
 //! DOM identities, attributes and listeners, even if its views were destroyed.
 mod attributes;
 mod controls;
+mod frames;
 mod limits;
+mod style_policy;
 mod tree;
+pub use frames::DocumentBackends;
 pub use limits::DomLimits;
 use limits::Usage;
+pub use style_policy::{InlineKind, InlineStyle};
 pub use tree::TextAppend;
 
 use crate::block::{BlockLayout, LayoutStats};
@@ -69,6 +73,7 @@ pub(crate) struct Tree {
     dirty_controls: std::collections::HashSet<NodeId>,
     attribute_order: HashMap<NodeId, Vec<attributes::Entry>>,
     styles: HashMap<NodeId, Declarations>,
+    style_policy: style_policy::StylePolicy,
     computed: StyleEngine,
 }
 
@@ -98,6 +103,7 @@ pub struct Document {
     sequence: u64,
     layout: BlockLayout,
     mount: MountState,
+    frames: std::collections::BTreeMap<NodeId, crate::mount::FrameScene>,
     render_dirty: bool,
     text: NativeTextPort,
     images: Images,
@@ -141,6 +147,7 @@ impl Document {
             sequence: 0,
             layout: BlockLayout::default(),
             mount: MountState::default(),
+            frames: Default::default(),
             render_dirty: false,
             text: NativeTextPort::default(),
             images: Images::default(),
@@ -231,11 +238,40 @@ impl Document {
         self.invalidate(node);
         Ok(request)
     }
+    /// Begin an image selected by the source-set algorithm. The authored
+    /// fallback remains available to script. The slot serial and all source
+    /// attribute mutations guard against late responses after reselection.
+    pub fn begin_selected_image(
+        &mut self,
+        node: NodeId,
+        source: &str,
+        density: f32,
+    ) -> PortResult<ImageRequest> {
+        if !matches!(&self.node_ref(node)?.kind, NodeKind::Element(tag) if tag=="img") {
+            return Err(PortError::Invalid);
+        }
+        // new Image() can start before its node is inserted. Removing a
+        // connected subtree still invalidates every slot in that subtree.
+        let request = self.images.select(self.id, node, source, Some(density))?;
+        self.invalidate(node);
+        Ok(request)
+    }
+    pub fn clear_image(&mut self, node: NodeId) -> PortResult<()> {
+        if !matches!(&self.node_ref(node)?.kind, NodeKind::Element(tag) if tag=="img") {
+            return Err(PortError::Invalid);
+        }
+        self.images.invalidate(node);
+        self.invalidate(node);
+        Ok(())
+    }
+    /// Return the decoded pixel size for quota accounting. Layout uses the
+    /// density-corrected intrinsic size exposed through image_size().
     pub fn finish_image(&mut self, request: &ImageRequest, data: &[u8]) -> PortResult<ImageSize> {
         self.check()?;
         if request.document != self.id
-            || !self.is_connected(request.node)?
-            || self.attribute(request.node, "src")? != Some(request.source.as_str())
+            || (request.density.is_none() && !self.is_connected(request.node)?)
+            || (request.density.is_none()
+                && self.attribute(request.node, "src")? != Some(request.source.as_str()))
         {
             return Err(PortError::Stale);
         }
@@ -252,12 +288,23 @@ impl Document {
     }
     pub fn image_bytes(&self, key: u64) -> PortResult<Rc<[u8]>> {
         self.check()?;
+        if crate::mount::is_frame_id(key) {
+            return self
+                .frames
+                .values()
+                .find_map(|frame| frame.image(key))
+                .ok_or(PortError::Stale);
+        }
         self.images.bytes(key)
     }
     pub fn image_size(&mut self, node: NodeId) -> PortResult<Option<ImageSize>> {
         self.node_ref(node)?;
         self.update_layout()?;
         Ok(self.images.intrinsic(node).map(|(_, s)| s))
+    }
+    pub fn loaded_image_size(&self, node: NodeId) -> PortResult<Option<ImageSize>> {
+        self.node_ref(node)?;
+        Ok(self.images.intrinsic(node).map(|(_, size)| size))
     }
     pub fn world_transform(&mut self, node: NodeId) -> PortResult<Option<Affine>> {
         let frame = self.frame(node)?;
@@ -397,14 +444,14 @@ impl Document {
     }
 
     fn record(&mut self, target: NodeId, kind: MutationKind) {
-        self.usage.journal += self.change_size(target, &kind);
-        debug_assert!(self.usage.journal <= self.limits.journal);
-        debug_assert!(self.mutations.len() < self.limits.records);
         if matches!(&kind, MutationKind::Attributes { namespace: None, name, .. }
             if matches!(name.as_str(), "src" | "srcset" | "sizes"))
         {
             self.images.invalidate(target)
         }
+        self.usage.journal += self.change_size(target, &kind);
+        debug_assert!(self.usage.journal <= self.limits.journal);
+        debug_assert!(self.mutations.len() < self.limits.records);
         self.update_controls(target, &kind);
         self.sequence += 1;
         self.mutations.push(Mutation {
@@ -740,7 +787,8 @@ impl DocumentPort for Document {
             return Ok(None);
         }
         self.update_layout()?;
-        let batch = self.mount.submit(self.id, self.layout.scene(&self.tree))?;
+        let scene = self.composite_scene()?;
+        let batch = self.mount.submit(self.id, scene)?;
         self.render_dirty = false;
         Ok(batch)
     }
@@ -763,6 +811,7 @@ impl DocumentPort for Document {
         self.listeners = Listeners::default();
         self.layout = BlockLayout::default();
         self.mount = MountState::default();
+        self.frames.clear();
         self.mutations = Vec::new();
         self.render_dirty = false;
     }

@@ -47,10 +47,21 @@ pub(super) struct Graph {
     pub code: HashMap<String, Arc<str>>,
     workers: HashMap<String, Arc<str>>,
     imports: HashMap<String, String>,
+    maps: crate::scripts::maps::ImportMap,
+    metadata: HashMap<String, String>,
 }
 
 impl Graph {
     fn resolve(&self, base: &str, name: &str) -> PortResult<String> {
+        // Module::import from a host turn already holds a normalized key.
+        // Only actual importer requests participate in import map resolution.
+        let base = self.metadata.get(base).map_or(base, String::as_str);
+        if !base.is_empty()
+            && let Some(importer) = absolute(base).ok().or_else(|| self.base.clone())
+            && let Some(url) = self.maps.resolve(&importer, name)?
+        {
+            return Ok(url);
+        }
         if let Some(url) = self.imports.get(name) {
             return Ok(url.clone());
         }
@@ -163,7 +174,11 @@ impl Loader for Sources {
             }
         }
         let module = Module::declare(ctx.clone(), name, text.as_bytes())?;
-        module.meta()?.set("url", name)?;
+        let registry = self.0.borrow();
+        module.meta()?.set(
+            "url",
+            registry.metadata.get(name).map_or(name, String::as_str),
+        )?;
         Ok(module)
     }
 }
@@ -185,6 +200,43 @@ impl<D: DocumentPort + 'static> Vm<D> {
         self.web.modules.0.borrow_mut().fixture = Some(resolver);
     }
 
+    pub(crate) fn install_script_map(
+        &self,
+        map: crate::scripts::maps::ImportMap,
+    ) -> PortResult<()> {
+        self.with_document(|_| Ok(()))?;
+        self.web.modules.0.borrow_mut().maps.merge(map);
+        Ok(())
+    }
+    pub(crate) fn module_integrity(&self, url: &str) -> Option<String> {
+        self.web
+            .modules
+            .0
+            .borrow()
+            .maps
+            .integrity(url)
+            .map(str::to_owned)
+    }
+    /// Keep module map identity at the original request URL. Its final URL
+    /// determines both import.meta.url and the base for child dependencies.
+    pub(crate) fn register_script_module(
+        &self,
+        key: &str,
+        final_url: &str,
+        source: &str,
+    ) -> PortResult<()> {
+        let key = absolute(key)?.to_string();
+        let url = absolute(final_url)?.to_string();
+        self.register_module(&key, source)?;
+        let mut graph = self.web.modules.0.borrow_mut();
+        if let Some(prior) = graph.metadata.get(&key)
+            && *prior != url
+        {
+            return Err(PortError::Incompatible);
+        }
+        graph.metadata.insert(key, url);
+        Ok(())
+    }
     pub fn set_script_base(&self, url: &str) -> PortResult<()> {
         self.with_document(|_| Ok(()))?;
         let next = absolute(url)?;
@@ -238,6 +290,10 @@ impl<D: DocumentPort + 'static> Vm<D> {
     pub fn execute_module(&self, url: &str, source: &str) -> PortResult<Evaluation> {
         let url = absolute(url)?;
         self.register_module(url.as_str(), source)?;
+        self.evaluate_registered_module(url.as_str())
+    }
+    pub(crate) fn evaluate_registered_module(&self, key: &str) -> PortResult<Evaluation> {
+        let url = absolute(key)?;
         let ticket = self.turn(|ctx| {
             let promise = Module::import(ctx, url.as_str())?;
             let table = ctx.userdata::<Evaluations>().unwrap();

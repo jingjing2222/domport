@@ -1,0 +1,107 @@
+(function pageHooks(port, dom) {
+  'use strict'
+  const {dispatch, targets, events, id, failure, handler} = dom
+  dom.setupPage = (post, child, parentIsTop, origin, sheet) => {
+    const scope = globalThis, doc = document
+    const codec = port.structuredData(port.isProxy,
+      value => targets.has(value) || events.has(value) || remotes.has(value),
+      () => failure('DataCloneError','This object cannot be cloned'))
+    const remotes = new WeakSet(), proxies = new Map()
+    const send = key => function postMessage(value, target = '/') {
+      if (target && typeof target === 'object') target = target.targetOrigin ?? '/'
+      target = String(target)
+      codec.deliver(value, packet => post(key, target, packet))
+    }
+    function remote(key) {
+      if (key===0) return scope
+      if (!proxies.has(key)) {
+        const proxy = Object.create(null)
+        Object.defineProperties(proxy, {
+          postMessage: {value:send(key)}, self:{get:()=>proxy}, window:{get:()=>proxy},
+          closed: {get:()=>key>0 && proxies.get(key)!==proxy}
+        })
+        remotes.add(proxy)
+        proxies.set(key,Object.freeze(proxy))
+      }
+      return proxies.get(key)
+    }
+    const parent = child ? remote(-1) : scope
+    Object.defineProperties(scope, {
+      parent: {value:parent}, frames:{value:scope}, origin:{value:origin,configurable:true},
+      top: {value:parentIsTop ? parent : remote(-2)}, postMessage:{value:send(0),configurable:true,writable:true},
+      length:{get:()=>doc.querySelectorAll('iframe').length}
+    })
+    handler(scope,'message')
+    Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
+      configurable:true, get() { return this.isConnected ? remote(id(this)) : null }
+    })
+    let count = 0
+    dom.frameList = handles => {
+      const live = new Set(handles)
+      for (const key of proxies.keys()) if (key>0 && !live.has(key)) proxies.delete(key)
+      for (let i=0;i<count;i++) delete scope[i]
+      count=handles.length
+      handles.forEach((key,index)=>Object.defineProperty(scope,index,{configurable:true,get:()=>remote(key)}))
+    }
+    dom.receiveMessage = (key, origin, packet) => {
+      const event = new MessageEvent('message',{origin,source:remote(key),data:codec.read(packet)})
+      dispatch([scope],event,true)
+    }
+    class PageTransitionEvent extends Event {
+      constructor(type, init={}) { super(type,init); this.persisted=!!init.persisted }
+    }
+    scope.PageTransitionEvent=PageTransitionEvent
+    let hidden=false
+    Object.defineProperties(doc, {
+      hidden: {get:()=>hidden}, visibilityState:{get:()=>hidden?'hidden':'visible'}
+    })
+    dom.pageTransition = (type,persisted) => {
+      if (type==='pageshow' && hidden) {
+        hidden=false
+        dispatch([doc],new Event('visibilitychange',{bubbles:true}),true)
+      }
+      dispatch([scope],new PageTransitionEvent(type,{persisted}),true)
+      if (type==='pagehide') {
+        hidden=true
+        dispatch([doc],new Event('visibilitychange',{bubbles:true}),true)
+      }
+    }
+    dom.windowLoad=()=>{
+      const event = new Event('load')
+      Object.defineProperty(event,'target',{value:doc})
+      dispatch([scope],event,true)
+    }
+    dom.styleViolation=(attribute,blockedURI)=>{
+      const event = new Event('securitypolicyviolation',{bubbles:true})
+      Object.assign(event,{blockedURI,effectiveDirective:attribute?'style-src-attr':'style-src-elem',disposition:'enforce'})
+      dispatch([doc],event,true)
+    }
+    const sheets = new WeakMap()
+    Object.defineProperty(HTMLLinkElement.prototype,'sheet',{
+      configurable:true, get() {
+        if (!sheet(id(this))) return null
+        if (!sheets.has(this)) {
+          const link=this
+          sheets.set(this,Object.freeze({ ownerNode:link, get href(){return link.href} }))
+        }
+        return sheets.get(this)
+      }
+    })
+    let entries=[], limit=250
+    const save=performance.getEntriesByType?.bind(performance)
+    const getEntriesByType=type=>type==='resource' ? entries.slice() : save?.(type) ?? []
+    Object.assign(performance,{
+      getEntriesByType, getEntries:()=>entries.slice(),
+      getEntriesByName:(name,type)=>entries.filter(e=>e.name===name && (!type||e.entryType===type)),
+      clearResourceTimings(){entries=[]},
+      setResourceTimingBufferSize(n){limit=Math.min(4096,n>>>0)}
+    })
+    dom.resourceTime=(name,initiatorType,startTime,responseStart,responseEnd,size,details)=>{
+      if (entries.length>=limit) return
+      const entry={name,initiatorType,startTime,responseEnd,entryType:'resource',duration:responseEnd-startTime,
+        requestStart:details?startTime:0,responseStart:details?responseStart:0,
+        transferSize:details?size:0,decodedBodySize:details?size:0}
+      entries.push(Object.freeze(entry))
+    }
+  }
+})
