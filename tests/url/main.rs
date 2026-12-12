@@ -116,6 +116,15 @@ fn owners_and_traversal(site: &Site) -> PortResult<()> {
             account: "owners".into(),
             scripting,
         })?;
+        run.surface.load_url(&url("/get-fragment"))?;
+        let before = run.until(Kind::Complete)?;
+        let original = run.surface.vm()?;
+        original.eval::<()>("document.getElementById('send').click()")?;
+        let submitted = run.until(Kind::Complete)?;
+        assert_eq!(submitted.url, url("/get-fragment?#result"));
+        assert!(submitted.generation > before.generation);
+        assert_ne!(submitted.request, before.request);
+        assert_eq!(submitted.http_status, 200);
         run.surface.load_url(&url("/owners"))?;
         run.until(Kind::Complete)?;
         let vm = run.surface.vm()?;
@@ -133,6 +142,31 @@ fn owners_and_traversal(site: &Site) -> PortResult<()> {
         vm.eval::<()>("document.getElementById('outside').click()")?;
         let done = run.until(Kind::Complete)?;
         assert_eq!((done.url, done.http_status), (url("/owned"), 200));
+
+        // Input and a newer host action can arrive in one tick. Neither
+        // unpolled page request may cancel the newer host navigation.
+        run.surface.load_url(&url("/folder/home"))?;
+        run.until(Kind::Complete)?;
+        let vm = run.surface.vm()?;
+        vm.eval::<()>("document.getElementById('link').click();location.assign('/slow')")?;
+        let host = run.surface.load_url(&url("/timer"))?;
+        let done = run.until(Kind::Complete)?;
+        assert_eq!((done.request, done.url), (host, url("/timer")));
+        run.idle(Duration::from_millis(35))?;
+
+        // Host Back and local jumps honor the same order. A rejected
+        // host request leaves the preceding valid page activation intact.
+        run.surface.vm()?.eval::<()>("location.assign('/slow')")?;
+        let back = run.surface.traverse(-1)?;
+        assert_eq!(run.until(Kind::Complete)?.request, back);
+        let vm = run.surface.vm()?;
+        vm.eval::<()>("document.getElementById('link').click()")?;
+        let jump = run.surface.load_url(&url("/folder/home#marker"))?;
+        assert_eq!(run.until(Kind::Fragment)?.request, jump);
+        run.idle(Duration::from_millis(35))?;
+        vm.eval::<()>("document.getElementById('link').click()")?;
+        assert!(run.surface.load_url("javascript:void(0)").is_err());
+        assert_eq!(run.until(Kind::Complete)?.url, url("/folder/next"));
     }
     let mut run = Run {
         surface: Surface::new(

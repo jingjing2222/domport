@@ -25,10 +25,10 @@ enum DocumentOutput: Sendable {
     case trust(DocumentTrust?)
     case request(RuntimeCall)
     case event(RuntimeEvent)
-    case batch(generation: UInt64, batch: MountBatch, images: [UInt64: DomportImage], byteCount: Int)
 #if canImport(DomportRemoteCore)
     case navigation(DomportNavigation)
 #endif
+    case batch(generation: UInt64, batch: MountBatch, images: [UInt64: DomportImage], byteCount: Int)
 }
 
 /// Only the inbox crosses threads. The surface, VM and all borrowed C pointers

@@ -44,7 +44,7 @@ android {
                 java.srcDir("../../tests/layout/android")
             }
             urlProbe != null -> {
-                require(!provisional && !bridgeProbe && project.hasProperty("domportRemoteTestCA"))
+                require(!provisional && !bridgeProbe && !layoutProbe && project.hasProperty("domportRemoteTestCA"))
                 require(file(urlProbe).resolve("navigation.json").isFile)
                 assets.srcDir(urlProbe)
                 java.srcDir("../../tests/url/hosts/android")

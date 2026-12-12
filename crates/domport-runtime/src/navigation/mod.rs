@@ -57,7 +57,10 @@ impl Navigation {
         }
     }
     pub fn same_document(&self, current: &Url) -> bool {
-        matches!(self.action, Action::Push | Action::Replace)
+        // Submitting a form fetches a new document even when an empty
+        // query leaves only the fragment different from the current URL.
+        !self.form
+            && matches!(self.action, Action::Push | Action::Replace)
             && self.method == "GET"
             && self.url.fragment().is_some()
             && self.url[..url::Position::AfterQuery] == current[..url::Position::AfterQuery]

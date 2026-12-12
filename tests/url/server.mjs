@@ -46,6 +46,8 @@ export async function withServer(run, {holdNext=false}={}) {
           case '/folder/home':return page(home)
           case '/timer':return page(html('Timer',
             '<script>globalThis.fired=false; setTimeout(()=>{fired=true},10000)</script>'))
+          case '/get-fragment':return page(html('GET fragment',
+            '<form id="target" method="get" action="#result"><button id="send">Send</button></form>'))
           case '/owners':return page(html('Owners',
             '<input form="primary" name="external" value="one">'+
             '<form id="primary" action="/owned" method="post">'+

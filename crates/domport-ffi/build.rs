@@ -7,16 +7,16 @@ fn main() {
     println!("cargo:rerun-if-changed={extensions}");
     let text = "src/text/domport_text.h";
     println!("cargo:rerun-if-changed={text}");
-    let images = "src/images/domport_images.h";
-    println!("cargo:rerun-if-changed={images}");
     let remote = "src/remote/domport_remote.h";
     println!("cargo:rerun-if-changed={remote}");
+    let images = "src/images/domport_images.h";
+    println!("cargo:rerun-if-changed={images}");
     bindgen::Builder::default()
         .header(header)
         .header(extensions)
         .header(text)
-        .header(images)
         .header(remote)
+        .header(images)
         .clang_arg("-I../../contracts/include")
         .allowlist_type("Dp.*")
         .allowlist_var("DP_.*")
