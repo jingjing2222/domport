@@ -10,6 +10,13 @@ internal class MountTree(val surface: Long, val generation: Long) {
         private set
     init { require(surface > 0 && generation > 0) }
 
+    /** A fresh owner token prevents delayed native taps reaching a restored page. */
+    fun restored(next: Long): MountTree = MountTree(surface, next).also {
+        require(next > generation)
+        it.links.putAll(links)
+        it.revision = revision
+    }
+
     inner class Transaction internal constructor(private val batch: Batch, val scale: Float) {
         private val changes = mutableMapOf<Long, Link?>()
         private val geometry = mutableSetOf<Long>()

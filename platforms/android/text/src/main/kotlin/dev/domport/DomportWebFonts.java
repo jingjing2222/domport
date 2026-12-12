@@ -17,6 +17,10 @@ public final class DomportWebFonts {
     private DomportWebFonts() {}
     private static final ThreadLocal<Map<Integer, Map<String, Typeface>>> SCOPES = new ThreadLocal<>();
 
+    public static boolean installUtf8(int scope, byte[] family, byte[] data) {
+        return install(scope, new String(family, java.nio.charset.StandardCharsets.UTF_8), data);
+    }
+
     public static boolean install(int scope, String family, byte[] data) {
         if (scope == 0 || family == null || family.isEmpty() || family.length() > 4096 ||
             data == null || data.length < 12 || data.length > (8 << 20)) return false;

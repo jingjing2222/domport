@@ -37,6 +37,47 @@ finish:
     return status;
 }
 
+static DpStatus dp_install_android_font(void *context, uint32_t scope, DpBytes family, DpBytes data) {
+    JNIEnv *env = (JNIEnv *)context;
+    if (!env || !scope || !family.data || !data.data || family.len > 4096 || data.len > (8u << 20))
+        return DP_INVALID;
+    if ((*env)->PushLocalFrame(env, 6) < 0) {
+        (*env)->ExceptionClear(env);
+        return DP_INTERNAL;
+    }
+    DpStatus status = DP_INTERNAL;
+    jclass cls = (*env)->FindClass(env, "dev/domport/DomportWebFonts");
+    if (!cls) goto done;
+    jmethodID method = (*env)->GetStaticMethodID(env, cls, "installUtf8", "(I[B[B)Z");
+    if (!method) goto done;
+    jbyteArray name = (*env)->NewByteArray(env, (jsize)family.len);
+    if (!name) goto done;
+    (*env)->SetByteArrayRegion(env, name, 0, (jsize)family.len, (const jbyte *)family.data);
+    if ((*env)->ExceptionCheck(env)) goto done;
+    jbyteArray bytes = (*env)->NewByteArray(env, (jsize)data.len);
+    if (!bytes) goto done;
+    (*env)->SetByteArrayRegion(env, bytes, 0, (jsize)data.len, (const jbyte *)data.data);
+    if ((*env)->ExceptionCheck(env)) goto done;
+    jboolean success = (*env)->CallStaticBooleanMethod(env, cls, method, (jint)scope, name, bytes);
+    if (!(*env)->ExceptionCheck(env)) status = success ? DP_OK : DP_INVALID;
+done:
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    (*env)->PopLocalFrame(env, NULL);
+    return status;
+}
+
+static void dp_release_android_fonts(void *context, uint32_t scope) {
+    JNIEnv *env = (JNIEnv *)context;
+    if (!env) return;
+    jclass cls = (*env)->FindClass(env, "dev/domport/DomportWebFonts");
+    if (cls) {
+        jmethodID method = (*env)->GetStaticMethodID(env, cls, "release", "(I)V");
+        if (method) (*env)->CallStaticVoidMethod(env, cls, method, (jint)scope);
+        (*env)->DeleteLocalRef(env, cls);
+    }
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+}
+
 static inline DpStatus dp_register_android_text(JNIEnv *env, DpHandle handle) {
     if (!env || !handle) return DP_INVALID;
     jclass cls = (*env)->FindClass(env, "dev/domport/DomportText");
@@ -50,6 +91,8 @@ static inline DpStatus dp_register_android_text(JNIEnv *env, DpHandle handle) {
         (*env)->ExceptionClear(env);
         return DP_INCOMPATIBLE;
     }
-    return dp_set_text_backend(handle, (DpTextBackend){env, dp_android_measure_text});
+    DpStatus status = dp_set_text_backend(handle, (DpTextBackend){env, dp_android_measure_text});
+    if (status != DP_OK) return status;
+    return dp_set_web_fonts(handle, (DpWebFonts){env, dp_install_android_font, dp_release_android_fonts});
 }
 #endif

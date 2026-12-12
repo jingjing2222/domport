@@ -30,6 +30,7 @@ impl ImageSize {
     }
 }
 type Inspect = dyn Fn(&[u8]) -> PortResult<ImageSize>;
+#[derive(Clone)]
 pub struct ImageBackend(Rc<Inspect>);
 impl ImageBackend {
     pub fn new(inspect: impl Fn(&[u8]) -> PortResult<ImageSize> + 'static) -> Self {

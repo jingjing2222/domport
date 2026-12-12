@@ -123,7 +123,7 @@ class NativeRuntime(
     private fun acceptNavigation(event: DomportNavigation) {
         if (event.kind == DomportNavigation.Kind.COMMIT) {
             if (event.generation <= active.get()) return
-            committed(event.generation, HTML, null, fromRemote = true)
+            committed(event.generation, HTML, null, fromRemote = true, park = event.park, restore = event.restore)
         }
         main.post {
             if (!stopped.get() && (event.kind == DomportNavigation.Kind.START ||
@@ -172,7 +172,8 @@ class NativeRuntime(
         committed(generation, kind, null)
     }
 
-    private fun committed(generation: Long, kind: Int, host: TrustedExtensionHost?, fromRemote: Boolean = false) {
+    private fun committed(generation: Long, kind: Int, host: TrustedExtensionHost?, fromRemote: Boolean = false,
+                          park: Long = 0, restore: Long = 0) {
         if (generation <= 0) {
             // Failed candidates preserve the current document and provider.
             error(generation.toInt(), "load")
@@ -193,7 +194,17 @@ class NativeRuntime(
             revoked.clear()
             accessByOperation.clear()
             host?.registrations?.forEach { accessByOperation[it.operation] = it.access }
-            view.get()?.commitGeneration(id, generation)
+            view.get()?.let { document ->
+                document.commitGeneration(id, generation, park, restore)
+                if (restore != 0L) {
+                    presentation.schedule(document, HostEvent(id, generation, document.revision, System.nanoTime())) { frame ->
+                        if (!stopped.get() && active.get() == frame.generation) {
+                            try { document.contentPresented(frame) }
+                            catch (_: RuntimeException) { error(FAILED, "observer", frame.generation) }
+                        }
+                    }
+                }
+            }
         }
         report("loaded", generation, "kind" to kind, "documentThread" to android.os.Process.myTid())
         if (!fromRemote) afterTurn()

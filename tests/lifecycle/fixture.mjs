@@ -25,7 +25,14 @@ img{display:block}
 const button=document.getElementById("advance")
 const log=[document.readyState]
 let phase=0
+let hides=0
 const mark=(step,title)=>{phase=step;button.textContent=title}
+addEventListener("pagehide",event=>{if(event.persisted)hides++})
+addEventListener("pageshow",event=>{
+    if(!event.persisted)return
+    if(phase===3&&hides===1&&log.join(",")==="loading,interactive,async,complete")mark(4,"Restored")
+    else mark(0,"Incorrect restore")
+})
 document.addEventListener("DOMContentLoaded",()=>{
     log.push(document.readyState)
     if(phase===1 && document.getElementById("tail"))mark(2,"Interactive")
@@ -50,6 +57,11 @@ if(document.readyState==="loading"&&button&&!document.getElementById("tail")){
 </script>`
 const tail = '<div id="tail">Tail</div></body></html>'
 const next = `<!doctype html><meta charset="utf-8">
+<script>
+document.addEventListener("click",event=>{
+    if(event.isTrusted&&event.target.id==="styled")history.back()
+})
+</script>
 <link rel="stylesheet" href="/held.css"><body><button id="styled">Styled first</button>
 <img src="/parsed.png" width="24" height="12">
 <script>
@@ -100,7 +112,7 @@ function gates() {
 const server = createServer(tls, (req, res) => {
   const path = req.url
   trace('request ' + path)
-  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('Cache-Control', ['/article', '/blocked'].includes(path) ? 'private, max-age=120' : 'no-store')
   if (req.method !== 'GET' || seen.has(path)) {
     trace('error duplicate or method ' + path)
     res.writeHead(409).end()

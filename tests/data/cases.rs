@@ -510,12 +510,34 @@ fn web_fetch(s: &Site) -> PortResult<()> {
     nav.destination = "document".into();
     let reply = send(&restored, nav.clone())?;
     assert_eq!(reply.text(), "online:7");
+    let mut stored = nav.clone();
+    stored.request.url = format!("{}/saved", s.first);
+    assert_eq!(send(&restored, stored)?.text(), "installed");
     let stranger = profile.connect(
         DocumentPolicy::web(id(2), &s.first, "other")?,
         &s.first,
         vec![],
     )?;
     send(&stranger, nav.clone())?.failed("offline");
+    // A shared origin never grants a web worker access to a signed load.
+    let lease = ReleaseLease {
+        app: "demo".into(),
+        channel: "stable".into(),
+        release: "10".into(),
+        origin: s.first.clone(),
+        token: 9,
+    };
+    let mut packaged = nav.clone();
+    packaged.request.lease = Some(lease.clone());
+    assert_eq!(restored.start(packaged.clone()), Err(PortError::Denied));
+    let installed =
+        domport_runtime::policy::ApplicationPolicy::new("demo", "stable", &s.first, "isolated")?
+            .admit(id(2), &lease, "isolated")?;
+    let installed = profile.connect(installed, &s.first, vec![])?;
+    send(&installed, packaged.clone())?.failed("offline");
+    packaged.request.lease.as_mut().unwrap().release = "11".into();
+    assert_eq!(installed.start(packaged), Err(PortError::Denied));
+    send(&installed, nav.clone())?.failed("offline");
     nav.request.url = format!("{}/restored", s.second);
     let other = profile.connect(
         DocumentPolicy::web(id(2), &s.second, "isolated")?,

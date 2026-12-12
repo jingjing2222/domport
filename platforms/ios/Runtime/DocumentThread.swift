@@ -32,6 +32,7 @@ enum DocumentCommand: Sendable {
 }
 
 enum DocumentOutput: Sendable {
+    case cachedViews(generation: UInt64, park: UInt64, restore: UInt64)
     case trust(DocumentTrust?)
     case request(RuntimeCall)
     case event(RuntimeEvent)
@@ -325,6 +326,7 @@ private struct Session {
             if let event {
                 if event.kind == .commit {
                     guard event.generation > generation else { return }
+                    deliver(.cachedViews(generation: event.generation, park: event.park, restore: event.restore))
                     commit(event.generation, trusted: nil)
                 }
                 if event.generation == 0 || event.generation == generation || event.kind == .start {

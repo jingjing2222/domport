@@ -127,9 +127,34 @@ pub unsafe extern "C" fn dp_remote_step(
     ns: u64,
     out: *mut DpRemoteEvent,
 ) -> DpStatus {
+    unsafe { step(handle, ns, out, None) }
+}
+/// # Safety
+/// Pass separate, writable, aligned event and cache output storage and follow
+/// dp_remote_step's buffer ownership and owner-thread requirements.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dp_remote_step_with_cache(
+    handle: DpHandle,
+    ns: u64,
+    out: *mut DpRemoteEvent,
+    views: *mut DpCachedViews,
+) -> DpStatus {
+    unsafe { step(handle, ns, out, Some(views)) }
+}
+const _: unsafe extern "C" fn(DpHandle, u64, *mut DpRemoteEvent, *mut DpCachedViews) -> DpStatus =
+    crate::abi::dp_remote_step_with_cache;
+unsafe fn step(
+    handle: DpHandle,
+    ns: u64,
+    out: *mut DpRemoteEvent,
+    views: Option<*mut DpCachedViews>,
+) -> DpStatus {
     guard(|| {
         check_out(out)?;
-        let event = with_surface(handle, |s| s.remote_step(ns))?;
+        if let Some(ptr) = views {
+            check_out(ptr)?;
+        }
+        let event = with_surface(handle, |s| s.remote_step_with_cache(ns, views.is_some()))?;
         let url = if event.url.is_empty() {
             DpBuffer::default()
         } else {
@@ -144,6 +169,17 @@ pub unsafe extern "C" fn dp_remote_step(
             work: event.work.into(),
             url,
         };
+        if let Some(ptr) = views {
+            unsafe {
+                write_out(
+                    ptr,
+                    DpCachedViews {
+                        park: event.views.park,
+                        restore: event.views.restore,
+                    },
+                )?
+            }
+        }
         unsafe { write_out(out, result) }
     })
 }

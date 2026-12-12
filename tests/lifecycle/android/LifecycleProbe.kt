@@ -24,7 +24,7 @@ private class LifecycleProbe(val activity: Activity, val host: DomportView, val 
     private val runtime = NativeRuntime()
     private val records = JSONArray()
     private val density = host.resources.displayMetrics.density
-    private val phases = listOf("Before EOF", "Interactive", "Ready", "Styled first")
+    private val phases = listOf("Before EOF", "Interactive", "Ready", "Styled first", "Restored")
     private var original: Button? = null
     private var originalText: TextView? = null
     private var originalGeneration = 0L
@@ -85,10 +85,11 @@ private class LifecycleProbe(val activity: Activity, val host: DomportView, val 
                 originalGeneration = host.generation
             }
             if (originalText == null) originalText = line
-            check(original === button && originalGeneration == host.generation && abs(width - 208) < 1)
+            if (label == "Ready" && records.length() == 4 && originalGeneration != host.generation) return
+            check(original === button && (label == "Restored") == (originalGeneration != host.generation) && abs(width - 208) < 1)
             check(line == null || originalText === line)
             if (label == "Before EOF" && (line == null || images == 0)) return
-            if (label == "Ready" && (line == null || images != 2 || abs(advance - 76) > 1)) return
+            if ((label == "Ready" || label == "Restored") && (line == null || images != 2 || abs(advance - 76) > 1)) return
         }
         if (records.length() > 0 && records.getJSONObject(records.length()-1).getString("phase") == label) return
         check(phases[records.length()] == label)
@@ -96,7 +97,7 @@ private class LifecycleProbe(val activity: Activity, val host: DomportView, val 
         button.getLocationOnScreen(pos)
         check(button.isShown)
         records.put(JSONObject().put("phase", label).put("generation", host.generation).put("revision", host.revision)
-            .put("width",width).put("height",height).put("images", images).put("advance",advance)
+            .put("width",width).put("height",height).put("images", images).put("advance",advance).put("created",host.creationCount)
             .put("tapX",pos[0]+button.width/2).put("tapY",pos[1]+button.height/2))
         status.text = "$label revision " + host.revision
         save()

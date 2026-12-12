@@ -26,6 +26,7 @@ public enum RuntimeEvent: Sendable {
 @MainActor public final class DomportDocumentRuntime: DomportRuntime, NativeInputPort, NativeEditorPort, NativeAccessibilityPort {
     public var onEvent: ((RuntimeEvent) -> Void)?
     private let presentation = BodyPresentation()
+    private var cachedViews: (generation: UInt64, park: UInt64, restore: UInt64)?
 #if canImport(DomportRemoteCore)
     public var onNavigation: ((DomportNavigation) -> Void)?
 
@@ -164,6 +165,8 @@ public enum RuntimeEvent: Sendable {
             catch { reject("input", host: host) }
         case let .processed(generation, sample):
             if generation == host.generation { host.onScrollObservation?(sample) }
+        case let .cachedViews(generation, park, restore):
+            cachedViews = (generation, park, restore)
 #if canImport(DomportRemoteCore)
         case .navigation(let event):
             onNavigation?(event)
@@ -175,7 +178,15 @@ public enum RuntimeEvent: Sendable {
         case .event(let event):
             switch event {
             case .committed(let generation):
-                do { try host.commit(generation: generation) }
+                let transition = cachedViews?.generation == generation ? cachedViews : nil
+                cachedViews = nil
+                do {
+                    try host.commit(generation: generation, park: transition?.park ?? 0,
+                                    restore: transition?.restore ?? 0)
+                    if let transition, transition.restore != 0 {
+                        presentation.schedule(host) { [weak host] event in host?.contentPresented(event) }
+                    }
+                }
                 catch { reject("commit", host: host); return }
             case let .failed(generation, operation, status):
                 host.report(HostFailure(generation: generation, code: "domport.\(operation).\(status)"))

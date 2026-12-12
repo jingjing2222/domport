@@ -75,6 +75,23 @@ pub struct History {
     cursor: usize,
 }
 impl History {
+    pub(crate) fn replace_document(&mut self, old: DocumentId, next: DocumentId) -> PortResult<()> {
+        if self
+            .entries
+            .get(self.cursor)
+            .is_none_or(|entry| entry.owner != old)
+            || old.surface != next.surface
+            || next.generation <= old.generation
+        {
+            return Err(PortError::Stale);
+        }
+        for entry in &mut self.entries {
+            if entry.owner == old {
+                entry.owner = next;
+            }
+        }
+        Ok(())
+    }
     pub fn new(owner: DocumentId, url: Url) -> Self {
         let request = Navigation {
             url,

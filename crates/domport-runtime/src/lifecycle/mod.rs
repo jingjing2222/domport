@@ -24,7 +24,7 @@ use domport_core::{
 };
 use frames::Child;
 use messages::Endpoint;
-pub use realm::AssetHandler;
+pub use realm::{AssetHandler, AssetHandlers};
 use realm::{HostState, Realm};
 use std::{
     cell::{Cell, RefCell},
@@ -218,6 +218,9 @@ impl Page {
     }
     pub fn policy(&self) -> &DocumentPolicy {
         &self.realm.policy
+    }
+    pub(crate) fn active_client(&self) -> Rc<Client> {
+        self.realm.client.clone()
     }
     pub fn ready_state(&self) -> ReadyState {
         self.ready
@@ -476,6 +479,7 @@ impl Page {
             child.page.hide(persisted, monotonic_ns)?;
         }
         if persisted {
+            self.stream.vm().suspend(true)?;
             self.clock.frozen = true;
         } else {
             self.close()
@@ -485,6 +489,7 @@ impl Page {
     pub fn cacheable(&self) -> bool {
         self.complete()
             && self.submitted.is_none()
+            && self.realm.client.pending() == 0
             && !self.stream.replacement_pending()
             && self.children.values().all(|child| child.page.cacheable())
     }
@@ -494,6 +499,7 @@ impl Page {
             return Err(PortError::Stale);
         }
         self.clock.advance(monotonic_ns)?;
+        self.stream.vm().suspend(false)?;
         self.clock.frozen = false;
         self.transition(true, true)?;
         for child in self.children.values_mut() {
