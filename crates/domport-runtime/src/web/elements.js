@@ -1,0 +1,292 @@
+(function installElements(port, dom) {
+  'use strict'
+  const { id, wrap, token, brands, define, failure, elements, descendants } = dom
+  const html = 'http://www.w3.org/1999/xhtml'
+  const svg = 'http://www.w3.org/2000/svg'
+  const attrName = key => 'data-' + key.replace(/[A-Z]/g, ch => '-' + ch.toLowerCase())
+  const propName = key => key.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase())
+  function dataset(node) {
+    return new Proxy(Object.create(null), {
+      get(obj, key) { return typeof key === 'string' ? node.getAttribute(attrName(key)) ?? undefined : obj[key] },
+      set(_, key, value) {
+        if (/-[a-z]/.test(key)) failure('SyntaxError', key)
+        node.setAttribute(attrName(key), value)
+        return true
+      },
+      deleteProperty(_, key) { node.removeAttribute(attrName(key)); return true },
+      has(_, key) { return typeof key === 'string' && node.hasAttribute(attrName(key)) },
+      ownKeys() { return node.getAttributeNames().filter(name => name.startsWith('data-')).map(propName) },
+      getOwnPropertyDescriptor(_, key) {
+        if (this.has(_, key)) return { enumerable: true, configurable: true, writable: true, value: this.get(_, key) }
+      }
+    })
+  }
+  const spaces = /[\t\n\f\r ]+/
+  const tokens = text => Array.from(new Set(text.split(spaces).filter(Boolean)))
+  const tokenOwners = brands.DOMTokenList = new WeakMap()
+  function valid(...items) {
+    for (const item of items) {
+      if (item === '') failure('SyntaxError', 'Empty token')
+      if (spaces.test(item)) failure('InvalidCharacterError', item)
+    }
+  }
+  class DOMTokenList {
+    constructor(secret, element) {
+      if (secret !== token) throw new TypeError('Illegal constructor')
+      const proxy = dom.indexed(this, () => tokens(element.className))
+      tokenOwners.set(proxy, element)
+      return proxy
+    }
+    get value() { return tokenOwners.get(this).className }
+    set value(css) { tokenOwners.get(this).className = css }
+    get length() { return tokens(this.value).length }
+    item(index) { return this[index] ?? null }
+    contains(item) { return tokens(this.value).includes(item) }
+    add(...items) {
+      valid(...items)
+      if (items.length || tokenOwners.get(this).hasAttribute('class')) this.value = [...new Set([...this, ...items])].join(' ')
+    }
+    remove(...items) {
+      valid(...items)
+      if (tokenOwners.get(this).hasAttribute('class')) this.value = [...this].filter(item => !items.includes(item)).join(' ')
+    }
+    toggle(item, force) {
+      valid(item)
+      const present = this.contains(item)
+      if (force === present) return present
+      if (present) this.remove(item)
+      else this.add(item)
+      return !present
+    }
+    replace(item, replacement) {
+      valid(item, replacement)
+      if (!this.contains(item)) return false
+      this.value = [...new Set([...this].map(t => t === item ? replacement : t))].join(' ')
+      return true
+    }
+    toString() { return this.value }
+    [Symbol.iterator]() { return tokens(this.value).values() }
+    entries() { return tokens(this.value).entries() }
+    values() { return this[Symbol.iterator]() }
+    keys() { return tokens(this.value).keys() }
+    forEach(fn, self) { tokens(this.value).forEach((item, i) => fn.call(self, item, i, this)) }
+  }
+
+  const names = new WeakMap()
+  const attributes = new WeakMap()
+  const template = new WeakMap()
+  const nameInfo = (ns, raw) => {
+    const parts = raw.split(':')
+    const prefix = parts.length === 2 ? parts[0] : null
+    const name = parts.at(-1)
+    const xml = 'http://www.w3.org/XML/1998/namespace'
+    const xmlns = 'http://www.w3.org/2000/xmlns/'
+    if (parts.length > 2 || !name || prefix === '' || /[\s<>/=\0]/.test(raw)) failure('InvalidCharacterError', raw)
+    if ((prefix && !ns) || (prefix === 'xml' && ns !== xml) ||
+        ((prefix === 'xmlns' || raw === 'xmlns') !== (ns === xmlns))) failure('NamespaceError', raw)
+    return { prefix, name, ns: ns || null }
+  }
+  class SVGElement extends Element {}
+  class HTMLTemplateElement extends HTMLElement {
+    get content() {
+      if (!template.has(this)) template.set(this, wrap(port.template(id(this))) ?? document.createDocumentFragment())
+      return template.get(this)
+    }
+  }
+  class HTMLInputElement extends HTMLElement {
+    get value() { return this._value ?? this.getAttribute('value') ?? '' }
+    set value(v) { this._value = String(v ?? '') }
+    get checked() { return this._checked ?? this.hasAttribute('checked') }
+    set checked(v) { this._checked = !!v }
+    get defaultValue() { return this.getAttribute('value') ?? '' }
+    set defaultValue(v) { this.setAttribute('value', v) }
+    get defaultChecked() { return this.hasAttribute('checked') }
+    set defaultChecked(v) { this.toggleAttribute('checked', !!v) }
+    setSelectionRange(start, end, direction = 'none') {
+      this.selectionEnd = Math.min(this.value.length, end >>> 0)
+      this.selectionStart = Math.min(this.selectionEnd, start >>> 0)
+      this.selectionDirection = direction
+    }
+    select() { this.setSelectionRange(0, this.value.length) }
+  }
+  class HTMLTextAreaElement extends HTMLInputElement {
+    get defaultValue() { return this.textContent }
+    set defaultValue(v) { this.textContent = v }
+    get value() { return this._value ?? this.textContent }
+    set value(v) { this._value = String(v ?? '') }
+  }
+  class HTMLButtonElement extends HTMLElement {}
+  class HTMLIFrameElement extends HTMLElement {}
+  class HTMLFormElement extends HTMLElement {
+    get elements() { return elements(() => descendants(this).filter(e => /^(input|button|textarea|select)$/.test(e.localName))) }
+  }
+  class HTMLSelectElement extends HTMLElement {
+    get options() { return this.getElementsByTagName('option') }
+    get selectedIndex() { return [...this.options].findIndex(option => option.selected) }
+    set selectedIndex(i) { this.options.forEach((option, index) => { option.selected = index === +i }) }
+    get value() { return this.options[this.selectedIndex]?.value ?? '' }
+    set value(v) { this.selectedIndex = [...this.options].findIndex(o => o.value === String(v)) }
+  }
+  class HTMLOptionElement extends HTMLElement {
+    get selected() { return this._selected ?? this.hasAttribute('selected') }
+    set selected(v) { this._selected = !!v }
+    get value() { return this.getAttribute('value') ?? this.textContent }
+    set value(v) { this.setAttribute('value', v) }
+  }
+  const specialized = new Map([
+    ['template', HTMLTemplateElement], ['input', HTMLInputElement], ['textarea', HTMLTextAreaElement],
+    ['button', HTMLButtonElement], ['iframe', HTMLIFrameElement], ['form', HTMLFormElement],
+    ['select', HTMLSelectElement], ['option', HTMLOptionElement]
+  ])
+  Object.assign(globalThis, { SVGElement, DOMTokenList })
+  for (const C of specialized.values()) globalThis[C.name] = C
+  const explicit = new Map()
+  dom.element = handle => {
+    const info = explicit.get(handle) ?? { name: port.name(handle), ns: port.namespace?.(handle) ?? html, prefix: null }
+    explicit.delete(handle)
+    const C = info.ns === svg ? SVGElement : info.ns === html ? specialized.get(info.name) ?? HTMLElement : Element
+    const node = new C(token)
+    names.set(node, info)
+    return node
+  }
+  const find = {
+    getElementsByTagName(name) {
+      return elements(() => descendants(this).filter(node => name === '*' ||
+        node.localName === (node.namespaceURI === html ? name.toLowerCase() : name)))
+    },
+    getElementsByClassName(value) {
+      const words = tokens(value)
+      return elements(() => words.length ? descendants(this).filter(node => words.every(word => node.classList.contains(word))) : [])
+    }
+  }
+  for (const C of [Document, Element]) define(C.prototype, find)
+  let active = null
+  define(Document.prototype, {
+    get activeElement() { return active?.isConnected ? active : document.body ?? document.documentElement },
+    createElementNS(namespace, qualifiedName) {
+      const info = nameInfo(namespace, qualifiedName)
+      const handle = port.create(info.name)
+      if (info.ns !== html) port.setNamespace?.(handle, info.ns ?? '')
+      if (info.ns === html) info.name = info.name.toLowerCase()
+      explicit.set(handle, info)
+      return wrap(handle)
+    },
+    getElementsByName(name) { return dom.list(() => descendants(this).filter(n => n.getAttribute('name') === String(name))) },
+    get scripts() { return this.getElementsByTagName('script') },
+    get forms() { return this.getElementsByTagName('form') },
+    get images() { return this.getElementsByTagName('img') },
+    get title() { return this.head?.querySelector('title')?.textContent ?? '' },
+    set title(v) {
+      if (!this.head) return
+      const title = this.head.querySelector('title') ?? this.head.appendChild(this.createElement('title'))
+      title.textContent = v
+    },
+    get compatMode() { return 'CSS1Compat' },
+    get visibilityState() { return 'visible' },
+    get hidden() { return false },
+    get scrollingElement() { return this.documentElement },
+    hasFocus() { return !!this.activeElement }
+  })
+
+  const voids = new Set('area base br col embed hr img input link meta param source track wbr'.split(' '))
+  const rawText = new Set('script style xmp iframe noembed noframes plaintext'.split(' '))
+  const escape = text => text.replace(/&/g, '&amp;').replace(/\u00a0/g, '&nbsp;')
+  function serialize(n) {
+    if (n.nodeType === 8) return '<!--' + n.data + '-->'
+    if (n.nodeType === 3) return rawText.has(n.parentNode?.localName) ? n.data : escape(n.data).replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    let result = '<' + n.localName
+    for (const key of n.getAttributeNames()) result += ' ' + key + '="' + escape(n.getAttribute(key)).replace(/"/g, '&quot;') + '"'
+    result += '>'
+    if (n.namespaceURI !== html || !voids.has(n.localName)) result += n.innerHTML + '</' + n.localName + '>'
+    return result
+  }
+  const parse = (context, markup) => wrap(port.parse(id(context), markup))
+  const context = parent => parent.nodeType === 1 ? parent : document.createElement('body')
+  const attributeKey = (node, ns, local) => !ns ? local : attributes.get(node)?.get(ns + '\0' + local)
+  define(Element.prototype, {
+    get namespaceURI() { return names.get(this).ns },
+    get localName() { return names.get(this).name },
+    get prefix() { return names.get(this).prefix },
+    get classList() { return new DOMTokenList(token, this) },
+    get innerHTML() { return Array.from((this.content ?? this).childNodes, serialize).join('') },
+    set innerHTML(text) { (this.content ?? this).replaceChildren(parse(this, text)) },
+    get outerHTML() { return serialize(this) },
+    set outerHTML(text) {
+      const parent = this.parentNode
+      if (!parent) return
+      if (parent.nodeType === 9) failure('NoModificationAllowedError')
+      parent.replaceChild(parse(context(parent), text), this)
+    },
+    insertAdjacentHTML(position, text) {
+      const where = position.toLowerCase()
+      if (where === 'afterbegin') this.prepend(parse(this, text))
+      else if (where === 'beforeend') this.append(parse(this, text))
+      else if (where === 'beforebegin' || where === 'afterend') {
+        if (!this.parentNode || this.parentNode.nodeType === 9) failure('NoModificationAllowedError')
+        const fragment = parse(context(this.parentNode), text)
+        if (where === 'afterend') this.after(fragment)
+        else this.before(fragment)
+      } else failure('SyntaxError', position)
+    },
+    hasAttributes() { return this.getAttributeNames().length > 0 },
+    toggleAttribute(name, force) {
+      const present = this.hasAttribute(name)
+      if (present === force) return present
+      if (present) this.removeAttribute(name)
+      else this.setAttribute(name, '')
+      return !present
+    },
+    getAttributeNS(ns, name) {
+      const key = attributeKey(this, ns, name)
+      return key ? this.getAttribute(key) : null
+    },
+    hasAttributeNS(ns, name) { return this.getAttributeNS(ns, name) !== null },
+    setAttributeNS(ns, name, value) {
+      const info = nameInfo(ns, name)
+      if (ns) {
+        if (!attributes.has(this)) attributes.set(this, new Map())
+        attributes.get(this).set(ns + '\0' + info.name, name)
+      }
+      this.setAttribute(name, value)
+    },
+    removeAttributeNS(ns, name) {
+      const key = attributeKey(this, ns, name)
+      if (key) this.removeAttribute(key)
+    },
+    matches(selector) { return port.matches(id(this), selector) },
+    closest(selector) { return wrap(port.closest(id(this), selector)) }
+  })
+  define(HTMLElement.prototype, {
+    get dataset() { return dataset(this) },
+    focus() {
+      if (active === this || !this.isConnected || this.disabled) return
+      active?.blur()
+      active = this
+      port.focus?.(id(this), true)
+      this.dispatchEvent(new Event('focus'))
+      this.dispatchEvent(new Event('focusin', { bubbles: true }))
+    },
+    blur() {
+      if (active !== this) return
+      active = null
+      port.focus?.(id(this), false)
+      this.dispatchEvent(new Event('blur'))
+      this.dispatchEvent(new Event('focusout', { bubbles: true }))
+    },
+    get innerText() { return this.textContent },
+    set innerText(value) { this.textContent = value }
+  })
+  for (const property of ['title','name','type','lang','dir','href','src','target','placeholder','role','htmlFor','accessKey']) {
+    const attr = property === 'htmlFor' ? 'for' : property.toLowerCase()
+    Object.defineProperty(HTMLElement.prototype, property, {
+      configurable: true, enumerable: true, get() { return this.getAttribute(attr) ?? '' },
+      set(v) { this.setAttribute(attr, v) }
+    })
+  }
+  for (const property of ['hidden','autofocus','disabled','required','multiple','readOnly']) {
+    Object.defineProperty(HTMLElement.prototype, property, {
+      configurable: true, enumerable: true, get() { return this.hasAttribute(property) },
+      set(v) { this.toggleAttribute(property, !!v) }
+    })
+  }
+})

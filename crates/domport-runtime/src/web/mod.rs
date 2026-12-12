@@ -1,1 +1,204 @@
-//! Reserved for the web implementation. No service is available yet.
+//! Generated Web IDL, a per-document module graph and the HTML task model.
+//! The host supplies monotonic time and rendering opportunities separately.
+mod document;
+mod modules;
+mod workers;
+
+use crate::{contract::*, vm::Vm};
+use domport_core::dom::Document;
+use rquickjs::{
+    Ctx, Exception, Function, JsLifetime, Object, Result as JsResult, Runtime, function::IntoArgs,
+};
+use std::{
+    any::Any,
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+pub use modules::Execution;
+
+pub(crate) struct State {
+    pub(crate) metadata: document::Metadata,
+    modules: modules::Sources,
+    now: Cell<u64>,
+    jobs: Rc<Cell<usize>>,
+}
+
+impl State {
+    pub(crate) fn new(runtime: &Runtime) -> Self {
+        let modules = modules::Sources::default();
+        modules.install(runtime);
+        let jobs = Rc::new(Cell::new(0usize));
+        let counter = jobs.clone();
+        runtime.set_promise_hook(Some(Box::new(move |_, event, _, _| {
+            if event == rquickjs::promise::PromiseHookType::Before {
+                counter.set(counter.get().saturating_add(1));
+            }
+        })));
+        Self {
+            metadata: document::Metadata::default(),
+            modules,
+            now: Cell::new(0),
+            jobs,
+        }
+    }
+}
+
+#[derive(JsLifetime)]
+struct Hooks<'js>(Object<'js>);
+
+pub(crate) fn install<'js>(
+    ctx: &Ctx<'js>,
+    state: &State,
+    port: Object<'js>,
+    dom: Object<'js>,
+    doc: Rc<dyn Any>,
+) -> JsResult<Function<'js>> {
+    if let Ok(doc) = doc.downcast::<RefCell<Document>>() {
+        document::install(ctx, &port, doc, &state.metadata)?;
+    }
+    workers::install(ctx, &port, state.modules.clone())?;
+    modules::install(ctx)?;
+    for source in [
+        include_str!("nodes.js"),
+        include_str!("elements.js"),
+        include_str!("style.js"),
+        include_str!("mutations.js"),
+        include_str!("tasks.js"),
+        include_str!("workers.js"),
+    ] {
+        let install: Function = ctx.eval(source)?;
+        install.call::<_, ()>((port.clone(), dom.clone()))?;
+    }
+    let converters: Function = ctx.eval(include_str!("idl.js"))?;
+    let bind: Function = converters.call((dom.clone(),))?;
+    let generated: Function = ctx.eval(include_str!("../../../../generated/webidl/bindings.js"))?;
+    generated.call::<_, ()>((bind,))?;
+    dom.get::<_, Function>("finish")?.call::<_, ()>(())?;
+    let click = dom.get("click")?;
+    ctx.store_userdata(Hooks(dom))
+        .map_err(|_| Exception::throw_message(ctx, "Busy Web IDL hooks"))?;
+    Ok(click)
+}
+
+fn call<'js, T: rquickjs::FromJs<'js>>(
+    ctx: &Ctx<'js>,
+    name: &str,
+    args: impl IntoArgs<'js>,
+) -> JsResult<T> {
+    // Release the userdata guard before invoking a potentially reentrant hook.
+    let hook: Function = ctx
+        .userdata::<Hooks>()
+        .ok_or_else(|| Exception::throw_message(ctx, "Closed document"))?
+        .0
+        .get(name)?;
+    hook.call(args)
+}
+
+pub(crate) fn classic(ctx: &Ctx<'_>, id: NodeId, source: &str, filename: &str) -> JsResult<()> {
+    use rquickjs::{CatchResultExt, ThrowResultExt, context::EvalOptions};
+    let previous: NodeId = call(ctx, "currentScript", (id,))?;
+    let mut options = EvalOptions::default();
+    options.strict = false;
+    options.filename = Some(filename.into());
+    // A nested document.write must restore the outer script even on failure.
+    let result = ctx.eval_with_options(source, options).catch(ctx);
+    call::<()>(ctx, "currentScript", (previous,))?;
+    result.throw(ctx)
+}
+
+pub(crate) fn collect(ctx: &Ctx<'_>) -> JsResult<()> {
+    call(ctx, "collect", ())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReadyState {
+    Loading,
+    Interactive,
+    Complete,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WebTarget {
+    Window,
+    Document,
+    Node(NodeId),
+}
+
+impl<D: DocumentPort + 'static> Vm<D> {
+    /// Drain Promise jobs, queueMicrotask and MutationObserver deliveries,
+    /// including work queued by parser and native writes. Do not run timers.
+    pub fn microtask_checkpoint(&self) -> PortResult<usize> {
+        let before = self.web.jobs.get();
+        self.turn(|_| Ok(()))?;
+        Ok(self.web.jobs.get().saturating_sub(before))
+    }
+
+    fn advance(&self, monotonic_ns: u64) -> PortResult<f64> {
+        if monotonic_ns < self.web.now.get() {
+            return Err(PortError::Invalid);
+        }
+        self.web.now.set(monotonic_ns);
+        Ok(monotonic_ns as f64 / 1e6)
+    }
+
+    /// A single task and its complete microtask checkpoint. The caller can
+    /// interleave other event sources without draining recursive timer chains.
+    pub fn run_one_task(&self, monotonic_ns: u64) -> PortResult<bool> {
+        let time = self.advance(monotonic_ns)?;
+        self.turn(|ctx| call(ctx, "runTask", (time,)))
+    }
+
+    /// Bound one pump so an unbounded posted-message chain cannot starve
+    /// rendering, cancellation or native input. More work stays queued.
+    pub fn run_tasks(&self, monotonic_ns: u64) -> PortResult<usize> {
+        let mut count = 0;
+        while count < 256 && self.run_one_task(monotonic_ns)? {
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    pub fn next_timer_ns(&self) -> PortResult<Option<u64>> {
+        let due: Option<f64> = self.turn(|ctx| call(ctx, "nextTimer", ()))?;
+        Ok(due.map(|ms| (ms * 1e6).ceil() as u64))
+    }
+
+    /// Snapshot a rendering opportunity once, then run each still-live
+    /// callback with its own checkpoint. New requests wait for the next frame.
+    pub fn animation_frame(&self, monotonic_ns: u64) -> PortResult<usize> {
+        let time = self.advance(monotonic_ns)?;
+        let requests: Vec<u32> = self.turn(|ctx| call(ctx, "beginFrame", (time,)))?;
+        let mut delivered = 0;
+        for request in requests {
+            if self.turn(|ctx| call::<bool>(ctx, "runFrame", (request,)))? {
+                delivered += 1;
+            }
+        }
+        Ok(delivered)
+    }
+
+    pub fn set_ready_state(&self, state: ReadyState) -> PortResult<bool> {
+        let name = match state {
+            ReadyState::Loading => "loading",
+            ReadyState::Interactive => "interactive",
+            ReadyState::Complete => "complete",
+        };
+        self.turn(|ctx| call(ctx, "ready", (name,)))
+    }
+
+    /// The resource and navigation schedulers own the timing of DOMContentLoaded,
+    /// load, pageshow and script events. Only the host can send trusted events.
+    pub fn dispatch_web_event(&self, target: WebTarget, kind: &str) -> PortResult<bool> {
+        let node = match target {
+            WebTarget::Window => None,
+            WebTarget::Document => Some(0),
+            WebTarget::Node(id) if id != 0 => {
+                self.with_document(|d| d.node(id))?;
+                Some(id)
+            }
+            _ => return Err(PortError::Invalid),
+        };
+        self.turn(|ctx| call(ctx, "dispatchHost", (node, kind)))
+    }
+}

@@ -1,0 +1,550 @@
+use domport_core::dom::Document;
+use domport_runtime::{
+    contract::*,
+    loader::HtmlLoader,
+    vm::Vm,
+    web::{Execution, ReadyState, WebTarget},
+};
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+const ID: DocumentId = DocumentId {
+    surface: 91,
+    generation: 11,
+};
+const NEXT: DocumentId = DocumentId {
+    surface: 91,
+    generation: 12,
+};
+const VP: Viewport = Viewport {
+    width: 360.,
+    height: 720.,
+    scale: 3.,
+};
+const BASE: &str = "https://fixture.test/app/index.html";
+
+fn page() -> PortResult<Vm<Document>> {
+    let vm = Vm::new(Document::new(ID, VP)?)?;
+    vm.set_script_base(BASE)?;
+    vm.execute(r#"
+      function check(v, label) { if (!v) throw Error(label) }
+      function throws(name, fn) {
+        try { fn() }
+        catch (error) {
+          if (error.name !== name) throw Error('Expected ' + name + ', received ' + error)
+          if (name !== 'TypeError' && !(error instanceof DOMException)) throw Error('Expected DOMException')
+          return error
+        }
+        throw Error('Missing ' + name)
+      }
+      const trace = []
+    "#)?;
+    Ok(vm)
+}
+
+fn expect(vm: &Vm<Document>, expected: &str) -> PortResult<()> {
+    let trace: String = vm.eval("trace.join('|')")?;
+    assert_eq!(vm.take_diagnostics(), Vec::<String>::new());
+    assert_eq!(trace, expected);
+    Ok(())
+}
+
+#[cfg_attr(test, test)]
+pub fn bindings() -> PortResult<()> {
+    let vm = page()?;
+    vm.execute(r#"
+      const body = document.body
+      const live = body.childNodes
+      check(window instanceof Window && window instanceof EventTarget, 'global inheritance')
+      check(live instanceof NodeList && body.children instanceof HTMLCollection, 'collection prototypes')
+      check(document.body === body && body.childNodes === live, 'SameObject')
+      const el = document.createElement({toString(){ body.dataset.converted = 1; return 'DIV' }})
+      check(body.dataset.converted === '1' && el.localName === 'div', 'reentrant conversion')
+      const text = new Text('abcd')
+      body.append(el, text, new Comment('data'))
+      check(live.item(0) === el && live[1] === text && live.length === 3, 'live list')
+      check(text instanceof CharacterData && text.splitText(2).wholeText === 'abcd', 'Text')
+      check(text.substringData(2**32+1,1)==='b', 'unsigned long wrap')
+      check(throws('IndexSizeError', () => text.splitText(-1)).code === 1, 'DOMException code')
+      body.normalize()
+      check(text.data === 'abcd', 'normalize')
+      check(el.getRootNode() === document && body.compareDocumentPosition(el) === 20, 'order')
+      el.setAttribute('data-key', 42)
+      check(el.dataset.key === '42', 'DOMString')
+      el.classList.add('one', 'two', 'one')
+      check(el.className === 'one two' && el.classList.toggle('one', false) === false, 'tokens')
+      check(body.children.length === 1 && el.isSameNode(body.children[0]), 'alias')
+      check(el.cloneNode().isEqualNode(el), 'clone')
+      el.scrollTo({top: 20, left: 33})
+      el.scrollTo({top: 21})
+      check(el.scrollLeft === 33 && el.scrollTop === 21, 'dictionary overload')
+      el.scrollTo('40', 23, 'ignored')
+      check(el.scrollLeft === 40 && el.scrollTop === 23, 'numeric overload')
+      const event = new MouseEvent('click', {button:65535, buttons:-1, clientX:3.98, clientY:Infinity})
+      check(event.button === -1 && event.buttons === 65535 && event.clientX === 3 && event.clientY === 0, 'integer types')
+      check(new DOMRect(4,3,-7,-8).left === -3, 'negative rectangle')
+      check(Object.prototype.toString.call(body) === '[object HTMLElement]', 'toStringTag')
+      check(Node.prototype.insertBefore.length === 2 && Event.length === 1, 'IDL arity')
+      throws('TypeError', () => document.createElement())
+      throws('TypeError', () => document.createElement(Symbol()))
+      throws('TypeError', () => document.createTextNode.call({}, 'data'))
+      throws('TypeError', () => Node.prototype.appendChild.call(Object.create(Node.prototype), el))
+      throws('TypeError', () => body.appendChild({}))
+      throws('TypeError', () => body.insertBefore(el))
+      throws('TypeError', () => new Node())
+      throws('TypeError', () => queueMicrotask(null))
+      throws('TypeError', () => new Event('x', 2))
+      throws('TypeError', () => new Worker('a', {type:'invalid'}))
+      throws('InvalidCharacterError', () => document.createElement('a b'))
+      throws('InvalidCharacterError', () => el.setAttribute('a b', '1'))
+      throws('SyntaxError', () => el.matches('div['))
+      throws('NotFoundError', () => body.removeChild(document.createTextNode('')))
+      throws('HierarchyRequestError', () => el.appendChild(body))
+      throws('NamespaceError', () => document.createElementNS(null, 'a:b'))
+      check(document.createElementNS('http://www.w3.org/2000/svg','svg') instanceof SVGElement, 'foreign namespace')
+      check(typeof dom === 'undefined' && typeof port === 'undefined' && typeof bind === 'undefined', 'lexical port')
+    "#)?;
+    vm.collect_garbage()?;
+    assert!(vm.eval::<bool>("live === body.childNodes && body.firstChild === el")?);
+    expect(&vm, "")
+}
+
+#[cfg_attr(test, test)]
+pub fn events() -> PortResult<()> {
+    let vm = page()?;
+    vm.execute(r#"
+      const section = document.body.appendChild(document.createElement('section'))
+      const item = section.appendChild(document.createElement('button'))
+      const event = new CustomEvent('save', { bubbles:true, cancelable:true, detail:{n:4} })
+      const signal = new AbortController()
+      let listener = () => trace.push('removed')
+      const options = { get signal(){trace.push('signal'); return signal.signal}, get once(){trace.push('once'); return true},
+        get capture(){trace.push('capture'); return false}, get passive(){trace.push('passive'); return false} }
+      section.addEventListener('save', listener, options)
+      window.addEventListener('save', () => trace.push('window'), true)
+      item.addEventListener('save', e => {
+        check(e.eventPhase === 2 && !e.isTrusted && e.composedPath()[0]===item && e.detail.n===4, 'at target')
+        signal.abort('gone')
+        check(signal.signal.aborted && signal.signal.reason === 'gone', 'abort')
+        throws('InvalidStateError', () => item.dispatchEvent(e))
+        e.preventDefault()
+        trace.push('target')
+        item.remove()
+        queueMicrotask(() => trace.push('job'))
+      }, {once:true})
+      section.addEventListener('save', {handleEvent(){trace.push('parent')}})
+      check(!item.dispatchEvent(event) && event.defaultPrevented && event.currentTarget === null, 'canceled')
+      trace.push('return')
+      const legacy = document.createEvent('Event')
+      throws('InvalidStateError', () => section.dispatchEvent(legacy))
+      legacy.initEvent('save')
+      section.dispatchEvent(legacy)
+      check(legacy.composedPath().length === 0, 'cleared path')
+      const target = new EventTarget
+      target.addEventListener('x', e => { e.preventDefault(); e.stopImmediatePropagation() }, {passive:true})
+      target.addEventListener('x', e => trace.push('blocked'))
+      check(target.dispatchEvent(new Event('x', {cancelable:true})), 'passive')
+    "#)?;
+    expect(
+        &vm,
+        "capture|once|passive|signal|window|target|parent|return|window|parent|job",
+    )
+}
+
+#[cfg_attr(test, test)]
+pub fn mutations() -> PortResult<()> {
+    let vm = page()?;
+    vm.execute(r#"
+      const p = document.body.appendChild(document.createElement('p'))
+      const t = p.appendChild(document.createTextNode('a'))
+      const log = []
+      const observer = new MutationObserver(function(records, self) {
+        check(self === observer && this === self, 'callback identity')
+        trace.push('records:' + records.length)
+        log.push(...records)
+        if (log.length === records.length) {
+          p.title = 'later'
+          queueMicrotask(() => trace.push('observer job'))
+        }
+      })
+      throws('TypeError', () => observer.observe(p, {}))
+      throws('TypeError', () => observer.observe(p, {attributes:false,attributeOldValue:true}))
+      observer.observe(document.body, {subtree:true, attributeFilter:['title'], attributeOldValue:true, childList:true, characterDataOldValue:true})
+      observer.observe(p, {attributes:true, attributeFilter:['title']})
+      Promise.resolve().then(() => trace.push('promise'))
+      p.title = 'before'
+      p.id = 'hidden'
+      p.title = 'after'
+      queueMicrotask(() => trace.push('queued'))
+      t.appendData('b')
+      p.removeChild(t)
+      t.data = 'detached'
+      trace.push('sync')
+    "#)?;
+    expect(&vm, "sync|promise|records:5|queued|records:1|observer job")?;
+    vm.execute(r#"
+      check(log.every(record => record instanceof MutationRecord), 'record type')
+      check(log[0].oldValue === null && log[1].oldValue === 'before' && log[1].attributeName === 'title', 'attribute old')
+      check(log[2].oldValue === 'a' && log[2].target === t, 'text old')
+      check(log[3].removedNodes.item(0) === t && log[3].addedNodes.length === 0, 'child removal')
+      check(log[4].oldValue === 'ab' && log[5].oldValue === 'after', 'transient')
+      t.data = 'ignored'
+      p.append('x', 'y')
+      const snapshot = observer.takeRecords()
+      check(snapshot.length === 1 && snapshot[0].addedNodes.length === 2, 'fragment insertion')
+      const previous = p.firstChild
+      const next = p.lastChild
+      p.replaceChild(t, previous)
+      const [replace] = observer.takeRecords()
+      check(replace.removedNodes[0] === previous && replace.addedNodes[0] === t && replace.nextSibling === next, 'replace')
+      p.textContent = 'new'
+      check(observer.takeRecords()[0].removedNodes.length === 2, 'textContent')
+      p.title = 'dropped'
+      observer.disconnect()
+      check(!observer.takeRecords().length, 'disconnect clears records')
+    "#)?;
+    expect(&vm, "sync|promise|records:5|queued|records:1|observer job")
+}
+
+#[cfg_attr(test, test)]
+pub fn streaming() -> PortResult<()> {
+    let vm = Rc::new(Vm::new(Document::empty(ID, VP)?)?);
+    let mut loader = HtmlLoader::new(vm.clone(), BASE, Some("utf-8"))?;
+    vm.execute(r#"
+       const trace = []
+       let ran = false
+       new MutationObserver(records => {
+         for (const r of records) {
+           if (r.type === 'characterData' && r.target.parentElement?.id === 'stream') trace.push('old:' + r.oldValue)
+           if (r.addedNodes[0]?.id === 'stream') trace.push('insert')
+         }
+       }).observe(document, {subtree:true, childList:true, characterDataOldValue:true})
+    "#)?;
+    let first = b"<!doctype html><html><body><div id=stream>ab";
+    assert_eq!(loader.feed(ID, first, false)?, ParserState::NeedBytes);
+    expect(&vm, "insert")?;
+    for chunk in ["c", "d"] {
+        assert_eq!(
+            loader.feed(ID, chunk.as_bytes(), false)?,
+            ParserState::NeedBytes
+        );
+    }
+    let ParserState::Suspended(point) = loader.feed(ID,
+       b"</div><script>ran=true;trace.push('script')</script><template id=t><b>ok</b></template><svg><circle/></svg>", true)?
+    else { panic!("expected scheduler handoff") };
+    expect(&vm, "insert|old:ab|old:abc")?;
+    assert!(!vm.eval::<bool>("ran")?);
+    loader.evaluate_classic(point, &loader.script(point)?.source, BASE)?;
+    assert_eq!(loader.resume(point)?, ParserState::Complete);
+    expect(&vm, "insert|old:ab|old:abc|script")?;
+    assert!(vm.eval::<bool>(
+        r#"
+      document.querySelector('#stream').textContent === 'abcd' &&
+      document.querySelector('#t').content.firstChild.textContent === 'ok' &&
+      document.querySelector('circle') instanceof SVGElement
+    "#
+    )?);
+    assert!(vm.with_document(|d| Ok(!d.mutations().is_empty()))?);
+    Ok(())
+}
+
+#[cfg_attr(test, test)]
+pub fn scheduling() -> PortResult<()> {
+    let vm = Rc::new(page()?);
+    vm.execute(r#"
+      function log(value) {trace.push(value);Promise.resolve().then(() => trace.push(value+' job'))}
+      const channel = new MessageChannel()
+      channel.port1.onmessage = e => log(e.data.msg)
+      const payload = {msg:'posted'}
+      channel.port2.postMessage(payload)
+      payload.msg = 'changed'
+      const canceled = setTimeout(() => trace.push('wrong'), 0)
+      clearInterval(canceled)
+      setTimeout(log, 5, 'timer')
+      let ticks = 0
+      const interval = setInterval(() => { trace.push('tick'); if (++ticks === 2) clearTimeout(interval) }, 3)
+      requestAnimationFrame(t => {
+        log('frame '+t)
+        queueMicrotask(() => cancelAnimationFrame(removed))
+        requestAnimationFrame(t => trace.push('later '+t))
+      })
+      const removed = requestAnimationFrame(() => trace.push('wrong'))
+      requestAnimationFrame(t => trace.push('second '+performance.now()))
+      Promise.resolve().then(() => { trace.push('A'); queueMicrotask(() => trace.push('C')) })
+      queueMicrotask(() => trace.push('B'))
+      trace.push('sync')
+    "#)?;
+    expect(&vm, "sync|A|B|C")?;
+    assert_eq!(vm.next_timer_ns()?, Some(3_000_000));
+    assert_eq!(vm.run_tasks(0)?, 1);
+    assert_eq!(vm.run_tasks(3_000_000)?, 1);
+    assert_eq!(vm.run_tasks(6_000_000)?, 2);
+    assert_eq!(vm.next_timer_ns()?, None);
+    assert_eq!(vm.animation_frame(16_000_000)?, 2);
+    assert_eq!(vm.animation_frame(32_000_000)?, 1);
+    assert_eq!(vm.animation_frame(1), Err(PortError::Invalid));
+    expect(
+        &vm,
+        "sync|A|B|C|posted|posted job|tick|timer|timer job|tick|frame 16|frame 16 job|second 16|later 32",
+    )?;
+    vm.execute(r#"
+      trace.length = 0
+      document.addEventListener('readystatechange', e => trace.push(document.readyState + ':' + e.isTrusted))
+      document.addEventListener('DOMContentLoaded', () => trace.push('ready'))
+      window.onload = () => trace.push('loaded')
+      document.body.addEventListener('resource', () => trace.push('node'))
+    "#)?;
+    assert!(vm.set_ready_state(ReadyState::Interactive)?);
+    assert!(!vm.set_ready_state(ReadyState::Interactive)?);
+    vm.dispatch_web_event(WebTarget::Document, "DOMContentLoaded")?;
+    vm.dispatch_web_event(WebTarget::Node(1), "resource")?;
+    vm.set_ready_state(ReadyState::Complete)?;
+    assert!(!vm.set_ready_state(ReadyState::Loading)?);
+    vm.dispatch_web_event(WebTarget::Window, "load")?;
+    expect(&vm, "interactive:true|ready|node|complete:true|loaded")?;
+    let mut executor = Execution::new(vm.clone());
+    assert_eq!(executor.microtasks(NEXT), Err(PortError::Stale));
+    assert_eq!(executor.frame(NEXT, 0), Err(PortError::Stale));
+    executor.close(NEXT);
+    vm.execute("setTimeout(() => { throw Error('stale') }, 0)")?;
+    executor.close(ID);
+    assert_eq!(vm.run_tasks(33_000_000), Err(PortError::Closed));
+    Ok(())
+}
+
+#[cfg_attr(test, test)]
+pub fn modules() -> PortResult<()> {
+    let vm = Rc::new(page()?);
+    let mut executor = Execution::new(vm.clone());
+    vm.register_module(
+        "https://fixture.test/app/lib/a.js",
+        "import {read} from './b.js'; trace.push('a'); export const a=2; export const value=read()",
+    )?;
+    vm.register_module(
+        "https://fixture.test/app/lib/b.js",
+        "import {a} from './a.js'; trace.push('b'); export function read(){ return a+3 }",
+    )?;
+    vm.map_import("lib/", "https://fixture.test/app/lib/")?;
+    vm.map_import("alias", "https://fixture.test/app/lib/a.js")?;
+    assert_eq!(
+        executor.resolve_module(BASE, "./lib/../lib/a.js")?,
+        "https://fixture.test/app/lib/a.js"
+    );
+    assert_eq!(
+        executor.resolve_module(BASE, "lib/../private"),
+        Err(PortError::Denied)
+    );
+    assert_eq!(
+        executor.resolve_module(BASE, "file:///tmp/private"),
+        Err(PortError::Denied)
+    );
+    let entry = "https://fixture.test/app/main.js";
+    let source = r#"
+      import * as first from 'alias'
+      import * as second from 'lib/a.js'
+      if(first !== second || first.value !== 5 || document.currentScript !== null) throw Error('module identity')
+      trace.push(import.meta.url)
+      const dynamic = await import('./lib/a.js')
+      if(first !== dynamic) throw Error('module duplication')
+      trace.push('dynamic')
+      await new Promise(resolve => setTimeout(resolve, 5))
+      trace.push('resumed')
+    "#;
+    let script = Script {
+        document: ID,
+        node: 0,
+        source: source.into(),
+        base: entry.into(),
+        module: true,
+        queue: Queue::Deferred,
+    };
+    let first = executor.execute(script.clone())?;
+    let Evaluation::Awaiting(ticket) = first else {
+        panic!("expected pending evaluation, got {first:?}")
+    };
+    assert_eq!(vm.poll_module(ticket)?, first);
+    expect(&vm, "b|a|https://fixture.test/app/main.js|dynamic")?;
+    vm.run_tasks(5_000_000)?;
+    assert_eq!(vm.poll_module(ticket)?, Evaluation::Complete);
+    assert_eq!(vm.poll_module(ticket), Err(PortError::Stale));
+    assert_eq!(executor.execute(script.clone())?, Evaluation::Complete);
+    assert_eq!(
+        vm.register_module(entry, "throw 1"),
+        Err(PortError::Incompatible)
+    );
+    vm.eval_at::<()>(
+        "import('./lib/a.js').then(m=>trace.push('again '+m.value))",
+        BASE,
+    )?;
+    vm.eval_at::<()>(
+        "import('./missing.js').catch(e=>trace.push('unavailable'))",
+        BASE,
+    )?;
+    vm.eval_at::<()>(
+        "import('file:///tmp/private').catch(e=>trace.push('denied'))",
+        BASE,
+    )?;
+    expect(
+        &vm,
+        "b|a|https://fixture.test/app/main.js|dynamic|resumed|again 5|unavailable|denied",
+    )?;
+    assert!(
+        matches!(vm.execute_module("https://fixture.test/bad.js","throw Error('evaluation')")?, Evaluation::Exception(e) if e.contains("evaluation"))
+    );
+    assert!(matches!(
+        vm.execute_module("https://fixture.test/broken.js", "import {")?,
+        Evaluation::Exception(_)
+    ));
+    let node = vm.with_document(|d| d.create_element("script"))?;
+    let classic = Script {
+        node, document: ID, source: "check(document.currentScript.localName==='script', 'script identity'); throw Error('classic')".into(),
+        base: BASE.into(), module: false, queue: Queue::Async,
+    };
+    assert!(
+        matches!(executor.execute(classic)?, Evaluation::Exception(e) if e.contains("classic"))
+    );
+    assert!(vm.eval::<bool>("document.currentScript === null")?);
+    assert_eq!(
+        executor.execute(Script {
+            document: NEXT,
+            ..script
+        }),
+        Err(PortError::Stale)
+    );
+    Ok(())
+}
+
+#[cfg_attr(test, test)]
+pub fn workers() -> PortResult<()> {
+    let mut vm = page()?;
+    assert_eq!(
+        vm.register_worker("https://other.test/x.js", ""),
+        Err(PortError::Denied)
+    );
+    vm.register_worker("https://fixture.test/app/process.js", r#"
+      if (typeof window !== 'undefined' || typeof document !== 'undefined' ||
+          typeof port !== 'undefined' || typeof __dp_domport_haptics_v1_m1 !== 'undefined') throw Error('grant leak')
+      self.onmessage = event => {
+        if (event.data.self !== event.data) throw Error('lost reference')
+        event.data.bytes[0] += 1
+        queueMicrotask(() => postMessage([event.data.bytes, event.data.map.get('hello'), name]))
+      }
+    "#)?;
+    vm.register_module("https://fixture.test/app/value.js", "export const n = 6")?;
+    vm.register_worker(
+        "https://fixture.test/app/module.js",
+        "import {n} from './value.js'; addEventListener('message', e=>postMessage(e.data*n))",
+    )?;
+    vm.register_worker(
+        "https://fixture.test/app/throw.js",
+        "throw Error('worker exception')",
+    )?;
+    vm.register_worker("https://fixture.test/app/spin.js", "for(;;){}")?;
+    vm.execute(r#"
+      throws('SecurityError', () => new Worker('https://other.test/process.js'))
+      throws('SecurityError', () => new Worker('./missing.js'))
+      throws('SecurityError', () => new Worker('./value.js'))
+      throws('DataCloneError', () => structuredClone({ bad: document.body }))
+      throws('DataCloneError', () => structuredClone(() => 1))
+      const worker = new Worker('./process.js', {name:'copy'})
+      const input = { bytes:new Uint8Array([41]), map:new Map([['hello','world']]) }
+      input.self = input
+      worker.onmessage = e => {
+        check(e.data[0] instanceof Uint8Array && e.data[0][0] === 42 && input.bytes[0] === 3, 'copy')
+        trace.push(e.data[1]+' '+e.data[2])
+        worker.terminate()
+      }
+      worker.postMessage(input)
+      input.bytes[0] = 3
+      const moduleWorker = new Worker('./module.js', {type:'module'})
+      moduleWorker.addEventListener('message', e => { trace.push('module '+e.data); moduleWorker.terminate() })
+      moduleWorker.postMessage(7)
+      const failed = new Worker('./throw.js')
+      failed.onerror = e => { e.preventDefault(); check(e.message.includes('worker exception'), 'worker error'); trace.push('error') }
+      const stale = new Worker('./module.js', {type:'module'})
+      stale.onmessage = () => trace.push('stale')
+      stale.postMessage(10)
+      stale.terminate()
+      stale.terminate()
+      const busy = new Worker('./spin.js')
+      check(trace.length === 0, 'asynchronous boundary')
+    "#)?;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(10) {
+        vm.run_tasks(start.elapsed().as_nanos() as u64)?;
+        if vm.eval::<bool>("trace.length >= 3")? {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    vm.execute("trace.sort()")?;
+    expect(&vm, "error|module 42|world copy")?;
+    vm.close();
+    assert_eq!(vm.run_tasks(u64::MAX), Err(PortError::Closed));
+    Ok(())
+}
+
+#[cfg_attr(test, test)]
+pub fn framework() -> PortResult<()> {
+    let vm = page()?;
+    vm.execute(r#"
+      const head = document.head
+      const sheet = document.createElement('style')
+      sheet.textContent = '.container > .card { --delta: 2px; width: 150px } .card.active { width: 230px }'
+      head.append(sheet)
+      document.body.innerHTML = '<main class="container"><button class="card" data-key="go">Go</button></main>'
+      const root = document.querySelector('main')
+      const before = root.querySelectorAll('.card')
+      const live = root.getElementsByClassName('card')
+      const button = before.item(0)
+      const computed = getComputedStyle(button)
+      check(computed.width === '150px' && computed.getPropertyValue('--delta') === '2px', 'cascade')
+      check(button.offsetWidth === 150 && button.getBoundingClientRect() instanceof DOMRect, 'initial geometry')
+      check(button.outerHTML.includes('data-key="go"'), 'serialization')
+      check(button.closest('main') === root && button.matches('.card'), 'selectors')
+      const next = document.createElement('template')
+      next.innerHTML = '<button class="card">Next</button><i hidden></i><script>trace.push("inert")</script>'
+      root.append(next.content.cloneNode(true))
+      check(live.length === 2 && before.length === 1 && root.children.length === 4, 'static vs live')
+      const box = document.createElement('input')
+      box.value = 'abcd'
+      root.prepend(box)
+      box.focus()
+      box.setSelectionRange(1,3)
+      check(document.activeElement === box && box.selectionStart === 1 && box.selectionEnd === 3, 'focus')
+      const observer = new MutationObserver(records => trace.push('commit ' + records.map(r=>r.attributeName).join(',')))
+      observer.observe(root, {subtree:true, attributes:true})
+      root.addEventListener('click', event => {
+        const target = event.target.closest('[data-key]')
+        if (!target) return
+        target.classList.add('active')
+        check(computed.width === '230px' && target.offsetWidth === 230, 'same-turn style')
+        target.style.setProperty('width','210px','important')
+        check(target.style.getPropertyPriority('width') === 'important', 'priority')
+        target.style.width = '198px'
+        trace.push('measure ' + target.offsetWidth)
+        requestAnimationFrame(() => trace.push('frame ' + target.getBoundingClientRect().width))
+      })
+      button.click()
+      check(button.style === button.style && button.style instanceof CSSStyleDeclaration, 'style identity')
+      throws('NoModificationAllowedError', () => { computed.width = '1px' })
+    "#)?;
+    vm.animation_frame(17_000_000)?;
+    expect(&vm, "measure 198|commit class,style,style|frame 198")?;
+    vm.with_document(|doc| {
+        let batch = doc.flush()?.unwrap();
+        let button = doc
+            .query_selector(doc.document_node(), ".card.active")?
+            .unwrap();
+        assert!(
+            batch
+                .ops
+                .iter()
+                .any(|op| matches!(op, MountOp::Create { id, initial, .. }
+            if *id == button && initial.frame.is_some_and(|f| f.width == 198.)))
+        );
+        Ok(())
+    })
+}

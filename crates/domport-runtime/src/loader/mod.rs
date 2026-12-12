@@ -5,7 +5,7 @@ use domport_core::{
     dom::Document,
     html::{DomAccess, HtmlFragment, HtmlMetadata, HtmlParser, ParserScript},
 };
-use rquickjs::{Ctx, Exception, Function, context::EvalOptions};
+use rquickjs::{Ctx, Exception, Function};
 use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
@@ -59,6 +59,9 @@ impl HtmlLoader {
             base_url
         })
         .map_err(|_| PortError::Invalid)?;
+        if matches!(base.scheme(), "http" | "https") {
+            vm.set_script_base(base.as_str())?;
+        }
         let parser = HtmlParser::with_scripting(vm.clone(), charset, scripting)?;
         vm.with_document(|doc| doc.set_style_base_url(base.as_str()))?;
         let stream = Rc::new(Stream {
@@ -67,6 +70,20 @@ impl HtmlLoader {
             trusted_local: Cell::new(false),
             evaluated: RefCell::default(),
         });
+        let metadata = Rc::downgrade(&stream);
+        vm.web.metadata.parser.replace(Some(Box::new(move |node| {
+            let Some(stream) = metadata.upgrade() else {
+                return (None, None);
+            };
+            let Ok(parser) = stream.parser.try_borrow() else {
+                return (None, None);
+            };
+            let info = parser.metadata();
+            (
+                info.namespaces.get(&node).cloned(),
+                info.templates.get(&node).copied(),
+            )
+        })));
         let writer = Rc::downgrade(&stream);
         let decoder = writer.clone();
         let url = base.as_str().to_owned();
@@ -141,7 +158,9 @@ impl HtmlLoader {
         filename: &str,
     ) -> PortResult<()> {
         self.stream.begin(point)?;
-        let result = self.vm.eval_at(source, filename);
+        let result = self
+            .vm
+            .turn(|ctx| crate::web::classic(ctx, point.script, source, filename));
         self.stream.active.set(None);
         result
     }
@@ -189,25 +208,33 @@ impl HtmlLoader {
 
 impl ParserPort for HtmlLoader {
     fn feed(&mut self, doc: DocumentId, bytes: &[u8], eof: bool) -> PortResult<ParserState> {
-        self.stream
+        let state = self
+            .stream
             .parser
             .try_borrow_mut()
             .map_err(|_| PortError::Busy)?
-            .feed(doc, bytes, eof)
+            .feed(doc, bytes, eof)?;
+        self.vm.microtask_checkpoint()?;
+        Ok(state)
     }
     fn write(&mut self, point: InsertionPoint, markup: &str) -> PortResult<()> {
         self.stream
             .parser
             .try_borrow_mut()
             .map_err(|_| PortError::Busy)?
-            .write(point, markup)
+            .write(point, markup)?;
+        self.vm.microtask_checkpoint()?;
+        Ok(())
     }
     fn resume(&mut self, point: InsertionPoint) -> PortResult<ParserState> {
-        self.stream
+        let state = self
+            .stream
             .parser
             .try_borrow_mut()
             .map_err(|_| PortError::Busy)?
-            .resume(point)
+            .resume(point)?;
+        self.vm.microtask_checkpoint()?;
+        Ok(state)
     }
     fn cancel(&mut self, doc: DocumentId) {
         if self.identity() == doc {
@@ -236,6 +263,7 @@ impl Stream {
             .map_err(|_| failure(PortError::Busy))?
             .write(outer, markup)
             .map_err(failure)?;
+        crate::web::collect(ctx)?;
         // Only the explicitly trusted local entry may immediately run nested
         // inline scripts. A remote scheduler must authorize each new source.
         if self.trusted_local.get() {
@@ -250,15 +278,15 @@ impl Stream {
                 let script = self.parser.borrow().script(point).map_err(failure)?;
                 if inline_classic(&script).map_err(failure)? {
                     self.begin(point).map_err(failure)?;
-                    let mut options = EvalOptions::default();
-                    options.strict = false;
                     // Evaluate in the active context. Re-entering Vm::turn
                     // here would lock the same QuickJS runtime recursively.
-                    let result = ctx.eval_with_options::<(), _>(script.source, options);
+                    let result =
+                        crate::web::classic(ctx, point.script, &script.source, "document.write");
                     self.active.set(Some(outer));
                     result?;
                 }
                 self.parser.borrow_mut().resume(point).map_err(failure)?;
+                crate::web::collect(ctx)?;
             }
         }
         Ok(())
