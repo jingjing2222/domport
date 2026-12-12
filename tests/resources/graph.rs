@@ -7,7 +7,7 @@ use std::rc::Rc;
 #[path = "live.rs"]
 mod live;
 #[path = "server.rs"]
-mod server;
+pub(crate) mod server;
 
 const DOC: DocumentId = DocumentId {
     surface: 101,

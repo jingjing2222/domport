@@ -711,5 +711,4 @@ fn disabled_scripting_preserves_noscript_content_without_starting_fetches() -> P
 
 #[path = "http.rs"]
 mod http;
-#[path = "../resources/server.rs"]
-mod server;
+use crate::resources::tests::server;

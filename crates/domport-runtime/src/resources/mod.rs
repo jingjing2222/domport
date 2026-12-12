@@ -11,7 +11,7 @@ mod style;
 
 #[cfg(test)]
 #[path = "../../../../tests/resources/graph.rs"]
-mod tests;
+pub(crate) mod tests;
 
 use crate::{
     contract::*,
