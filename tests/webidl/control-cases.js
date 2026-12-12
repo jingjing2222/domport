@@ -116,6 +116,40 @@
     let caught
     try {structuredClone({get value() {throw throwing}})} catch (error) {caught=error}
     expect('getter exception',caught === throwing,true)
+    const number = new Number(7)
+    number.valueOf = () => 0
+    const boxed = structuredClone([number,number,new Boolean(false),Object(7n),new String('abc')])
+    expect('boxed primitives',[boxed[0] === boxed[1], boxed[0] !== number, boxed[0] instanceof Number,
+      boxed[0].valueOf(), boxed[2].valueOf(), boxed[3].valueOf()===7n, boxed[4].valueOf()],
+      [true,true,true,7,false,true,'abc'])
+    const sparse = new Array(27)
+    sparse[5] = number
+    sparse.link = sparse
+    const snap = structuredClone(sparse)
+    expect('sparse array', [snap.length, 0 in snap, 5 in snap, snap.link === snap],[27,false,true,true])
+    const data = new Uint8Array([7,9,1])
+    const view = new DataView(data.buffer,1,2)
+    const binary = structuredClone({view, data, buffer:data.buffer})
+    expect('binary aliases',[binary.view.buffer === binary.data.buffer, binary.buffer === binary.data.buffer,
+      binary.buffer !== data.buffer, binary.view.getUint8(0)],[true,true,true,9])
+    const stamp = new Date(3), pattern = /value/gi
+    let species = 0
+    Object.defineProperty(data.buffer,'constructor',{get(){species++;return ArrayBuffer}})
+    Object.defineProperty(pattern,'source',{get(){species++;return 'fake'}})
+    const snapshot = structuredClone({data,stamp,pattern,get change(){data[0]=42;stamp.setTime(9);return true}})
+    expect('internal slot snapshot',[species,snapshot.data[0],snapshot.stamp.getTime(),
+      snapshot.pattern.source,snapshot.pattern.flags],[0,7,3,'value','gi'])
+    const e = new TypeError('oops',{cause:number})
+    const result = structuredClone([e,number,e])
+    expect('cloned error',[result[0] instanceof TypeError, result[0].message],[true,'oops'])
+    // Record the engine-specific observations separately. The runtime asserts
+    // the full alias/cause contract in cases.rs.
+    report.push(['error alias and cause', [result[0] === result[2],result[0].cause===result[1]]])
+    for (const bad of [Object(Symbol('a')), new Proxy({},{}),new WeakMap(), new Set([()=>1])]) {
+      let error
+      try { structuredClone(bad) } catch (cause) {error=cause}
+      expect('unsupported data',error?.name,'DataCloneError')
+    }
     const channel = new MessageChannel()
     channel.port1.postMessage(obj)
     channel.port1.close()
