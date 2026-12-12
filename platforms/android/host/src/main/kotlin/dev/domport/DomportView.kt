@@ -69,7 +69,8 @@ open class NativeBox @JvmOverloads constructor(
         val bounds = FrameParams(CssFrame(0f, 0f, width, height))
         if (viewport.parent == null) addView(viewport, bounds) else viewport.layoutParams = bounds
     }
-    override fun dispatchTouchEvent(event: MotionEvent): Boolean = allowsTouches && super.dispatchTouchEvent(event)
+    // An enabled descendant still participates when its parent is skipped.
+    override fun onTouchEvent(event: MotionEvent): Boolean = allowsTouches && super.onTouchEvent(event)
     init { clipChildren = false; clipToPadding = false }
     internal var cssClipAxes: Int = 0
         set(value) {

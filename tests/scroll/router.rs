@@ -101,3 +101,64 @@ fn touch_action_intersects_parent_and_target_constraints() {
     );
     assert_eq!(touch_action("pan-right pan-y"), RIGHT | PAN_Y);
 }
+
+#[test]
+fn input_plan_tracks_transformed_fixed_boxes_and_per_axis_clips() -> PortResult<()> {
+    let (mut doc, _) = mounted()?;
+    doc.set_native_scroll(true)?;
+    let body = doc.body()?;
+    let panel = doc.create_element("div")?;
+    let child = doc.create_element("div")?;
+    let fixed = doc.create_element("div")?;
+    doc.append_child(body, panel)?;
+    doc.append_child(panel, child)?;
+    doc.append_child(body, fixed)?;
+    for id in [panel, child, fixed] {
+        doc.set_style(id, "width", "70px")?;
+        doc.set_style(id, "height", "50px")?;
+    }
+    doc.set_style(panel, "transform", "translateX(12px)")?;
+    doc.set_style(panel, "overflow-x", "clip")?;
+    doc.set_style(panel, "pointer-events", "none")?;
+    doc.set_style(panel, "visibility", "hidden")?;
+    doc.set_style(child, "pointer-events", "auto")?;
+    doc.set_style(child, "visibility", "visible")?;
+    doc.set_style(child, "touch-action", "none")?;
+    doc.set_style(child, "position", "fixed")?;
+    doc.set_style(fixed, "position", "fixed")?;
+    let flags = |doc: &mut Document| -> PortResult<std::collections::HashMap<u64, u32>> {
+        if let Some(batch) = doc.flush()? {
+            doc.ack(4, batch.revision, true)?;
+        }
+        let input = plan::Plan::prepare(doc, 0)?;
+        Ok(input.bytes[40..]
+            .chunks_exact(80)
+            .map(|row| {
+                let id = u64::from_le_bytes(row[..8].try_into().unwrap());
+                let flags = u32::from_le_bytes(row[16..20].try_into().unwrap());
+                (id, flags)
+            })
+            .collect())
+    };
+    let first = flags(&mut doc)?;
+    assert_eq!(first[&panel], plan::SKIP_HIT | plan::CLIP_X);
+    assert_eq!(first[&child] & (plan::SKIP_HIT | plan::FIXED), 0);
+    assert_ne!(first[&fixed] & plan::FIXED, 0);
+
+    doc.set_style(panel, "transform", "none")?;
+    doc.set_style(panel, "overflow-x", "visible")?;
+    doc.set_style(panel, "overflow-y", "clip")?;
+    doc.set_style(panel, "visibility", "visible")?;
+    let text = doc.create_text("inherited")?;
+    doc.append_child(panel, text)?;
+    let second = flags(&mut doc)?;
+    assert_eq!(second[&panel], plan::SKIP_HIT | (plan::CLIP_X << 1));
+    assert_ne!(second[&child] & plan::FIXED, 0);
+    assert_eq!(second[&text], plan::SKIP_HIT);
+
+    doc.set_style(panel, "pointer-events", "auto")?;
+    doc.set_style(panel, "overflow-y", "visible")?;
+    let third = flags(&mut doc)?;
+    assert!(!third.contains_key(&panel) && !third.contains_key(&text));
+    Ok(())
+}
