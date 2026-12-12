@@ -26,14 +26,32 @@ impl Handle {
         }
     }
 
-    pub fn context(doc: &Document, id: NodeId) -> PortResult<Self> {
+    pub fn context(
+        doc: &Document,
+        id: NodeId,
+        namespace: Option<&str>,
+        local_name: Option<&str>,
+    ) -> PortResult<Self> {
         let NodeKind::Element(tag) = &doc.node_ref(id)?.kind else {
             return Err(PortError::Invalid);
         };
+        let name = QualName::new(
+            None,
+            namespace.map_or_else(|| ns!(html), Into::into),
+            local_name.unwrap_or(tag).into(),
+        );
+        // Fragment parsing uses the live context. The document may have
+        // changed the encoding attribute since the original start tag.
+        let mathml_integration_point = name.ns == ns!(mathml)
+            && name.local == html5ever::local_name!("annotation-xml")
+            && doc.attribute_ns(id, "", "encoding")?.is_some_and(|value| {
+                value.eq_ignore_ascii_case("text/html")
+                    || value.eq_ignore_ascii_case("application/xhtml+xml")
+            });
         Ok(Self {
             id,
-            name: QualName::new(None, ns!(html), tag.as_str().into()),
-            mathml_integration_point: false,
+            name,
+            mathml_integration_point,
         })
     }
 }

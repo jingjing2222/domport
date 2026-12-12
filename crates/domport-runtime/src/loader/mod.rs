@@ -160,7 +160,9 @@ impl HtmlLoader {
         point.document == self.identity()
             && self.stream.evaluated.borrow().contains(&point.sequence)
     }
-    pub(crate) fn take_written_errors(&self) -> Vec<(InsertionPoint, String)> {
+    /// Drain exceptions from scripts inserted by document.write. The
+    /// exceptions belong to those scripts and do not abort the writer.
+    pub fn take_written_errors(&self) -> Vec<(InsertionPoint, String)> {
         self.stream.written_errors.take()
     }
     /// Deliver the parser-inserted script's completion event at its current
@@ -364,14 +366,15 @@ impl Stream {
                     let result =
                         crate::web::classic(ctx, point.script, &script.source, "document.write");
                     self.active.set(Some(outer));
+                    // Local and network scripts share the same parser stack.
+                    // Consume a JS exception before resuming the script that
+                    // wrote this element, or its insertion point stays buried.
+                    if let Err(error) = result.catch(ctx) {
+                        self.written_errors
+                            .borrow_mut()
+                            .push((point, error.to_string()));
+                    }
                     if policy.is_some() {
-                        // The error was reported in this turn. Retain it for
-                        // the trace without throwing into the inserting script.
-                        if let Err(error) = result.catch(ctx) {
-                            self.written_errors
-                                .borrow_mut()
-                                .push((point, error.to_string()));
-                        }
                         // document.open defers the realm swap until this stack
                         // unwinds. Never resume any of the abandoned parser's
                         // insertion points, even when the old point is still live.
@@ -390,8 +393,6 @@ impl Stream {
                         {
                             break;
                         }
-                    } else {
-                        result?;
                     }
                 }
                 self.parser.borrow_mut().resume(point).map_err(failure)?;
