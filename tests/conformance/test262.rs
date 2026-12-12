@@ -41,7 +41,7 @@ fn failed(reason: impl Into<String>) -> PortError {
 }
 
 impl Suite {
-    fn run(&self, n: usize, case: &Case) -> PortResult<()> {
+    fn run(&self, n: usize, case: &Case) -> PortResult<&'static str> {
         let start = Instant::now();
         let vm = Vm::new(Document::new(
             DocumentId {
@@ -76,7 +76,7 @@ impl Suite {
                     negative.phase, negative.class
                 )));
             }
-            return Ok(());
+            return Ok("negative-phase-and-constructor");
         }
         let mut module = match case.variant.as_str() {
             "module" => vm.execute_module(&path, source)?,
@@ -105,12 +105,12 @@ impl Suite {
                         .filter(|s| s.starts_with("Test262:AsyncTest"))
                         .collect::<Vec<_>>();
                     if !case.r#async && done.is_empty() {
-                        return Ok(());
+                        return Ok("normal-completion");
                     }
                     if !done.is_empty() {
                         if case.r#async && done.len() == 1 && done[0] == "Test262:AsyncTestComplete"
                         {
-                            return Ok(());
+                            return Ok("single-async-completion");
                         }
                         return Err(failed(format!("Unexpected completion signals {done:?}")));
                     }
@@ -123,7 +123,8 @@ impl Suite {
         }
     }
 
-    pub fn execute(&self, out: &mut impl Write) -> std::io::Result<bool> {
+    pub fn execute(&self, out: &mut impl Write, sha: &str) -> std::io::Result<bool> {
+        let epoch = Instant::now();
         assert_eq!(self.suite, "test262");
         assert_eq!(self.cases.len(), 208);
         assert_eq!(self.texts.len(), self.hashes.len());
@@ -145,7 +146,9 @@ impl Suite {
             } else {
                 "FAIL"
             };
-            let row = json!({"suite":self.suite,"commit":self.commit,"tree":self.tree,
+            let row = json!({"suite":self.suite,"sha":sha,"completion":result.as_ref().ok(),
+                "surfaceId":(n+1).to_string(),"generation":"1",
+                "monotonicNs":epoch.elapsed().as_nanos().to_string(),"commit":self.commit,"tree":self.tree,
                 "os":std::env::consts::OS,"arch":std::env::consts::ARCH,
                 "path":case.path,"variant":case.variant,"hash":self.hashes[&case.path],
                 "status":status,"durationUs":started.elapsed().as_micros(),
