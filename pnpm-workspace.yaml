@@ -1,0 +1,10 @@
+packages:
+  - 'scaffolds/npm/*'
+  - 'packages/*'
+  - 'examples/web'
+  - 'examples/frameworks/*'
+  - 'examples/rn'
+  - 'tests/conformance'
+  - 'tests/performance'
+allowBuilds:
+  esbuild: true

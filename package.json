@@ -1,0 +1,22 @@
+{
+  "name": "domport-workspace",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.17.0",
+  "engines": { "node": ">=24.0" },
+  "scripts": {
+    "contracts": "node --test contracts/checks/*.test.mjs && tsc --noEmit -p contracts && cargo test --locked --workspace",
+    "test": "pnpm contracts",
+    "codegen": "node contracts/codegen/main.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "esbuild": "0.28.2",
+    "playwright": "1.66.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "5.9.3",
+    "vue": "3.5.47",
+    "webidl2": "24.5.0"
+  }
+}

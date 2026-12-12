@@ -1,0 +1,194 @@
+use super::{Generation, NodeId, PortResult, Revision, SurfaceId};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Frame {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Viewport {
+    pub width: f32,
+    pub height: f32,
+    pub scale: f32,
+}
+impl Viewport {
+    pub fn valid(self) -> bool {
+        [self.width, self.height, self.scale]
+            .iter()
+            .all(|v| v.is_finite() && *v > 0.)
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tap {
+    pub surface_id: SurfaceId,
+    pub generation: Generation,
+    pub revision: Revision,
+    pub view_id: NodeId,
+    pub x: f32,
+    pub y: f32,
+    pub monotonic_ns: u64,
+}
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Props {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
+    /// Packed 0xRRGGBBAA, unpremultiplied sRGB. Transparent is zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ViewKind {
+    Box,
+    Text,
+    Image,
+    Editor,
+    Button,
+    Scroll,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum MountOp {
+    Create {
+        id: NodeId,
+        view: ViewKind,
+        initial: Props,
+    },
+    Insert {
+        parent: NodeId,
+        id: NodeId,
+        index: u32,
+    },
+    Update {
+        id: NodeId,
+        patch: Props,
+    },
+    Move {
+        id: NodeId,
+        parent: NodeId,
+        index: u32,
+    },
+    Remove {
+        id: NodeId,
+    },
+    Destroy {
+        id: NodeId,
+    },
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MountBatch {
+    pub surface_id: SurfaceId,
+    pub generation: Generation,
+    pub base_revision: Revision,
+    pub revision: Revision,
+    pub ops: Vec<MountOp>,
+}
+pub trait MountPort {
+    fn apply(&mut self, batch: &MountBatch) -> PortResult<Revision>;
+}
+
+/// DPM1, little-endian, packed. See contracts/README.md. The byte stream is
+/// self-contained. Native adapters validate the whole transaction before use.
+impl MountBatch {
+    pub fn encode(&self) -> PortResult<Vec<u8>> {
+        use super::PortError;
+        use MountOp::*;
+        fn props(out: &mut Vec<u8>, p: &Props) -> PortResult<()> {
+            out.push(
+                u8::from(p.frame.is_some())
+                    | (u8::from(p.background.is_some()) << 1)
+                    | (u8::from(p.text.is_some()) << 2),
+            );
+            if let Some(f) = p.frame {
+                if f.width < 0. || f.height < 0. {
+                    return Err(PortError::Invalid);
+                }
+                for n in [f.x, f.y, f.width, f.height] {
+                    if !n.is_finite() {
+                        return Err(PortError::Invalid);
+                    }
+                    out.extend(n.to_le_bytes());
+                }
+            }
+            if let Some(c) = p.background {
+                out.extend(c.to_le_bytes());
+            }
+            if let Some(s) = &p.text {
+                out.extend(
+                    u32::try_from(s.len())
+                        .map_err(|_| PortError::Quota)?
+                        .to_le_bytes(),
+                );
+                out.extend(s.as_bytes());
+            }
+            Ok(())
+        }
+        if self.surface_id == 0
+            || self.generation == 0
+            || self.revision <= self.base_revision
+            || self.ops.is_empty()
+        {
+            return Err(PortError::Invalid);
+        }
+        let mut bytes = b"DPM1".to_vec();
+        bytes.extend(
+            u32::try_from(self.ops.len())
+                .map_err(|_| PortError::Quota)?
+                .to_le_bytes(),
+        );
+        for value in [
+            self.surface_id,
+            self.generation,
+            self.base_revision,
+            self.revision,
+        ] {
+            bytes.extend(value.to_le_bytes());
+        }
+        for op in &self.ops {
+            let (tag, id) = match op {
+                Create { id, .. } => (1, id),
+                Insert { id, .. } => (2, id),
+                Update { id, .. } => (3, id),
+                Move { id, .. } => (4, id),
+                Remove { id } => (5, id),
+                Destroy { id } => (6, id),
+            };
+            if *id == 0 {
+                return Err(PortError::Invalid);
+            }
+            bytes.push(tag);
+            bytes.extend(id.to_le_bytes());
+            match op {
+                Create { view, initial, .. } => {
+                    bytes.push(match view {
+                        ViewKind::Box => 1,
+                        ViewKind::Text => 2,
+                        ViewKind::Image => 3,
+                        ViewKind::Editor => 4,
+                        ViewKind::Button => 5,
+                        ViewKind::Scroll => 6,
+                    });
+                    props(&mut bytes, initial)?;
+                }
+                Insert { parent, index, .. } | Move { parent, index, .. } => {
+                    if *parent == 0 || parent == id {
+                        return Err(PortError::Invalid);
+                    }
+                    bytes.extend(parent.to_le_bytes());
+                    bytes.extend(index.to_le_bytes());
+                }
+                Update { patch, .. } => props(&mut bytes, patch)?,
+                Remove { .. } | Destroy { .. } => {}
+            }
+        }
+        Ok(bytes)
+    }
+}

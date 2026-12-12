@@ -1,0 +1,708 @@
+{
+  "format": 1,
+  "stages": [
+    "candidate",
+    "main"
+  ],
+  "platforms": [
+    "ios",
+    "android"
+  ],
+  "checks": [
+    "build",
+    "render",
+    "extensions",
+    "web",
+    "interaction",
+    "isolation",
+    "hostTools",
+    "conformance",
+    "performance",
+    "ota",
+    "startup",
+    "loadingOrder",
+    "wordpress"
+  ],
+  "wordpressCases": [
+    "classic-root",
+    "classic-blog",
+    "classic-split",
+    "block-root",
+    "block-blog",
+    "block-split"
+  ],
+  "wordpressModes": [
+    "live",
+    "replay"
+  ],
+  "primaryResults": 52,
+  "wordpressCaseResults": 24,
+  "wordpressModeRuns": 48,
+  "criteriaCount": 108,
+  "criteriaByCheck": {
+    "build": 8,
+    "render": 6,
+    "extensions": 8,
+    "web": 14,
+    "interaction": 8,
+    "isolation": 9,
+    "hostTools": 4,
+    "conformance": 3,
+    "performance": 4,
+    "ota": 12,
+    "startup": 9,
+    "loadingOrder": 17,
+    "wordpress": 6
+  },
+  "rule": "Each ID is an obligation per stage per OS. Apply each WordPress criterion to every case, with independent live and replay observations. Report aggregate checks separately from criteria and standards variants. Require commit-matched underlying evidence, no skipped, missing, flaky or fallback results. Reference browsers and provisional ports supply comparison or contract evidence only.",
+  "criteria": [
+    {
+      "id": "build.clean-restore",
+      "check": "build",
+      "order": "P00",
+      "expect": "Restore locked dependencies, compile Rust and C against the same ABI, and replay fixed contract commands."
+    },
+    {
+      "id": "build.source-contracts",
+      "check": "build",
+      "order": "P00",
+      "expect": "Replay replacement, stream chunks, reversed completions, cancellation, lease lifetime and startup confirmation on isolated ports."
+    },
+    {
+      "id": "build.type-grammar",
+      "check": "build",
+      "order": "P03",
+      "expect": "Generate each supported contract type and reject duplicate IDs, recursive types, functions, overloads, any and evaluation-dependent types."
+    },
+    {
+      "id": "build.generated-interfaces",
+      "check": "build",
+      "order": "P03",
+      "expect": "Generate twice, require no diff and compile ESM, TypeScript, Rust, Swift and Kotlin outputs."
+    },
+    {
+      "id": "build.gate-negative",
+      "check": "build",
+      "order": "P06",
+      "expect": "Reject mock hosts, mismatched hashes, wrong creation counts, skipped runs and absent evidence."
+    },
+    {
+      "id": "build.ffi-ownership",
+      "check": "build",
+      "order": "P07",
+      "expect": "Link real VM and core through the ABI and verify independent acknowledgment and exact-once buffer return on apply, discard and close."
+    },
+    {
+      "id": "build.shared-web",
+      "check": "build",
+      "order": "P13",
+      "expect": "Match SHA-256 on both hosts and verify that the plain bundle has no extension dependencies."
+    },
+    {
+      "id": "build.clean-regeneration",
+      "check": "build",
+      "order": "W05",
+      "expect": "Regenerate Web IDL and native bindings together with clean output."
+    },
+    {
+      "id": "render.incremental-mount",
+      "check": "render",
+      "order": "P01",
+      "expect": "Coalesce initial writes, retain latest target during delayed ack, reject duplicate and stale ack, and handle mismatched base revisions."
+    },
+    {
+      "id": "render.mounting-operations",
+      "check": "render",
+      "order": "P01",
+      "expect": "Replay insertion, movement, detachment and destruction while preserving live view identity."
+    },
+    {
+      "id": "render.object-identity",
+      "check": "render",
+      "order": "P02",
+      "expect": "Run real QuickJS against the document, preserving wrapper identity, exceptions, cleanup and single listener delivery."
+    },
+    {
+      "id": "render.fixed-tap",
+      "check": "render",
+      "order": "P14",
+      "expect": "Observe 300 CSS px synchronously, one initial batch and creation, tap real native view, update same object to 200 and mount nothing on idle."
+    },
+    {
+      "id": "render.size-and-color",
+      "check": "render",
+      "order": "P14",
+      "expect": "Repeat with other widths and a color change, matching JS hash, native hierarchy, screenshots and transactions."
+    },
+    {
+      "id": "render.stale-input",
+      "check": "render",
+      "order": "P14",
+      "expect": "Reload and dispose, rejecting old taps, acknowledgments and callbacks without changing the replacement document."
+    },
+    {
+      "id": "extensions.import-only",
+      "check": "extensions",
+      "order": "P03",
+      "expect": "Import all generated clients without accessing native state, issuing calls or requesting permissions."
+    },
+    {
+      "id": "extensions.lifetime",
+      "check": "extensions",
+      "order": "P08",
+      "expect": "Cancel once, reject duplicate responses and revoke pending requests, handles and subscriptions on replacement."
+    },
+    {
+      "id": "extensions.permission",
+      "check": "extensions",
+      "order": "P08",
+      "expect": "Deny policy and permission failures before native dispatch, recheck each invocation and keep implementation errors private."
+    },
+    {
+      "id": "extensions.manifest",
+      "check": "extensions",
+      "order": "P13",
+      "expect": "Check permanent method IDs and compatible versions, reject a required single-platform method in a dual-target app."
+    },
+    {
+      "id": "extensions.haptics",
+      "check": "extensions",
+      "order": "P15",
+      "expect": "Dispatch both identical requests and capture both Swift or Kotlin implementation calls with actual outcomes."
+    },
+    {
+      "id": "extensions.probes",
+      "check": "extensions",
+      "order": "P15",
+      "expect": "Invoke the registered local probe and resolve the opposite-platform probe as unsupported with zero implementation calls."
+    },
+    {
+      "id": "extensions.missing-and-older-host",
+      "check": "extensions",
+      "order": "P15",
+      "expect": "Block incompatible required capabilities before execution and let optional missing capabilities resolve as unavailable."
+    },
+    {
+      "id": "extensions.denied-and-stale",
+      "check": "extensions",
+      "order": "P15",
+      "expect": "Record zero native invocations after denial and zero stale responses after shutdown."
+    },
+    {
+      "id": "web.parser",
+      "check": "web",
+      "order": "W01",
+      "expect": "Compare chunk-independent trees, encoding, malformed tables, fragment contexts, templates, pauses, reentry and replacement."
+    },
+    {
+      "id": "web.cascade",
+      "check": "web",
+      "order": "W02",
+      "expect": "Compare incremental and full style after class, custom property, sibling and :has() changes. Unchanged state incurs no extra work."
+    },
+    {
+      "id": "web.paragraph",
+      "check": "web",
+      "order": "W03",
+      "expect": "Use real measurement backends for Hangul jamo, mixed Korean and English, bidirectionality, emoji, fallback fonts, width changes, UTF-16 selection and hit tests."
+    },
+    {
+      "id": "web.geometry",
+      "check": "web",
+      "order": "W04",
+      "expect": "Verify Flexbox, Grid, display:contents, transforms, image intrinsic sizes and coordinates after rotation and layout changes."
+    },
+    {
+      "id": "web.synchronous-read",
+      "check": "web",
+      "order": "W04",
+      "expect": "Read width 200 immediately after a write, set width to the result plus 20 and observe final 220 without intermediate mount."
+    },
+    {
+      "id": "web.web-idl",
+      "check": "web",
+      "order": "W05",
+      "expect": "Verify conversions, exceptions, identity, synchronous dispatch, event loop, microtasks, mutation observers, animation frames and Worker boundaries."
+    },
+    {
+      "id": "web.modules",
+      "check": "web",
+      "order": "W05",
+      "expect": "Resolve and evaluate module graphs, dependency order and dynamic imports through real VM bindings."
+    },
+    {
+      "id": "web.react-dom-client",
+      "check": "web",
+      "order": "W06",
+      "expect": "Use pinned unmodified React DOM, test delegation, one update per input and useLayoutEffect tooltip placement before first display."
+    },
+    {
+      "id": "web.vue-client",
+      "check": "web",
+      "order": "W06",
+      "expect": "Use pinned unmodified Vue, test events, state, DOM reads and mounting."
+    },
+    {
+      "id": "web.react-dom-hydration",
+      "check": "web",
+      "order": "W06",
+      "expect": "Load server HTML and hydrate with original React DOM, preserving nodes, focus, typed input and single events and requests."
+    },
+    {
+      "id": "web.vue-hydration",
+      "check": "web",
+      "order": "W06",
+      "expect": "Load server HTML and hydrate with original Vue, preserving nodes, focus, typed input and single events and requests."
+    },
+    {
+      "id": "web.plain-pages",
+      "check": "web",
+      "order": "S08",
+      "expect": "Navigate JavaScript-free multipage content and verify text, links, forms and history."
+    },
+    {
+      "id": "web.streaming-ssr",
+      "check": "web",
+      "order": "S08",
+      "expect": "Load framework-free incremental HTML and verify script observations and presentation before EOF."
+    },
+    {
+      "id": "web.client-shell",
+      "check": "web",
+      "order": "S08",
+      "expect": "Load a client-rendered app with an empty root and distinguish script completion from visible content."
+    },
+    {
+      "id": "interaction.momentum",
+      "check": "interaction",
+      "order": "W07",
+      "expect": "Keep native inertia through prepared content while JS is busy for 200 ms."
+    },
+    {
+      "id": "interaction.pointer",
+      "check": "interaction",
+      "order": "W07",
+      "expect": "Test nested scrolling, touch-action, sticky positioning, pointer capture and cancellation, hit coordinates, tap targets, default action and asynchronous position updates."
+    },
+    {
+      "id": "interaction.hangul",
+      "check": "interaction",
+      "order": "W08",
+      "expect": "Move a Korean final consonant into the next syllable with zero lost or duplicate characters on a physical device."
+    },
+    {
+      "id": "interaction.editing",
+      "check": "interaction",
+      "order": "W08",
+      "expect": "Test deletion in the middle of text, pasting, selection, focus changes and rejection of stale controlled updates."
+    },
+    {
+      "id": "interaction.composition",
+      "check": "interaction",
+      "order": "W08",
+      "expect": "Compare composition, beforeinput and input ordering to the OS baseline and repeat controlled input in React."
+    },
+    {
+      "id": "interaction.accessibility",
+      "check": "interaction",
+      "order": "W09",
+      "expect": "Verify native names, roles, states, values, actions, traversal and focus across flattening and updates."
+    },
+    {
+      "id": "interaction.assistive-use",
+      "check": "interaction",
+      "order": "W09",
+      "expect": "Find an item, enter text and trigger an action on a physical device using VoiceOver or TalkBack."
+    },
+    {
+      "id": "interaction.haptic-observation",
+      "check": "interaction",
+      "order": "P15",
+      "expect": "On a physical device distinguish perceived vibration from API invocation and return status."
+    },
+    {
+      "id": "isolation.privilege",
+      "check": "isolation",
+      "order": "W10",
+      "expect": "Deny host APIs to remote pages, subframes and unauthorized bundles. Revoke handles on document replacement."
+    },
+    {
+      "id": "isolation.boundaries",
+      "check": "isolation",
+      "order": "W10",
+      "expect": "Separate app, origin, account and generation, including scripts in a shared realm. Verify isolation and resource limits."
+    },
+    {
+      "id": "isolation.fetch",
+      "check": "isolation",
+      "order": "W11",
+      "expect": "Test Fetch and XMLHttpRequest, redirects, request modes, cancellation, response streams, target-origin cookies and SameSite behavior."
+    },
+    {
+      "id": "isolation.transport-policy",
+      "check": "isolation",
+      "order": "W11",
+      "expect": "Verify certificate, CORS, CSP, SRI, MIME, mixed content and origin restrictions on redirects and resources."
+    },
+    {
+      "id": "isolation.data",
+      "check": "isolation",
+      "order": "W11",
+      "expect": "Verify Web Storage, IndexedDB transaction abort, cache separation and same-origin persistence across visits."
+    },
+    {
+      "id": "isolation.offline",
+      "check": "isolation",
+      "order": "W11",
+      "expect": "Exercise service worker interception, cache behavior and offline recovery without crossing origins, accounts or release boundaries."
+    },
+    {
+      "id": "isolation.navigation",
+      "check": "isolation",
+      "order": "S01",
+      "expect": "Handle fragment, redirect, GET, POST, retry, cancel, back and forward and keep the previous document until replacement commits."
+    },
+    {
+      "id": "isolation.response",
+      "check": "isolation",
+      "order": "S01",
+      "expect": "Distinguish HTML 404, no-content 204, a download and network failure, with no privilege transfers."
+    },
+    {
+      "id": "isolation.stale-work",
+      "check": "isolation",
+      "order": "S01",
+      "expect": "Cancel mid-load and reject late network, extension, timer and UI callbacks from the previous document."
+    },
+    {
+      "id": "hostTools.cli",
+      "check": "hostTools",
+      "order": "W12",
+      "expect": "Generate from a clean checkout, require no diff and run build, execution, compatibility and trace export for both platforms."
+    },
+    {
+      "id": "hostTools.react-native",
+      "check": "hostTools",
+      "order": "W12",
+      "expect": "Embed a single native document view in RN and verify shared payload, tap, reload, disposal and no RN JS mutation path."
+    },
+    {
+      "id": "hostTools.url",
+      "check": "hostTools",
+      "order": "S08",
+      "expect": "Exercise the same direct URL in the native app, CLI and React Native."
+    },
+    {
+      "id": "hostTools.entry",
+      "check": "hostTools",
+      "order": "O05",
+      "expect": "Exercise app entry and OTA controls in native, RN and CLI. Only adopt a new candidate on explicit reentry."
+    },
+    {
+      "id": "conformance.pinned-wpt",
+      "check": "conformance",
+      "order": "W13",
+      "expect": "Run all frozen WPT files, variants and subtests and record inventory, unsupported features and exclusions."
+    },
+    {
+      "id": "conformance.pinned-test262",
+      "check": "conformance",
+      "order": "W13",
+      "expect": "Run every mandatory Test262 script, strict variant and module with correct async and negative handling."
+    },
+    {
+      "id": "conformance.application",
+      "check": "conformance",
+      "order": "W13",
+      "expect": "Require every application case on each OS at the same candidate and again at the actual merge, including live and replay WordPress checks."
+    },
+    {
+      "id": "performance.latency",
+      "check": "performance",
+      "order": "W13",
+      "expect": "Measure input to presentation against matched native views. Additional latency must be at most half a measured period at p95 and one period at p99."
+    },
+    {
+      "id": "performance.memory",
+      "check": "performance",
+      "order": "W13",
+      "expect": "Improve memory growth per document against the matched WebView baseline and report jank and lost input."
+    },
+    {
+      "id": "performance.overhead",
+      "check": "performance",
+      "order": "W13",
+      "expect": "Compare incremental and full recomputation, require zero extra layout on unchanged reads and no UI round trip for ordinary DOM writes."
+    },
+    {
+      "id": "performance.counters",
+      "check": "performance",
+      "order": "W13",
+      "expect": "Report copies, allocations, visits, binding calls and framework commits separately from visual updates and actual presentation."
+    },
+    {
+      "id": "ota.signed-release",
+      "check": "ota",
+      "order": "O01",
+      "expect": "Rebuild deterministic file lists and hashes, confirm shared web payload, signed metadata, target and capability compatibility and no site dependency."
+    },
+    {
+      "id": "ota.rejected-content",
+      "check": "ota",
+      "order": "O01",
+      "expect": "Reject missing assets, invalid paths, tampering, unauthorized mappings and privilege escalation."
+    },
+    {
+      "id": "ota.interrupted-install",
+      "check": "ota",
+      "order": "O02",
+      "expect": "Exercise partial download, low storage, invalid signatures, process termination at each install stage and atomic recovery."
+    },
+    {
+      "id": "ota.leases",
+      "check": "ota",
+      "order": "O02",
+      "expect": "Keep nested navigations and lazy imports on one release across concurrent documents, app upgrades and rollback without full startup extraction or hashing."
+    },
+    {
+      "id": "ota.downgrade",
+      "check": "ota",
+      "order": "O02",
+      "expect": "Verify downgrade authorization, bad-release quarantine, compatibility, data schema rollback and release cache isolation."
+    },
+    {
+      "id": "ota.update-client",
+      "check": "ota",
+      "order": "O03",
+      "expect": "Exercise slow, failed, disconnected, 304, wrong-target, duplicate, resumed and background-terminated transfers."
+    },
+    {
+      "id": "ota.adoption",
+      "check": "ota",
+      "order": "O03",
+      "expect": "Do not reload the active page during input. Apply a verified candidate only at the next explicit entry."
+    },
+    {
+      "id": "ota.source-equivalence",
+      "check": "ota",
+      "order": "O04",
+      "expect": "Compare package and URL paths for identical response bytes and policies, preserving URLs, headers, MIME and relative resolution."
+    },
+    {
+      "id": "ota.source-isolation",
+      "check": "ota",
+      "order": "O04",
+      "expect": "Keep signed paths and privileges away from dynamic requests, remote pages and explicit URLs. Never mix in a CDN replacement."
+    },
+    {
+      "id": "ota.promote",
+      "check": "ota",
+      "order": "O05",
+      "expect": "Require both meaningful body presentation and successful initialization before promoting a candidate."
+    },
+    {
+      "id": "ota.rollback",
+      "check": "ota",
+      "order": "O05",
+      "expect": "Quarantine confirmed launch crashes and initialization failures. Revert to a compatible stable or bundled release without a retry loop."
+    },
+    {
+      "id": "ota.benign-exit",
+      "check": "ota",
+      "order": "O05",
+      "expect": "Do not demote on normal exit or backgrounding. Reenter during recovery without duplicate input or false success from a splash."
+    },
+    {
+      "id": "startup.bundled",
+      "check": "startup",
+      "order": "O06",
+      "expect": "Measure first installation with bundled content and an unreachable update server."
+    },
+    {
+      "id": "startup.stable",
+      "check": "startup",
+      "order": "O06",
+      "expect": "Measure offline reentry from verified installed assets."
+    },
+    {
+      "id": "startup.candidate",
+      "check": "startup",
+      "order": "O06",
+      "expect": "Measure the first explicit entry after staging a verified candidate."
+    },
+    {
+      "id": "startup.recovery",
+      "check": "startup",
+      "order": "O06",
+      "expect": "Measure fallback after confirmed startup failure."
+    },
+    {
+      "id": "startup.first-acquisition",
+      "check": "startup",
+      "order": "O06",
+      "expect": "Measure unavoidable initial download without a ready release."
+    },
+    {
+      "id": "startup.url-cold",
+      "check": "startup",
+      "order": "O06",
+      "expect": "Measure cold direct navigation with matched networking and cache."
+    },
+    {
+      "id": "startup.url-warm",
+      "check": "startup",
+      "order": "O06",
+      "expect": "Measure warm direct navigation with matched networking and cache."
+    },
+    {
+      "id": "startup.ready-local",
+      "check": "startup",
+      "order": "O06",
+      "expect": "Require zero critical-path update waits or downloads, zero OTA JavaScript startups and zero mixed-version loads before real first content."
+    },
+    {
+      "id": "startup.first-response",
+      "check": "startup",
+      "order": "O06",
+      "expect": "Improve p95 first meaningful content and response against equivalent local and remote WebViews. Report server and application waits and trace startup stages separately."
+    },
+    {
+      "id": "loadingOrder.chunks",
+      "check": "loadingOrder",
+      "order": "S02",
+      "expect": "Split UTF-8 Korean, comments, character references, CRLF, tags and script end tags at every byte boundary. Check BOM, headers, meta and decompression."
+    },
+    {
+      "id": "loadingOrder.insertion",
+      "check": "loadingOrder",
+      "order": "S02",
+      "expect": "Pause, resume, reenter with document.write exactly once and replace via document.open without stale effects."
+    },
+    {
+      "id": "loadingOrder.handshake",
+      "check": "loadingOrder",
+      "order": "S02",
+      "expect": "Require the early body beacon while loading before the missing tail. Fail on bounded timeout. Demonstrate cancellation before EOF."
+    },
+    {
+      "id": "loadingOrder.resources",
+      "check": "loadingOrder",
+      "order": "S03",
+      "expect": "Check discovery and resolution under base URLs, nested and redirected stylesheets, CSS import, fonts, frames and module preloads."
+    },
+    {
+      "id": "loadingOrder.responsive-images",
+      "check": "loadingOrder",
+      "order": "S03",
+      "expect": "Verify picture, sizes, srcset and failed or lazy images under viewport changes."
+    },
+    {
+      "id": "loadingOrder.blocking",
+      "check": "loadingOrder",
+      "order": "S03",
+      "expect": "Distinguish parser, script, display and load blockers with delayed and nonmatching CSS. Preserve cascade under reverse completion."
+    },
+    {
+      "id": "loadingOrder.request-reuse",
+      "check": "loadingOrder",
+      "order": "S03",
+      "expect": "Permit preload and cache reuse only when mode, policy, credentials, integrity and keys match. Verify revalidation and denial."
+    },
+    {
+      "id": "loadingOrder.parser-visibility",
+      "check": "loadingOrder",
+      "order": "S04",
+      "expect": "At a blocking classic script see 123 CSS px and no later sentinel. Inline defer is ignored."
+    },
+    {
+      "id": "loadingOrder.script-order",
+      "check": "loadingOrder",
+      "order": "S04",
+      "expect": "Execute deferred A, module and B in order between interactive and DOMContentLoaded, allowing legal async permutations and async plus defer."
+    },
+    {
+      "id": "loadingOrder.dynamic",
+      "check": "loadingOrder",
+      "order": "S04",
+      "expect": "Test dynamic async defaults, async=false execution order, inline configuration, currentScript and inert innerHTML scripts."
+    },
+    {
+      "id": "loadingOrder.modules",
+      "check": "loadingOrder",
+      "order": "S04",
+      "expect": "Exercise import maps, cyclic graphs, nomodule, dynamic import, top-level await and dependency error handling."
+    },
+    {
+      "id": "loadingOrder.failures",
+      "check": "loadingOrder",
+      "order": "S04",
+      "expect": "Exercise blocking 404, CSP, CORS, SRI, MIME, type rejection, exceptions, error events and microtasks."
+    },
+    {
+      "id": "loadingOrder.lifecycle",
+      "check": "loadingOrder",
+      "order": "S05",
+      "expect": "Observe loading, interactive, deferred completion, DOMContentLoaded, complete and load exactly once, respecting real delay reasons."
+    },
+    {
+      "id": "loadingOrder.early-display",
+      "check": "loadingOrder",
+      "order": "S05",
+      "expect": "Require real body presentation before held EOF when unblocked and no unstyled frame when CSS blocks. Verify late image and font updates."
+    },
+    {
+      "id": "loadingOrder.restoration",
+      "check": "loadingOrder",
+      "order": "S05",
+      "expect": "Verify child documents, pagehide, pageshow and bfcache without repeated initialization, stale updates or view churn."
+    },
+    {
+      "id": "loadingOrder.differential",
+      "check": "loadingOrder",
+      "order": "S07",
+      "expect": "Capture Chromium, WebKit and OS WebView references for fast, delayed, reversed, error, policy, cache and cancelled loads."
+    },
+    {
+      "id": "loadingOrder.trace-integrity",
+      "check": "loadingOrder",
+      "order": "S07",
+      "expect": "Prove deferred B completes before A in server and client timing. Reject omissions, duplicates, reversed execution, early load and stale generations."
+    },
+    {
+      "id": "wordpress.deployments",
+      "check": "wordpress",
+      "order": "S06",
+      "expect": "For each theme and layout seed the same data with pinned PHP, database, core, plugins and TLS. Verify isolation, reset and secret redaction."
+    },
+    {
+      "id": "wordpress.document",
+      "check": "wordpress",
+      "order": "S08",
+      "expect": "Record actual tags, first presentation, readable content without JS, JS-enabled interaction, native hierarchy and accessibility."
+    },
+    {
+      "id": "wordpress.navigation",
+      "check": "wordpress",
+      "order": "S08",
+      "expect": "Verify lists, posts, fragments, backlinks, forward, search, forms, redirects, permalink and media paths."
+    },
+    {
+      "id": "wordpress.dependencies",
+      "check": "wordpress",
+      "order": "S08",
+      "expect": "Verify header and footer, inline configuration, jQuery, styles, fonts, images, embeds, defer, async, modules and import maps."
+    },
+    {
+      "id": "wordpress.sessions",
+      "check": "wordpress",
+      "order": "S08",
+      "expect": "Exercise login, logout, expiration, REST and AJAX success and denial, nonces, cookie scope and isolation after session changes."
+    },
+    {
+      "id": "wordpress.interactive",
+      "check": "wordpress",
+      "order": "S08",
+      "expect": "Require one update per tap and no duplicate hydration actions. Verify partial navigation, module and style refresh and history where enabled."
+    }
+  ]
+}
