@@ -421,6 +421,31 @@ impl Document {
         }
         self.parent(node)
     }
+    /// CSSOM exposes used margins and padding. Retain percentages in the
+    /// cascade so resizing the containing block also changes later reads.
+    pub fn resolved_property(&mut self, node: NodeId, name: &str) -> PortResult<String> {
+        use crate::style::used_length;
+        let value = self.computed_style(node)?.property_value(name);
+        if !(name.starts_with("margin-") || name.starts_with("padding-")) || !value.contains('%') {
+            return Ok(value);
+        }
+        let mut width = self.viewport().width;
+        if let Some(parent) = self.layout_parent(node)? {
+            let frame = self.frame(parent)?;
+            let style = self.computed_style(parent)?;
+            let inset: f32 = [
+                "border-left-width",
+                "border-right-width",
+                "padding-left",
+                "padding-right",
+            ]
+            .into_iter()
+            .filter_map(|key| used_length(style.get(key), frame.width))
+            .sum();
+            width = (frame.width - inset).max(0.);
+        }
+        Ok(used_length(&value, width).map_or(value, |px| format!("{px}px")))
+    }
     pub fn clip_axes(&mut self, node: NodeId) -> PortResult<[bool; 2]> {
         self.node_ref(node)?;
         self.update_layout()?;

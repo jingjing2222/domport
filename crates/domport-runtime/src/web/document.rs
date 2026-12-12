@@ -159,7 +159,7 @@ pub(super) fn install<'js>(
         if !d.is_connected(id)? {
             Ok(String::new())
         } else if pseudo.is_empty() {
-            Ok(d.computed_style(id)?.property_value(&name))
+            d.resolved_property(id, &name)
         } else {
             Ok(d.pseudo_style(id, &pseudo)?.property_value(&name))
         }
