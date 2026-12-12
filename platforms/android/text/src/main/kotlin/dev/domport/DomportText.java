@@ -183,7 +183,34 @@ public final class DomportText {
                         BidiRun run = visual.getVisualRun(r);
                         int low = start + run.getStart();
                         int high = start + run.getLimit();
-                        x += map(low, high, run.isOddRun(), x, first, row);
+                        boolean reverse = run.isOddRun();
+                        // Paint measures glyph advances but Layout expands tabs.
+                        // Shape the spans on either side independently, walking
+                        // visual order even when logical offsets run backwards.
+                        if (layout.getLineContainsTab(line)) {
+                            int boundary = reverse ? high : low;
+                            for (int j = 0; j < high - low; j++) {
+                                int tab = reverse ? high - j - 1 : low + j;
+                                if (chars[tab] != '\t') continue;
+                                int from = reverse ? tab + 1 : boundary;
+                                int to = reverse ? boundary : tab;
+                                if (from < to) x += map(from, to, reverse, x, first, row);
+                                float before = layout.getPrimaryHorizontal(tab);
+                                // For a soft wrap the end offset belongs to
+                                // the next line, not to this tab's far edge.
+                                float after = tab + 1 < end || line + 1 == layout.getLineCount()
+                                    ? layout.getPrimaryHorizontal(tab + 1)
+                                    : (rtl ? width - extent : layout.getLineLeft(line) + extent);
+                                Cluster c = row[cluster(tab) - first];
+                                c.rtl = before > after;
+                                c.low = Math.min(before, after);
+                                c.high = Math.max(before, after);
+                                x = c.high;
+                                boundary = reverse ? tab : tab + 1;
+                            }
+                            if (reverse) high = boundary; else low = boundary;
+                        }
+                        if (low < high) x += map(low, high, reverse, x, first, row);
                     }
                 }
                 for (Cluster c : row) c.write(out);

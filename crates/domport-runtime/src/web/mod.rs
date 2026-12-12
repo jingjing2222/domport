@@ -214,3 +214,21 @@ impl<D: DocumentPort + 'static> Vm<D> {
         self.turn(|ctx| call(ctx, "dispatchHost", (node, kind)))
     }
 }
+
+pub(crate) fn network_hooks<'js>(ctx: &Ctx<'js>) -> JsResult<Object<'js>> {
+    Ok(ctx
+        .userdata::<Hooks>()
+        .ok_or_else(|| Exception::throw_message(ctx, "Closed document"))?
+        .0
+        .clone())
+}
+impl Vm<Document> {
+    pub(crate) fn dispatch_location_change(
+        &self,
+        old: &str,
+        new: &str,
+        pop: bool,
+    ) -> PortResult<()> {
+        self.turn(|ctx| call(ctx, "locationChange", (old, new, pop)))
+    }
+}

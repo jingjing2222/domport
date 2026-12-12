@@ -143,6 +143,54 @@ pub fn run(config: &str) -> PortResult<()> {
             assert_eq!(body["body"], "original")
         }
     }
+    for (path, expect) in [("/convert", "GET"), ("/preserve-cross", "POST")] {
+        use domport_runtime::navigation::{Action, History, Navigation};
+        let mut original = Navigation::get(&format!("{}{path}", s.first))?;
+        original.method = "POST".into();
+        original.body = b"test".to_vec();
+        original.headers = vec![
+            ("authorization".into(), "Basic fixture".into()),
+            ("content-type".into(), "text/plain".into()),
+        ];
+        let token = c.start(original.resource(id(1), 0))?;
+        let start = Instant::now();
+        let final_url = loop {
+            assert!(start.elapsed() < Duration::from_secs(8));
+            match c.poll()? {
+                Some((received, ResponsePart::Head { final_url, .. })) => {
+                    assert_eq!(token, received);
+                    break final_url;
+                }
+                None => thread::sleep(Duration::from_millis(2)),
+                other => panic!("expected navigation head, got {other:?}"),
+            }
+        };
+        let final_request = c.effective_navigation(token, Action::Push)?;
+        let mut history = History::default();
+        history.commit(id(1), final_request, &final_url)?;
+        let stored = history.traversal(0)?;
+        assert_eq!(stored.method, expect);
+        if expect == "GET" {
+            assert!(stored.body.is_empty());
+            assert!(
+                stored
+                    .headers
+                    .iter()
+                    .all(|(name, _)| name != "content-type")
+            );
+        } else {
+            assert_eq!(stored.body, b"test");
+            assert!(
+                stored
+                    .headers
+                    .iter()
+                    .all(|(name, _)| name != "authorization")
+            );
+        }
+        history.commit(id(2), Navigation::get(&s.first)?, &s.first)?;
+        assert_eq!(history.traversal(-1)?.method, expect);
+        c.cancel(token)
+    }
     send(&c, first("/loop"))?.failed("redirect");
     send(&c, first("/cleartext"))?.failed("mixed content");
     let mut duplicate = first("/echo");
@@ -453,6 +501,31 @@ fn web_fetch(s: &Site) -> PortResult<()> {
     assert_eq!(client.pump_web(&vm), Err(PortError::Stale));
     assert!(!vm.eval::<bool>("retired")?);
     assert_eq!(client.pending(), 0);
+    profile.offline(true);
+    let q = DocumentPolicy::web(id(2), &s.first, "isolated")?;
+    let restored = profile.connect(q, &s.first, vec![])?;
+    let mut nav = get(&format!("{}/restored", s.first));
+    nav.request.document = id(2);
+    nav.mode = "navigate".into();
+    nav.destination = "document".into();
+    let reply = send(&restored, nav.clone())?;
+    assert_eq!(reply.text(), "online:7");
+    let stranger = profile.connect(
+        DocumentPolicy::web(id(2), &s.first, "other")?,
+        &s.first,
+        vec![],
+    )?;
+    send(&stranger, nav.clone())?.failed("offline");
+    nav.request.url = format!("{}/restored", s.second);
+    let other = profile.connect(
+        DocumentPolicy::web(id(2), &s.second, "isolated")?,
+        &s.second,
+        vec![],
+    )?;
+    send(&other, nav)?.failed("offline");
+    println!(
+        "PASS service worker installation, interception, activation failure and offline revisit"
+    );
     println!(
         "PASS native QuickJS Fetch, XHR, streams, CORS, clone, timeout, abort and replacement"
     );

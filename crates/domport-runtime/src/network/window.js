@@ -1,4 +1,4 @@
-(function installNetwork(invoke, origin) {
+(function installNetwork(invoke, origin, dom, activation) {
   'use strict'
   const parse = JSON.parse, stringify = JSON.stringify, define = Object.defineProperty
   const requests = new Map()
@@ -158,6 +158,50 @@
   })
   const codecs=installFetch({call, requests, absolute, parse, stringify})
   installStorage({call,absolute,parse,stringify,...codecs})
+  class ServiceWorkerRegistration {
+    constructor(data){
+      this.scope=data.scope
+      this.active=Object.freeze({scriptURL:data.scriptURL,state:'activated'})
+      this.installing=this.waiting=null
+    }
+    async unregister(){return call('unregister',{scope:this.scope})}
+  }
+  const waiters=[]
+  class ServiceWorkerContainer extends EventTarget{
+    async register(script,options={}){
+      if(options.type&&options.type!=='classic')throw new TypeError('Expected classic worker')
+      const url=absolute(script),scope=options.scope==null?new URL('./',url).href:absolute(options.scope)
+      const id=call('register',{url,scope})
+      return new Promise((resolve,reject)=>requests.set(id,(kind,value)=>{
+        requests.delete(id)
+        if(kind!=='registered'){reject(new TypeError('Service worker registration failed'));return}
+        const data=parse(value),registration=new ServiceWorkerRegistration(data)
+        resolve(registration)
+        if(this.controller){
+          for(const done of waiters.splice(0))done(registration)
+          this.dispatchEvent(new Event('controllerchange'))
+        }
+      }))
+    }
+    async getRegistration(url=current()){
+      const value=call('registration',{url:absolute(url)})
+      return value?new ServiceWorkerRegistration(value):undefined
+    }
+    get controller(){
+      const data=call('registration',{url:current()})
+      return data?new ServiceWorkerRegistration(data).active:null
+    }
+    get ready(){
+      const data=call('registration',{url:current()})
+      return data?Promise.resolve(new ServiceWorkerRegistration(data)):new Promise(resolve=>waiters.push(resolve))
+    }
+  }
+  if(origin!=='null'&&(location.protocol==='https:'||['127.0.0.1','[::1]','localhost'].includes(location.hostname))){
+    Object.assign(globalThis,{ServiceWorkerRegistration,ServiceWorkerContainer})
+    Object.defineProperty(navigator,'serviceWorker',{value:new ServiceWorkerContainer()})
+  }
+  activation(dom,{call,current,absolute,navigate})
+  dom.locationChange=(oldURL,newURL,pop)=>announce(oldURL,{...active(),href:newURL},pop)
   return function deliver(id,kind,value){
     const receiver=requests.get(id)
     if(!receiver)return

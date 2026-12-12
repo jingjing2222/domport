@@ -3,7 +3,9 @@
 use crate::{
     contract::*,
     loader::HtmlLoader,
+    navigation::Navigation,
     policy::{DocumentPolicy, Resource},
+    remote::{Controller, Kind, Observation, Page, Settings},
     vm::Vm,
 };
 use domport_core::{dom::Document, layout::ImageBackend, text::NativeTextBackend};
@@ -38,8 +40,7 @@ impl Drop for Active {
 pub struct Surface {
     id: SurfaceId,
     viewport: Viewport,
-    last_generation: Generation,
-    next_request: RequestId,
+    remote: std::cell::RefCell<Controller>,
     current: Option<Active>,
     text: Option<NativeTextBackend>,
     images: Option<ImageBackend>,
@@ -53,8 +54,7 @@ impl Surface {
         Ok(Self {
             id,
             viewport,
-            last_generation: 0,
-            next_request: 1,
+            remote: std::cell::RefCell::new(Controller::new(id)),
             current: None,
             text: None,
             images: None,
@@ -68,37 +68,86 @@ impl Surface {
     }
     /// Request IDs belong to the surface, independently of which navigation commits.
     pub fn request_id(&mut self) -> PortResult<RequestId> {
-        let id = self.next_request;
-        self.next_request = id.checked_add(1).ok_or(PortError::Quota)?;
-        Ok(id)
+        self.remote.get_mut().request_id()
     }
     pub fn generation(&self) -> Option<Generation> {
-        self.current.as_ref().map(|d| d.vm.identity().generation)
-    }
-    pub fn policy(&self) -> PortResult<DocumentPolicy> {
-        let policy = &self.current.as_ref().ok_or(PortError::Closed)?.policy;
-        policy.require_live()?;
-        Ok(policy.clone())
-    }
-    pub fn vm(&self) -> PortResult<Rc<Vm<Document>>> {
         self.current
             .as_ref()
-            .map(|d| d.vm.clone())
-            .ok_or(PortError::Closed)
+            .map(|d| d.vm.identity().generation)
+            .or_else(|| self.remote.borrow().page().map(|p| p.identity().generation))
+    }
+    pub fn policy(&self) -> PortResult<DocumentPolicy> {
+        let policy = if let Some(doc) = &self.current {
+            doc.policy.clone()
+        } else {
+            self.remote
+                .borrow()
+                .page()
+                .ok_or(PortError::Closed)?
+                .policy()
+                .clone()
+        };
+        policy.require_live()?;
+        Ok(policy)
+    }
+    pub fn vm(&self) -> PortResult<Rc<Vm<Document>>> {
+        if let Some(c) = &self.current {
+            Ok(c.vm.clone())
+        } else {
+            self.remote.borrow().vm()
+        }
     }
     pub fn on_dispose(&mut self, callback: impl FnOnce() + 'static) -> PortResult<()> {
-        self.current
-            .as_mut()
-            .ok_or(PortError::Closed)?
-            .dispose
-            .push(Box::new(callback));
-        Ok(())
+        if let Some(c) = &mut self.current {
+            c.dispose.push(Box::new(callback));
+            Ok(())
+        } else {
+            self.remote.get_mut().on_dispose(callback)
+        }
+    }
+    pub fn configure_remote(&mut self, settings: Settings) -> PortResult<()> {
+        self.remote.get_mut().configure(settings)
+    }
+    pub fn load_url(&mut self, url: &str) -> PortResult<RequestId> {
+        self.remote.get_mut().start(Navigation::get(url)?, false)
+    }
+    pub fn traverse(&mut self, delta: i32) -> PortResult<RequestId> {
+        self.remote.get_mut().traverse(delta)
+    }
+    pub fn retry(&mut self) -> PortResult<RequestId> {
+        self.remote.get_mut().retry()
+    }
+    pub fn cancel(&mut self, request: RequestId) -> PortResult<()> {
+        self.remote.get_mut().cancel(request)
+    }
+    pub fn effective_url(&self) -> Option<String> {
+        self.remote.borrow().url()
+    }
+    pub fn remote_page(&self) -> Option<std::cell::Ref<'_, Page>> {
+        std::cell::Ref::filter_map(self.remote.borrow(), Controller::page).ok()
+    }
+    pub fn remote_page_mut(&mut self) -> Option<&mut Page> {
+        self.remote.get_mut().page_mut()
+    }
+    pub fn remote_step(&mut self, now: u64) -> PortResult<Observation> {
+        let event = self
+            .remote
+            .get_mut()
+            .step(now, self.viewport, self.text.as_ref())?;
+        if event.kind == Kind::Commit {
+            self.current = None
+        }
+        Ok(event)
     }
     pub fn set_text_backend(&mut self, backend: Option<NativeTextBackend>) -> PortResult<()> {
         if let Some(current) = &self.current {
             current
                 .vm
                 .with_document(|doc| doc.set_text_backend(backend.as_ref()))?;
+        }
+        if let Some(p) = self.remote.get_mut().page() {
+            p.vm()?
+                .with_document(|d| d.set_text_backend(backend.as_ref()))?
         }
         self.text = backend;
         Ok(())
@@ -120,6 +169,9 @@ impl Surface {
         if let Some(active) = &self.current {
             active.vm.with_document(|d| d.resize(viewport))?;
         }
+        if let Some(p) = self.remote.get_mut().page_mut() {
+            p.resize(viewport)?
+        }
         self.viewport = viewport;
         Ok(())
     }
@@ -131,11 +183,7 @@ impl Surface {
     ) -> PortResult<Generation> {
         // Never recycle the ID of an unsuccessful candidate. Pending tasks
         // from its initial script may already refer to it.
-        let generation = self
-            .last_generation
-            .checked_add(1)
-            .ok_or(PortError::Quota)?;
-        self.last_generation = generation;
+        let generation = self.remote.get_mut().generation_id()?;
         let mut document = create(
             DocumentId {
                 surface: self.id,
@@ -164,6 +212,7 @@ impl Surface {
         };
         prepare(&mut candidate)?;
         candidate.policy.require_live()?;
+        self.remote.get_mut().retire();
         self.current = Some(candidate);
         Ok(generation)
     }
@@ -214,15 +263,26 @@ impl Surface {
         })
     }
     pub fn click(&self, tap: Tap) -> PortResult<bool> {
+        if let Some(page) = self.remote.borrow_mut().page_mut() {
+            return page.click(tap);
+        }
         self.vm()?.click(tap)
     }
     pub fn flush(&self) -> PortResult<Option<MountBatch>> {
         let Some(active) = &self.current else {
-            return Ok(None);
+            let mut remote = self.remote.borrow_mut();
+            let now = remote.now;
+            return match remote.page_mut() {
+                Some(page) => page.render(now),
+                None => Ok(None),
+            };
         };
         active.vm.with_document(DocumentPort::flush)
     }
     pub fn ack(&self, generation: Generation, revision: Revision, applied: bool) -> PortResult<()> {
+        if let Some(page) = self.remote.borrow_mut().page_mut() {
+            return page.ack(generation, revision, applied);
+        }
         self.vm()?
             .with_document(|doc| doc.ack(generation, revision, applied))
     }

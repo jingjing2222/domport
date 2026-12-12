@@ -6,6 +6,7 @@ mod cache;
 mod cookies;
 mod exchange;
 mod security;
+mod service;
 mod transport;
 
 use crate::{
@@ -106,6 +107,7 @@ impl Profile {
         let web = bindings::State::new(policy.id(), source.clone());
         Ok(Client {
             web,
+            service: service::Manager::default(),
             policy,
             profile: self.clone(),
             source,
@@ -121,6 +123,7 @@ impl Profile {
 
 pub struct Client {
     web: bindings::State,
+    service: service::Manager,
     profile: Profile,
     policy: DocumentPolicy,
     source: Url,
@@ -223,12 +226,30 @@ impl Client {
         queue.push_back(exchange);
         Ok(id)
     }
+    /// Snapshot on the accepted Head, before End removes the exchange. The
+    /// original action survives, while body, authorization and method reflect
+    /// every redirect since the provisional request was created.
+    pub fn effective_navigation(
+        &self,
+        id: RequestId,
+        action: crate::navigation::Action,
+    ) -> PortResult<crate::navigation::Navigation> {
+        self.policy.require_live()?;
+        self.pending
+            .try_borrow()
+            .map_err(|_| PortError::Busy)?
+            .iter()
+            .find(|item| item.id() == id)
+            .ok_or(PortError::Stale)?
+            .navigation(action)
+    }
     pub fn cancel(&self, id: RequestId) {
         self.pending.borrow_mut().retain(|v| v.id() != id)
     }
     pub fn cancel_all(&self) {
         self.pending.borrow_mut().clear();
-        self.web.clear()
+        self.web.clear();
+        self.service.clear()
     }
     pub fn pending(&self) -> usize {
         self.pending.borrow().len()
