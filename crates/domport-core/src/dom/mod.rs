@@ -197,6 +197,10 @@ impl Document {
 }
 
 impl DocumentPort for Document {
+    fn root_document_node(&self) -> Option<NodeId> {
+        Some(self.document_node())
+    }
+
     fn identity(&self) -> DocumentId {
         self.id
     }
