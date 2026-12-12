@@ -410,6 +410,17 @@ impl Document {
     pub fn scroll_version(&self) -> u64 {
         self.scroll_version
     }
+    /// Only viewport-fixed views need compensation for native root scrolling.
+    /// A transformed containing block scrolls its fixed descendants normally.
+    pub fn is_viewport_fixed(&mut self, node: NodeId) -> PortResult<bool> {
+        self.node_ref(node)?;
+        self.update_layout()?;
+        Ok(self
+            .layout
+            .complex
+            .as_ref()
+            .is_some_and(|engine| engine.is_viewport_fixed(node)))
+    }
     pub fn layout_parent(&mut self, node: NodeId) -> PortResult<Option<NodeId>> {
         self.node_ref(node)?;
         self.update_layout()?;
@@ -676,6 +687,24 @@ impl Document {
         self.tree.computed.matches(self, id, text, true)
     }
 
+    fn scroll_target(&mut self, node: NodeId) -> PortResult<NodeId> {
+        self.node_ref(node)?;
+        let Ok(body) = self.body() else {
+            return Ok(node);
+        };
+        if node != body && self.document_element()? != Some(node) {
+            return Ok(node);
+        }
+        // The lightweight block path has no scrolling state. A viewport
+        // read or write needs the same extents and clamping as native scroll,
+        // including when the document has no explicit overflow declaration.
+        if self.layout.complex.is_none() {
+            self.layout.complex = Some(crate::layout::Engine::default());
+            self.invalidate(body);
+        }
+        Ok(body)
+    }
+
     fn update_layout(&mut self) -> PortResult<()> {
         self.resolve_styles(self.viewport)?;
         if self.layout.dirty() {
@@ -772,11 +801,7 @@ impl DocumentPort for Document {
             .map_or(frame, |engine| engine.bounds(node)))
     }
     fn scroll_metrics(&mut self, node: NodeId) -> PortResult<[f32; 6]> {
-        let node = if self.document_element()? == Some(node) {
-            self.body().unwrap_or(node)
-        } else {
-            node
-        };
+        let node = self.scroll_target(node)?;
         let f = self.frame(node)?;
         Ok(self
             .layout
@@ -790,12 +815,7 @@ impl DocumentPort for Document {
         if !x.is_finite() || !y.is_finite() {
             return Err(PortError::Invalid);
         }
-        self.node_ref(node)?;
-        let node = if self.document_element()? == Some(node) {
-            self.body().unwrap_or(node)
-        } else {
-            node
-        };
+        let node = self.scroll_target(node)?;
         self.update_layout()?;
         if let Some(engine) = &mut self.layout.complex {
             engine.set_scroll(node, x, y)?;

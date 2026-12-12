@@ -73,6 +73,12 @@ pub unsafe extern "C" fn dp_enable_layout(handle: DpHandle, backend: DpImageBack
     })
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn dp_enable_clipping(handle: DpHandle) -> DpStatus {
+    guard(|| with_surface(handle, |surface| surface.enable_clipping()))
+}
+const _: unsafe extern "C" fn(DpHandle) -> DpStatus = crate::abi::dp_enable_clipping;
+
 /// # Safety
 /// The caller supplies an aligned, exclusive writable output as in domport.h.
 #[unsafe(no_mangle)]

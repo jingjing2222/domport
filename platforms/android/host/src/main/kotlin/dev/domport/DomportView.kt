@@ -2,7 +2,9 @@ package dev.domport
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
 import android.os.Looper
 import android.util.AttributeSet
 import android.view.MotionEvent
@@ -18,6 +20,7 @@ import java.net.URI
 import java.nio.ByteBuffer
 
 private class FrameParams(var css: CssFrame = CssFrame(0f, 0f, 0f, 0f)) : ViewGroup.LayoutParams(0, 0) {
+    var clipping = 0
     var absoluteX = 0f
     var absoluteY = 0f
     var leftPx = 0
@@ -36,6 +39,25 @@ private class FrameParams(var css: CssFrame = CssFrame(0f, 0f, 0f, 0f)) : ViewGr
     }
 }
 
+// The geometry validator bounds absolute edges to one billion physical
+// pixels. Extend over that whole interval on a visible axis.
+private const val CLIP_LIMIT = 1_000_000_000
+internal fun applyCssClip(view: View, axes: Int) {
+    if (view is NativeBox) {
+        view.cssClipAxes = axes
+    } else if (view is ViewGroup) {
+        // Keep custom box providers on the same path, including resize.
+        view.clipChildren = false
+        view.clipToPadding = false
+        view.clipBounds = when (axes) {
+            1 -> Rect(0, -CLIP_LIMIT, view.width, CLIP_LIMIT)
+            2 -> Rect(-CLIP_LIMIT, 0, CLIP_LIMIT, view.height)
+            3 -> Rect(0, 0, view.width, view.height)
+            else -> null
+        }
+    }
+}
+
 /** CSS supplies parent-relative boxes. Snap edges, rather than rounding widths
  * independently, so adjacent fractional-width boxes share a common edge. */
 open class NativeBox @JvmOverloads constructor(
@@ -49,6 +71,31 @@ open class NativeBox @JvmOverloads constructor(
     }
     override fun dispatchTouchEvent(event: MotionEvent): Boolean = allowsTouches && super.dispatchTouchEvent(event)
     init { clipChildren = false; clipToPadding = false }
+    internal var cssClipAxes: Int = 0
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+    override fun dispatchDraw(canvas: Canvas) {
+        if (cssClipAxes == 0) {
+            super.dispatchDraw(canvas)
+            return
+        }
+        val checkpoint = canvas.save()
+        try {
+            val x = cssClipAxes and 1 != 0
+            val y = cssClipAxes and 2 != 0
+            canvas.clipRect(
+                if (x) scrollX else -CLIP_LIMIT, if (y) scrollY else -CLIP_LIMIT,
+                if (x) scrollX + width else CLIP_LIMIT, if (y) scrollY + height else CLIP_LIMIT
+            )
+            super.dispatchDraw(canvas)
+        } finally {
+            canvas.restoreToCount(checkpoint)
+        }
+    }
     override fun generateDefaultLayoutParams(): LayoutParams = FrameParams()
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         setMeasuredDimension(resolveSize(suggestedMinimumWidth, widthSpec), resolveSize(suggestedMinimumHeight, heightSpec))
@@ -70,6 +117,7 @@ open class NativeBox @JvmOverloads constructor(
             val child = getChildAt(i)
             val p = child.layoutParams as FrameParams
             child.layout(p.leftPx, p.topPx, p.leftPx + p.width, p.topPx + p.height)
+            if (p.clipping != 0 && child !is NativeBox) applyCssClip(child, p.clipping)
         }
     }
 }
@@ -277,6 +325,10 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         }
         props.image?.let { (view as ImageView).setImageBitmap(images[it]) }
         props.transform?.let { applyCssMatrix(view, it, resources.displayMetrics.density) }
+        props.clipping?.let { axes ->
+            params[id]?.clipping = axes
+            applyCssClip(view, axes)
+        }
     }
     /** Decode, validate topology and prepare native allocations before touching the tree. */
     fun applyBatch(bytes: ByteBuffer): HostEvent = applyBatch(Dpm1.decode(bytes), emptyMap())

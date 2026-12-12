@@ -222,7 +222,7 @@ unsafe fn flush(handle: DpHandle, out: *mut DpBuffer, fonts: bool) -> DpStatus {
                 return Ok(DP_EMPTY as DpStatus);
             };
             let buffer = match batch
-                .encode_for_host(surface.layout_enabled(), fonts)
+                .encode_negotiated(surface.layout_enabled(), fonts, surface.clipping_enabled())
                 .and_then(buffers::retain)
             {
                 Ok(buffer) => buffer,

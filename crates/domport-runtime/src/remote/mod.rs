@@ -5,7 +5,7 @@ mod page;
 mod restoration;
 use crate::{
     contract::*,
-    navigation::{Action, History, Navigation},
+    navigation::{Action, EntryKey, History, Navigation},
     network::{Client, Options, Profile},
     policy::DocumentPolicy,
     storage::Database,
@@ -73,6 +73,7 @@ struct Pending {
     owner: DocumentPolicy,
     client: Client,
     input: Navigation,
+    target: Option<EntryKey>,
     committed: bool,
     waiting: Option<ResponsePart>,
 }
@@ -114,7 +115,7 @@ pub(crate) struct Controller {
     pending: Option<Pending>,
     current: Option<Committed>,
     settings: Option<Settings>,
-    retry: Option<Navigation>,
+    retry: Option<(Navigation, Option<EntryKey>)>,
     events: VecDeque<Observation>,
     pub(crate) now: u64,
 }
@@ -187,6 +188,9 @@ impl Controller {
         let id = self.next_request;
         self.next_request = id.checked_add(1).ok_or(PortError::Quota)?;
         Ok(id)
+    }
+    pub(crate) fn has_allocated_generation(&self) -> bool {
+        self.generations.get() != 0
     }
     pub fn generation_id(&self) -> PortResult<Generation> {
         let id = self
@@ -295,12 +299,49 @@ impl Controller {
     }
     pub fn retry(&mut self) -> PortResult<RequestId> {
         let input = match &self.retry {
-            Some(input) => input.clone(),
+            Some((input, target)) => {
+                let mut request = input.clone();
+                if let Some(key) = target {
+                    request.action = self.history()?.resolve(key)?;
+                }
+                request
+            }
             None => self.history()?.traversal(0)?,
         };
         self.start(input, true)
     }
+    /// A fragment supersedes a queued traversal or a provisional response.
+    /// It must not stop the visible document's committed HTML stream.
+    fn cancel_provisional(&mut self) -> PortResult<()> {
+        if self.restoring.is_some() || self.pending.as_ref().is_some_and(|p| !p.committed) {
+            self.cancel(0)?;
+        }
+        Ok(())
+    }
+    fn observe_local_navigation(&mut self) -> PortResult<bool> {
+        if !self
+            .current
+            .as_ref()
+            .is_some_and(|doc| doc.client.take_local_navigation())
+        {
+            return Ok(false);
+        }
+        self.cancel_provisional()?;
+        let request = self.request_id()?;
+        let current = self.current.as_mut().ok_or(PortError::Closed)?;
+        let href = current
+            .client
+            .history()?
+            .current()
+            .ok_or(PortError::Closed)?
+            .to_string();
+        current.url = href.clone();
+        self.retry = None;
+        self.notify(request, Kind::Fragment, href, 0);
+        Ok(true)
+    }
     pub fn start(&mut self, mut input: Navigation, from_page: bool) -> PortResult<RequestId> {
+        self.observe_local_navigation()?;
         if self.events.len() > 256 {
             return Err(PortError::Quota);
         }
@@ -322,9 +363,7 @@ impl Controller {
             }
         }
         if local {
-            if self.pending.as_ref().is_some_and(|p| !p.committed) {
-                self.cancel(0)?
-            }
+            self.cancel_provisional()?;
             let current = self.current.as_mut().ok_or(PortError::Closed)?;
             let old = current.url.clone();
             current.client.restore_history(history)?;
@@ -385,6 +424,7 @@ impl Controller {
         if input.action == Action::Replace && self.current.is_none() {
             input.action = Action::Push
         }
+        let target = history.pin(&input.action)?;
         client.start_with(input.resource(owner, id), options)?;
         self.cancel(0)?;
         self.retry = None;
@@ -394,6 +434,7 @@ impl Controller {
             owner: policy,
             client,
             input,
+            target,
             committed: false,
             waiting: None,
         });
@@ -425,9 +466,25 @@ impl Controller {
                 .connect(policy.clone(), &url, headers.clone())?,
         );
         let mut history = self.history()?;
-        let effective = pending
-            .client
-            .effective_navigation(pending.id, pending.input.action.clone())?;
+        let action = match &pending.target {
+            Some(key) => match history.resolve(key) {
+                Ok(action) => action,
+                Err(PortError::Stale) => {
+                    // A push truncated the forward list or evicted the
+                    // oldest entry. Never commit over its replacement.
+                    self.notify(
+                        pending.id,
+                        Kind::Cancelled,
+                        pending.input.url.to_string(),
+                        0,
+                    );
+                    return Ok(false);
+                }
+                Err(error) => return Err(error),
+            },
+            None => pending.input.action.clone(),
+        };
+        let effective = pending.client.effective_navigation(pending.id, action)?;
         history.commit(id, effective.clone(), &url)?;
         client.restore_history(history)?;
         let host = Host {
@@ -516,11 +573,51 @@ impl Controller {
             ResponsePart::Failed(_) | ResponsePart::Cancelled => Err(PortError::Io),
         }
     }
+    fn observe_state_change(&mut self) -> PortResult<bool> {
+        let Some(doc) = &mut self.current else {
+            return Ok(false);
+        };
+        let href = doc
+            .client
+            .history()?
+            .current()
+            .map(|u| u.to_string())
+            .ok_or(PortError::Closed)?;
+        if href == doc.url {
+            return Ok(false);
+        }
+        doc.url = href.clone();
+        let request = doc.request;
+        self.notify(request, Kind::Fragment, href, 0);
+        Ok(true)
+    }
+    fn dispatch_page_navigation(&mut self) -> PortResult<bool> {
+        if self.observe_local_navigation()? {
+            return Ok(true);
+        }
+        if let Some(doc) = &self.current
+            && let Some(nav) = doc.client.take_navigation()?
+        {
+            self.start(nav, true)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
     fn advance(
         &mut self,
         viewport: Viewport,
         text: Option<&NativeTextBackend>,
     ) -> PortResult<bool> {
+        // Drain a native click before polling the former request, even if
+        // its response head became available while the event was dispatched.
+        if self.dispatch_page_navigation()? {
+            return Ok(true);
+        }
+        // A script can push an entry while the host is handling Start.
+        // Report that same-document change before resolving any traversal.
+        if self.observe_state_change()? {
+            return Ok(true);
+        }
         let mut work = false;
         if let Some(resume) = self.restoring.take() {
             self.restore_previous(resume, viewport)?;
@@ -535,7 +632,7 @@ impl Controller {
                     }
                 }
                 Err(_) => {
-                    self.retry = Some(pending.input.clone());
+                    self.retry = Some((pending.input.clone(), pending.target.clone()));
                     self.notify(pending.id, Kind::Failed, pending.input.url.to_string(), 0);
                     if pending.committed
                         && let Some(c) = &mut self.current
@@ -570,25 +667,17 @@ impl Controller {
                 self.notify(request, Kind::Commit, url, status);
                 return Ok(true);
             }
-            if let Some(nav) = doc.client.take_navigation()? {
-                self.start(nav, true)?;
-                return Ok(true);
-            }
-            let href = doc
-                .client
-                .history()?
-                .current()
-                .map(|u| u.to_string())
-                .ok_or(PortError::Closed)?;
-            if href != doc.url {
-                doc.url = href.clone();
-                let request = doc.request;
-                self.notify(request, Kind::Fragment, href, 0);
-            } else if doc.page.complete() && !doc.complete {
-                doc.complete = true;
-                let (request, url, status) = (doc.request, doc.url.clone(), doc.status);
-                self.notify(request, Kind::Complete, url, status);
-            }
+        }
+        if self.dispatch_page_navigation()? || self.observe_state_change()? {
+            return Ok(true);
+        }
+        if let Some(doc) = &mut self.current
+            && doc.page.complete()
+            && !doc.complete
+        {
+            doc.complete = true;
+            let (request, url, status) = (doc.request, doc.url.clone(), doc.status);
+            self.notify(request, Kind::Complete, url, status);
         }
         Ok(work)
     }

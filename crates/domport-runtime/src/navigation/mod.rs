@@ -6,7 +6,7 @@ use crate::{
     },
     policy::network_url,
 };
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
 use url::Url;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,8 +63,14 @@ impl Navigation {
             && self.url[..url::Position::AfterQuery] == current[..url::Position::AfterQuery]
     }
 }
+// Session history is cloned between the visible realm and a committing
+// navigation. A shared key identifies the selected entry even after the
+// cursor moves or the bounded deque evicts entries from either end.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct EntryKey(Arc<()>);
 #[derive(Clone, Debug)]
 struct Entry {
+    key: EntryKey,
     owner: DocumentId,
     request: Navigation,
     state: Option<String>,
@@ -103,6 +109,7 @@ impl History {
         };
         Self {
             entries: VecDeque::from([Entry {
+                key: EntryKey::default(),
                 owner,
                 request,
                 state: None,
@@ -128,6 +135,30 @@ impl History {
             .filter(|n| *n < self.entries.len())
             .ok_or(PortError::NotFound)
     }
+    pub(crate) fn pin(&self, action: &Action) -> PortResult<Option<EntryKey>> {
+        let delta = match action {
+            Action::Traverse(delta) => *delta,
+            Action::Reload => 0,
+            _ => return Ok(None),
+        };
+        Ok(Some(self.entries[self.target(delta)?].key.clone()))
+    }
+
+    pub(crate) fn resolve(&self, key: &EntryKey) -> PortResult<Action> {
+        let at = self
+            .entries
+            .iter()
+            .position(|e| Arc::ptr_eq(&key.0, &e.key.0))
+            .ok_or(PortError::Stale)?;
+        // History is capped at 100 entries.
+        let delta = at as i32 - self.cursor as i32;
+        Ok(if delta == 0 {
+            Action::Reload
+        } else {
+            Action::Traverse(delta)
+        })
+    }
+
     pub fn traversal(&self, delta: i32) -> PortResult<Navigation> {
         let mut request = self.entries[self.target(delta)?].request.clone();
         request.action = if delta == 0 {
@@ -165,6 +196,7 @@ impl History {
         request.url = network_url(final_url)?;
         let action = std::mem::replace(&mut request.action, Action::Push);
         let mut entry = Entry {
+            key: EntryKey::default(),
             owner: doc,
             request,
             state: None,
@@ -182,6 +214,7 @@ impl History {
                 } else {
                     self.cursor
                 };
+                entry.key = self.entries[dest].key.clone();
                 let old = self.entries[dest].owner;
                 let origin = self.entries[dest].request.url.origin();
                 // Never restore state into a different origin on a new redirect.
@@ -217,6 +250,11 @@ impl History {
         let mut request = Navigation::get(url.as_str())?;
         request.action = Action::Push;
         let entry = Entry {
+            key: if replace {
+                old.key.clone()
+            } else {
+                EntryKey::default()
+            },
             owner: doc,
             request,
             state,
@@ -226,6 +264,44 @@ impl History {
         } else {
             self.push(entry)
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinned_entries_follow_eviction_even_with_duplicate_urls() -> PortResult<()> {
+        let owner = DocumentId {
+            surface: 1,
+            generation: 1,
+        };
+        let url = network_url("https://history.test/same")?;
+        let mut history = History::new(owner, url.clone());
+        let first = history.pin(&Action::Reload)?.unwrap();
+        history.state_change(owner, url.clone(), Some("1".into()), false)?;
+        let second = history.pin(&Action::Reload)?.unwrap();
+        for i in 2..=100 {
+            history.state_change(owner, url.clone(), Some(i.to_string()), false)?;
+        }
+        assert_eq!(history.len(), 100);
+        assert_eq!(history.resolve(&first), Err(PortError::Stale));
+        assert_eq!(history.resolve(&second)?, Action::Traverse(-99));
+        let mut restored = history.clone();
+        let mut back = restored.traversal(-99)?;
+        back.action = restored.resolve(&second)?;
+        restored.commit(
+            DocumentId {
+                surface: 1,
+                generation: 2,
+            },
+            back,
+            url.as_str(),
+        )?;
+        assert_eq!(restored.state(), Some("1"));
+        assert_eq!(restored.resolve(&second)?, Action::Reload);
         Ok(())
     }
 }

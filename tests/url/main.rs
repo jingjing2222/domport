@@ -175,6 +175,119 @@ fn owners_and_traversal(site: &Site) -> PortResult<()> {
     run.idle(Duration::from_millis(35))
 }
 
+fn provisional_click_and_clock(site: &Site) -> PortResult<()> {
+    let url = |path: &str| format!("{}{}", site.base_url, path);
+    let mut run = Run {
+        surface: Surface::new(
+            23,
+            Viewport {
+                width: 360.,
+                height: 640.,
+                scale: 2.,
+            },
+        )?,
+        epoch: Instant::now(),
+        trace: vec![],
+        commits: vec![],
+    };
+    run.surface.configure_remote(Settings {
+        profile: Profile::new(Database::memory()?, "provisional")?.with_root(site.ca.as_bytes())?,
+        account: "reader".into(),
+        scripting: true,
+    })?;
+    run.surface.load_url(&url("/folder/home"))?;
+    let home = run.until(Kind::Complete)?;
+    let vm = run.surface.vm()?;
+    let first = run.surface.load_url(&url("/slow"))?;
+    assert_eq!(run.until(Kind::Start)?.request, first);
+    vm.eval::<()>("document.getElementById('fragment').click()")?;
+    assert_eq!(run.until(Kind::Cancelled)?.request, first);
+    let fragment = run.until(Kind::Fragment)?;
+    assert_eq!(fragment.generation, home.generation);
+    assert_eq!(fragment.url, url("/folder/home#marker"));
+    run.idle(Duration::from_millis(950))?;
+    assert_eq!(run.commits.len(), 1);
+
+    // Queue a new page activation only after the superseded response head
+    // is ready. The next pump must observe the newer page request first.
+    let stale = run.surface.load_url(&url("/slow"))?;
+    assert_eq!(run.until(Kind::Start)?.request, stale);
+    thread::sleep(Duration::from_millis(1100));
+    vm.eval::<()>("document.getElementById('link').click()")?;
+    assert_eq!(run.until(Kind::Cancelled)?.request, stale);
+    assert_eq!(run.until(Kind::Complete)?.url, url("/folder/next"));
+    assert_eq!(run.commits.len(), 2, "stale response replaced current page");
+    run.surface.traverse(-1)?;
+    let restored = run.until(Kind::Complete)?;
+    assert_eq!(restored.url, url("/folder/home#marker"));
+    let vm = run.surface.vm()?;
+
+    // pushState changes the reported location without navigating away from
+    // the page. It must not abort the in-progress network navigation.
+    let second = run.surface.load_url(&url("/slow"))?;
+    assert_eq!(run.until(Kind::Start)?.request, second);
+    vm.eval::<()>("history.pushState({},'', '#state')")?;
+    assert_eq!(run.until(Kind::Fragment)?.generation, restored.generation);
+    assert_eq!(run.until(Kind::Complete)?.request, second);
+
+    // The selected B entry must survive pushState on C while Back is
+    // fetching B. Reapplying the original delta would overwrite C instead.
+    run.surface.load_url(&url("/folder/next"))?;
+    run.until(Kind::Complete)?;
+    let back = run.surface.traverse(-1)?;
+    assert_eq!(run.until(Kind::Start)?.request, back);
+    run.surface
+        .vm()?
+        .eval::<()>("history.pushState(null,'', '#new')")?;
+    run.until(Kind::Fragment)?;
+    let done = run.until(Kind::Complete)?;
+    assert_eq!((done.request, done.url), (back, url("/slow")));
+    run.surface.traverse(-1)?;
+    assert_eq!(run.until(Kind::Complete)?.url, url("/folder/home#state"));
+
+    // A forward traversal can lose its selected entry entirely when the
+    // current page pushes new state. It cannot overwrite the replacement.
+    let forward = run.surface.traverse(1)?;
+    assert_eq!(run.until(Kind::Start)?.request, forward);
+    run.surface
+        .vm()?
+        .eval::<()>("history.pushState(null,'', '#truncate')")?;
+    run.until(Kind::Fragment)?;
+    assert_eq!(run.until(Kind::Cancelled)?.request, forward);
+    assert_eq!(
+        run.surface.effective_url().unwrap(),
+        url("/folder/home#truncate")
+    );
+    assert_eq!(run.surface.traverse(1), Err(PortError::NotFound));
+
+    // Mobile callers pass process-independent uptime. A ten second timer in
+    // the first response script must not be due on its registration turn.
+    run.surface.load_url(&url("/timer"))?;
+    let base = 1_234_000_000_000_000u64;
+    let start = Instant::now();
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(6));
+        let signal = run
+            .surface
+            .remote_step_with_cache(base + start.elapsed().as_nanos() as u64, true)?;
+        if signal.kind == Kind::Complete {
+            break;
+        }
+        if !signal.work {
+            thread::sleep(Duration::from_millis(2))
+        }
+    }
+    let vm = run.surface.vm()?;
+    assert!(!vm.eval::<bool>("fired")?);
+    let due = vm.next_timer_ns()?.expect("pending response timer");
+    assert!(due >= base + 10_000_000_000);
+    run.surface.remote_step_with_cache(due - 1, true)?;
+    assert!(!vm.eval::<bool>("fired")?);
+    run.surface.remote_step_with_cache(due, true)?;
+    assert!(vm.eval::<bool>("fired")?);
+    Ok(())
+}
+
 fn exercise(site: &Site) -> PortResult<()> {
     let profile =
         Profile::new(Database::memory()?, "profile-one")?.with_root(site.ca.as_bytes())?;
@@ -342,6 +455,7 @@ fn real_navigation_and_authority() {
         .unwrap();
     let result = std::panic::catch_unwind(|| {
         let site = serde_json::from_str(&line).unwrap();
+        provisional_click_and_clock(&site)?;
         owners_and_traversal(&site)?;
         exercise(&site)
     });
