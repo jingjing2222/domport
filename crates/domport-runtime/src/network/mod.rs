@@ -171,12 +171,13 @@ impl Client {
             && self.ancestors.iter().all(|a| cookies::same_site(a, url))
     }
     pub fn cookie(&self) -> PortResult<String> {
-        self.jar(&self.source)?
-            .header(&self.source, true, self.same_site(&self.source), false)
+        let url = self.document_url()?;
+        self.jar(&url)?
+            .header(&url, true, self.same_site(&url), false)
     }
     pub fn set_cookie(&self, value: &str) -> PortResult<()> {
-        self.jar(&self.source)?
-            .set(&self.source, value, true, self.same_site(&self.source))
+        let url = self.document_url()?;
+        self.jar(&url)?.set(&url, value, true, self.same_site(&url))
     }
     pub fn check_inline(
         &self,
