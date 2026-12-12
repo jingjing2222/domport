@@ -35,6 +35,13 @@ jobs:
         with:
           node-version: '24.18.0'
           package-manager-cache: false
+      - name: Restore pinned offline verification tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/manager" --ignore-scripts --no-audit --no-fund pnpm@11.17.0
+          "$RUNNER_TEMP/manager/node_modules/.bin/pnpm" install --frozen-lockfile --ignore-scripts
+          git diff --exit-code
       - name: Resolve the same-repository capture to one immutable commit
         id: proof
         shell: bash

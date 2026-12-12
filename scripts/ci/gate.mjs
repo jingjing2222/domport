@@ -35,6 +35,10 @@ for (const platform of matrix.platforms) {
 if (args.capture) assert.deepEqual(JSON.parse(artifact(input, 'manifest.json')), manifest,
   'Capture manifest mismatch')
 verifyPaired(locations, expected)
+// Resolve product validators only after the capture passes the structural
+// checks. Import code from this revision, never from the capture tree.
+const { reviewPair } = await import('../../tests/e2e/full/review.mjs')
+await reviewPair(locations, expected)
 if (args.index) writeFileSync(join(input, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n',
   { flag: 'wx', mode: 0o600 })
 console.log(args.stage, args.sha, 'validated 26 platform results, 12 WordPress cases and 24 live/replay runs')
