@@ -947,3 +947,33 @@ fn drive_restoration(config: &str) -> PortResult<()> {
         }
     }
 }
+
+#[test]
+fn strict_dynamic_trust_does_not_authorize_a_new_inline_script_body() -> PortResult<()> {
+    let mut f = Fixture::with_headers(
+        URL,
+        vec![(
+            "Content-Security-Policy".into(),
+            "script-src 'nonce-ok' 'strict-dynamic' 'unsafe-inline'".into(),
+        )],
+    )?;
+    f.feed(
+        &format!(
+            r#"{OBSERVE}<body><script>mark("parser-blocked")</script>
+        <script nonce=ok>
+        for (const [name, nonce] of [["dynamic-blocked",""],["dynamic-allowed","ok"]]) {{
+            const script = document.createElement("script")
+            if (nonce) script.setAttribute("nonce", nonce)
+            script.textContent = "mark('" + name + "')"
+            document.body.appendChild(script)
+        }}
+        </script>"#
+        ),
+        true,
+    )?;
+    let log = f.log()?;
+    assert!(log.iter().any(|s| s == "dynamic-allowed"), "{log:?}");
+    assert!(!log.iter().any(|s| s.ends_with("-blocked")), "{log:?}");
+    assert!(f.page.complete());
+    Ok(())
+}
