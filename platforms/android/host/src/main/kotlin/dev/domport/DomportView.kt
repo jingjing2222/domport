@@ -50,9 +50,16 @@ private class FrameParams(var css: CssFrame = CssFrame(0f, 0f, 0f, 0f)) : FrameL
  * height would discard the CSS extent of that child. Keep FrameLayout's
  * native placement and scroll handling, and measure both mounted edges. */
 private class MountedScrollView(context: Context) : ScrollView(context) {
+    init { clipToPadding = false }
+
     override fun measureChildWithMargins(child: View, widthSpec: Int, widthUsed: Int,
                                          heightSpec: Int, heightUsed: Int) {
-        (child.layoutParams as FrameParams).measure(child, layoutParams as FrameParams, resources.displayMetrics.density)
+        val frame = child.layoutParams as FrameParams
+        frame.measure(child, layoutParams as FrameParams, resources.displayMetrics.density)
+        // ScrollView counts padding, but ignores child margins when clamping
+        // its range. Put the signed top inset in the scrollable extent once.
+        if (paddingTop != frame.topMargin) setPadding(0, frame.topMargin, 0, 0)
+        frame.topMargin = 0
     }
 }
 

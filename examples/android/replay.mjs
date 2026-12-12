@@ -88,7 +88,8 @@ try {
   assert.deepEqual(scroll, [
     { viewport, content: [13, 12, 114, 360], nested: [4, 5, 26, 31], range: 272 },
     { viewport, content: [12, 11, 115, 361], nested: [5, 6, 25, 30], range: 272 },
-    { viewport, content: [6, 9, 140, 220], nested: [5, 6, 25, 30], range: 129 }
+    { viewport, content: [6, 9, 140, 220], nested: [5, 6, 25, 30], range: 129 },
+    { viewport, content: [-4, -7, 160, 140], nested: [5, 6, 25, 30], range: 33 }
   ])
   save('result.json', JSON.stringify({ sha, apkHash, status: 'PASS', evidence: 'trace.jsonl', engine: 'contract', provisional: true }, null, 2))
   console.log('Provisional Android ViewGroup, one object, one real input at view 2, 300 to 200 CSS px, removed', sha)

@@ -43,6 +43,7 @@ internal fun scrollGeometry(context: Context): JSONArray {
     // Change only the fractional viewport origin. Its snapped rectangle is unchanged.
     snapshot(batch(1, 1).put(3).putLong(2).frame(8f, 7f, 160f, 100f))
     snapshot(batch(2, 1).put(3).putLong(3).frame(6f, 9f, 140f, 220f))
+    snapshot(batch(3, 1).put(3).putLong(3).frame(-4f, -7f, 160f, 140f))
     surface.dispose()
     return samples
 }
