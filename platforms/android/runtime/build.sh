@@ -33,6 +33,7 @@ if [[ "${4:-default}" == "framework-fixtures" ]]; then
     sources+=(-Icrates/domport-ffi/src/frameworks tests/frameworks/android/fixture.c)
 fi
 if [[ "${4:-default}" == "performance-probe" ]]; then
+    [[ "$profile" == release && "${DOMPORT_REMOTE_TEST_CA:-0}" == 1 ]] || exit 2
     args+=(--features web-scene)
     sources+=(tests/performance/android/fixture.c)
 fi
