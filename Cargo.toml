@@ -1,5 +1,5 @@
 [workspace]
-members = ["scaffolds/domport-core", "scaffolds/domport-runtime", "scaffolds/domport-ffi"]
+members = ["scaffolds/domport-core", "crates/domport-runtime", "scaffolds/domport-ffi"]
 resolver = "3"
 
 [workspace.package]
@@ -10,7 +10,7 @@ publish = false
 
 [workspace.dependencies]
 domport-core = { path = "scaffolds/domport-core" }
-domport-runtime = { path = "scaffolds/domport-runtime" }
+domport-runtime = { path = "crates/domport-runtime" }
 rquickjs = { version = "=0.15.0", features = ["loader", "array-buffer", "bindgen", "macro"] }
 html5ever = "=0.40.1"
 encoding_rs = "=0.8.44"
