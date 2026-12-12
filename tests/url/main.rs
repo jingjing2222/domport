@@ -34,8 +34,11 @@ impl Run {
     fn tick(&mut self) -> PortResult<Observation> {
         let e = self
             .surface
-            .remote_step(self.epoch.elapsed().as_nanos() as u64)?;
+            .remote_step_with_cache(self.epoch.elapsed().as_nanos() as u64, true)?;
         if e.kind == Kind::Commit {
+            // All HTML in this fixture is no-store. Even a cache-capable host
+            // must discard the old presentation and commit a new realm.
+            assert_eq!((e.views.park, e.views.restore), (0, 0));
             assert_eq!(self.surface.generation(), Some(e.generation));
             let policy = self.surface.policy()?;
             assert_eq!(policy.realm(), Realm::Web);
