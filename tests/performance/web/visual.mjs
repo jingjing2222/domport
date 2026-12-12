@@ -21,6 +21,7 @@ const roles = {
 // individual text lines so a native control cannot benchmark an isolated tap.
 export function captureFrame({ marker, control, inventory = false }) {
   const items = []
+  const target = document.querySelector(marker)
   const color = css => {
     if (css === 'transparent') return '#00000000'
     const channels = css.match(/[\d.]+/g)?.map(Number)
@@ -70,16 +71,16 @@ export function captureFrame({ marker, control, inventory = false }) {
       i = next
     }
   }
-  function visit(el, x, y) {
+  function visit(el, x, y, frameDepth) {
     const cs = el.ownerDocument.defaultView.getComputedStyle(el)
     if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return
-    const item = visual(el, x, y)
+    const item = { ...visual(el, x, y), frameDepth, owner: frameDepth === 0 && target.contains(el) }
     const [ex, ey, ew] = item.rect
     if (collect(item.rect)) {
-      items.push({ ...item, kind: 'box' })
+      items.push({ ...item, kind: 'box', ...(el === target ? { ownerRoot: true } : {}) })
       if (el.localName === 'img') items.push({ ...item, kind: 'image', source: el.currentSrc || el.src })
       if (el.localName === 'iframe' && el.contentDocument?.documentElement) {
-        visit(el.contentDocument.documentElement, ex + el.clientLeft, ey + el.clientTop)
+        visit(el.contentDocument.documentElement, ex + el.clientLeft, ey + el.clientTop, frameDepth + 1)
       }
       if (el.localName === 'li' && cs.listStyleType === 'decimal') {
         const index = Array.from(el.parentElement.children).indexOf(el)
@@ -88,13 +89,13 @@ export function captureFrame({ marker, control, inventory = false }) {
         const canvas = el.ownerDocument.createElement('canvas').getContext('2d')
         canvas.font = marker.font || cs.font
         const width = Math.min(ew, canvas.measureText(label).width)
-        items.push({ ...item, kind: 'text', marker: true, align: 'right', text: label,
+        items.push({ ...item, kind: 'text', marker: true, owner: false, align: 'right', text: label,
           fontFamily: marker.fontFamily, color: color(marker.color),
           rect: [round(ex - width), ey, round(width), item.rect[3]] })
       }
     }
     for (const child of el.childNodes) {
-      if (child.nodeType === 1) visit(child, x, y)
+      if (child.nodeType === 1) visit(child, x, y, frameDepth)
       else if (child.nodeType === 3 && child.data.trim() && collect(item.rect)) lineNodes(child, item, x, y)
     }
   }
@@ -105,10 +106,11 @@ export function captureFrame({ marker, control, inventory = false }) {
     if (!visible(info.rect)) throw Error('Reference marker outside viewport ' + selector)
     return { ...info, selector, text }
   }
-  visit(document.documentElement, 0, 0)
+  visit(document.documentElement, 0, 0, 0)
   const projection = inventory ? {
-    content: items.filter(row => row.kind !== 'box').map(({ kind, tag, id, rect, text, source }) =>
-      ({ kind, tag, id, rect, ...(kind === 'text' ? { text } : { source }) })),
+    content: items.map(({ kind, tag, id, rect, text, source, frameDepth, owner, ownerRoot, marker }) =>
+      ({ kind, tag, id, rect, frameDepth, owner, ...(ownerRoot ? { ownerRoot } : {}),
+        ...(marker ? { marker } : {}), ...(kind === 'text' ? { text } : kind === 'image' ? { source } : {}) })),
     items: items.filter(row => visible(row.rect)),
   } : { items }
   return { ...projection, marker: read(marker), ...(control ? { tap: read(control) } : {}),

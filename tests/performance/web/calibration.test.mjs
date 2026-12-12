@@ -84,16 +84,19 @@ test('a measured trial must reuse the original input, device, fonts and WebView 
 test('each engine must show every text and image intersecting its own measured viewport', () => {
   const viewport = {width:411,height:845,scale:2.625}
   const style = {color:'#102040ff',background:'#ffffffff'}
-  const link = {kind:'text',tag:'a',id:'last',text:'More walks',rect:[8,822,96,18]}
+  const link = {owner:false,frameDepth:0,kind:'text',tag:'a',id:'last',text:'More walks',rect:[8,822,96,18]}
   const marker = {tag:'button',id:'step',text:'Step 1',selector:'#step',rect:[8,8,72,36],...style}
-  const label = {kind:'text',tag:'button',id:'step',text:'Step 1',rect:[10,10,60,18]}
-  const picture = {kind:'image',tag:'img',id:'map',sha256:digest('map'),rect:[220,810,240,54]}
+  const label = {owner:true,frameDepth:0,kind:'text',tag:'button',id:'step',text:'Step 1',rect:[10,10,60,18]}
+  const picture = {owner:false,frameDepth:0,kind:'image',tag:'img',id:'map',sha256:digest('map'),rect:[220,810,240,54]}
+  const box = {kind:'box',tag:'button',id:'step',rect:marker.rect,frameDepth:0,owner:true,ownerRoot:true}
+  const generated = {kind:'text',tag:'li',id:'',rect:[3,45,16,17],owner:false,frameDepth:0,marker:true,text:'1. '}
+  const child = {kind:'text',tag:'p',id:'',rect:[3,64,56,17],owner:false,frameDepth:1,text:'Clear skies'}
   const draw = item => ({...item,...style})
   const desktop = { viewport, marker, background:'#ffffffff',
-    content:[label,picture,link],items:[label,picture,link].map(draw) }
+    content:[box,label,generated,child,picture,link],items:[box,label,generated,child,picture,link].map(draw) }
   const actual = { ...desktop, documentScale:1, visualViewport:{width:411.04,height:845.3}, fonts:[],
-    content:[label,picture,{...link,rect:[8,855,96,18]}],items:[label,picture].map(draw) }
-  assert.equal(observedFrame(actual,desktop,viewport,[]).items.length,2)
+    content:[box,label,generated,child,picture,{...link,rect:[8,855,96,18]}],items:[box,label,generated,child,picture].map(draw) }
+  assert.equal(observedFrame(actual,desktop,viewport,[]).items.length,5)
   const faces = ['Trail Sans','Manrope'].map(family => ({
     family, bytes: 2048, sha256: digest(family), format: 'woff2'
   }))
@@ -104,23 +107,31 @@ test('each engine must show every text and image intersecting its own measured v
     assert.throws(() => observedFrame({...actual,fonts},desktop,viewport,faces))
   }
   const wrapped = { ...actual, content:[
-    {...label,text:'Step ',rect:[10,10,40,18]}, {...label,text:'1',rect:[10,28,10,18]},picture,link] }
+    box,{...label,text:'Step ',rect:[10,10,40,18]}, {...label,text:'1',rect:[10,28,10,18]},generated,child,picture,link] }
   wrapped.items = wrapped.content.map(draw)
-  assert.equal(observedFrame(wrapped,desktop,viewport,[]).items.length,4)
+  assert.equal(observedFrame(wrapped,desktop,viewport,[]).items.length,7)
   const changed = edit => {
     const copy = structuredClone(actual)
     edit(copy)
     assert.throws(() => observedFrame(copy,desktop,viewport,[]))
   }
+  changed(copy => { copy.content[1].owner = copy.items[1].owner = false })
+  changed(copy => { copy.content[2].owner = copy.items[2].owner = true })
+  changed(copy => { copy.content[3].frameDepth = copy.items[3].frameDepth = 0 })
+  changed(copy => { copy.items[0].owner = false })
+  changed(copy => { copy.items[2].marker = false })
+  changed(copy => { copy.items[3].frameDepth = 2 })
+  changed(copy => { copy.content.splice(2,1); copy.items.splice(2,1) })
+  changed(copy => { copy.content.splice(3,1); copy.items.splice(3,1) })
   changed(copy => { copy.content.pop() })
   changed(copy => { copy.content.at(-1).text = 'Different destination' })
   changed(copy => { copy.content.at(-1).rect[1] = 844.99 })
   changed(copy => { copy.items.shift() })
   changed(copy => { copy.items.pop() })
   changed(copy => { copy.items.push(draw(copy.content.at(-1))) })
-  changed(copy => { copy.content[1].sha256 = copy.items[1].sha256 = digest('different') })
+  changed(copy => { copy.content[4].sha256 = copy.items[4].sha256 = digest('different') })
   changed(copy => { copy.items[1].rect = [220,811,240,54] })
   changed(copy => { copy.content.at(-1).rect[1] = Infinity })
   changed(copy => { copy.content.at(-1).url = 'private' })
-  changed(copy => { copy.content[0].text = copy.items[0].text = 'Step 2' })
+  changed(copy => { copy.content[1].text = copy.items[1].text = 'Step 2' })
 })

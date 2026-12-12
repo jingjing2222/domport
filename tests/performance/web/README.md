@@ -40,6 +40,12 @@ frames. Streaming adds `first` before the gate opens. Each frame includes
 with kind `box`, `text` or `image`, CSS `rect` as [x, y, width, height],
 foreground `color` and `background` as #rrggbbaa, borders in TRBL order,
 direction, alignment, font family, size, weight, italic and line heights.
+Each visible item and its complete inventory entry include `frameDepth`
+(zero for the main document) and `owner`. Only the main marker's box
+carries `ownerRoot: true`. Text counts toward the marker's inner text when
+`owner` is true. Generated list numbers carry `marker: true` and
+`owner: false`. Both these labels and the child document's own text remain
+part of the independently verified image and text inventory.
 Image items name their digest. `fonts` contains the captured network font
 digests. For system or fallback families use the actual OS font digests.
 The peer must present content outside the tap area, with the same clipped

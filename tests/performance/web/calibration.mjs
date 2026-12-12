@@ -142,35 +142,54 @@ function intersects([x,y,w,h], viewport) {
   return x < viewport.width && y < viewport.height && x + w > 0 && y + h > 0
 }
 
-// The inventory comes from all laid-out text runs and images, including those
-// beyond the device's edges. Project the actual boxes against that viewport
-// before comparing either engine's scene. Joining only adjacent runs of the
-// same element permits different line breaks without dropping visible items.
+// Preserve each author's text separately from generated labels and embedded
+// documents. A line can wrap differently without changing who contributed it.
 function documentContent(frame, viewport) {
-  const { content, items } = frame
+  const { content, items, marker } = frame
   assert.ok(Array.isArray(content) && content.length && content.length <= 10000)
   const document = []
+  let label = ''
   for (const run of content) {
-    const { kind, tag, id, rect } = run
-    assert.ok(['text','image'].includes(kind))
+    const { kind, tag, id, rect, owner, frameDepth } = run
+    assert.ok(['text','image','box'].includes(kind))
     assert.equal(typeof tag, 'string')
     assert.equal(typeof id, 'string')
     assert.ok(rect.length === 4 && rect.every(Number.isFinite) && positive(rect[2]) && positive(rect[3]))
-    exact(run, ['kind','tag','id','rect', kind === 'text' ? 'text' : 'sha256'])
-    if (kind === 'image') {
+    assert.equal(typeof owner,'boolean')
+    assert.ok(Number.isSafeInteger(frameDepth) && frameDepth >= 0 && (!owner || frameDepth === 0))
+    const source = {kind,tag,id,owner,frameDepth}
+    if (Object.hasOwn(run,'marker')) {
+      assert.ok(kind === 'text' && !owner && run.marker === true)
+      source.marker = true
+    }
+    if (Object.hasOwn(run,'ownerRoot')) {
+      assert.ok(kind === 'box' && owner && run.ownerRoot === true)
+      source.ownerRoot = true
+    }
+    exact(run, [...Object.keys(source),'rect',...(kind === 'text' ? ['text'] : kind === 'image' ? ['sha256'] : [])])
+    if (kind === 'box') document.push(source)
+    else if (kind === 'image') {
       assert.match(run.sha256, hash)
-      document.push({kind, tag, id, sha256: run.sha256})
+      document.push({...source, sha256: run.sha256})
     } else {
       assert.equal(typeof run.text, 'string')
       const text = run.text.replace(/\s/g,'')
+      if (owner) label += text
       const previous = document.at(-1)
-      if (previous?.kind === kind && previous.tag === tag && previous.id === id) previous.text += text
-      else if (text) document.push({kind, tag, id, text})
+      if (previous?.kind === 'text' && previous.tag === tag && previous.id === id &&
+          previous.owner === owner && previous.frameDepth === frameDepth && previous.marker === run.marker)
+        previous.text += text
+      else if (text) document.push({...source,text})
     }
   }
+  assert.equal(label,marker.text.replace(/\s/g,''),'Main document marker lost a contributor')
+  const roots = items.filter(item=>item.ownerRoot)
+  assert.equal(roots.length,1)
+  for (const field of ['tag','id','rect','color','background']) assert.deepEqual(roots[0][field],marker[field])
   for (const item of items) assert.ok(intersects(item.rect, viewport), 'Offscreen item in visible projection')
-  const actual = items.filter(item => item.kind !== 'box').map(({kind,tag,id,rect,text,sha256}) =>
-    ({kind,tag,id,rect,...(kind === 'text' ? {text} : {sha256})}))
+  const actual = items.map(({kind,tag,id,rect,text,sha256,owner,frameDepth,ownerRoot,marker}) =>
+    ({kind,tag,id,rect,owner,frameDepth,...(ownerRoot !== undefined ? {ownerRoot} : {}),
+      ...(marker !== undefined ? {marker} : {}),...(kind === 'text' ? {text} : kind === 'image' ? {sha256} : {})}))
   const expected = content.filter(item => intersects(item.rect, viewport))
   assert.deepEqual(actual, expected, 'Visible items differ from document intersections')
   return document
