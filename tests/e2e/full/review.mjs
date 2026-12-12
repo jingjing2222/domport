@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { verify as verifyAndroidReplay } from '../../../examples/android/verify.mjs'
 import { join, resolve } from 'node:path'
 import { runArgs } from '../../../scripts/ci/lanes.mjs'
 import { artifact, fixtures, matrix, validateMatrix } from '../../harness/evidence.mjs'
@@ -26,25 +28,13 @@ export function verifyExecution(out, summary, expected) {
   assert.equal(lines.at(-1).status, 'PASS')
   stageTimes(out, summary)
 
-  const commands = new Map()
   for (const [index, row] of summary.steps.entries()) {
     assert.equal(row.required, true)
     assert.equal(row.host, lines[1 + index * 2].host)
-    const record = stepRecord(out, summary, row.id)
-    const log = artifact(out, row.evidence).toString()
-    for (const command of record.commands) assert(log.includes('$ ' + command.join(' ') + '\n'), row.id)
-    commands.set(row.id, record.commands)
+    stepRecord(out, summary, row.id)
   }
   const value = id => summary.steps.find(row => row.id === id)
-  assert.deepEqual(commands.get('toolchain'), [['pnpm', 'install', '--frozen-lockfile']])
   assert.deepEqual(value('generation').details, { repeated: 2, diff: 'clean' })
-  const cycle = [['node', 'contracts/codegen/main.mjs', 'all', '--check'],
-    ['node', 'examples/web/build.mjs', '--check']]
-  assert.deepEqual(commands.get('generation'), [...cycle, ...cycle])
-  const workspace = commands.get('workspace').map(command => command.join(' '))
-  assert(workspace.includes('cargo test --workspace --locked'))
-  assert(workspace.includes('cargo test --workspace --all-features --locked'))
-  assert(workspace.includes('cargo clippy --locked --workspace --all-targets --all-features -- -D warnings'))
   const original = summary.invocation[summary.invocation.indexOf('--out') + 1]
   assert.match(summary.invocation[0], /\/tests\/e2e\/full\/run\.mjs$/)
   assert.deepEqual(summary.invocation.slice(1), runArgs('', summary, original).slice(2))
@@ -53,16 +43,18 @@ export function verifyExecution(out, summary, expected) {
     const suite = value(id)
     if (id === 'P04' || id === 'P05') {
       assert.equal(suite.host, 'contract-' + platform)
-      assert.deepEqual(commands.get(id)[0], [entry, join(original, id)])
+      if (id === 'P04') {
+        execFileSync(process.execPath, ['examples/ios/check-replay.mjs', join(out, id), summary.sha],
+          { stdio: 'pipe', timeout: 30000 })
+      } else {
+        const raw = artifact(out, 'P05/trace.jsonl').toString().trim().split('\n')
+        verifyAndroidReplay(raw.map(line => JSON.parse(line)), summary.sha)
+      }
       continue
     }
     const target = scope === 'shared' ? 'shared' : platform
     assert.equal(suite.host, target)
-    assert(commands.get(id).length, 'Empty command list ' + id)
-    if (!entry.startsWith('@')) {
-      assert.deepEqual(commands.get(id), [runArgs(entry, { ...summary, platform: target }, join(original, id))])
-      assert.equal(suite.details.result, id + '/result.json')
-    }
+    if (!entry.startsWith('@')) assert.equal(suite.details.result, id + '/result.json')
   }
   const pointer = value('remote').details.index
   assert.deepEqual(pointer, ref(out, 'remote-checks.json'))

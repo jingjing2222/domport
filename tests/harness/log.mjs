@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { execFileSync, spawn } from 'node:child_process'
 import { digest, fixtures } from './evidence.mjs'
@@ -85,9 +85,16 @@ export class Recorder {
     this.record('step-start', { id, host })
     write('Build ' + this.summary.sha + ' · ' + host + ' · ' + id + '\n')
     try {
-      const exec = (argv, options) => {
-        row.commands.push(argv.map(scrub))
-        return command(argv, write, options)
+      const exec = async (argv, options) => {
+        const index = row.commands.push(argv.map(scrub)) - 1
+        if (this.summary.mode !== 'matrix') return command(argv, write, options)
+        // Keep exact offsets into the redacted log. A later successful
+        // cargo test cannot stand in for an empty test filter earlier on.
+        const start = statSync(log).size
+        await command(argv, write, options)
+        const bytes = readFileSync(log).subarray(start)
+        row.completions ??= []
+        row.completions.push({ index, start, length: bytes.length, sha256: digest(bytes), exit: 0 })
       }
       const details = await execute({ write, exec })
       if (details) {

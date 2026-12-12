@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, normalize } from 'node:path'
 import { artifact, digest, matrix, validateProof } from '../../harness/evidence.mjs'
+import { checkCommands } from './commands.mjs'
 
 export const read = (out, path) => JSON.parse(artifact(out, path))
 export const ref = (out, path) => ({ path, sha256: digest(artifact(out, path)) })
@@ -78,6 +79,7 @@ export function stepRecord(out, summary, id) {
   // of negative cases printed by a test.
   assert.doesNotMatch(log.toString(), /^(?:test result: .*\b[1-9]\d* ignored;|(?:ℹ |# )(?:skipped|todo|cancelled) [1-9]\d*\s*$)/m)
   const record = { id, host: row.host, commands: row.commands, log: ref(out, row.evidence) }
+  if (summary.mode === 'matrix') record.completions = checkCommands(out, summary, row)
   if (row.details?.result) {
     const target = relative(row.details.result)
     assert.equal(target, id + '/result.json')

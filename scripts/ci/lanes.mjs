@@ -30,6 +30,11 @@ const builtins = {
   '@css': ['tests/css', cargo('core', 'style::')]
 }
 
+export function builtinCommands(entry) {
+  assert(Object.hasOwn(builtins, entry), 'Unknown builtin ' + entry)
+  return builtins[entry].slice(1).map(argv => [...argv])
+}
+
 function ready(task) {
   return existsSync(builtins[task.entry]?.[0] ?? task.entry)
 }
@@ -54,7 +59,7 @@ export async function invokeTask(run, task, required = true) {
   const host = smoke ? 'development-' + platform : replay ? 'contract-' + platform : scope === 'shared' ? 'shared' : platform
   await run.step(id, host, async ({ exec }) => {
     if (entry in builtins) {
-      for (const cmd of builtins[entry].slice(1)) {
+      for (const cmd of builtinCommands(entry)) {
         if (id === 'P06') assert.ok(cmd.length > 2, 'No harness tests')
         const log = join(run.out, id + '.log')
         const offset = readFileSync(log).length
