@@ -10,15 +10,11 @@ const immutable = r => r.capture.shareable && r.method === 'GET' && !r.redirect 
 const ordered = r => r.method !== 'GET' || !!r.redirect || r.session.rest || r.session.ajax ||
   /\/wp-login\.php(?:\?|$)/.test(r.path) || /^(?:text\/html|application\/json)/.test(r.type)
 
-// The wire packet and the request which used it are two separate facts.
-// In a preload race one browser may already have a validator when another
-// still needs a body. Match both directions against the private tape.
+// Reuse is a delivery detail. All original response fields, including the
+// request's exact credential label and conditional variant, remain bound.
 function packet(row) {
-  if (!immutable(row)) return row
-  const {reused,session,capture,...wire} = row
-  const {sent,...issued} = session
-  const {request,...source} = capture
-  return {wire,issued,source}
+  const {reused,...original} = row
+  return original
 }
 
 function timeline(rows) {
@@ -76,6 +72,7 @@ export function verifyRecording(live,replay,origin) {
       const prior = originals[records[0]].capture
       assert.equal(prior.route,route)
       assert.equal(prior.conditional,conditional)
+      assert.equal(prior.request,request,'Validator variant changed credential context')
     }
     records.push(source)
     if (immutable(row)) {

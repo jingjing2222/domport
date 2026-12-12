@@ -56,10 +56,12 @@ redirects and API actions must retain their original order.
 For public assets a preload racing with an import can change which request
 already has a cached body. Replay still requires the exact validator
 variant, captured status, headers, chunks, body and origin. Compare the
-ordered requesting sessions separately for each resource. A private or
-session-varying response cannot move across sessions. Reuse is limited to
-an exhausted, immutable variant. The verifier rejects unmarked duplication,
-missing sessions, changed validator combinations and altered responses.
+ordered requesting sessions separately for each resource. Reuse is limited
+to an exhausted immutable variant in the exact same request context. This
+includes cookie order, authorization, and the REST nonce even when two
+public responses have identical bytes. The verifier rejects unmarked
+duplication, missing sessions, changed validator combinations, and altered
+responses.
 
 Each proof links a pair of recording audits, first with scripts disabled
 and then with scripts enabled. The audits count completed W11 local cache
