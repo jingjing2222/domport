@@ -99,7 +99,8 @@ impl Page {
                 matches.insert(selector.clone(), item);
             }
             Ok(json!({
-                "generation":self.identity().generation, "surface":self.identity().surface,
+                "generation":doc.presentation_id().generation, "realmGeneration":self.identity().generation,
+                "surface":self.identity().surface,
                 "request":self.request(), "revision":doc.applied_revision(),
                 "address":address(&base), "viewport":doc.viewport(), "nodes":matches,
                 "ready":format!("{:?}",self.ready_state()), "complete":self.complete(),

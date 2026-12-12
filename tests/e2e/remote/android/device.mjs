@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFile, execFileSync } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
-import { runners } from '../../../harness/evidence.mjs'
+import { androidImage } from '../../../harness/evidence.mjs'
 import { wakeEmulator } from '../../../../examples/android/window.mjs'
 import { withAndroidOrigin } from '../../../sites/wordpress/site.mjs'
 
-export function emulator(serial = process.env.ANDROID_SERIAL) {
+export function emulator(stage='local',serial = process.env.ANDROID_SERIAL) {
   assert.match(serial ?? '',/^emulator-\d+$/)
   const net = (...args) => execFileSync('adb',['-s',serial,...args],
     {timeout:15000,maxBuffer:16<<20,encoding:'utf8'}).trim()
@@ -15,9 +15,8 @@ export function emulator(serial = process.env.ANDROID_SERIAL) {
   assert.equal(prop('sys.boot_completed'),'1')
   const abi = prop('ro.product.cpu.abi')
   const osBuild = prop('ro.build.fingerprint')
-  const pin = runners.android.avdImages.find(row => row.fingerprint === osBuild &&
-    shell('wm','size').endsWith(row.screen) && shell('wm','density').endsWith(' '+row.dpi))
-  assert.ok(pin && ['arm64-v8a','x86_64'].includes(abi))
+  const pin = androidImage({stage,abi,osBuild,screen:shell('wm','size'),density:shell('wm','density')})
+  const smoke = pin.smoke === true
 
   // Keep stdin, replies, browser credentials and cookie values out of logs.
   // Device latency must never pause the loopback HTTP server.
@@ -81,11 +80,11 @@ export function emulator(serial = process.env.ANDROID_SERIAL) {
     const screenshot = () => exec(['exec-out','screencap','-p'])
     const reverse = (ports,action) => withAndroidOrigin(serial,ports,action)
     try {
-      return await use({command,start,tap,screenshot,reverse,kind,platform:'android',device:pin.model,osBuild})
+      return await use({command,start,tap,screenshot,reverse,kind,platform:'android',smoke,device:pin.model,osBuild})
     } finally {
       await run('shell','am','force-stop',pkg)
       assert.match(await run('uninstall',pkg),/Success/)
     }
   }
-  return {device:pin.model,osBuild,abi,withInstall}
+  return {smoke,device:pin.model,osBuild,abi,withInstall}
 }
