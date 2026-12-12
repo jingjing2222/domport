@@ -856,7 +856,7 @@ fn graph_for_module_imports(csp: &str) -> PortResult<Resources> {
         URL,
         vec![("content-security-policy".into(), csp.into())],
     )?;
-    Resources::for_client(policy, URL, &client)
+    Resources::for_client(policy, URL, &std::rc::Rc::new(client))
 }
 
 #[test]
@@ -893,8 +893,29 @@ fn module_import_reuse_requires_equivalent_parser_policy_and_matching_request() 
         }
     }
     let policy = DocumentPolicy::web(DOC, URL, "tests")?;
-    let client = crate::network::Client::new(policy, URL, vec![])?;
+    let client = std::rc::Rc::new(crate::network::Client::new(policy.clone(), URL, vec![])?);
     assert!(Resources::for_client(DocumentPolicy::web(DOC, URL, "tests")?, URL, &client).is_err());
+    let other = crate::network::Client::new(
+        policy.clone(),
+        URL,
+        vec![(
+            "content-security-policy".into(),
+            "script-src 'strict-dynamic'".into(),
+        )],
+    )?;
+    let mut graph = Resources::for_client(policy, URL, &client)?;
+    graph.preload(&url, "dep.js", &attrs, "module")?;
+    assert_eq!(
+        graph.submit_to(&other, |_| panic!()),
+        Err(PortError::Denied)
+    );
+    assert_eq!(
+        graph.receive_from(&other, |_, _| panic!()),
+        Err(PortError::Denied)
+    );
+    drop(client);
+    assert_eq!(graph.submit_to(&other, |_| panic!()), Err(PortError::Stale));
+    assert!(matches!(graph.next_command(), Some(Command::Start { .. })));
     for (key, value) in [
         ("crossorigin", "use-credentials"),
         ("nonce", "new"),

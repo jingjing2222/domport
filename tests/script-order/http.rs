@@ -36,7 +36,7 @@ fn live_http_order_and_csp_cover_nested_graph_credentials_and_real_integrity_che
         Default::default(),
         policy.budget().clone(),
     )?);
-    let graph = Rc::new(RefCell::new(Resources::new(policy, &url)?));
+    let graph = Rc::new(RefCell::new(Resources::for_client(policy, &url, &client)?));
     let scheduler = Scripts::new(&vm, graph.clone(), Rc::new(Authorize(client.clone())))?;
     let mut stream = DocumentStream::with_scripts(
         vm.clone(),
