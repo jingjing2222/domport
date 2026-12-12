@@ -238,6 +238,22 @@ pub(super) fn compute<'a>(
         if tag == "pre" {
             style.values.insert("white-space".into(), "pre".into());
         }
+        if matches!(tag.as_str(), "ol" | "ul" | "li") {
+            let kind = match node.attributes.get("type").map(String::as_str) {
+                Some("I") => Some("upper-roman"),
+                Some("i") => Some("lower-roman"),
+                Some("A") => Some("upper-alpha"),
+                Some("a") => Some("lower-alpha"),
+                Some("1") => Some("decimal"),
+                Some(kind @ ("disc" | "circle" | "square")) => Some(kind),
+                _ if tag == "ol" => Some("decimal"),
+                _ if tag == "ul" => Some("disc"),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                style.values.insert("list-style-type".into(), kind.into());
+            }
+        }
     }
     let mut candidates = vec![];
     for rule in matched {

@@ -50,8 +50,9 @@ impl Document {
             if size > 256 * 1024 || labels.len() + extras.len() >= 4096 {
                 return Err(PortError::Quota);
             }
-            if depth > 0 {
-                extras.push(json!({"view":id,"text":text,"frameDepth":depth,"marker":false}));
+            let marker = crate::mount::is_marker(id);
+            if depth > 0 || marker {
+                extras.push(json!({"view":id,"text":text,"frameDepth":depth,"marker":marker}));
             } else {
                 labels.insert(id, (kind, text));
             }

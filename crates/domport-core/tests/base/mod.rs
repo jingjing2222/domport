@@ -1,5 +1,6 @@
 use crate::contract::{doubles::MockMount, *};
 use crate::dom::{Document, MutationKind};
+mod list;
 
 const ID: DocumentId = DocumentId {
     surface: 7,

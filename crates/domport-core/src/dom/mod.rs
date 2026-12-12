@@ -5,6 +5,7 @@ mod attributes;
 mod controls;
 mod frames;
 mod limits;
+mod lists;
 #[cfg(feature = "web-scene")]
 mod observation;
 mod style_policy;

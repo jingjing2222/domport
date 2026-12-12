@@ -286,6 +286,26 @@ fn grid_template(value: &str, emit: &mut impl FnMut(&str, &str)) {
 pub(super) fn expand(name: &str, value: &str, mut emit: impl FnMut(&str, &str)) {
     let parts = || components(value);
     match name {
+        "list-style" => {
+            let mut kind = "disc";
+            let mut position = "outside";
+            let mut image = "none";
+            for token in parts() {
+                match token {
+                    "inherit" | "initial" | "unset" | "revert" | "revert-layer" => {
+                        kind = token;
+                        position = token;
+                        image = token;
+                    }
+                    "inside" | "outside" => position = token,
+                    _ if token.starts_with("url(") => image = token,
+                    _ => kind = token,
+                }
+            }
+            emit("list-style-type", kind);
+            emit("list-style-position", position);
+            emit("list-style-image", image);
+        }
         "margin" | "padding" | "inset" | "border-width" | "border-style" | "border-color" => {
             if let Some(values) = sides(&parts()) {
                 for (side, token) in ["top", "right", "bottom", "left"].into_iter().zip(values) {

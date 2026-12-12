@@ -7,6 +7,15 @@ mod frames;
 pub use frames::FrameScene;
 pub(crate) use frames::is_frame_id;
 
+// Local DOM handles occupy 32 bits. The exact value 2^32 belongs to a
+// displaced host root. Its remaining high-half siblings are stable marker
+// identities. A child frame prefixes the entire 33-bit local namespace.
+const MARKER: NodeId = 1 << 32;
+#[cfg(feature = "web-scene")]
+pub(crate) fn is_marker(id: NodeId) -> bool {
+    id & ((1 << frames::SHIFT) - 1) > MARKER
+}
+
 #[derive(Default)]
 pub(crate) struct MountState {
     applied: Scene,
@@ -139,6 +148,40 @@ impl Default for Scene {
 }
 
 impl Scene {
+    pub(crate) fn list_items(&self, tree: &crate::dom::Tree) -> Vec<NodeId> {
+        self.order
+            .iter()
+            .filter_map(|id| {
+                let view = &self.views[id];
+                let node = view.node?;
+                (view.kind == ViewKind::Box && tree.style(node, "display") == "list-item")
+                    .then_some(node)
+            })
+            .collect()
+    }
+
+    pub(crate) fn push_marker(&mut self, owner: NodeId, props: Props) -> PortResult<()> {
+        if owner == 0 || owner >= MARKER || !self.views.contains_key(&owner) {
+            return Err(PortError::Hierarchy);
+        }
+        let id = MARKER | owner;
+        if self.views.contains_key(&id) {
+            return Err(PortError::Hierarchy);
+        }
+        self.views.get_mut(&owner).unwrap().children.insert(0, id);
+        self.views.insert(
+            id,
+            View {
+                node: Some(owner),
+                parent: Some(owner),
+                children: vec![],
+                kind: ViewKind::Text,
+                props,
+            },
+        );
+        self.order.push(id);
+        Ok(())
+    }
     pub(crate) fn project_text(&mut self, apply: impl Fn(NodeId, &mut Props)) {
         for view in self.views.values_mut() {
             if let Some(node) = view.node

@@ -25,8 +25,9 @@ impl DocumentBackends {
     }
 }
 impl Document {
-    pub(super) fn composite_scene(&self, typography: bool) -> PortResult<Scene> {
+    pub(super) fn composite_scene(&mut self, typography: bool) -> PortResult<Scene> {
         let mut scene = self.layout.scene(&self.tree);
+        self.project_list_markers(&mut scene)?;
         // Text nodes use the computed style of their nearest element. Apply
         // the resolved foreground even without a downloadable font registry.
         scene.project_text(|node, props| {
