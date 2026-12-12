@@ -20,6 +20,7 @@ pub use modules::Execution;
 pub(crate) struct State {
     pub(crate) metadata: document::Metadata,
     pub(crate) input: RefCell<crate::pointer::InputState>,
+    pub(crate) forms: Rc<RefCell<domport_core::forms::Editors>>,
     modules: modules::Sources,
     now: Cell<u64>,
     jobs: Rc<Cell<usize>>,
@@ -39,6 +40,7 @@ impl State {
         Self {
             metadata: document::Metadata::default(),
             input: RefCell::default(),
+            forms: Rc::default(),
             modules,
             now: Cell::new(0),
             jobs,
@@ -57,6 +59,7 @@ pub(crate) fn install<'js>(
     doc: Rc<dyn Any>,
 ) -> JsResult<Function<'js>> {
     if let Ok(doc) = doc.downcast::<RefCell<Document>>() {
+        crate::forms::install(ctx, &port, &doc, &state.forms)?;
         document::install(ctx, &port, doc, &state.metadata)?;
     }
     workers::install(ctx, &port, state.modules.clone())?;
@@ -69,6 +72,7 @@ pub(crate) fn install<'js>(
         include_str!("tasks.js"),
         include_str!("workers.js"),
         include_str!("../pointer/input.js"),
+        include_str!("../forms/editing.js"),
     ] {
         let install: Function = ctx.eval(source)?;
         install.call::<_, ()>((port.clone(), dom.clone()))?;
