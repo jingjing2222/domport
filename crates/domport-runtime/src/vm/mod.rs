@@ -40,6 +40,7 @@ pub struct Vm<D: DocumentPort + 'static> {
     realm: RefCell<Option<Realm>>,
     revoked: Cell<bool>,
     entered: Cell<bool>,
+    pub(crate) web: crate::web::State,
     document: Rc<RefCell<D>>,
     id: DocumentId,
     diagnostics: Rc<RefCell<Vec<String>>>,
@@ -70,19 +71,27 @@ impl<D: DocumentPort + 'static> Vm<D> {
         let runtime = Runtime::new().map_err(exception)?;
         runtime.set_memory_limit(limits.heap_bytes);
         runtime.set_max_stack_size(limits.stack_bytes);
+        let web = crate::web::State::new(&runtime);
         let context = Context::full(&runtime).map_err(exception)?;
         let diagnostics = Rc::new(RefCell::new(vec![]));
         let reads = Rc::new(Cell::new(None));
         let dispatch = context.with(|ctx| {
-            let f = bindings::install(&ctx, document.clone(), diagnostics.clone(), reads.clone())
-                .catch(&ctx)
-                .map_err(exception)?;
+            let f = bindings::install(
+                &ctx,
+                document.clone(),
+                &web,
+                diagnostics.clone(),
+                reads.clone(),
+            )
+            .catch(&ctx)
+            .map_err(exception)?;
             Ok::<_, PortError>(Persistent::save(&ctx, f))
         })?;
         let budget = TurnBudget::install(&runtime, limits.turn_timeout);
         Ok(Self {
             revoked: Cell::new(false),
             entered: Cell::new(false),
+            web,
             realm: RefCell::new(Some(Realm {
                 dispatch,
                 context,
@@ -159,7 +168,10 @@ impl<D: DocumentPort + 'static> Vm<D> {
             self.entered.set(true);
             let _turn = realm.budget.enter();
             realm.context.with(|ctx| {
-                let result = run(&ctx).catch(&ctx).map_err(exception);
+                let result = crate::web::collect(&ctx)
+                    .and_then(|_| run(&ctx))
+                    .catch(&ctx)
+                    .map_err(exception);
                 let jobs = scheduler::checkpoint(&ctx);
                 result.and_then(|value| jobs.map(|_| value))
             })

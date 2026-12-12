@@ -1,0 +1,12 @@
+# Local dependency trees and compiler caches
+node_modules/
+/target/
+.gradle/
+.kotlin/
+.build/
+DerivedData/
+/platforms/android/**/build/
+/platforms/android/local.properties
+xcuserdata/
+*.xcuserstate
+.DS_Store

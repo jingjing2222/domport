@@ -1,7 +1,7 @@
 //! Each replacement is staged in its own VM. Failure closes the candidate
 //! and leaves the current document and its outstanding ACK intact.
 use crate::{contract::*, loader::HtmlLoader, vm::Vm};
-use domport_core::dom::Document;
+use domport_core::{dom::Document, text::NativeTextBackend};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
@@ -34,6 +34,7 @@ pub struct Surface {
     last_generation: Generation,
     next_request: RequestId,
     current: Option<Active>,
+    text: Option<NativeTextBackend>,
 }
 
 impl Surface {
@@ -47,6 +48,7 @@ impl Surface {
             last_generation: 0,
             next_request: 1,
             current: None,
+            text: None,
         })
     }
     pub fn id(&self) -> SurfaceId {
@@ -78,6 +80,15 @@ impl Surface {
             .push(Box::new(callback));
         Ok(())
     }
+    pub fn set_text_backend(&mut self, backend: Option<NativeTextBackend>) -> PortResult<()> {
+        if let Some(current) = &self.current {
+            current
+                .vm
+                .with_document(|doc| doc.set_text_backend(backend.as_ref()))?;
+        }
+        self.text = backend;
+        Ok(())
+    }
     pub fn resize(&mut self, viewport: Viewport) -> PortResult<()> {
         if !viewport.valid() {
             return Err(PortError::Invalid);
@@ -100,13 +111,16 @@ impl Surface {
             .checked_add(1)
             .ok_or(PortError::Quota)?;
         self.last_generation = generation;
-        let document = create(
+        let mut document = create(
             DocumentId {
                 surface: self.id,
                 generation,
             },
             self.viewport,
         )?;
+        if let Some(text) = &self.text {
+            document.set_text_backend(Some(text))?;
+        }
         let mut candidate = Active {
             vm: Rc::new(Vm::new(document)?),
             loader: None,
