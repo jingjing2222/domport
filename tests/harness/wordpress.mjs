@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { get } from 'node:https'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const { wordpress: pin, tls } = JSON.parse(readFileSync(
+  new URL('../../contracts/matrix/sites.json', import.meta.url)))
+
+function invoke(program, args, options = {}) {
+  const result = spawnSync(program, args, { encoding: 'utf8', timeout: 180_000, ...options })
+  if (result.status !== 0) {
+    // Do not include command arguments, stdout, compose config or credentials.
+    throw new Error(program + ' failed (' + (result.error?.code ?? result.status) + '): ' +
+      String(result.stderr || '').replace(/[a-f0-9]{48}/ig, '[redacted]').slice(-1200))
+  }
+  return result.stdout.trim()
+}
+
+function certificates(directory) {
+  const ssl = (...args) => invoke('openssl', args, { cwd: directory })
+  const req = ['req', '-newkey', 'rsa:2048', '-nodes']
+  ssl(...req, '-x509', '-days', '1', '-subj', '/CN=Domport isolated test CA',
+    '-addext', 'basicConstraints=critical,CA:TRUE', '-keyout', 'root.key', '-out', 'ca.pem')
+  ssl(...req, '-subj', '/CN=localhost', '-keyout', 'server.key', '-out', 'site.csr')
+  writeFileSync(join(directory, 'site.ext'),
+    'subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n')
+  ssl('x509', '-req', '-in', 'site.csr', '-CA', 'ca.pem', '-CAkey', 'root.key',
+    '-CAcreateserial', '-days', '1', '-extfile', 'site.ext', '-out', 'server.pem')
+  return readFileSync(join(directory, 'ca.pem'))
+}
+
+function stack() {
+  const credentials = {
+    WORDPRESS_DB_HOST: 'db', WORDPRESS_DB_NAME: 'domport', WORDPRESS_DB_USER: 'domport',
+    WORDPRESS_DB_PASSWORD: randomBytes(24).toString('hex'),
+    WORDPRESS_CONFIG_EXTRA: 'define("WP_HTTP_BLOCK_EXTERNAL", true); define("DISABLE_WP_CRON", true);'
+  }
+  const content = { environment: credentials, volumes: ['site:/var/www/html'], networks: ['data'] }
+  return {
+    networks: { data: { internal: true }, front: {} },
+    volumes: { site: {} },
+    services: {
+      db: {
+        image: pin.db, networks: ['data'],
+        environment: { MARIADB_DATABASE: 'domport', MARIADB_USER: 'domport',
+          MARIADB_PASSWORD: credentials.WORDPRESS_DB_PASSWORD,
+          MARIADB_ROOT_PASSWORD: randomBytes(24).toString('hex') },
+        healthcheck: { test: ['CMD', 'healthcheck.sh', '--connect', '--innodb_initialized'],
+          interval: '2s', timeout: '5s', retries: 40 }
+      },
+      site: {
+        image: pin.server, ...content, depends_on: { db: { condition: 'service_healthy' } },
+        healthcheck: { test: ['CMD', 'php', '-r', 'exit(is_file("wp-config.php") ? 0 : 1);'],
+          interval: '2s', timeout: '5s', retries: 40 }
+      },
+      cli: { image: pin.cli, ...content, profiles: ['tools'], user: '33:33' },
+      proxy: {
+        image: tls.proxy, networks: ['data', 'front'], depends_on: ['site'],
+        ports: ['127.0.0.1::443'],
+        volumes: ['./site.conf:/etc/nginx/conf.d/default.conf:ro',
+          './server.key:/etc/nginx/server.key:ro', './server.pem:/etc/nginx/server.pem:ro']
+      }
+    }
+  }
+}
+
+function request(url, ca) {
+  return new Promise((resolve, reject) => {
+    const req = get(url, { ca, agent: false, timeout: 15_000 }, response => {
+      const chunks = []
+      response.on('data', bytes => chunks.push(bytes))
+      response.on('error', reject)
+      response.on('end', () => resolve({ status: response.statusCode,
+        body: Buffer.concat(chunks).toString('utf8'), headers: response.headers }))
+    })
+    req.on('timeout', () => req.destroy(new Error('Timed out fetching private WordPress fixture')))
+    req.on('error', reject)
+  })
+}
+
+/** A short-lived HTTPS installation for a harness check or a controlled S06 run.
+ * Keep cookies, CA keys, generated credentials and raw Docker output out of artifacts.
+ */
+export async function withWordPress(use) {
+  const dir = mkdtempSync(join(tmpdir(), 'domport-wp-'))
+  const project = 'domport' + randomBytes(8).toString('hex')
+  const compose = (args, input) => invoke('docker',
+    ['compose', '--project-name', project, '--file', join(dir, 'site.json'), ...args], { input })
+  let started = false
+  try {
+    const ca = certificates(dir)
+    writeFileSync(join(dir, 'site.conf'), [
+      'server { listen 443 ssl; server_name localhost;',
+      'ssl_certificate /etc/nginx/server.pem; ssl_certificate_key /etc/nginx/server.key;',
+      'ssl_protocols ' + tls.protocols.join(' ') + ';',
+      'location / { proxy_pass http://site:80; proxy_set_header Host $http_host;',
+      'proxy_set_header X-Forwarded-Proto https; proxy_redirect off; } }'
+    ].join('\n'))
+    writeFileSync(join(dir, 'site.json'), JSON.stringify(stack()), { mode: 0o600 })
+    started = true
+    compose(['up', '--wait', '--wait-timeout', '120', '--detach'])
+    const address = compose(['port', 'proxy', '443'])
+    assert.match(address, /^127\.0\.0\.1:\d+$/)
+    const url = 'https://' + address + '/'
+    const cli = (args, input) => compose(['run', '-T', '--rm', '--no-deps', 'cli', 'wp', ...args], input)
+    cli(['core', 'install', '--url=' + url, '--title=Domport test site', '--admin_user=fixture',
+      '--admin_email=fixture@example.invalid', '--skip-email', '--prompt=admin_password'],
+    randomBytes(24).toString('hex') + '\n')
+    const version = cli(['core', 'version'])
+    const php = compose(['exec', '-T', 'site', 'php', '-r', 'echo PHP_VERSION;'])
+    const database = compose(['exec', '-T', 'db', 'mariadb', '--version'])
+    assert.equal(version, pin.version)
+    assert.equal(php, pin.php)
+    assert.ok(database.includes(pin.db.split(':')[1].split('@')[0]), 'Database version mismatch')
+    const origin = new URL(url).origin
+    const fetch = path => {
+      const target = new URL(path, url)
+      assert.equal(target.origin, origin, 'The fixture CA is scoped to its local origin')
+      return request(target, ca)
+    }
+    return await use({ url, ca, fetch, wp: (...args) => cli(args), version, php, database, project })
+  } finally {
+    try {
+      if (started) compose(['down', '--timeout', '5', '--volumes', '--remove-orphans'])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+}
