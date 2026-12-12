@@ -38,6 +38,19 @@ public final class TextProbe extends Instrumentation {
             if (surface() != 0) throw new AssertionError("registered paragraph did not wrap");
             return "PASS live surface two HTML replacements, synchronous width and font reads, failed provisional script, mount and ACK";
         }
+        if (input.startsWith("font-")) {
+            byte[] data = android.util.Base64.decode(input.substring(5), android.util.Base64.DEFAULT);
+            if (DomportWebFonts.install(41, "Alias", new byte[]{1, 2}) ||
+                !DomportWebFonts.install(41, "Alias", data) || DomportWebFonts.face(42, "Alias") != null)
+                throw new AssertionError("font registration or scope failure");
+            Paint text = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+            text.setTextSize(19);
+            text.setTypeface(DomportWebFonts.face(41, "alias"));
+            if (Math.abs(text.measureText("IIII") - 76) > .1) throw new AssertionError("wrong face");
+            DomportWebFonts.release(41);
+            if (DomportWebFonts.face(41, "alias") != null) throw new AssertionError("stale font");
+            return "PASS Android web font 76px, malformed, isolation and release";
+        }
         if (input.startsWith("reference-")) {
             final String text = "Ab한글0123";
             final int scale = 8;

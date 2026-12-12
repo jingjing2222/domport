@@ -112,13 +112,15 @@ public final class DomportText {
             }
             if (previous != chars.length) throw new IllegalArgumentException("incomplete boundaries");
             paint.setTextSize(size * SCALE);
-            paint.setTypeface(typeface(family));
+            paint.setTypeface(typeface(family, (int) (revision >>> 32)));
             if (!locale.isEmpty()) paint.setTextLocale(Locale.forLanguageTag(locale));
         }
 
-        private static Typeface typeface(String family) {
+        private static Typeface typeface(String family, int scope) {
             for (String raw : family.split(",")) {
                 String name = raw.trim().replace("\"", "").replace("'", "");
+                Typeface installed = DomportWebFonts.face(scope, name);
+                if (installed != null) return installed;
                 switch (name.toLowerCase(Locale.ROOT)) {
                     case "system-ui":
                     case "sans-serif": return Typeface.SANS_SERIF;

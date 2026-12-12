@@ -431,3 +431,176 @@ fn child_document_origin_visibility_message_and_native_identity_are_scoped() -> 
     assert_eq!(f.page.click(tap), Err(PortError::Stale));
     Ok(())
 }
+
+#[test]
+fn bounded_font_sources_validate_directories_before_native_registration() -> PortResult<()> {
+    let ttf = include_bytes!("fonts/square.ttf");
+    for bytes in [
+        ttf.as_slice(),
+        include_bytes!("fonts/square.woff").as_slice(),
+        include_bytes!("fonts/square.woff2").as_slice(),
+    ] {
+        let decoded = super::fonts::decode(bytes)?;
+        assert_eq!(&decoded[..4], &[0, 1, 0, 0]);
+        assert!(decoded.windows(4).any(|b| b == b"glyf"));
+        assert!(super::fonts::decode(&bytes[..bytes.len() / 2]).is_err());
+        let mut oversized = bytes.to_vec();
+        oversized[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
+        if bytes != ttf {
+            assert_eq!(super::fonts::decode(&oversized), Err(PortError::Quota))
+        }
+    }
+    let mut table = include_bytes!("fonts/square.woff").to_vec();
+    table[56..60].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert_eq!(super::fonts::decode(&table), Err(PortError::Quota));
+    let mut overlapping = ttf.to_vec();
+    let start = overlapping[20..24].to_vec();
+    overlapping[36..40].copy_from_slice(&start);
+    assert!(super::fonts::decode(&overlapping).is_err());
+    Ok(())
+}
+
+#[test]
+fn late_font_falls_back_to_valid_source_and_registry_survives_only_cached_lifetime()
+-> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/index.html"))?;
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let retired = Rc::new(RefCell::new(Vec::new()));
+    let (records, released) = (seen.clone(), retired.clone());
+    f.page.set_asset_handler(
+        Rc::new(move |id, scope, asset, bytes| {
+            let Asset::Font(face) = asset else {
+                return Err(PortError::Unsupported);
+            };
+            assert_eq!(id, DOC);
+            assert_ne!(scope, 0);
+            assert!(face.family.eq_ignore_ascii_case("Square"));
+            assert_eq!(&bytes[..4], &[0, 1, 0, 0]);
+            records.borrow_mut().push(scope);
+            Ok(())
+        }),
+        Rc::new(move |scope| released.borrow_mut().push(scope)),
+    )?;
+    f.feed(
+        r#"<!doctype html><style>
+       @font-face{font-family:Square;src:url(a.woff2),url(b.woff2)}
+       p{font-family:Square,serif;font-size:19px}
+       </style><body><p>IIII</p>"#,
+        true,
+    )?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/a.woff2"))
+    })?;
+    f.commit()?;
+    server.send("/a.woff2", 200, "Content-Type: font/woff2\r\n", b"invalid");
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/b.woff2"))
+    })?;
+    assert!(seen.borrow().is_empty());
+    server.send(
+        "/b.woff2",
+        200,
+        "Content-Type: font/woff2\r\n",
+        include_bytes!("fonts/square.woff2"),
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(!seen.borrow().is_empty() && f.page.complete())
+    })?;
+    assert_eq!(seen.borrow().len(), 1);
+    if let Some(late) = f.render()? {
+        assert!(
+            late.ops
+                .iter()
+                .all(|op| matches!(op, MountOp::Update { .. }))
+        );
+        f.page.ack(late.generation, late.revision, true)?;
+    }
+    f.page.hide(true, f.time)?;
+    assert!(retired.borrow().is_empty());
+    f.page.restore(f.time + 10000)?;
+    f.page.close();
+    f.page.close();
+    assert_eq!(*retired.borrow(), *seen.borrow());
+    Ok(())
+}
+
+#[test]
+fn navigation_requested_during_a_parser_turn_is_forwarded_only_once() -> PortResult<()> {
+    let mut f = Fixture::new(URL)?;
+    f.feed("<body><script>location.assign('/from-page')</script>", true)?;
+    let nav = f.page.take_navigation()?.unwrap();
+    assert_eq!(nav.url.as_str(), "https://fixture.test/from-page");
+    assert_eq!(nav.method, "GET");
+    assert!(f.page.take_navigation()?.is_none());
+    Ok(())
+}
+
+#[test]
+fn policy_filters_first_base_and_local_frames_before_script_execution() -> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::with_headers(
+        &server.url("/dir/index.html"),
+        vec![(
+            "Content-Security-Policy".into(),
+            "base-uri 'none'; frame-src 'none'; script-src 'nonce-ok'; style-src 'nonce-ok'".into(),
+        )],
+    )?;
+    f.feed(r#"<base href="/denied/"><link rel=stylesheet nonce="ok" title="a" title="b" href="dup.css">
+        <body><iframe src="data:text/html,&lt;button&gt;bad&lt;/button&gt;"></iframe>
+        <iframe srcdoc="&lt;script&gt;parent.postMessage('should not run','*')&lt;/script&gt;&lt;button&gt;child&lt;/button&gt;"></iframe>
+        <script nonce=ok>globalThis.messages=[];addEventListener('message',e=>messages.push(e.data))</script>
+        <img src="icon.png">"#,true)?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/dir/icon.png"))
+    })?;
+    assert_eq!(f.page.graph.borrow().base().path(), "/dir/index.html");
+    assert!(!server.requested("/dir/dup.css"));
+    server.send("/dir/icon.png", 200, "Content-Type: image/png\r\n", PIXEL);
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.complete())
+    })?;
+    assert_eq!(f.page.children.len(), 1);
+    assert!(f.page.vm()?.eval::<bool>("messages.length===0")?);
+    Ok(())
+}
+
+#[test]
+fn viewport_activates_only_intersecting_lazy_items_and_body_removal_clears_the_scene()
+-> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/doc"))?;
+    f.feed(
+        r#"<body><button>previous</button>
+        <img style="display:block;width:32px;height:16px" loading=lazy src="visible.png">
+        <div style="height:900px"></div>
+        <img style="display:block;width:32px;height:16px" loading=lazy src="below.png">"#,
+        true,
+    )?;
+    assert!(f.page.complete());
+    assert_eq!(f.page.graph.borrow().pending().lazy, 2);
+    let first = f.commit()?;
+    let previous = view(&first, "previous");
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/visible.png"))
+    })?;
+    assert!(!server.requested("/below.png"));
+    assert_eq!(f.page.graph.borrow().pending().lazy, 1);
+    server.send("/visible.png", 200, "Content-Type: image/png\r\n", PIXEL);
+    f.page.vm()?.eval::<()>("document.body.remove()")?;
+    f.drain()?;
+    let removal = f.commit()?;
+    assert!(
+        removal
+            .ops
+            .iter()
+            .any(|op| matches!(op,MountOp::Destroy{id} if *id==previous))
+    );
+    Ok(())
+}

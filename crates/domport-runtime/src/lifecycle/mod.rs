@@ -1,6 +1,7 @@
 //! A Page, including all its child browsing contexts, lives on one document
 //! thread. Network delivery, script tasks, rendering opportunities and native
 //! presentation acknowledgments are four separate entry points.
+mod fonts;
 mod frames;
 mod messages;
 mod realm;
@@ -102,6 +103,7 @@ pub struct Page {
     dcl: bool,
     submitted: Option<Revision>,
     blocked: bool,
+    displayed: bool,
     closed: bool,
     trace: VecDeque<Trace>,
     sequence: u64,
@@ -139,6 +141,8 @@ impl Page {
             assets: Default::default(),
         });
         let realm = Rc::new(Realm {
+            fonts: fonts::Fonts::new()?,
+            retired: Default::default(),
             endpoint: Endpoint::new(policy.clone(), None),
             policy,
             client,
@@ -177,6 +181,7 @@ impl Page {
             dcl: false,
             submitted: None,
             blocked: false,
+            displayed: false,
             closed: false,
             trace: Default::default(),
             sequence: 0,
@@ -187,9 +192,22 @@ impl Page {
     /// The synchronous handler returns only after the platform accepted a font
     /// or CSS image. It must copy any data it wants to retain and must not call
     /// back into this page or block waiting for the UI thread.
-    pub fn set_asset_handler(&mut self, handler: Rc<AssetHandler>) -> PortResult<()> {
+    /// Scope numbers are unique for the process lifetime. The release callback
+    /// runs on this same document thread once per retired scope. Freezing a
+    /// cached page does not retire its fonts. Install once before delivery.
+    pub fn set_asset_handler(
+        &mut self,
+        handler: Rc<AssetHandler>,
+        release: Rc<dyn Fn(u32)>,
+    ) -> PortResult<()> {
         self.check()?;
-        self.realm.host.assets.replace(Some(handler));
+        if self.realm.host.assets.borrow().is_some() {
+            return Err(PortError::Busy);
+        }
+        self.realm.host.assets.replace(Some(realm::AssetHandlers {
+            install: handler,
+            release,
+        }));
         Ok(())
     }
     pub fn identity(&self) -> DocumentId {
@@ -217,6 +235,12 @@ impl Page {
     pub fn vm(&self) -> PortResult<Rc<Vm<Document>>> {
         self.active()?;
         Ok(self.stream.vm().clone())
+    }
+    /// Hand pending top-level requests to the surface's navigation owner.
+    /// Child requests cannot be mistaken for a top-level history mutation.
+    pub fn take_navigation(&self) -> PortResult<Option<crate::navigation::Navigation>> {
+        self.active()?;
+        self.realm.client.take_navigation()
     }
     pub fn take_trace(&mut self) -> Vec<Trace> {
         self.trace.drain(..).collect()
@@ -293,6 +317,7 @@ impl Page {
         self.ready = ReadyState::Loading;
         self.dcl = false;
         self.blocked = false;
+        self.displayed = false;
         self.submitted = None;
         self.clock.elapsed = 0;
         self.note(Event::Replaced);
@@ -408,14 +433,10 @@ impl Page {
                     .outcome(ticket)
                     .ok_or(PortError::Stale)?;
                 let result = outcome.and_then(|response| {
-                    let handler = self
-                        .realm
-                        .host
-                        .assets
-                        .borrow()
-                        .clone()
-                        .ok_or(PortError::Unsupported)?;
-                    handler(self.identity(), &asset, &response).map_err(Into::into)
+                    self.realm
+                        .fonts
+                        .install(&self.realm, &asset, response.bytes())
+                        .map_err(Into::into)
                 });
                 self.stream.vm().with_document(|doc| {
                     self.graph.borrow_mut().finish_asset(doc, ticket, result)
@@ -517,7 +538,7 @@ impl Page {
             Err(PortError::NotFound) => Ok(false),
             Err(e) => Err(e),
         })?;
-        if !has_body {
+        if !has_body && !self.displayed {
             return Ok(false);
         }
         if self.graph.borrow().pending().render != 0 {
@@ -533,7 +554,32 @@ impl Page {
         if self.stream.replacement_pending() || self.graph.borrow().pending().render != 0 {
             return Ok(false);
         }
+        let lazy = self.graph.borrow().lazy_nodes();
+        if !lazy.is_empty() {
+            let viewport = self.realm.viewport.get();
+            let mut graph = self.graph.borrow_mut();
+            vm.with_document(|doc| {
+                for node in lazy {
+                    if !doc.is_connected(node)? {
+                        continue;
+                    }
+                    let frame = doc.bounding_rect(node)?;
+                    if frame.x < viewport.width
+                        && frame.y < viewport.height
+                        && frame.x + frame.width >= 0.
+                        && frame.y + frame.height >= 0.
+                        && doc.computed(node, "display", viewport)? != "none"
+                    {
+                        graph.activate_lazy(node)?;
+                    }
+                }
+                Ok(())
+            })?;
+            drop(graph);
+            self.refresh()?;
+        }
         self.render_children(monotonic_ns)?;
+        self.displayed = has_body;
         Ok(true)
     }
     pub fn render(&mut self, monotonic_ns: u64) -> PortResult<Option<MountBatch>> {
@@ -567,10 +613,9 @@ impl Page {
         }
         self.closed = true;
         self.children.clear();
-        self.realm.client.cancel_all();
         let _ = self.stream.cancel(self.identity(), self.request());
         self.scripts.close();
-        self.realm.policy.close();
+        self.realm.retire();
         self.note(Event::Closed)
     }
 }

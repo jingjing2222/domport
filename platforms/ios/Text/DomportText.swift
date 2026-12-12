@@ -118,6 +118,7 @@ public enum DomportText {
         func font() throws -> CTFont {
             for candidate in family.split(separator: ",") {
                 let name = candidate.trimmingCharacters(in: CharacterSet(charactersIn: " \"'\t"))
+                if let web = DomportWebFonts.font(scope: revision.1, family: name, size: size) { return web }
                 switch name.lowercased() {
                 case "system-ui", "sans-serif":
                     if let font = CTFontCreateUIFontForLanguage(.system, size, locale as CFString) { return font }

@@ -3,12 +3,17 @@ use crate::scripts::{InlineScript, NewRealm, ScriptPolicy};
 use domport_core::dom::{DocumentBackends, InlineKind};
 use messages::Endpoint;
 
-pub type AssetHandler = dyn Fn(DocumentId, &Asset, &Response) -> PortResult<()>;
+pub type AssetHandler = dyn Fn(DocumentId, u32, &Asset, &[u8]) -> PortResult<()>;
+#[derive(Clone)]
+pub(super) struct AssetHandlers {
+    pub install: Rc<AssetHandler>,
+    pub release: Rc<dyn Fn(u32)>,
+}
 pub(super) struct HostState {
     pub backends: DocumentBackends,
     pub generations: Rc<Cell<Generation>>,
     pub native_scroll: bool,
-    pub assets: RefCell<Option<Rc<AssetHandler>>>,
+    pub assets: RefCell<Option<AssetHandlers>>,
 }
 impl HostState {
     pub fn allocate(&self, parent: DocumentId) -> PortResult<DocumentId> {
@@ -25,6 +30,8 @@ impl HostState {
     }
 }
 pub(super) struct Realm {
+    pub fonts: fonts::Fonts,
+    pub retired: Cell<bool>,
     pub policy: DocumentPolicy,
     pub client: Rc<Client>,
     pub request: RequestId,
@@ -45,6 +52,12 @@ impl Realm {
             .backends
             .empty(self.policy.id(), self.viewport.get())?;
         doc.set_native_scroll(self.host.native_scroll)?;
+        let owner = Rc::downgrade(self);
+        doc.set_reference_policy(move |destination, url| {
+            owner
+                .upgrade()
+                .is_some_and(|r| r.client.check_reference(destination, url).is_ok())
+        })?;
         let owner = Rc::downgrade(self);
         doc.set_style_policy(move |s| {
             let Some(owner) = owner.upgrade() else {
@@ -84,6 +97,7 @@ impl Realm {
             self.policy.clone(),
             &self.url,
         )?));
+        resources.borrow_mut().set_font_scope(self.fonts.scope)?;
         Ok(NewRealm {
             vm,
             resources,
@@ -92,6 +106,13 @@ impl Realm {
         })
     }
     pub fn retire(&self) {
+        if self.retired.replace(true) {
+            return;
+        }
+        if let Some(handlers) = self.host.assets.borrow().as_ref() {
+            (handlers.release)(self.fonts.scope)
+        }
+        self.fonts.release();
         self.client.cancel_all();
         self.policy.close();
     }
@@ -129,6 +150,8 @@ impl ScriptPolicy for Realm {
             .client
             .fork(policy.clone(), url, self.headers.clone())?;
         let realm = Rc::new(Realm {
+            fonts: fonts::Fonts::new()?,
+            retired: Default::default(),
             endpoint: Endpoint::new(policy.clone(), None),
             policy,
             client: Rc::new(client),

@@ -295,7 +295,9 @@ impl StyleEngine {
             if tag == "base" {
                 if !has_base && let Some(href) = node.attributes.get("href") {
                     has_base = true;
-                    if let Ok(url) = Url::options().base_url(self.base.as_ref()).parse(href) {
+                    if let Ok(url) = Url::options().base_url(self.base.as_ref()).parse(href)
+                        && doc.allow_reference("base", url.as_str())
+                    {
                         base = Some(url)
                     }
                 }

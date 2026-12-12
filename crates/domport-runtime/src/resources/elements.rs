@@ -125,6 +125,9 @@ impl Element {
                             .get(..5)
                             .is_some_and(|v| v.eq_ignore_ascii_case("data:"))
                     {
+                        if !srcdoc && !doc.allow_reference("iframe", &p.href) {
+                            return Err(PortError::Denied);
+                        }
                         let (url, mime, bytes) = frame::inline(&p.href, srcdoc)?;
                         let ticket = fetches.local_frame(url, mime, bytes, !p.lazy())?;
                         fetches.associate(ticket, node);
@@ -410,6 +413,9 @@ fn plan(
     Ok(Some(Plan {
         attrs: {
             let mut relevant = relevant(attrs, &kind);
+            if tag == "link" && doc.duplicate_sheet_attributes(node.id) {
+                relevant.remove("nonce");
+            }
             if tag == "iframe" && attrs.contains_key("srcdoc") {
                 relevant.insert("srcdoc".into(), String::new());
             }
@@ -449,6 +455,7 @@ impl Resources {
                 found_base = true;
                 if let Ok(url) = self.url.join(href)
                     && network_url(url.as_str()).is_ok()
+                    && doc.allow_reference("base", url.as_str())
                 {
                     base = url
                 }
