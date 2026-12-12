@@ -1,5 +1,46 @@
 use super::*;
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+
+/// Each immutable range covers the value before and after one parser append.
+/// A run of N character tokens requires linear storage. Materialize snapshots
+/// only for observers that request characterDataOldValue.
+#[derive(Clone)]
+pub struct TextAppend {
+    history: Rc<RefCell<String>>,
+    start: usize,
+    end: usize,
+}
+
+impl TextAppend {
+    pub fn old_value(&self) -> String {
+        self.history.borrow()[..self.start].to_owned()
+    }
+
+    pub fn value(&self) -> String {
+        self.history.borrow()[..self.end].to_owned()
+    }
+
+    pub fn appended(&self) -> String {
+        self.history.borrow()[self.start..self.end].to_owned()
+    }
+}
+
+impl std::fmt::Debug for TextAppend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextAppend")
+            .field("bytes", &(self.start..self.end))
+            .finish()
+    }
+}
+
+impl PartialEq for TextAppend {
+    fn eq(&self, other: &Self) -> bool {
+        self.start == other.start
+            && self.end == other.end
+            && self.history.borrow()[..self.end] == other.history.borrow()[..other.end]
+    }
+}
+impl Eq for TextAppend {}
 
 impl Document {
     pub fn document_node(&self) -> NodeId {
@@ -134,7 +175,7 @@ impl Document {
         }
     }
 
-    pub(super) fn allocate(&mut self, kind: NodeKind) -> PortResult<NodeId> {
+    pub(crate) fn allocate(&mut self, kind: NodeKind) -> PortResult<NodeId> {
         self.check()?;
         if self.next_id >= HEAD {
             return Err(PortError::Quota);
@@ -198,6 +239,54 @@ impl Document {
                 value,
             },
         );
+    }
+
+    /// Tokenized names need not be valid input to createElement/setAttribute.
+    /// Preserve foreign attribute case after the HTML tree builder adjusts it.
+    pub(crate) fn parsed_attribute(
+        &mut self,
+        id: NodeId,
+        name: String,
+        value: String,
+    ) -> PortResult<()> {
+        self.require_element(id)?;
+        if name == "style" {
+            self.tree.styles.insert(id, Declarations::parse(&value));
+        }
+        self.store_attribute(id, name, Some(value));
+        Ok(())
+    }
+
+    pub(crate) fn append_parser_text(&mut self, id: NodeId, value: &str) -> PortResult<()> {
+        self.check()?;
+        let node = self.tree.nodes.get_mut(&id).ok_or(PortError::NotFound)?;
+        let NodeKind::Text(text) = &mut node.kind else {
+            return Err(PortError::Invalid);
+        };
+        if value.is_empty() {
+            return Ok(());
+        }
+        let history = match self.mutations.last() {
+            Some(Mutation {
+                target,
+                kind: MutationKind::CharacterDataAppend(change),
+                ..
+            }) if *target == id => change.history.clone(),
+            _ => Rc::new(RefCell::new(text.clone())),
+        };
+        let start = text.len();
+        history.borrow_mut().push_str(value);
+        text.push_str(value);
+        let end = text.len();
+        self.record(
+            id,
+            MutationKind::CharacterDataAppend(TextAppend {
+                history,
+                start,
+                end,
+            }),
+        );
+        Ok(())
     }
 
     pub(super) fn write_text(&mut self, id: NodeId, data: &str) -> PortResult<()> {
