@@ -238,6 +238,17 @@ impl Client {
                 }
                 Ok(json!(ok))
             }
+            "register" => {
+                let url = arg(data, "url")?;
+                let scope = arg(data, "scope")?;
+                let id = self.register_service(url, scope)?;
+                self.web.requests.borrow_mut().insert(id);
+                Ok(json!(id))
+            }
+            "unregister" => self
+                .unregister_service(arg(data, "scope")?)
+                .map(|done| json!(done)),
+            "registration" => self.service_registration(arg(data, "url")?),
             "kv" => self.storage()?.operation(data),
             "request" => {
                 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -295,33 +306,8 @@ impl Client {
         if self.web.vm.borrow().upgrade().is_some() {
             return Err(PortError::Busy);
         }
-        let weak = Rc::downgrade(self);
         vm.turn(|ctx| {
-            let port = Function::new(ctx.clone(), move |op: String, payload: String| {
-                let result = weak.upgrade().ok_or(PortError::Stale).and_then(|c| {
-                    if payload.len() > 32 << 20 {
-                        return Err(PortError::Quota);
-                    }
-                    let data: Value =
-                        serde_json::from_str(&payload).map_err(|_| PortError::Invalid)?;
-                    c.rpc(&op, &data)
-                });
-                match result {
-                    Ok(v) => json!([true, v]),
-                    Err(e) => json!([
-                        false,
-                        match e {
-                            PortError::Denied => "SecurityError",
-                            PortError::Quota => "QuotaExceededError",
-                            PortError::Syntax => "SyntaxError",
-                            PortError::Stale | PortError::Closed => "InvalidStateError",
-                            PortError::Busy => "TransactionInactiveError",
-                            _ => "TypeError",
-                        }
-                    ]),
-                }
-                .to_string()
-            })?;
+            let port = self.make_port(ctx)?;
             let init: Function = ctx.eval(concat!(
                 "(function(){const installFetch=",
                 include_str!("fetch.js"),
@@ -331,13 +317,57 @@ impl Client {
                 include_str!("window.js"),
                 "})()"
             ))?;
-            let dispatch: Function = init.call((port, self.policy.principal().origin.as_str()))?;
+            let activation: Function = ctx.eval(include_str!("../remote/activation.js"))?;
+            let dispatch: Function = init.call((
+                port,
+                self.policy.principal().origin.as_str(),
+                crate::web::network_hooks(ctx)?,
+                activation,
+            ))?;
             ctx.store_userdata(Hooks(dispatch))
                 .map_err(|_| Exception::throw_message(ctx, "Network hooks busy"))?;
             Ok(())
         })?;
         *self.web.vm.borrow_mut() = Rc::downgrade(vm);
         Ok(())
+    }
+    pub(super) fn make_port<'js>(
+        self: &Rc<Self>,
+        ctx: &rquickjs::Ctx<'js>,
+    ) -> rquickjs::Result<Function<'js>> {
+        let weak = Rc::downgrade(self);
+        Function::new(ctx.clone(), move |op: String, payload: String| {
+            let result = weak.upgrade().ok_or(PortError::Stale).and_then(|c| {
+                if c.service.bypass.get()
+                    && !matches!(op.as_str(), "url" | "request" | "cancel" | "kv" | "online")
+                {
+                    return Err(PortError::Denied);
+                }
+                if payload.len() > 32 << 20 {
+                    return Err(PortError::Quota);
+                }
+                let data: Value = serde_json::from_str(&payload).map_err(|_| PortError::Invalid)?;
+                c.rpc(&op, &data)
+            });
+            match result {
+                Ok(v) => json!([true, v]),
+                Err(e) => json!([
+                    false,
+                    match e {
+                        PortError::Denied => "SecurityError",
+                        PortError::Quota => "QuotaExceededError",
+                        PortError::Syntax => "SyntaxError",
+                        PortError::Stale | PortError::Closed => "InvalidStateError",
+                        PortError::Busy => "TransactionInactiveError",
+                        _ => "TypeError",
+                    }
+                ]),
+            }
+            .to_string()
+        })
+    }
+    pub(super) fn forget_web(&self, id: RequestId) {
+        self.web.requests.borrow_mut().remove(&id);
     }
     pub fn pump_web(&self, vm: &Rc<Vm<Document>>) -> PortResult<bool> {
         if let Err(e) = self.policy.require_live() {
@@ -353,8 +383,26 @@ impl Client {
         {
             return Err(PortError::Stale);
         }
+        if let Some((id, result)) = self.step_install()? {
+            self.forget_web(id);
+            vm.turn(|ctx| {
+                let hook: Function = ctx
+                    .userdata::<Hooks>()
+                    .ok_or_else(|| Exception::throw_message(ctx, "Missing service hooks"))?
+                    .0
+                    .clone();
+                match result {
+                    Ok(v) => hook.call::<_, ()>((id, "registered", v.to_string())),
+                    Err(_) => hook.call::<_, ()>((id, "error")),
+                }
+            })?;
+            return Ok(true);
+        }
         let Some((id, part)) = self.poll_matching(|id| self.web.owns(id))? else {
             return Ok(false);
+        };
+        let Some(part) = self.registration_part(id, part) else {
+            return Ok(true);
         };
         if matches!(
             part,
@@ -368,25 +416,32 @@ impl Client {
                 .ok_or_else(|| Exception::throw_message(ctx, "Missing network hooks"))?
                 .0
                 .clone();
-            match part {
-                ResponsePart::Head {
-                    status,
-                    headers,
-                    final_url,
-                } => hook.call::<_, ()>((
-                    id,
-                    "head",
-                    json!({"status":status,"headers":headers,"url":final_url}).to_string(),
-                )),
-                ResponsePart::Bytes(bytes) => {
-                    hook.call::<_, ()>((id, "data", TypedArray::<u8>::new(ctx.clone(), bytes)?))
-                }
-                ResponsePart::End => hook.call::<_, ()>((id, "end")),
-                ResponsePart::Cancelled | ResponsePart::Failed(_) => {
-                    hook.call::<_, ()>((id, "error"))
-                }
-            }
+            deliver(ctx, hook, id, part)
         })?;
         Ok(true)
+    }
+}
+
+pub(super) fn deliver<'js>(
+    ctx: &rquickjs::Ctx<'js>,
+    hook: Function<'js>,
+    id: RequestId,
+    part: ResponsePart,
+) -> rquickjs::Result<()> {
+    match part {
+        ResponsePart::Head {
+            status,
+            headers,
+            final_url,
+        } => hook.call::<_, ()>((
+            id,
+            "head",
+            json!({"status":status,"headers":headers,"url":final_url}).to_string(),
+        )),
+        ResponsePart::Bytes(bytes) => {
+            hook.call::<_, ()>((id, "data", TypedArray::<u8>::new(ctx.clone(), bytes)?))
+        }
+        ResponsePart::End => hook.call::<_, ()>((id, "end")),
+        ResponsePart::Cancelled | ResponsePart::Failed(_) => hook.call::<_, ()>((id, "error")),
     }
 }

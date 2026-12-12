@@ -1,5 +1,8 @@
 #if canImport(UIKit) && canImport(DomportCore)
 import DomportCore
+#if canImport(DomportTextCore)
+import DomportTextCore
+#endif
 import Foundation
 #if canImport(DomportFrameworkCore)
 import DomportFrameworkCore
@@ -22,6 +25,10 @@ enum DocumentCommand: Sendable {
     case framework(Data)
     case inspect(UInt64, Data)
 #endif
+#if canImport(DomportRemoteCore)
+    case remote(RemoteCommand)
+    case remoteTick
+#endif
 }
 
 enum DocumentOutput: Sendable {
@@ -33,6 +40,9 @@ enum DocumentOutput: Sendable {
     case accessibility(AccessibilityPlan)
     case processed(generation: UInt64, ScrollObservation)
     case batch(generation: UInt64, batch: MountBatch, images: [UInt64: DomportImage], byteCount: Int)
+#if canImport(DomportRemoteCore)
+    case navigation(DomportNavigation)
+#endif
 }
 
 /// Only the inbox crosses threads. The surface, VM and all borrowed C pointers
@@ -68,10 +78,19 @@ final class DocumentInbox: @unchecked Sendable {
         lock.unlock()
     }
 
-    private func next() -> DocumentCommand? {
+    private func next(until deadline: Date?) -> DocumentCommand? {
         lock.lock()
         defer { lock.unlock() }
-        while !stopped && commands.isEmpty { lock.wait() }
+        while !stopped && commands.isEmpty {
+#if canImport(DomportRemoteCore)
+            if let deadline {
+                if deadline.timeIntervalSinceNow <= 0 { return .remoteTick }
+                _ = lock.wait(until: deadline)
+                continue
+            }
+#endif
+            lock.wait()
+        }
         return stopped ? nil : commands.removeFirst()
     }
 
@@ -82,7 +101,7 @@ final class DocumentInbox: @unchecked Sendable {
                 DispatchQueue.main.async { deliver(output) }
             })
             if session.create(surface, viewport) {
-                while let command = next() {
+                while let command = next(until: session.deadline) {
                     autoreleasepool { session.perform(command) }
                 }
             }
@@ -114,6 +133,12 @@ private struct Session {
     let deliver: (DocumentOutput) -> Void
     var handle: DpHandle = 0
     var generation: UInt64 = 0
+#if canImport(DomportRemoteCore)
+    var navigation = RemoteNavigation()
+    var deadline: Date? { navigation.wake }
+#else
+    var deadline: Date? { nil }
+#endif
     var lastRead: UInt64 = 0
     var awaitingAck = false
     var requestedFrame = false
@@ -150,6 +175,12 @@ private struct Session {
 
     mutating func perform(_ command: DocumentCommand) {
         switch command {
+#if canImport(DomportRemoteCore)
+        case .remote(let request):
+            guard check(navigation.send(request, handle: handle), "navigation") else { return }
+        case .remoteTick:
+            break
+#endif
         case .resize(let viewport):
             guard check(dp_resize(handle, viewport.native), "resize") else { return }
         case .load(let document, let kind):
@@ -165,6 +196,9 @@ private struct Session {
             // A failed candidate leaves the old generation and pending ACK intact.
             guard check(status, "load") else { return }
             commit(next, trusted: nil)
+#if canImport(DomportRemoteCore)
+            navigation.replaced()
+#endif
 #if canImport(DomportFrameworkCore)
         case .framework(let bytes):
             var next: UInt64 = 0
@@ -174,6 +208,9 @@ private struct Session {
             }
             guard check(status, "frameworkLoad") else { return }
             commit(next, trusted: nil)
+#if canImport(DomportRemoteCore)
+            navigation.replaced()
+#endif
         case let .inspect(target, editor):
             var raw = DpBuffer()
             let status = editor.withUnsafeBytes { data in
@@ -194,6 +231,9 @@ private struct Session {
             var next: UInt64 = 0
             guard check(input.load(handle: handle, generation: &next), "trustedLoad") else { return }
             commit(next, trusted: input.trust)
+#if canImport(DomportRemoteCore)
+            navigation.replaced()
+#endif
         case let .reply(call, response):
             guard call.raw.generation == generation, trust?.isLive == true else { return }
             let status = call.complete(response, handle: handle)
@@ -253,6 +293,9 @@ private struct Session {
             }
             guard check(status, "click") else { return }
             emit(.deliveredTap(tap))
+#if canImport(DomportRemoteCore)
+            navigation.pollAfterInput()
+#endif
             observeRead()
         case let .ack(batchGeneration, revision, applied):
             let status = dp_ack(handle, batchGeneration, revision, applied ? 1 : 0)
@@ -265,10 +308,34 @@ private struct Session {
         case .frame:
             requestedFrame = true
         }
+#if canImport(DomportRemoteCore)
+        if let wake = navigation.wake, wake <= Date() { advanceNavigation() }
+#endif
         // Promise jobs may produce work with no mount or while awaiting an ACK.
         drainExtensions()
         flush()
     }
+
+#if canImport(DomportRemoteCore)
+    mutating func advanceNavigation() {
+        // Yield to input and cancellation between bounded runs of ready work.
+        for _ in 0..<16 {
+            let (status, event) = navigation.step(handle)
+            guard check(status, "remoteStep") else { return }
+            if let event {
+                if event.kind == .commit {
+                    guard event.generation > generation else { return }
+                    commit(event.generation, trusted: nil)
+                }
+                if event.generation == 0 || event.generation == generation || event.kind == .start {
+                    deliver(.navigation(event))
+                }
+            }
+            if navigation.wake != .distantPast { break }
+        }
+        if generation > 0 { observeRead() }
+    }
+#endif
 
     mutating func commit(_ next: UInt64, trusted: DocumentTrust?) {
         trust?.revoke()
@@ -351,7 +418,11 @@ private struct Session {
     mutating func flush() {
         guard generation > 0, !awaitingAck else { return }
         var batch = DpBuffer()
+        #if canImport(DomportTextCore)
+        let status = dp_flush_with_fonts(handle, &batch)
+        #else
         let status = dp_flush(handle, &batch)
+        #endif
         if status == DP_EMPTY {
             inputPlan()
             editorPlan()
@@ -372,12 +443,12 @@ private struct Session {
         }
         emit(.released(generation: generation, byteCount: bytes.count))
         do {
-            let decoded = try MountBatch.decode(bytes, layout: true)
+            let decoded = try MountBatch.decode(bytes, layout: true, fonts: true)
             let images = try DomportImages.prepare(decoded, handle: handle)
             awaitingAck = true
             deliver(.batch(generation: generation, batch: decoded, images: images, byteCount: bytes.count))
         } catch {
-            let base = (try? MountBatch.decode(bytes, layout: true).base) ?? 0
+            let base = (try? MountBatch.decode(bytes, layout: true, fonts: true).base) ?? 0
             _ = dp_ack(handle, generation, base, 0)
             emit(.failed(generation: generation, operation: "layout", status: DP_INVALID))
         }

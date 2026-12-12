@@ -176,6 +176,9 @@
     try {
       for (let i = path.length - 1; i >= 0 && !e.stop; --i) invoke(path[i], true, i === 0 ? 2 : 1)
       for (let i = 0; i < path.length && !e.stop && (i === 0 || e.bubbles); ++i) invoke(path[i], false, i === 0 ? 2 : 3)
+      if (!e.canceled && e.type === 'click' && api.activationBehavior) {
+        try { api.activationBehavior(path, event) } catch (error) { report(error) }
+      }
       return !e.canceled
     } finally {
       Object.assign(e, { dispatching: false, phase: 0, currentTarget: null, path: [], stop: false, immediate: false })

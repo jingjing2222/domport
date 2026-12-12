@@ -673,6 +673,7 @@ impl Engine {
                     text,
                     image: if self.extended { item.image } else { None },
                     transform: (self.extended && matrix != Affine::IDENTITY).then_some(matrix.0),
+                    font: None,
                 },
             );
             if kind == ViewKind::Box {

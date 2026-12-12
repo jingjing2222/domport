@@ -8,6 +8,7 @@ val scrollProbe = providers.gradleProperty("domportScrollProbe").isPresent
 val bridgeProbe = providers.gradleProperty("domportBridgeProbe").isPresent
 val frameworks = providers.gradleProperty("domportFrameworkFixtures").orNull
 val layoutProbe = providers.gradleProperty("domportLayoutProbe").isPresent
+val lifecycleProbe = providers.gradleProperty("domportLifecycleProbe").orNull
 android {
     namespace = "dev.domport.example"
     compileSdk = 36
@@ -18,6 +19,7 @@ android {
             accessibilityProbe -> "dev.domport.accessibilityprobe"
             imeProbe -> "dev.domport.imeprobe"
             scrollProbe -> "dev.domport.scrollprobe"
+            lifecycleProbe != null -> "dev.domport.lifecycleprobe"
             layoutProbe -> "dev.domport.layoutprobe"
             bridgeProbe -> "dev.domport.bridgeprobe"
             else -> "dev.domport.playground"
@@ -36,6 +38,11 @@ android {
         val runtimeSample = file("../../platforms/android/runtime/sample")
         val provisional = project.providers.gradleProperty("domportProvisional").isPresent
         when {
+            lifecycleProbe != null -> {
+                require(frameworks == null && !accessibilityProbe && !imeProbe && !scrollProbe && !provisional && !layoutProbe && !bridgeProbe)
+                assets.srcDir(lifecycleProbe)
+                java.srcDir("../../tests/lifecycle/android")
+            }
             frameworks != null -> {
                 require(!provisional && !accessibilityProbe && !imeProbe && !scrollProbe && !bridgeProbe && !layoutProbe && file(frameworks).isDirectory)
                 assets.srcDir(frameworks)
@@ -75,6 +82,9 @@ android {
     }
     if (layoutProbe) sourceSets.named("debug") {
         manifest.srcFile("../../tests/layout/android/AndroidManifest.xml")
+    }
+    if (lifecycleProbe != null) sourceSets.named("debug") {
+        manifest.srcFile("../../tests/lifecycle/android/AndroidManifest.xml")
     }
 }
 kotlin { jvmToolchain(17) }

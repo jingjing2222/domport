@@ -27,6 +27,9 @@ impl DocumentBackends {
 impl Document {
     pub(super) fn composite_scene(&self) -> PortResult<Scene> {
         let mut scene = self.layout.scene(&self.tree);
+        if self.web_scope != 0 {
+            scene.project_fonts(|node| self.mounted_font(node));
+        }
         for (&owner, child) in &self.frames {
             scene.embed(owner, child)?;
         }

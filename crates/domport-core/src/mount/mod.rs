@@ -119,6 +119,18 @@ impl Default for Scene {
 }
 
 impl Scene {
+    pub(crate) fn project_fonts(&mut self, font: impl Fn(NodeId) -> Option<TextFont>) {
+        for view in self.views.values_mut() {
+            if let Some(node) = view.node
+                && matches!(
+                    view.kind,
+                    ViewKind::Text | ViewKind::Button | ViewKind::Editor
+                )
+            {
+                view.props.font = font(node);
+            }
+        }
+    }
     pub fn new(body: Option<NodeId>, background: Option<u32>) -> Self {
         let root = View {
             node: body,
@@ -280,6 +292,7 @@ fn patch(old: &Props, new: &Props) -> Props {
         image: (old.image != new.image).then_some(new.image.unwrap_or(0)),
         transform: (old.transform != new.transform)
             .then_some(new.transform.unwrap_or(crate::layout::Affine::IDENTITY.0)),
+        font: (old.font != new.font).then(|| new.font.clone()).flatten(),
     }
 }
 

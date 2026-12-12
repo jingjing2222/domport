@@ -227,6 +227,15 @@ import UIKit
     }
 
     private func configure(_ view: UIView, _ patch: ViewProperties, _ images: [UInt64: DomportImage]) {
+        if let font = patch.font {
+            let face = font.face as UIFont
+            switch view {
+            case let label as UILabel: label.font = face
+            case let button as UIButton: button.titleLabel?.font = face
+            case let editor as UITextField: editor.font = face
+            default: break
+            }
+        }
         if let key = patch.image, let image = view as? UIImageView {
             image.image = images[key].map { UIImage(cgImage: $0.pixels) }
         }

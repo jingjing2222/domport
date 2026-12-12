@@ -251,6 +251,14 @@ impl StoragePort for Areas {
 }
 impl Areas {
     /// Native registrations, outside of the public CacheStorage keyspace.
+    pub(crate) fn save_registration(&self, scope: &str, value: Option<Vec<u8>>) -> PortResult<()> {
+        self.policy.require_live()?;
+        self.service.put(scope, value)
+    }
+    pub(crate) fn scopes(&self) -> PortResult<Vec<String>> {
+        self.policy.require_live()?;
+        self.service.keys()
+    }
     pub fn registration(&self, scope: &str) -> PortResult<Option<Vec<u8>>> {
         self.policy.require_live()?;
         self.service.get(scope)

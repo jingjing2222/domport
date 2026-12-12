@@ -38,8 +38,21 @@ public final class TextProbe extends Instrumentation {
             if (surface() != 0) throw new AssertionError("registered paragraph did not wrap");
             return "PASS live surface two HTML replacements, synchronous width and font reads, failed provisional script, mount and ACK";
         }
+        if (input.startsWith("font-")) {
+            byte[] data = android.util.Base64.decode(input.substring(5), android.util.Base64.DEFAULT);
+            if (DomportWebFonts.install(41, "Alias", new byte[]{1, 2}) ||
+                !DomportWebFonts.install(41, "Alias", data) || DomportWebFonts.face(42, "Alias") != null)
+                throw new AssertionError("font registration or scope failure");
+            Paint text = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+            text.setTextSize(19);
+            text.setTypeface(DomportWebFonts.face(41, "alias"));
+            if (Math.abs(text.measureText("IIII") - 76) > .1) throw new AssertionError("wrong face");
+            DomportWebFonts.release(41);
+            if (DomportWebFonts.face(41, "alias") != null) throw new AssertionError("stale font");
+            return "PASS Android web font 76px, malformed, isolation and release";
+        }
         if (input.startsWith("reference-")) {
-            final String text = "Ab한글0123";
+            final String text = input.equals("reference-tabs") ? "a\tb\t한글" : "Ab한글0123";
             final int scale = 8;
             TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
             paint.setTextSize(18 * scale);
@@ -47,6 +60,12 @@ public final class TextProbe extends Instrumentation {
             paint.setTextLocale(Locale.forLanguageTag("ko-KR"));
             StaticLayout layout = StaticLayout.Builder.obtain(text, 0, text.length(), paint, 480 * scale)
                 .setTextDirection(TextDirectionHeuristics.LTR).setIncludePad(false).build();
+            if (input.equals("reference-tabs")) {
+                StringBuilder ref = new StringBuilder("TABS:");
+                for (int i = 0; i <= text.length(); i++)
+                    ref.append(layout.getPrimaryHorizontal(i) / scale).append(' ');
+                return ref.toString();
+            }
             Path selection = new Path();
             layout.getSelectionPath(1, 5, selection);
             RectF rect = new RectF();

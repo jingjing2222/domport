@@ -9,6 +9,27 @@ import DomportTextCore
 public enum DomportText {
     public enum Failure: Error { case malformed, oversized, unavailable }
 
+    static func resolvedFont(family: String, size: CGFloat, locale: String, scope: UInt32) throws -> CTFont {
+        for candidate in family.split(separator: ",") {
+            let name = candidate.trimmingCharacters(in: CharacterSet(charactersIn: " \"'\t"))
+            if let web = DomportWebFonts.font(scope: scope, family: name, size: size) { return web }
+            switch name.lowercased() {
+            case "system-ui", "sans-serif":
+                if let font = CTFontCreateUIFontForLanguage(.system, size, locale as CFString) { return font }
+            case "serif": return CTFontCreateWithName("Times New Roman" as CFString, size, nil)
+            case "monospace": return CTFontCreateWithName("Courier" as CFString, size, nil)
+            default:
+                let font = CTFontCreateWithName(name as CFString, size, nil)
+                if [CTFontCopyFamilyName(font) as String, CTFontCopyPostScriptName(font) as String]
+                    .contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) { return font }
+            }
+        }
+        guard let result = CTFontCreateUIFontForLanguage(.system, size, locale as CFString) else {
+            throw Failure.unavailable
+        }
+        return result
+    }
+
     public static func measure(_ request: Data) throws -> Data {
         let paragraph = try Paragraph(request)
         return try paragraph.layout()
@@ -116,23 +137,7 @@ public enum DomportText {
         }
 
         func font() throws -> CTFont {
-            for candidate in family.split(separator: ",") {
-                let name = candidate.trimmingCharacters(in: CharacterSet(charactersIn: " \"'\t"))
-                switch name.lowercased() {
-                case "system-ui", "sans-serif":
-                    if let font = CTFontCreateUIFontForLanguage(.system, size, locale as CFString) { return font }
-                case "serif": return CTFontCreateWithName("Times New Roman" as CFString, size, nil)
-                case "monospace": return CTFontCreateWithName("Courier" as CFString, size, nil)
-                default:
-                    let font = CTFontCreateWithName(name as CFString, size, nil)
-                    if [CTFontCopyFamilyName(font) as String, CTFontCopyPostScriptName(font) as String]
-                        .contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) { return font }
-                }
-            }
-            guard let result = CTFontCreateUIFontForLanguage(.system, size, locale as CFString) else {
-                throw Failure.unavailable
-            }
-            return result
+            try DomportText.resolvedFont(family: family, size: size, locale: locale, scope: revision.1)
         }
         func lineBreak(at end: Int) -> Bool {
             guard end > 0 else { return false }

@@ -210,6 +210,15 @@ impl Resources {
     pub fn document(&self) -> DocumentId {
         self.fetches.policy.id()
     }
+    /// The high half selects a document-local native registry. The low half
+    /// remains monotonic within this realm across successful font loads.
+    pub(crate) fn set_font_scope(&mut self, scope: u32) -> PortResult<()> {
+        if self.font_revision != 0 || scope == 0 {
+            return Err(PortError::Invalid);
+        }
+        self.font_revision = u64::from(scope) << 32;
+        Ok(())
+    }
     /// Connect the existing realm's resource getters and detached Image()
     /// changes. Signals contain data only, never a VM or author callback.
     pub fn bind(&mut self, vm: &crate::vm::Vm<Document>) -> PortResult<()> {
@@ -422,6 +431,12 @@ impl Resources {
         self.version = None;
         Ok(())
     }
+    pub(crate) fn lazy_nodes(&self) -> Vec<NodeId> {
+        self.elements
+            .iter()
+            .filter_map(|(&id, e)| e.lazy().then_some(id))
+            .collect()
+    }
     pub fn update(&mut self, doc: &mut Document, source: Discovery) -> PortResult<()> {
         self.check_doc(doc)?;
         let env = Environment {
@@ -616,9 +631,16 @@ impl Resources {
             })
             .ok_or(PortError::Stale)?;
         let state = if result.is_ok() {
-            if matches!(dep.asset, Asset::Font(_)) {
+            if let Asset::Font(face) = &dep.asset {
+                if self.font_revision as u32 == u32::MAX {
+                    return Err(PortError::Quota);
+                }
                 let next = self.font_revision.checked_add(1).ok_or(PortError::Quota)?;
-                doc.set_font_revision(next)?;
+                if next >> 32 == 0 {
+                    doc.set_font_revision(next)?;
+                } else {
+                    doc.publish_web_font(&face.family, next)?;
+                }
                 self.font_revision = next;
             }
             AssetState::Complete

@@ -69,7 +69,21 @@ impl Page {
             (response, info, policy)
         };
         let url = info.base.to_string();
-        let headers = response.headers.clone();
+        let mut headers = response.headers.clone();
+        // Local responses inherit the embedding document's policies. Their
+        // opaque principal and storage restrictions remain independent.
+        if response.url == "about:srcdoc" || response.url.starts_with("data:") {
+            headers.extend(
+                self.realm
+                    .headers
+                    .iter()
+                    .filter(|(name, _)| {
+                        name.eq_ignore_ascii_case("content-security-policy")
+                            || name.eq_ignore_ascii_case("content-security-policy-report-only")
+                    })
+                    .cloned(),
+            );
+        }
         let client = self
             .realm
             .client
@@ -79,6 +93,8 @@ impl Page {
             Some((node, Rc::downgrade(&self.realm.endpoint))),
         );
         let page = Self::open(Rc::new(Realm {
+            fonts: fonts::Fonts::new()?,
+            retired: Default::default(),
             policy,
             client: Rc::new(client),
             endpoint,

@@ -48,6 +48,8 @@ try {
       case '/wildcard':res.setHeader('access-control-allow-origin','*');return echo()
       case '/twice':res.setHeader('access-control-allow-origin',[first,first]);return echo()
       case '/redirect':return redirect(302,'/echo')
+      case '/convert':return redirect(303,'/echo')
+      case '/preserve-cross':return redirect(307,second+'/echo')
       case '/preserve':return redirect(307,'/echo')
       case '/cross':return redirect(302,second+'/cors')
       case '/deny':return redirect(302,second+'/echo')
@@ -67,6 +69,25 @@ try {
       case '/slow-cookie':
         return setTimeout(()=>{res.setHeader('set-cookie','stale=leak; Path=/');res.end('retired')},240)
       case '/truncated':res.writeHead(200,{'content-length':'400'});res.write('partial');return setTimeout(()=>res.destroy(),35)
+      case '/sw.js':
+        res.setHeader('content-type','application/javascript')
+        return res.end(`
+          if(typeof document !== "undefined" || typeof domport !== "undefined" ||
+             typeof window !== "undefined" || typeof localStorage !== "undefined") throw new Error("scope")
+          self.addEventListener('install', e => e.waitUntil(
+            caches.open('offline').then(cache => cache.addAll(['/api?id=7']))))
+          self.addEventListener('activate', e => e.waitUntil(self.clients.claim()))
+          self.addEventListener('fetch', e => {
+            const path = new URL(e.request.url).pathname
+            if(path === '/intercept') e.respondWith(new Response('worker response'))
+            if(path === '/restored') e.respondWith(caches.match('/api?id=7'))
+            if(path === '/proxy') e.respondWith(fetch('/api?id=8'))
+            if(path === '/fail') e.respondWith(Promise.reject(new Error('network')))
+          })
+        `)
+      case '/bad-sw.js':
+        res.setHeader('content-type','application/javascript')
+        return res.end("addEventListener('install',e=>e.waitUntil(Promise.reject('failed')))")
       case '/js':
         res.setHeader('content-type','text/javascript')
         return res.end('globalThis.reached=true')

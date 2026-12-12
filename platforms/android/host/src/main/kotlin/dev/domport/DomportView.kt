@@ -246,6 +246,11 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         }
         props.rgba?.let { view.setBackgroundColor(Integer.rotateRight(it, 8)) }
         if (view !is DomportEditText) props.text?.let { (view as TextView).text = it }
+        props.font?.let { font ->
+            val label = view as TextView
+            label.typeface = font.face ?: DomportText.systemTypeface(font.family)
+            label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, font.size)
+        }
         props.image?.let { (view as ImageView).setImageBitmap(images[it]) }
         props.transform?.let { applyCssMatrix(view, it, resources.displayMetrics.density) }
     }

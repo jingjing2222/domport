@@ -102,6 +102,7 @@ pub(super) struct Exchange {
     previous: Option<cache::Entry>,
     storing: Option<cache::Entry>,
     from_cache: bool,
+    worker: Option<super::service::Job>,
     guard: Option<(ResponsePart, Vec<u8>)>,
     bytes: u64,
     charges: Vec<Reservation>,
@@ -119,6 +120,23 @@ impl Exchange {
         } else {
             false
         }
+    }
+    pub(super) fn navigation(
+        &self,
+        action: crate::navigation::Action,
+    ) -> PortResult<crate::navigation::Navigation> {
+        if !self.top() {
+            return Err(PortError::Invalid);
+        }
+        let q = &self.r.request;
+        Ok(crate::navigation::Navigation {
+            url: self.url.clone(),
+            action,
+            method: q.method.clone(),
+            headers: q.headers.clone(),
+            body: q.body.clone(),
+            form: self.opts.form,
+        })
     }
     pub fn id(&self) -> RequestId {
         self.r.request.id
@@ -152,6 +170,7 @@ impl Exchange {
             previous: None,
             storing: None,
             from_cache: false,
+            worker: None,
             guard: None,
             bytes: 0,
             charges: vec![],
@@ -274,6 +293,15 @@ impl Exchange {
         }
     }
     fn send(&mut self, c: &Client) -> Result<(), String> {
+        self.worker = c
+            .intercept(&self.url, &self.r)
+            .map_err(|_| "service worker")?;
+        if self.worker.is_some() {
+            return Ok(());
+        }
+        self.direct_send(c)
+    }
+    fn direct_send(&mut self, c: &Client) -> Result<(), String> {
         let req = &self.r.request;
         let mode = self.opts.cache.as_str();
         if req.method == "GET"
@@ -374,6 +402,7 @@ impl Exchange {
         if let Some(value) = referrer_policy(h) {
             self.opts.referrer_policy = value.into()
         }
+        self.replay.clear();
         self.redirects += 1;
         self.url = next;
         self.begin(c)
@@ -528,6 +557,31 @@ impl Exchange {
     pub fn next(&mut self, c: &Client) -> Option<ResponsePart> {
         if let Some(part) = self.ready.pop_front() {
             return Some(part);
+        }
+        if let Some(worker) = &mut self.worker {
+            use super::service::Outcome;
+            let result = worker.poll();
+            if matches!(result, Ok(None)) {
+                return None;
+            }
+            self.worker = None;
+            match result {
+                Ok(Some(Outcome::Fallback)) => {
+                    if let Err(reason) = self.direct_send(c) {
+                        self.fail(reason);
+                        return self.ready.pop_front();
+                    }
+                }
+                Ok(Some(Outcome::Respond(status, h, bytes))) => {
+                    self.from_cache = true;
+                    self.replay.push_back(Event::Head(status, h));
+                    if !bytes.is_empty() {
+                        self.replay.push_back(Event::Bytes(bytes))
+                    }
+                    self.replay.push_back(Event::End)
+                }
+                _ => return Some(ResponsePart::Failed("service worker".into())),
+            }
         }
         let event = self
             .replay
