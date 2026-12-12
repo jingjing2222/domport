@@ -18,6 +18,9 @@ flate2.workspace = true
 brotli.workspace = true
 base64.workspace = true
 encoding_rs.workspace = true
+unicode-normalization = "0.1.25"
+hmac = "0.12.1"
+libc = "0.2"
 
 # Network I/O runs outside the QuickJS/document and UI threads. Follow
 # redirects manually so every hop receives a fresh security decision.
@@ -30,8 +33,8 @@ psl = "2"
 percent-encoding = "2"
 
 [dev-dependencies]
-tempfile = "3.27.0"
 domport-core = { workspace = true, features = ["test-ports"] }
+tempfile = "3.27.0"
 
 [[test]]
 name = "vm"
@@ -68,3 +71,11 @@ path = "../../tests/data/main.rs"
 [[example]]
 name = "data-probe"
 path = "../../tests/data/probe.rs"
+
+[[test]]
+name = "version-store"
+path = "../../tests/ota/store/main.rs"
+
+[[example]]
+name = "version-probe"
+path = "../../tests/ota/store/probe.rs"
