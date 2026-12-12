@@ -538,5 +538,5 @@
   for(const k of ['loadstart','load','loadend','progress','error','abort','timeout','readystatechange'])
     XMLHttpRequest.prototype['on'+k]=null
   Object.assign(globalThis,{btoa,atob,TextEncoder,TextDecoder,Headers,Blob,FormData,Request,Response,ReadableStream,fetch,XMLHttpRequest,ProgressEvent})
-  return {encoded,decoded,concat,utf8,asText}
+  return {encoded,decoded,concat,utf8,asText,Blob,blobBytes:value=>blobs.get(value)?.slice()}
 })
