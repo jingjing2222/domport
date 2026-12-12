@@ -52,7 +52,8 @@ const apk = 'examples/android/build/outputs/apk/debug/playground-debug.apk'
 const apkHash = createHash('sha256').update(readFileSync(apk)).digest('hex')
 assert.equal(net('shell', 'getprop', 'sys.boot_completed'), '1')
 assert.match(net('shell', 'getprop', 'ro.kernel.qemu'), /^1$/)
-if (net('shell', 'pm', 'path', pkg).includes('package:')) adb('uninstall', pkg)
+const installed = net('shell', 'pm', 'list', 'packages', pkg).split(/\r?\n/)
+if (installed.includes('package:' + pkg)) adb('uninstall', pkg)
 try {
   assert.match(net('install', '-t', apk), /Success/)
   save('launch.txt', net('shell', 'am', 'start', '-W', '-n', pkg + '/dev.domport.example.MainActivity',
