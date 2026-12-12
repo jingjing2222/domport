@@ -247,8 +247,10 @@ impl<D: DocumentPort + 'static> Vm<D> {
         self.mark_revoked();
         if let (Ok(mut realm), Ok(mut document)) =
             (self.realm.try_borrow_mut(), self.document.try_borrow_mut())
-            && realm.take().is_some()
+            && let Some(closing) = realm.take()
         {
+            closing.context.with(|ctx| crate::scripts::shutdown(&ctx));
+            drop(closing);
             document.close();
         }
     }

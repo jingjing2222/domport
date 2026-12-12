@@ -91,6 +91,11 @@ pub trait ScriptPort {
         Ok(false)
     }
     fn exception(&self, _point: InsertionPoint, _message: &str) {}
+    /// The classic has returned through its microtask checkpoint. Deliver
+    /// its DOM events before resuming parsing at this insertion point.
+    fn completed(&self, _point: InsertionPoint, _successful: bool) -> PortResult<()> {
+        Ok(())
+    }
     fn cancel(&self, _document: DocumentId, _request: RequestId) {}
     fn supports_open(&self) -> bool {
         false
@@ -375,6 +380,7 @@ impl DocumentStream {
                         Action::Handled => {}
                         Action::Classic { source, url } => {
                             let result = self.loader.evaluate_classic(point, &source, &url);
+                            let successful = result.is_ok();
                             for (written, message) in self.loader.take_written_errors() {
                                 self.stats.exceptions += 1;
                                 self.scripts.exception(written, &message);
@@ -389,6 +395,7 @@ impl DocumentStream {
                                 }
                                 Err(error) => return Err(error),
                             }
+                            self.scripts.completed(point, successful)?;
                         }
                     }
                     self.completed.push(point);

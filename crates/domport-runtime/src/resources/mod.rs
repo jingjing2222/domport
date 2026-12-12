@@ -378,6 +378,22 @@ impl Resources {
         )?;
         self.discover_with(resource, options(attrs))
     }
+    /// Script-triggered import() can outlive window.load. Static dependencies
+    /// of a script element inherit that element's load-delay obligation.
+    pub(crate) fn module_dependency(
+        &mut self,
+        base: &Url,
+        href: &str,
+        attrs: &Attributes,
+        delay_load: bool,
+    ) -> PortResult<Ticket> {
+        let flags = Blockers {
+            load: delay_load,
+            ..Default::default()
+        };
+        let resource = request(self.document(), base, href, "module", attrs, flags, false)?;
+        self.discover_with(resource, options(attrs))
+    }
     pub fn activate_lazy(&mut self, node: NodeId) -> PortResult<()> {
         self.check()?;
         if !self.elements.get(&node).is_some_and(Element::lazy) {

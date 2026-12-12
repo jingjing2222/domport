@@ -20,6 +20,7 @@ pub use modules::Execution;
 pub(crate) struct State {
     pub(crate) metadata: document::Metadata,
     pub(crate) resource_signals: crate::resources::bindings::Signals,
+    pub(crate) script_signals: crate::scripts::Signals,
     modules: modules::Sources,
     resources: crate::policy::Budget,
     now: Cell<u64>,
@@ -40,6 +41,7 @@ impl State {
         Self {
             metadata: document::Metadata::default(),
             resource_signals: Default::default(),
+            script_signals: Default::default(),
             modules,
             resources,
             now: Cell::new(0),
@@ -59,6 +61,7 @@ pub(crate) fn install<'js>(
     doc: Rc<dyn Any>,
 ) -> JsResult<Function<'js>> {
     if let Ok(doc) = doc.downcast::<RefCell<Document>>() {
+        crate::scripts::install(ctx, &port, &state.script_signals, doc.clone())?;
         crate::resources::bindings::install(ctx, &port, &state.resource_signals, doc.clone())?;
         document::install(ctx, &port, doc, &state.metadata)?;
     }
@@ -71,6 +74,7 @@ pub(crate) fn install<'js>(
         include_str!("style.js"),
         include_str!("mutations.js"),
         include_str!("tasks.js"),
+        include_str!("../scripts/elements.js"),
         include_str!("workers.js"),
     ] {
         let install: Function = ctx.eval(source)?;
@@ -87,7 +91,7 @@ pub(crate) fn install<'js>(
     Ok(click)
 }
 
-fn call<'js, T: rquickjs::FromJs<'js>>(
+pub(crate) fn call<'js, T: rquickjs::FromJs<'js>>(
     ctx: &Ctx<'js>,
     name: &str,
     args: impl IntoArgs<'js>,
