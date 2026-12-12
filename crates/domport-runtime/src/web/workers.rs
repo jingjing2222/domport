@@ -1,0 +1,268 @@
+//! Dedicated workers. Threads exchange bounded copied data only, with no
+//! document pointer, QuickJS value, host grants or asynchronous UI wait.
+use super::modules::{Graph, Sources};
+use crate::{bindings::bridge, contract::PortError};
+use rquickjs::{
+    CatchResultExt, Context, Ctx, Error, Exception, Function, Module, Object, Result as JsResult,
+    Runtime, Value, context::EvalOptions, qjs,
+};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc::{self, Receiver, SyncSender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const MAX_THREADS: usize = 8;
+const MAX_MESSAGE: usize = 1024 * 1024;
+const CHANNEL_SIZE: usize = 32;
+
+// The only constructor calls QuickJS's own object writer. Never deserialize
+// bytes from JS, a file, a cache or the network. No SAB or bytecode flags.
+struct Packet(Vec<u8>);
+impl Packet {
+    fn encode(value: Value<'_>) -> JsResult<Self> {
+        let ctx = value.ctx();
+        let mut len = 0;
+        let raw = ctx.as_raw().as_ptr();
+        // SAFETY: value belongs to this context, which is locked throughout
+        // the call. The returned allocation belongs to QuickJS until js_free.
+        let data = unsafe {
+            qjs::JS_WriteObject(
+                raw,
+                &mut len,
+                value.as_raw(),
+                qjs::JS_WRITE_OBJ_REFERENCE as i32,
+            )
+        };
+        if data.is_null() {
+            return Err(Error::Exception);
+        }
+        let len = len as usize;
+        // SAFETY: JS_WriteObject returned this many initialized bytes and
+        // no JS call or reference to this slice survives the copy.
+        let bytes =
+            (len <= MAX_MESSAGE).then(|| unsafe { std::slice::from_raw_parts(data, len) }.to_vec());
+        // SAFETY: free the allocation exactly once, with its originating VM.
+        unsafe { qjs::js_free(raw, data.cast()) };
+        bytes
+            .map(Self)
+            .ok_or_else(|| Exception::throw_range(ctx, "Message exceeds limit"))
+    }
+    fn decode<'js>(self, ctx: &Ctx<'js>) -> JsResult<Value<'js>> {
+        // SAFETY: this private, immutable packet was written by the same
+        // QuickJS build, in this process, with references only. JS_ReadObject
+        // copies the bytes and transfers one owned value to the new context.
+        let raw = unsafe {
+            qjs::JS_ReadObject(
+                ctx.as_raw().as_ptr(),
+                self.0.as_ptr(),
+                self.0.len() as _,
+                qjs::JS_READ_OBJ_REFERENCE as i32,
+            )
+        };
+        // SAFETY: raw just came from ctx and ownership passes to Value once.
+        let value = unsafe { Value::from_raw(ctx.clone(), raw) };
+        if value.is_exception() {
+            Err(Error::Exception)
+        } else {
+            Ok(value)
+        }
+    }
+}
+
+type Response = (u32, Result<Packet, String>);
+
+struct Worker {
+    stop: Arc<AtomicBool>,
+    input: SyncSender<Packet>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        // Closing the sender releases an idle thread. Running JavaScript is
+        // interrupted, including on navigation and document destruction.
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+struct Permit(Arc<AtomicUsize>);
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct Job {
+    id: u32,
+    name: String,
+    url: String,
+    code: Arc<str>,
+    module: bool,
+    graph: Graph,
+    input: Receiver<Packet>,
+    output: SyncSender<Response>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Job {
+    fn run(mut self) -> Result<(), String> {
+        let runtime = Runtime::new().map_err(|e| e.to_string())?;
+        runtime.set_memory_limit(32 * 1024 * 1024);
+        runtime.set_max_stack_size(384 * 1024);
+        let stop = self.stop.clone();
+        let start = Rc::new(Cell::new(Instant::now()));
+        let timer = start.clone();
+        runtime.set_interrupt_handler(Some(Box::new(move || {
+            stop.load(Ordering::Acquire) || timer.get().elapsed() > Duration::from_secs(5)
+        })));
+        if self.module {
+            self.graph.code.insert(self.url.clone(), self.code.clone());
+        }
+        Sources(Rc::new(RefCell::new(self.graph))).install(&runtime);
+        let context = Context::full(&runtime).map_err(|e| e.to_string())?;
+        context.with(|ctx| {
+            let result = (|| -> JsResult<()> {
+                let id = self.id;
+                let output = self.output;
+                let send = Function::new(ctx.clone(), move |cx: Ctx<'_>, value: Value<'_>| {
+                    let packet = Packet::encode(value)?;
+                    output
+                        .try_send((id, Ok(packet)))
+                        .map_err(|_| Exception::throw_range(&cx, "Worker queue full"))
+                })?;
+                let stop = self.stop.clone();
+                let close =
+                    Function::new(ctx.clone(), move || stop.store(true, Ordering::Release))?;
+                let boot: Function = ctx.eval(include_str!("worker-global.js"))?;
+                let receive: Function = boot.call((send, close, self.name, self.url.clone()))?;
+                if self.module {
+                    let evaluation = Module::import(&ctx, self.url)?;
+                    evaluation.finish::<()>()?;
+                } else {
+                    let mut options = EvalOptions::default();
+                    options.strict = false;
+                    options.filename = Some(self.url);
+                    ctx.eval_with_options::<(), _>(self.code.as_bytes(), options)?;
+                }
+                ctx.drain_jobs()
+                    .map_err(|_| Exception::throw_message(&ctx, "Worker job failed"))?;
+                while !self.stop.load(Ordering::Acquire) {
+                    let Ok(input) = self.input.recv() else {
+                        break;
+                    };
+                    if self.stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    start.set(Instant::now());
+                    receive.call::<_, ()>((input.decode(&ctx)?,))?;
+                    ctx.drain_jobs()
+                        .map_err(|_| Exception::throw_message(&ctx, "Worker job failed"))?;
+                }
+                Ok(())
+            })();
+            result.catch(&ctx).map_err(|e| e.to_string())
+        })
+    }
+}
+
+pub(super) fn install<'js>(ctx: &Ctx<'js>, port: &Object<'js>, sources: Sources) -> JsResult<()> {
+    let count = Arc::new(AtomicUsize::new(0));
+    let serial = Cell::new(0u32);
+    let (output, replies) = mpsc::sync_channel::<Response>(CHANNEL_SIZE);
+    let workers = Rc::new(RefCell::new(HashMap::<u32, Worker>::new()));
+    let spawn = workers.clone();
+    port.set(
+        "workerStart",
+        Function::new(
+            ctx.clone(),
+            move |cx: Ctx<'js>, path: String, module: bool, name: String| {
+                let (url, code) = bridge(&cx, sources.0.borrow().worker(&path))?;
+                let id = bridge(&cx, serial.get().checked_add(1).ok_or(PortError::Quota))?;
+                if count.load(Ordering::Acquire) >= MAX_THREADS {
+                    return bridge(&cx, Err(PortError::Quota));
+                }
+                serial.set(id);
+                count.fetch_add(1, Ordering::AcqRel);
+                let permit = Permit(count.clone());
+                let (input, inbox) = mpsc::sync_channel(CHANNEL_SIZE);
+                let stop = Arc::new(AtomicBool::new(false));
+                let job = Job {
+                    id,
+                    name,
+                    url,
+                    code,
+                    module,
+                    graph: sources.0.borrow().clone(),
+                    input: inbox,
+                    output: output.clone(),
+                    stop: stop.clone(),
+                };
+                let errors = output.clone();
+                let thread = thread::Builder::new()
+                    .name(format!("domport-worker-{id}"))
+                    .spawn(move || {
+                        let _permit = permit;
+                        if let Err(error) = job.run() {
+                            let _ = errors.try_send((id, Err(error)));
+                        }
+                    });
+                bridge(&cx, thread.map_err(|_| PortError::Io))?;
+                spawn.borrow_mut().insert(id, Worker { input, stop });
+                Ok(id)
+            },
+        )?,
+    )?;
+    let send = workers.clone();
+    port.set(
+        "workerSend",
+        Function::new(
+            ctx.clone(),
+            move |cx: Ctx<'js>, id: u32, value: Value<'js>| {
+                let packet = Packet::encode(value)?;
+                let result = send.borrow().get(&id).map_or(Ok(()), |worker| {
+                    worker.input.try_send(packet).map_err(|_| PortError::Quota)
+                });
+                bridge(&cx, result)
+            },
+        )?,
+    )?;
+    let poll = workers.clone();
+    port.set(
+        "workerPoll",
+        Function::new(ctx.clone(), move |cx: Ctx<'js>| {
+            while let Ok((id, outcome)) = replies.try_recv() {
+                if !poll.borrow().contains_key(&id) {
+                    continue;
+                }
+                let response = Object::new_proto(cx.clone(), None)?;
+                response.set("id", id)?;
+                match outcome {
+                    Ok(value) => response.set("data", value.decode(&cx)?)?,
+                    Err(error) => response.set("error", error)?,
+                }
+                return Ok(Some(response));
+            }
+            Ok::<_, Error>(None)
+        })?,
+    )?;
+    port.set(
+        "workerStop",
+        Function::new(ctx.clone(), move |id: u32| {
+            workers.borrow_mut().remove(&id);
+        })?,
+    )?;
+    port.set(
+        "clone",
+        Function::new(ctx.clone(), |cx: Ctx<'js>, value: Value<'js>| {
+            Packet::encode(value)?.decode(&cx)
+        })?,
+    )?;
+    Ok(())
+}

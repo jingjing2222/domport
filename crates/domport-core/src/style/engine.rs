@@ -95,6 +95,13 @@ impl StyleEngine {
             self.rebuild = true
         }
     }
+    pub(crate) fn is_html_element(&self, id: NodeId) -> bool {
+        self.options
+            .namespaces
+            .get(&id)
+            .is_none_or(|ns| ns == "http://www.w3.org/1999/xhtml")
+    }
+
     pub fn set_namespace(&mut self, id: NodeId, namespace: &str) {
         if self
             .options
@@ -374,6 +381,7 @@ impl StyleEngine {
                     name,
                     old_value,
                     value,
+                    ..
                 } => {
                     if old_value == value {
                         continue;
