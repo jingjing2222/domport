@@ -2,6 +2,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+val imeProbe = providers.gradleProperty("domportImeProbe").isPresent
 val scrollProbe = providers.gradleProperty("domportScrollProbe").isPresent
 val bridgeProbe = providers.gradleProperty("domportBridgeProbe").isPresent
 val layoutProbe = providers.gradleProperty("domportLayoutProbe").isPresent
@@ -11,6 +12,7 @@ android {
     buildToolsVersion = "36.0.0"
     defaultConfig {
         applicationId = when {
+            imeProbe -> "dev.domport.imeprobe"
             scrollProbe -> "dev.domport.scrollprobe"
             layoutProbe -> "dev.domport.layoutprobe"
             bridgeProbe -> "dev.domport.bridgeprobe"
@@ -30,6 +32,11 @@ android {
         val runtimeSample = file("../../platforms/android/runtime/sample")
         val provisional = project.providers.gradleProperty("domportProvisional").isPresent
         when {
+            imeProbe -> {
+                require(!provisional && !scrollProbe && !bridgeProbe && !layoutProbe)
+                assets.srcDir("../../tests/ime/assets")
+                java.srcDir("../../tests/ime/android")
+            }
             scrollProbe -> {
                 require(!provisional && !bridgeProbe && !layoutProbe)
                 assets.srcDir("../../tests/scroll/assets")
