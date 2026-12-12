@@ -198,7 +198,6 @@ impl<D: DocumentPort + 'static> Vm<D> {
     /// Returns whether the default action may run. Resolve the hit in Rust
     /// before entering JS, then release the document borrow for reentrant writes.
     pub fn click(&self, tap: Tap) -> PortResult<bool> {
-        let dispatch = self.in_realm(|realm| Ok(realm.dispatch.clone()))?;
         if tap.surface_id != self.id.surface || tap.generation != self.id.generation {
             return Err(PortError::Stale);
         }
@@ -210,6 +209,10 @@ impl<D: DocumentPort + 'static> Vm<D> {
             .try_borrow()
             .map_err(|_| PortError::Busy)?
             .click(tap)?;
+        self.click_path(path, tap)
+    }
+    pub(crate) fn click_path(&self, path: EventPath, tap: Tap) -> PortResult<bool> {
+        let dispatch = self.in_realm(|realm| Ok(realm.dispatch.clone()))?;
         self.turn(|ctx| {
             let deliver = dispatch.restore(ctx)?;
             deliver.call((path.nodes, tap.x, tap.y, tap.monotonic_ns as f64 / 1e6))

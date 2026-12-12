@@ -3,6 +3,7 @@
 mod document;
 mod modules;
 mod workers;
+pub(crate) use workers::Packet;
 
 use crate::{contract::*, vm::Vm};
 use domport_core::dom::Document;
@@ -76,6 +77,7 @@ pub(crate) fn install<'js>(
         include_str!("tasks.js"),
         include_str!("../scripts/elements.js"),
         include_str!("workers.js"),
+        include_str!("../lifecycle/install.js"),
     ] {
         let install: Function = ctx.eval(source)?;
         install.call::<_, ()>((port.clone(), dom.clone()))?;

@@ -131,8 +131,8 @@ impl Images {
         if source.len() > MAX_IMAGE_BYTES * 2 {
             return Err(PortError::Quota);
         }
-        // JNI uses signed Long keys. Never issue a key the host must reject.
-        if self.next >= i64::MAX as u64 {
+        // Higher bits are reserved for embedded frame image keys.
+        if self.next >= (1u64 << 33) - 1 {
             return Err(PortError::Quota);
         }
         self.next += 1;

@@ -3,9 +3,11 @@
 //! DOM identities, attributes and listeners, even if its views were destroyed.
 mod attributes;
 mod controls;
+mod frames;
 mod limits;
 mod style_policy;
 mod tree;
+pub use frames::DocumentBackends;
 pub use limits::DomLimits;
 use limits::Usage;
 pub use style_policy::{InlineKind, InlineStyle};
@@ -98,6 +100,7 @@ pub struct Document {
     sequence: u64,
     layout: BlockLayout,
     mount: MountState,
+    frames: std::collections::BTreeMap<NodeId, crate::mount::FrameScene>,
     render_dirty: bool,
     text: NativeTextPort,
     images: Images,
@@ -140,6 +143,7 @@ impl Document {
             sequence: 0,
             layout: BlockLayout::default(),
             mount: MountState::default(),
+            frames: Default::default(),
             render_dirty: false,
             text: NativeTextPort::default(),
             images: Images::default(),
@@ -279,6 +283,13 @@ impl Document {
     }
     pub fn image_bytes(&self, key: u64) -> PortResult<Rc<[u8]>> {
         self.check()?;
+        if crate::mount::is_frame_id(key) {
+            return self
+                .frames
+                .values()
+                .find_map(|frame| frame.image(key))
+                .ok_or(PortError::Stale);
+        }
         self.images.bytes(key)
     }
     pub fn image_size(&mut self, node: NodeId) -> PortResult<Option<ImageSize>> {
@@ -770,7 +781,8 @@ impl DocumentPort for Document {
             return Ok(None);
         }
         self.update_layout()?;
-        let batch = self.mount.submit(self.id, self.layout.scene(&self.tree))?;
+        let scene = self.composite_scene()?;
+        let batch = self.mount.submit(self.id, scene)?;
         self.render_dirty = false;
         Ok(batch)
     }
@@ -793,6 +805,7 @@ impl DocumentPort for Document {
         self.listeners = Listeners::default();
         self.layout = BlockLayout::default();
         self.mount = MountState::default();
+        self.frames.clear();
         self.mutations = Vec::new();
         self.render_dirty = false;
     }

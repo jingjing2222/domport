@@ -3,6 +3,9 @@
 use crate::contract::*;
 use crate::dom::HOST_ROOT;
 use std::collections::{HashMap, HashSet};
+mod frames;
+pub use frames::FrameScene;
+pub(crate) use frames::is_frame_id;
 
 #[derive(Default)]
 pub(crate) struct MountState {
@@ -92,6 +95,7 @@ impl MountState {
     }
 }
 
+#[derive(Clone)]
 struct View {
     node: Option<NodeId>,
     parent: Option<NodeId>,
@@ -102,6 +106,8 @@ struct View {
 
 pub(crate) struct Scene {
     views: HashMap<NodeId, View>,
+    embedded: HashMap<NodeId, (DocumentId, NodeId)>,
+    bytes: HashMap<u64, std::rc::Rc<[u8]>>,
     // Stable traversal order with every parent before its children.
     order: Vec<NodeId>,
 }
@@ -126,6 +132,8 @@ impl Scene {
         };
         Self {
             views: HashMap::from([(HOST_ROOT, root)]),
+            embedded: Default::default(),
+            bytes: Default::default(),
             order: vec![HOST_ROOT],
         }
     }
