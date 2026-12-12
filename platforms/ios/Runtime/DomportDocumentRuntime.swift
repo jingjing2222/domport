@@ -16,6 +16,9 @@ public enum RuntimeEvent: Sendable {
     case idle(generation: UInt64)
     case failed(generation: UInt64, operation: String, status: Int32)
     case closed(status: Int32)
+#if canImport(DomportFrameworkCore)
+    case frameworkSnapshot(data: Data, stackSize: Int)
+#endif
 }
 
 /// A single-use adapter for one surface. The document thread starts when the
@@ -48,6 +51,19 @@ public enum RuntimeEvent: Sendable {
             throw HostFailure(generation: host?.generation ?? 0, code: "domport.runtime.unsupported")
         }
     }
+
+#if canImport(DomportFrameworkCore)
+    /// Fixture-only transport. This symbol is absent from ordinary SDK builds.
+    public func loadFrameworkFixture(_ bytes: Data) throws {
+        try requireHost()
+        inbox.send(.framework(bytes))
+    }
+
+    public func inspectFramework(generation: UInt64, editor: String = "") throws {
+        try requireHost()
+        inbox.send(.inspect(generation, Data(editor.utf8)))
+    }
+#endif
 
     /// Explicit trusted test input. Production documents enter through load,
     /// with app and URL sources using their respective host policies.

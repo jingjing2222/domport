@@ -18,7 +18,13 @@ if [[ -f crates/domport-ffi/src/text/domport_text.h && -f platforms/ios/Text/Dom
     cp crates/domport-ffi/src/text/domport_text.h "$headers/"
     echo 'module DomportTextCore { header "domport_text.h" export * }' >> "$headers/module.modulemap"
 fi
-cargo build --locked -p domport-ffi --target aarch64-apple-ios --target aarch64-apple-ios-sim \
+features=()
+if [[ "${DOMPORT_FRAMEWORK_FIXTURES:-0}" == "1" ]]; then
+    cp crates/domport-ffi/src/frameworks/domport_frameworks.h "$headers/"
+    echo 'module DomportFrameworkCore { header "domport_frameworks.h" export * }' >> "$headers/module.modulemap"
+    features=(--features framework-fixtures)
+fi
+cargo build --locked -p domport-ffi ${features[@]+"${features[@]}"} --target aarch64-apple-ios --target aarch64-apple-ios-sim \
     --profile "$cargo_profile"
 lib="$(cd "${CARGO_TARGET_DIR:-target}" && pwd)"
 device="$lib/aarch64-apple-ios/$profile/libdomport.a"

@@ -1,6 +1,9 @@
 #if canImport(UIKit) && canImport(DomportCore)
 import DomportCore
 import Foundation
+#if canImport(DomportFrameworkCore)
+import DomportFrameworkCore
+#endif
 
 enum DocumentCommand: Sendable {
     case resize(HostViewport)
@@ -11,6 +14,10 @@ enum DocumentCommand: Sendable {
     case tap(NativeTap)
     case ack(generation: UInt64, revision: UInt64, applied: Bool)
     case frame
+#if canImport(DomportFrameworkCore)
+    case framework(Data)
+    case inspect(UInt64, Data)
+#endif
 }
 
 enum DocumentOutput: Sendable {
@@ -67,6 +74,8 @@ final class DocumentInbox: @unchecked Sendable {
         }
         thread.name = "Domport.Document.\(surface)"
         thread.qualityOfService = .userInitiated
+        // Leave headroom for UIKit adapters, DOM and CSS below QuickJS.
+        thread.stackSize = 4 * 1024 * 1024
         thread.start()
     }
 }
@@ -129,6 +138,31 @@ private struct Session {
             // A failed candidate leaves the old generation and pending ACK intact.
             guard check(status, "load") else { return }
             commit(next, trusted: nil)
+#if canImport(DomportFrameworkCore)
+        case .framework(let bytes):
+            var next: UInt64 = 0
+            let status = bytes.withUnsafeBytes { data in
+                dp_framework_load(handle, DpBytes(data: data.bindMemory(to: UInt8.self).baseAddress,
+                                                  len: data.count), &next)
+            }
+            guard check(status, "frameworkLoad") else { return }
+            commit(next, trusted: nil)
+        case let .inspect(target, editor):
+            var raw = DpBuffer()
+            let status = editor.withUnsafeBytes { data in
+                dp_framework_inspect(handle, target, DpBytes(data: data.bindMemory(to: UInt8.self).baseAddress,
+                                                              len: data.count), &raw)
+            }
+            guard check(status, "frameworkInspect") else { return }
+            let data = raw.data.map { Data(bytes: $0, count: raw.len) }
+            guard check(dp_release_buffer(raw.token), "frameworkRelease"), let data else { return }
+            if editor.isEmpty {
+                emit(.frameworkSnapshot(data: data, stackSize: pthread_get_stacksize_np(pthread_self())))
+            } else {
+                observeRead()
+                requestedFrame = true
+            }
+#endif
         case .trusted(let input):
             var next: UInt64 = 0
             guard check(input.load(handle: handle, generation: &next), "trustedLoad") else { return }
