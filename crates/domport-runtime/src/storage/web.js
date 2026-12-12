@@ -1,0 +1,391 @@
+(function installStorage(service){
+  'use strict'
+  const {call,absolute,encoded,decoded,parse,stringify}=service
+  const later=fn=>setTimeout(fn,0)
+  const k=(area,op,key,value,revision)=>call('kv',{area,op,key,value,revision})
+  const exception=name=>new DOMException(name,name)
+  const storageAreas=new WeakMap()
+  class Storage {
+    get length(){return k(storageAreas.get(this),'keys').length}
+    key(index){return k(storageAreas.get(this),'keys')[Number(index)>>>0]??null}
+    getItem(key){return k(storageAreas.get(this),'get',String(key))}
+    setItem(key,value){k(storageAreas.get(this),'set',String(key),String(value))}
+    removeItem(key){k(storageAreas.get(this),'set',String(key))}
+    clear(){k(storageAreas.get(this),'clear')}
+  }
+  function storage(area){
+    const object=new Storage()
+    const proxy=new Proxy(object,{
+      get(target,name,receiver){
+        if(typeof name!=='string'||Reflect.has(target,name))return Reflect.get(target,name,receiver)
+        return target.getItem(name)??undefined
+      },
+      set(target,name,value){if(typeof name==='string')target.setItem(name,value);else Reflect.set(target,name,value);return true},
+      deleteProperty(target,name){if(typeof name!=='string')return Reflect.deleteProperty(target,name);target.removeItem(name);return true},
+      ownKeys(target){return [...Reflect.ownKeys(target),...k(area,'keys')]},
+      has(target,name){return Reflect.has(target,name)||(typeof name==='string'&&target.getItem(name)!==null)},
+      getOwnPropertyDescriptor(target,name){
+        if(typeof name==='string'){
+          const value=target.getItem(name)
+          if(value!==null)return {configurable:true,writable:true,enumerable:true,value}
+        }
+        return Reflect.getOwnPropertyDescriptor(target,name)
+      }
+    })
+    storageAreas.set(object,area);storageAreas.set(proxy,area)
+    Object.defineProperty(globalThis,area+'Storage',{configurable:true,get(){
+      k(area,'revision')
+      return proxy
+    }})
+  }
+  function emit(target,type,data={}){
+    const event=Object.assign(new Event(type,{cancelable:type==='error'}),data)
+    target.dispatchEvent(event)
+    const handler=target['on'+type]
+    if(typeof handler==='function')handler.call(target,event)
+    return event
+  }
+  class IDBRequest extends EventTarget {
+    constructor(source=null,transaction=null){
+      super();this.source=source;this.transaction=transaction;this.readyState='pending'
+      this.result=undefined;this.error=null
+    }
+    _done(result){this.result=result;this.readyState='done';emit(this,'success')}
+    _fail(error){this.error=error;this.readyState='done';return emit(this,'error').defaultPrevented}
+  }
+  class IDBOpenDBRequest extends IDBRequest{}
+  function names(items){
+    const list=items.slice().sort()
+    Object.defineProperties(list,{contains:{value:name=>list.includes(String(name))},item:{value:i=>list[i]??null}})
+    return list
+  }
+  function keyOf(key){
+    if(typeof key==='string'||typeof key==='number'&&Number.isFinite(key))return stringify(key)
+    if(key instanceof Date&&Number.isFinite(+key))return 'd'+(+key)
+    if(Array.isArray(key))return 'a'+stringify(key.map(keyOf))
+    throw exception('DataError')
+  }
+  // Structured data is an explicitly typed graph. No JS source or executable
+  // QuickJS bytecode is read back from storage.
+  function pack(value){
+    const refs=new Map(),table=[]
+    function encode(v){
+      if(v===null||typeof v==='string'||typeof v==='boolean')return v
+      if(typeof v==='number')return Number.isFinite(v)?v:{n:String(v)}
+      if(typeof v==='bigint')return {big:String(v)}
+      if(v===undefined)return {undefined:true}
+      if(typeof v!=='object'||v instanceof EventTarget)throw exception('DataCloneError')
+      if(refs.has(v))return {ref:refs.get(v)}
+      const id=table.length
+      refs.set(v,id);table.push(null)
+      let tag,body
+      if(v instanceof Date){tag='date';body=v.toISOString()}
+      else if(v instanceof Map){tag='map';body=Array.from(v,([k,d])=>[encode(k),encode(d)])}
+      else if(v instanceof Set){tag='set';body=Array.from(v,encode)}
+      else if(v instanceof RegExp){tag='regexp';body=[v.source,v.flags]}
+      else if(ArrayBuffer.isView(v)||v instanceof ArrayBuffer){
+        tag='binary';body=[v.constructor.name,encoded(v instanceof ArrayBuffer?new Uint8Array(v):new Uint8Array(v.buffer,v.byteOffset,v.byteLength))]
+      }else{
+        if(typeof v.then==='function'||v instanceof WeakMap||v instanceof WeakSet)throw exception('DataCloneError')
+        tag=Array.isArray(v)?'array':'object';body=Object.keys(v).map(key=>[key,encode(v[key])])
+      }
+      table[id]=[tag,body]
+      return {ref:id}
+    }
+    const root=encode(value)
+    return {root,table}
+  }
+  const types={Uint8Array,Uint16Array,Uint32Array,Int8Array,Int16Array,Int32Array,Float32Array,Float64Array,Uint8ClampedArray,ArrayBuffer,DataView}
+  function unpack(graph){
+    const objects=graph.table.map(([tag,b])=>{
+      switch(tag){
+        case 'map':return new Map()
+        case 'set':return new Set()
+        case 'date':return new Date(b)
+        case 'regexp':return new RegExp(...b)
+        case 'binary':{
+          const [name,bytes]=b,buffer=decoded(bytes).buffer
+          if(!Object.hasOwn(types,name))throw exception('DataCloneError')
+          return name==='ArrayBuffer'?buffer:new types[name](buffer)
+        }
+        case 'array':return []
+        default:return {}
+      }
+    })
+    const decode=v=>{
+      if(v===null||typeof v!=='object')return v
+      if('ref' in v)return objects[v.ref]
+      if('big' in v)return BigInt(v.big)
+      if('n' in v)return Number(v.n)
+    }
+    graph.table.forEach(([tag,b],i)=>{
+      const target=objects[i]
+      if(tag==='map')for(const [key,value] of b)target.set(decode(key),decode(value))
+      if(tag==='set')for(const item of b)target.add(decode(item))
+      if(tag==='object'||tag==='array')for(const [key,value] of b)
+        Object.defineProperty(target,key,{value:decode(value),writable:true,enumerable:true,configurable:true})
+    })
+    return decode(graph.root)
+  }
+  const read=name=>parse(k('indexed','get',name)??'null')??{version:0,stores:[]}
+  const transactions=[]
+  function schedule(fn){
+    transactions.push(fn)
+    if(transactions.length===1)later(fn)
+  }
+  function advance(){transactions.shift();if(transactions.length)later(transactions[0])}
+  class IDBTransaction extends EventTarget {
+    constructor(db,keys,mode,open){
+      super();this.db=db;this.mode=mode;this.error=null;this.objectStoreNames=names(keys)
+      this._queue=[];this._open=open;this._active=true;this._done=false;this._aborted=false
+      if(!open)schedule(()=>this._start())
+    }
+    _start(){
+      if(this._aborted)return this._finish()
+      this._rev=k('indexed','revision')
+      this._copy=read(this.db.name)
+      this._next()
+    }
+    _next(){
+      if(this._done)return
+      if(this._aborted||this._queue.length===0)return this._finish()
+      const [req,operation]=this._queue.shift()
+      try{req._done(operation())}
+      catch(error){
+        if(req.readyState==='pending'){
+          if(!req._fail(error)){this._aborted=true;this.error=error}
+        }else{this._aborted=true;this.error=exception('AbortError')}
+      }
+      later(()=>this._next())
+    }
+    _finish(){
+      if(this._done)return
+      this._done=true;this._active=false
+      if(!this._aborted&&this.mode!=='readonly'){
+        try{k('indexed','commit',this.db.name,stringify(this._copy),this._rev)}
+        catch(e){this._aborted=true;this.error=e}
+      }
+      if(this._open){this.db._upgrade=null;this._open.transaction=null}
+      if(this._aborted){
+        for(const [r] of this._queue)r._fail(exception('AbortError'))
+        this.db._schema=read(this.db.name)
+        emit(this,'abort')
+        this._open?._fail(this.error??exception('AbortError'))
+      }else{
+        this.db._schema=this._copy
+        emit(this,'complete')
+        this._open?._done(this.db)
+      }
+      advance()
+    }
+    _request(source,operation,write=false){
+      if(!this._active||this._aborted)throw exception('TransactionInactiveError')
+      if(write&&this.mode==='readonly')throw exception('ReadOnlyError')
+      const req=new IDBRequest(source,this)
+      this._queue.push([req,()=>operation(this._copy.stores.find(s=>s.name===source.name))])
+      return req
+    }
+    objectStore(name){
+      if(!this.objectStoreNames.contains(name))throw exception('NotFoundError')
+      return new IDBObjectStore(this,String(name))
+    }
+    abort(){
+      if(this._done||this._aborted)throw exception('InvalidStateError')
+      this._aborted=true
+    }
+    commit(){if(!this._active)throw exception('InvalidStateError');this._active=false}
+  }
+  class IDBObjectStore {
+    constructor(transaction,name){this.transaction=transaction;this.name=name}
+    get keyPath(){return this.transaction.db._schema.stores.find(x=>x.name===this.name).keyPath}
+    get autoIncrement(){return this.transaction.db._schema.stores.find(x=>x.name===this.name).auto}
+    _put(value,key,add){
+      const stored=pack(value)
+      if(this.keyPath!==null&&key!==undefined)throw exception('DataError')
+      if(this.keyPath!==null)key=value[this.keyPath]
+      if(key!==undefined)keyOf(key)
+      else if(!this.autoIncrement)throw exception('DataError')
+      return this.transaction._request(this,store=>{
+        let data=stored
+        if(key===undefined){
+          key=store.next++
+          if(store.keyPath!==null){const copy=unpack(data);copy[store.keyPath]=key;data=pack(copy)}
+        }
+        const index=keyOf(key)
+        if(add&&Object.hasOwn(store.rows,index))throw exception('ConstraintError')
+        if(typeof key==='number'&&key>=store.next)store.next=Math.floor(key)+1
+        store.rows[index]={key:pack(key),data}
+        return key
+      },true)
+    }
+    put(value,key){return this._put(value,key,false)}
+    add(value,key){return this._put(value,key,true)}
+    get(key){const index=keyOf(key);return this.transaction._request(this,s=>s.rows[index]?unpack(s.rows[index].data):undefined)}
+    getKey(key){const index=keyOf(key);return this.transaction._request(this,s=>s.rows[index]?unpack(s.rows[index].key):undefined)}
+    count(key){return this.transaction._request(this,s=>key===undefined?Object.keys(s.rows).length:Number(Object.hasOwn(s.rows,keyOf(key))))}
+    getAll(){return this.transaction._request(this,s=>Object.values(s.rows).map(v=>unpack(v.data)))}
+    getAllKeys(){return this.transaction._request(this,s=>Object.values(s.rows).map(v=>unpack(v.key)))}
+    delete(key){const index=keyOf(key);return this.transaction._request(this,s=>{delete s.rows[index]},true)}
+    clear(){return this.transaction._request(this,s=>{s.rows={}},true)}
+  }
+  class IDBDatabase extends EventTarget {
+    constructor(name,schema){super();this.name=name;this._schema=schema;this._closed=false}
+    get version(){return this._schema.version}
+    get objectStoreNames(){return names(this._schema.stores.map(s=>s.name))}
+    createObjectStore(name,opts={}){
+      if(!this._upgrade)throw exception('InvalidStateError')
+      name=String(name)
+      if(this.objectStoreNames.contains(name))throw exception('ConstraintError')
+      this._schema.stores.push({name,keyPath:opts.keyPath??null,auto:!!opts.autoIncrement,next:1,rows:{}})
+      this._upgrade.objectStoreNames=this.objectStoreNames
+      return this._upgrade.objectStore(name)
+    }
+    deleteObjectStore(name){
+      if(!this._upgrade)throw exception('InvalidStateError')
+      if(!this.objectStoreNames.contains(name))throw exception('NotFoundError')
+      this._schema.stores=this._schema.stores.filter(s=>s.name!==String(name))
+      this._upgrade.objectStoreNames=this.objectStoreNames
+    }
+    transaction(keys,mode='readonly'){
+      if(this._closed||this._upgrade)throw exception('InvalidStateError')
+      if(!['readonly','readwrite'].includes(mode))throw new TypeError('Invalid transaction mode')
+      if(typeof keys==='string')keys=[keys]
+      keys=Array.from(keys,String)
+      if(!keys.length)throw exception('InvalidAccessError')
+      if(keys.some(n=>!this.objectStoreNames.contains(n)))throw exception('NotFoundError')
+      return new IDBTransaction(this,keys,mode)
+    }
+    close(){this._closed=true}
+  }
+  class IDBFactory {
+    open(name,version){
+      name=String(name)
+      if(version!==undefined&&(!Number.isSafeInteger(version)||version<=0))throw new TypeError('Invalid version')
+      const req=new IDBOpenDBRequest()
+      schedule(()=>{
+        try{
+          const revision=k('indexed','revision'),schema=read(name),oldVersion=schema.version
+          version??=oldVersion||1
+          if(version<oldVersion){req._fail(exception('VersionError'));advance();return}
+          const db=new IDBDatabase(name,schema)
+          if(version===oldVersion){req._done(db);advance();return}
+          schema.version=version
+          const tx=new IDBTransaction(db,db.objectStoreNames,'versionchange',req)
+          db._upgrade=tx;tx._rev=revision;tx._copy=schema;req.transaction=tx;req.result=db;req.readyState='done'
+          try{emit(req,'upgradeneeded',{oldVersion,newVersion:version})}catch{tx.abort()}
+          later(()=>tx._next())
+        }catch(e){req._fail(e);advance()}
+      })
+      return req
+    }
+    deleteDatabase(name){const req=new IDBOpenDBRequest();schedule(()=>{try{k('indexed','set',String(name));req._done()}catch(e){req._fail(e)}advance()});return req}
+    async databases(){return k('indexed','keys').map(name=>({name,version:read(name).version}))}
+    cmp(a,b){keyOf(a);keyOf(b);return a<b?-1:a>b?1:0}
+  }
+
+  const cacheNames=()=>k('caches','keys')
+  const readCache=name=>parse(k('caches','get',name)??'[]')
+  const normalize=request=>{
+    const url=new URL(request.url)
+    url.hash=''
+    return url.href
+  }
+  const requestFor=input=>input instanceof Request?input:new Request(input)
+  function matches(request,entry,opts={}){
+    if(request.method!=='GET'&&!opts.ignoreMethod)return false
+    const a=new URL(request.url),b=new URL(entry.url)
+    a.hash=b.hash=''
+    if(opts.ignoreSearch)a.search=b.search=''
+    return a.href===b.href&&(opts.ignoreVary||entry.vary.every(([name,value])=>request.headers.get(name)===value))
+  }
+  function restore(entry){
+    const response=new Response(entry.body===null?null:decoded(entry.body),{
+      status:entry.status,statusText:entry.statusText,headers:entry.headers
+    })
+    response.url=entry.source
+    return response
+  }
+  async function snapshot(req,response){
+    if(req.method!=='GET'||!/^https?:$/.test(new URL(req.url).protocol)||response.status===206||response.status===0)
+      throw new TypeError('Uncacheable response')
+    const names=(response.headers.get('vary')??'').split(',').map(v=>v.trim().toLowerCase()).filter(Boolean)
+    if(names.includes('*'))throw new TypeError('Wildcard vary')
+    return {url:normalize(req),source:response.url,status:response.status,statusText:response.statusText,
+      vary:names.map(k=>[k,req.headers.get(k)]),headers:[...response.headers],
+      body:response.body?encoded(await response.bytes()):null}
+  }
+  const identities=new WeakMap()
+  class Cache {
+    constructor(name){identities.set(this,name)}
+    async match(input,opts){return (await this.matchAll(input,opts))[0]}
+    async matchAll(input,opts){
+      const req=input==null?null:requestFor(input)
+      return readCache(identities.get(this)).filter(e=>!req||matches(req,e,opts)).map(restore)
+    }
+    async keys(input,opts){
+      const req=input==null?null:requestFor(input)
+      return readCache(identities.get(this)).filter(e=>!req||matches(req,e,opts)).map(e=>new Request(e.url))
+    }
+    async delete(input,opts){
+      const name=identities.get(this),req=requestFor(input),old=readCache(name)
+      const next=old.filter(e=>!matches(req,e,opts))
+      if(next.length===old.length)return false
+      k('caches','set',name,stringify(next))
+      return true
+    }
+    async put(input,response){
+      const name=identities.get(this),req=requestFor(input),entry=await snapshot(req,response)
+      const remaining=readCache(name).filter(e=>!matches(req,e))
+      k('caches','set',name,stringify([...remaining,entry]))
+    }
+    async add(input){return this.addAll([input])}
+    async addAll(inputs){
+      const settled=await Promise.allSettled(Array.from(inputs,async input=>{
+        const req=requestFor(input)
+        const response=await fetch(req)
+        if(!response.ok){await response.body?.cancel();throw new TypeError('Unsuccessful response')}
+        return [req,await snapshot(req,response)]
+      }))
+      const failure=settled.find(item=>item.status==='rejected')
+      if(failure)throw failure.reason
+      const pairs=settled.map(item=>item.value)
+      const name=identities.get(this)
+      let next=readCache(name)
+      const fresh=[]
+      for(const [req,entry] of pairs){
+        if(fresh.some(e=>matches(req,e)))throw exception('InvalidStateError')
+        next=next.filter(e=>!matches(req,e));fresh.push(entry)
+      }
+      k('caches','set',name,stringify([...next,...fresh]))
+    }
+  }
+  class CacheStorage {
+    async open(name){
+      name=String(name)
+      if(!cacheNames().includes(name))k('caches','set',name,'[]')
+      return new Cache(name)
+    }
+    async match(input,opts={}){
+      for(const name of cacheNames()){
+        if(opts.cacheName!=null&&opts.cacheName!==name)continue
+        const found=await new Cache(name).match(input,opts)
+        if(found)return found
+      }
+    }
+    async has(name){return cacheNames().includes(String(name))}
+    async delete(name){
+      name=String(name)
+      if(!cacheNames().includes(name))return false
+      k('caches','set',name)
+      return true
+    }
+    async keys(){return cacheNames()}
+  }
+  const indexedDB=new IDBFactory(),caches=new CacheStorage()
+  Object.assign(globalThis,{Storage,IDBRequest,IDBOpenDBRequest,IDBDatabase,IDBObjectStore,
+    IDBTransaction,IDBFactory,CacheStorage,Cache})
+  for(const [name,obj] of Object.entries({indexedDB,caches}))Object.defineProperty(globalThis,name,{
+    configurable:true,get(){k(name==='indexedDB'?'indexed':'caches','revision');return obj}
+  })
+  if(!service.worker){storage('local');storage('session')}
+})

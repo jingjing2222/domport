@@ -54,5 +54,39 @@
   try{await fetch(other+'/echo')}catch(e){refused=e instanceof TypeError}
   assert(refused,'cors denial')
   assert(!document.cookie.includes('stale'),'retired cookie')
+  localStorage.theme='blue'
+  assert(localStorage.getItem('theme')==='blue'&&Object.keys(localStorage).includes('theme'),'web storage')
+  sessionStorage.setItem('temporary','yes')
+  const success=req=>new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)})
+  const open=indexedDB.open('library',1)
+  open.onupgradeneeded=()=>{
+    const books=open.result.createObjectStore('books',{keyPath:'id'})
+    books.put({id:1,title:'original',content:new Uint8Array([2,3,4])})
+  }
+  const db=await success(open)
+  const tx=db.transaction('books','readwrite')
+  const edit=tx.objectStore('books').put({id:1,title:'discard'})
+  const aborted=new Promise((resolve,reject)=>{tx.onabort=resolve;tx.oncomplete=()=>reject(new Error('committed abort'))})
+  await success(edit)
+  tx.abort()
+  await aborted
+  const saved=await success(db.transaction('books').objectStore('books').get(1))
+  assert(saved.title==='original'&&saved.content[2]===4,'atomic rollback')
+  const write=db.transaction('books','readwrite')
+  const record={id:2,title:'final'}
+  record.link=record
+  write.objectStore('books').put(record)
+  await new Promise((resolve,reject)=>{write.oncomplete=resolve;write.onabort=reject})
+  const value=await success(db.transaction('books').objectStore('books').get(2))
+  assert(value.link===value,'structured data')
+  db.close()
+  const cache=await caches.open('pages')
+  await cache.put('/document',new Response('cached 한글'))
+  assert(await (await caches.match('/document#frag')).text()==='cached 한글','cache match')
+  await cache.addAll(['/api?id=1','/api?id=2'])
+  assert(await (await cache.match('/api?id=1')).text()==='online:1','addAll')
+  let rejected=false
+  try{await cache.addAll(['/api?id=3','/status'])}catch{rejected=true}
+  assert(rejected&&!await cache.match('/api?id=3'),'atomic addAll')
   return 'ok'
 })().then(value=>globalThis.result=value,e=>globalThis.result=String(e)+' '+e.stack)
