@@ -256,3 +256,41 @@ impl Areas {
         self.service.get(scope)
     }
 }
+
+impl Areas {
+    pub(crate) fn operation(&self, data: &serde_json::Value) -> PortResult<serde_json::Value> {
+        use serde_json::json;
+        let area = match data["area"].as_str() {
+            Some("local") => Area::Local,
+            Some("session") => Area::Session,
+            Some("indexed") => Area::IndexedDb,
+            Some("caches") => Area::CacheStorage,
+            _ => return Err(PortError::Invalid),
+        };
+        let key = data["key"].as_str().unwrap_or_default();
+        let value = || data["value"].as_str().map(|v| v.as_bytes().to_vec());
+        match data["op"].as_str() {
+            Some("get") => Ok(json!(
+                self.read(area, key)?
+                    .map(|v| String::from_utf8(v).map_err(|_| PortError::Invalid))
+                    .transpose()?
+            )),
+            Some("keys") => Ok(json!(self.keys(area)?)),
+            Some("revision") => Ok(json!(self.revision(area)?)),
+            Some("commit") => Ok(json!(self.commit(
+                area,
+                data["revision"].as_u64().ok_or(PortError::Invalid)?,
+                &[(key.to_string(), value())]
+            )?)),
+            Some("set") => {
+                self.write(area, key, value())?;
+                Ok(json!(null))
+            }
+            Some("clear") => {
+                self.clear(area)?;
+                Ok(json!(null))
+            }
+            _ => Err(PortError::Invalid),
+        }
+    }
+}

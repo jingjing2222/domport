@@ -132,6 +132,11 @@ impl Client {
         let doc = self.policy.id();
         match op {
             "url" => Ok(url_value(&parsed_url(data)?)),
+            "base" => {
+                let url = arg(data, "url")?;
+                self.check_reference("base", url)?;
+                Ok(json!(url))
+            }
             "history" => Ok(self.history_info()),
             "state" => {
                 let target = parsed_url(data)?;
@@ -233,6 +238,7 @@ impl Client {
                 }
                 Ok(json!(ok))
             }
+            "kv" => self.storage()?.operation(data),
             "request" => {
                 use base64::{Engine, engine::general_purpose::STANDARD};
                 let request = Request {
@@ -319,6 +325,8 @@ impl Client {
             let init: Function = ctx.eval(concat!(
                 "(function(){const installFetch=",
                 include_str!("fetch.js"),
+                ";const installStorage=",
+                include_str!("../storage/web.js"),
                 ";return ",
                 include_str!("window.js"),
                 "})()"
