@@ -5,11 +5,11 @@ import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 
 const { values: { stage, sha, platform, out } } = parseArgs({
-  options: Object.fromEntries(['stage', 'sha', 'platform', 'out', 'parent'].map(key => [key, {type: 'string'}]))
+  options: Object.fromEntries(['stage', 'sha', 'platform', 'out', 'base', 'head'].map(key => [key, {type: 'string'}]))
 })
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const git = (...args) => execFileSync('git', args, {cwd:root, encoding:'utf8'}).trim()
-if (!['fast','integration','acceptance'].includes(stage) || platform !== 'shared' ||
+if (!['fast','integration','w13','candidate','main'].includes(stage) || platform !== 'shared' ||
     !out || !isAbsolute(out) || sha !== git('rev-parse', 'HEAD')) {
   throw new Error('Expected a valid stage, shared platform, current SHA and a new absolute output directory')
 }
@@ -24,6 +24,8 @@ const commands = [
   ['node', 'contracts/codegen/main.mjs', 'all', '--check'],
   ['git', 'diff', '--exit-code', 'HEAD', '--', 'generated'],
   ['cargo', 'test', '--locked', '-p', 'domport-runtime', '--test', 'webidl'],
+  ['node', 'tests/webidl/consumers.mjs', join(out, 'bundles')],
+  ['cargo', 'run', '--locked', '-p', 'domport-runtime', '--example', 'webidl-probe', '--', join(out, 'bundles')],
 ]
 let status = 'FAIL'
 try {

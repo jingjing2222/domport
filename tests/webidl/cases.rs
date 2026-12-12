@@ -84,7 +84,19 @@ pub fn bindings() -> PortResult<()> {
       check(el.scrollLeft === 40 && el.scrollTop === 23, 'numeric overload')
       const event = new MouseEvent('click', {button:65535, buttons:-1, clientX:3.98, clientY:Infinity})
       check(event.button === -1 && event.buttons === 65535 && event.clientX === 3 && event.clientY === 0, 'integer types')
-      check(new DOMRect(4,3,-7,-8).left === -3, 'negative rectangle')
+      const bounds = new DOMRect(4,3,-7,-8)
+      check(bounds.left === -3, 'negative rectangle')
+      bounds.width = '9'
+      check(bounds.right === 13, 'rectangle setter')
+      const forwarded = document.createElement('section')
+      const sameStyle = forwarded.style
+      forwarded.style = 'width: 20px'
+      forwarded.classList = 'alpha beta'
+      check(forwarded.classList.contains('beta') && sameStyle === forwarded.style && sameStyle.width === '20px', 'PutForwards')
+      forwarded.style.setProperty('width', null)
+      check(forwarded.style.width === '', 'LegacyNullToEmptyString')
+      forwarded.innerHTML = null
+      check(forwarded.textContent === '', 'null HTML')
       check(Object.prototype.toString.call(body) === '[object HTMLElement]', 'toStringTag')
       check(Node.prototype.insertBefore.length === 2 && Event.length === 1, 'IDL arity')
       throws('TypeError', () => document.createElement())
@@ -119,6 +131,7 @@ pub fn events() -> PortResult<()> {
       const item = section.appendChild(document.createElement('button'))
       const event = new CustomEvent('save', { bubbles:true, cancelable:true, detail:{n:4} })
       const signal = new AbortController()
+      signal.signal.addEventListener('abort', e => e.stopImmediatePropagation())
       let listener = () => trace.push('removed')
       const options = { get signal(){trace.push('signal'); return signal.signal}, get once(){trace.push('once'); return true},
         get capture(){trace.push('capture'); return false}, get passive(){trace.push('passive'); return false} }
@@ -239,6 +252,7 @@ pub fn streaming() -> PortResult<()> {
     loader.evaluate_classic(point, &loader.script(point)?.source, BASE)?;
     assert_eq!(loader.resume(point)?, ParserState::Complete);
     expect(&vm, "insert|old:ab|old:abc|script")?;
+    drop(loader);
     assert!(vm.eval::<bool>(
         r#"
       document.querySelector('#stream').textContent === 'abcd' &&
@@ -247,6 +261,17 @@ pub fn streaming() -> PortResult<()> {
     "#
     )?);
     assert!(vm.with_document(|d| Ok(!d.mutations().is_empty()))?);
+    let nested = Rc::new(Vm::new(Document::empty(NEXT, VP)?)?);
+    let mut nested_loader = HtmlLoader::new(nested.clone(), BASE, Some("utf-8"))?;
+    nested_loader.load_local(
+        br#"<!doctype html><script id=outer>
+        const trace = [document.currentScript.id]
+        document.write('<script id=inner>trace.push(document.currentScript.id)<\/script>')
+        trace.push(document.currentScript.id)
+        queueMicrotask(() => trace.push(String(document.currentScript)))
+      </script>"#,
+    )?;
+    expect(&nested, "outer|inner|outer|null")?;
     Ok(())
 }
 
@@ -365,6 +390,11 @@ pub fn modules() -> PortResult<()> {
         panic!("expected pending evaluation, got {first:?}")
     };
     assert_eq!(vm.poll_module(ticket)?, first);
+    let replacement = Vm::new(Document::new(NEXT, VP)?)?;
+    let next = replacement.execute_module(entry, "await new Promise(()=>{})")?;
+    assert!(matches!(next, Evaluation::Awaiting(id) if id != ticket));
+    assert_eq!(replacement.poll_module(ticket), Err(PortError::Stale));
+    drop(replacement);
     expect(&vm, "b|a|https://fixture.test/app/main.js|dynamic")?;
     vm.run_tasks(5_000_000)?;
     assert_eq!(vm.poll_module(ticket)?, Evaluation::Complete);

@@ -240,6 +240,7 @@
     },
     {
       "attributes": [
+        "style",
         "offsetWidth",
         "offsetHeight",
         "offsetLeft",
@@ -283,6 +284,9 @@
         "head",
         "body",
         "activeElement",
+        "readyState",
+        "currentScript",
+        "title",
         "children",
         "firstElementChild",
         "lastElementChild",
@@ -310,6 +314,25 @@
     },
     {
       "attributes": [
+        "cssText",
+        "length"
+      ],
+      "name": "CSSStyleDeclaration",
+      "operations": [
+        "item",
+        "getPropertyValue",
+        "getPropertyPriority",
+        "setProperty",
+        "removeProperty"
+      ],
+      "parent": null
+    },
+    {
+      "attributes": [
+        "x",
+        "y",
+        "width",
+        "height",
         "top",
         "bottom",
         "left",
@@ -375,6 +398,6 @@
       "parent": "EventTarget"
     }
   ],
-  "sha256": "938b3cdce73df155339752a0308401d00e5a75669cc8e25f65f617ba5f06cfcc",
+  "sha256": "1b09d0f0b980cfa5b285b2bb6cbd931504fb178d98cba1307b4102592f133166",
   "source": "packages/codegen/src/webidl/dom.webidl"
 }

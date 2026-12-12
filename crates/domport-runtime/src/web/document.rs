@@ -20,6 +20,15 @@ pub(crate) struct Metadata {
 }
 
 impl Metadata {
+    pub(crate) fn preserve(&self, info: &HtmlMetadata) {
+        let mut retained = self.fragments.borrow_mut();
+        retained
+            .templates
+            .extend(info.templates.iter().map(|(&k, &v)| (k, v)));
+        retained
+            .namespaces
+            .extend(info.namespaces.iter().map(|(&k, v)| (k, v.clone())));
+    }
     fn get(&self, id: NodeId) -> (Option<String>, Option<NodeId>) {
         let metadata = self.fragments.borrow();
         let namespace = metadata.namespaces.get(&id).cloned();

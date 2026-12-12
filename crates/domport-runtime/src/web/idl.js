@@ -49,8 +49,9 @@
     if (!is(C, value)) return false
     if (name === 'Node' || (classes.Node && is(classes.Node, C.prototype))) return ids.has(value) || value === document
     if (name === 'Event' || (classes.Event && is(classes.Event, C.prototype))) return events.has(value)
+    if (brands[name]) return brands[name].has(value)
     if (classes.EventTarget && is(classes.EventTarget, C.prototype)) return targets.has(value)
-    return brands[name]?.has(value) ?? true
+    return true
   }
 
   return types => {
@@ -60,7 +61,7 @@
         case 'boolean': return !!v
         case 'number': return numeric(t, v)
         case 'string': {
-          const text = scalar(v)
+          const text = t.nullToEmpty && v === null ? '' : scalar(v)
           if (t.conversion === 'ByteString' && /[^\x00-\xff]/.test(text)) fail('ByteString')
           if (t.conversion === 'USVString') return text.replace(/[\ud800-\udfff]/gu, '\ufffd')
           return text
@@ -175,7 +176,7 @@
           }}[key]
           define(proto, key, describe(operation, key, key, signatures.map(arity)))
         },
-        attribute(key, type, readonly, sameObject) {
+        attribute(key, type, readonly, sameObject, forward) {
           const { get, set } = member(key)
           if (!get || (!readonly && !set)) throw new Error('Missing Web IDL accessor ' + name + '.' + key)
           const cache = sameObject ? new WeakMap() : null
@@ -189,7 +190,8 @@
               return value
             }
           }
-          if (!readonly) desc.set = function(value) { check(this); apply(set, this, [convert(type, value)]) }
+          if (forward) desc.set = function(value) { apply(desc.get, this, [])[forward] = value }
+          else if (!readonly) desc.set = function(value) { check(this); apply(set, this, [convert(type, value)]) }
           define(proto, key, desc)
         }
       }

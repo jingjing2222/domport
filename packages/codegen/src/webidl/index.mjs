@@ -72,6 +72,10 @@ export function compile(text) {
     else if (inner === 'any' || inner === 'object') result = { kind: 'interface', name: inner }
     else result = { kind: inner.endsWith('String') ? 'string' : inner === 'boolean' ? 'boolean' : 'number', conversion: inner }
     for (const ext of [...(idl.extAttrs ?? []), ...extra]) {
+      if (ext.name === 'LegacyNullToEmptyString' && result.conversion === 'DOMString') {
+        result.nullToEmpty = true
+        continue
+      }
       if (!['Clamp', 'EnforceRange'].includes(ext.name) || result.kind !== 'number' || result.range ||
           /float|double/.test(result.conversion)) fail('Unsupported conversion ' + ext.name)
       result.range = ext.name
@@ -120,13 +124,21 @@ export function compile(text) {
     const attributes = []
     for (const member of members) {
       if (member.special) fail('Unsupported special operation ' + member.special)
-      annotations(member.extAttrs, member.type === 'attribute' ? ['SameObject', 'Clamp', 'EnforceRange'] : [])
+      annotations(member.extAttrs, member.type === 'attribute' ? ['SameObject', 'PutForwards', 'LegacyNullToEmptyString', 'Clamp', 'EnforceRange'] : [])
       const name = member.type === 'constructor' ? 'constructor' : member.name
       if (!name || attributes.some(a => a.name === name)) fail('Duplicate or anonymous member ' + d.name)
       if (member.type === 'attribute') {
         if (methods.has(name)) fail('Ambiguous member ' + name)
         const sameObject = member.extAttrs.some(attr => attr.name === 'SameObject')
-        attributes.push({ name, type: type(member.idlType, member.extAttrs.filter(a => a.name !== 'SameObject')), readonly: member.readonly, sameObject })
+        const forward = member.extAttrs.find(a => a.name === 'PutForwards')?.rhs?.value
+        const conversion = type(member.idlType, member.extAttrs.filter(a => !['SameObject', 'PutForwards'].includes(a.name)))
+        if (forward) {
+          const target = definitions.get(conversion.name)
+          if (!member.readonly || !target?.members?.some(m => m.type === 'attribute' && !m.readonly && m.name === forward)) {
+            fail('Invalid forwarding target ' + name)
+          }
+        }
+        attributes.push({ name, type: conversion, readonly: member.readonly, sameObject, forward })
       } else if (member.type === 'operation' || member.type === 'constructor') {
         const overloads = methods.get(name) ?? []
         const args = member.arguments.map(field)
@@ -153,7 +165,7 @@ export function compile(text) {
     const symbol = identifier(name, 'camel') + 'Bindings'
     lines.push('  const ' + symbol + ' = bind(' + JSON.stringify(name) + ', ' + JSON.stringify(parent) + ')')
     const emit = (kind, ...args) => lines.push('  ' + symbol + '.' + kind + '(' + args.map(a => JSON.stringify(a)).join(', ') + ')')
-    for (const a of attributes) emit('attribute', a.name, a.type, a.readonly, a.sameObject)
+    for (const a of attributes) emit('attribute', a.name, a.type, a.readonly, a.sameObject, ...(a.forward ? [a.forward] : []))
     for (const [key, ops] of methods) {
       const signatures = ops.map(({ args, returns }) => ({ args, returns }))
       if (key === 'constructor') emit('construct', signatures)

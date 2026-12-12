@@ -11,10 +11,13 @@ use rquickjs::{
     module::Declared,
 };
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::{BTreeMap, HashMap},
     rc::Rc,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use url::Url;
 
@@ -155,7 +158,6 @@ impl Loader for Sources {
 
 #[derive(Default, JsLifetime)]
 struct Evaluations<'js> {
-    next: Cell<u64>,
     pending: RefCell<BTreeMap<RequestId, Promise<'js>>>,
 }
 
@@ -222,12 +224,11 @@ impl<D: DocumentPort + 'static> Vm<D> {
         let ticket = self.turn(|ctx| {
             let promise = Module::import(ctx, url.as_str())?;
             let table = ctx.userdata::<Evaluations>().unwrap();
-            let id = table
-                .next
-                .get()
-                .checked_add(1)
-                .ok_or_else(|| Exception::throw_range(ctx, "No module tickets"))?;
-            table.next.set(id);
+            // Never reuse a pending handle across navigations or VMs.
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            let id = NEXT
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
+                .map_err(|_| Exception::throw_range(ctx, "No module tickets"))?;
             table.pending.borrow_mut().insert(id, promise);
             Ok(id)
         });

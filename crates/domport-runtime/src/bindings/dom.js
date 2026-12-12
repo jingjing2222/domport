@@ -7,7 +7,6 @@
   const wrappers = new Map()
   const listeners = new WeakMap()
   const events = new WeakMap()
-  const handlers = new WeakMap()
   const targets = new WeakSet()
   const api = { id, wrap, report, ids, events, targets, dispatch, token }
   let nextListener = 1
@@ -109,7 +108,7 @@
     const list = listeners.get(target)
     if (ids.has(target)) port.unlisten(id(target), record.type, record.key)
     list.splice(list.indexOf(record), 1)
-    if (record.signal) record.signal.removeEventListener('abort', record.abort)
+    record.forgetAbort?.()
   }
   class EventTarget {
     constructor() { targets.add(this) }
@@ -126,10 +125,7 @@
       if (ids.has(this)) port.listen(id(this), type, record.key, capture, once, passive)
       list.push(record)
       listeners.set(this, list)
-      if (signal) {
-        record.abort = () => remove(this, record)
-        signal.addEventListener('abort', record.abort, { once: true })
-      }
+      if (signal) record.forgetAbort = api.onAbort(signal, () => remove(this, record))
     }
     removeEventListener(type, callback, options) {
       type = String(type)
@@ -151,7 +147,7 @@
   function dispatch(path, event, trusted) {
     const e = events.get(event)
     if (!ids.has(document) && ids.has(path.at(-1)) && path.at(-1) === document.body && !path.includes(document)) path.push(document)
-    if (path.at(-1) === document) path.push(globalThis)
+    if (path.at(-1) === document && e.type !== 'load') path.push(globalThis)
     Object.assign(e, { trusted, target: path[0], path, dispatching: true })
     function invoke(target, capture, phase) {
       if (e.stop) return
@@ -264,16 +260,6 @@
   class HTMLElement extends Element {
     get offsetWidth() { return port.width(id(this)) }
     get offsetHeight() { return Math.round(port.frame(id(this))[3]) }
-    get onclick() { return handlers.get(this)?.value ?? null }
-    set onclick(value) {
-      const previous = handlers.get(this)
-      if (previous) this.removeEventListener('click', previous.run)
-      handlers.delete(this)
-      if (typeof value !== 'function') return
-      const run = event => { if (value.call(this, event) === false) event.preventDefault() }
-      handlers.set(this, { value, run })
-      this.addEventListener('click', run)
-    }
     click() { this.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true })) }
   }
   class Document extends Node {

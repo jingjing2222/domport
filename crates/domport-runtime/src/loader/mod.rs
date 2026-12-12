@@ -206,6 +206,16 @@ impl HtmlLoader {
     }
 }
 
+impl Drop for HtmlLoader {
+    fn drop(&mut self) {
+        // A VM may retain a parsed document after its parser was released.
+        // Preserve namespace and template ownership for wrappers first used later.
+        if let Ok(parser) = self.stream.parser.try_borrow() {
+            self.vm.web.metadata.preserve(&parser.metadata());
+        }
+    }
+}
+
 impl ParserPort for HtmlLoader {
     fn feed(&mut self, doc: DocumentId, bytes: &[u8], eof: bool) -> PortResult<ParserState> {
         let state = self

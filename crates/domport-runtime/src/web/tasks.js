@@ -1,7 +1,6 @@
 (function installTasks(port, dom) {
   'use strict'
-  const { brands, targets, report, token, wrap, define, dispatch } = dom
-  const events = EventTarget.prototype
+  const { brands, report, token, wrap, define, dispatch } = dom
   const microtask = queueMicrotask
   const readyStates = ['loading','interactive','complete']
   let currentScript = null, readyState = 'loading'
@@ -126,19 +125,28 @@
     cancelAnimationFrame(id) { frames.delete(id) }
     getComputedStyle(node, pseudo) { return dom.computed(node, pseudo) }
   }
-  const signals = new WeakMap(), controllers = brands.AbortController = new WeakMap()
+  const signals = brands.AbortSignal = new WeakMap(), controllers = brands.AbortController = new WeakMap()
+  dom.onAbort = (signal, remove) => {
+    const steps = signals.get(signal).steps
+    steps.add(remove)
+    return () => steps.delete(remove)
+  }
   const abort = (signal, reason) => {
     const state = signals.get(signal)
     if (state.aborted) return
     state.aborted = true
     state.reason = reason === undefined ? new DOMException('The operation was aborted', 'AbortError') : reason
+    // Removing listeners is an abort algorithm, so propagation and an
+    // earlier author listener cannot prevent cleanup.
+    for (const remove of state.steps) remove()
+    state.steps.clear()
     dispatch([signal], new Event('abort'), true)
   }
   class AbortSignal extends EventTarget {
     constructor(secret) {
       super()
       if (secret !== token) throw new TypeError('Illegal constructor')
-      signals.set(this, { aborted: false, reason: undefined })
+      signals.set(this, { aborted: false, reason: undefined, steps: new Set() })
     }
     get aborted() { return signals.get(this).aborted }
     get reason() { return signals.get(this).reason }

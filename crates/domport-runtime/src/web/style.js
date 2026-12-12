@@ -1,11 +1,10 @@
 (function installStyle(port, dom) {
   'use strict'
   const { id, token, define, brands, failure } = dom
-  const rects = brands.DOMRect = new WeakSet()
+  const rects = brands.DOMRect = new WeakMap()
   class DOMRect {
     constructor(x = 0, y = 0, width = 0, height = 0) {
-      rects.add(this)
-      Object.assign(this, { x, y, width, height })
+      rects.set(this, { x, y, width, height })
     }
     get left() { return Math.min(this.x, this.x + this.width) }
     get right() { return Math.max(this.x, this.x + this.width) }
@@ -17,7 +16,14 @@
     }
     static fromRect(r = {}) { return new globalThis.DOMRect(r.x, r.y, r.width, r.height) }
   }
-  const records = new WeakMap()
+  for (const key of ['x','y','width','height']) {
+    Object.defineProperty(DOMRect.prototype, key, {
+      configurable: true,
+      get() { return rects.get(this)[key] },
+      set(value) { rects.get(this)[key] = value }
+    })
+  }
+  const records = brands.CSSStyleDeclaration = new WeakMap()
   const inline = new WeakMap()
   const prop = key => key === 'cssFloat' ? 'float' : key.replace(/[A-Z]/g, c => '-' + c.toLowerCase())
   const numeric = /^\d+$/

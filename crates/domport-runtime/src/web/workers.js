@@ -82,10 +82,12 @@
     }
   }
   const workers = new Map(), ids = new WeakMap()
+  dom.brands.Worker = new WeakSet()
   class Worker extends EventTarget {
     constructor(url, options) {
       super()
       const id = port.workerStart(url, options.type === 'module', options.name)
+      dom.brands.Worker.add(this)
       ids.set(this, id)
       workers.set(id, this)
     }
