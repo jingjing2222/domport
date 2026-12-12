@@ -85,7 +85,7 @@
     cookie:{get:()=>call('cookie'),set:value=>call('setCookie',{value:String(value)}),configurable:true}
   })
   const codecs=installFetch({call, requests, absolute, parse, stringify})
-  installStorage({call,absolute,parse,stringify,...codecs})
+  installStorage({call,absolute,parse,stringify,...codecs,report:dom.report})
   class ServiceWorkerRegistration {
     constructor(data){
       this.scope=data.scope

@@ -40,9 +40,21 @@
   }
   function emit(target,type,data={}){
     const event=Object.assign(new Event(type,{cancelable:type==='error'}),data)
-    target.dispatchEvent(event)
-    const handler=target['on'+type]
-    if(typeof handler==='function')handler.call(target,event)
+    try {
+      target.dispatchEvent(event)
+      const handler=target['on'+type]
+      if(typeof handler==='function')handler.call(target,event)
+    } catch(error) {
+      // An exception while delivering a request aborts its active transaction.
+      // Complete, abort and open callbacks have no active transaction left.
+      // Report those exceptions without interrupting the remaining queue.
+      const tx=target.transaction
+      if(tx instanceof IDBTransaction && !tx._done){
+        tx._aborted=true
+        tx.error=exception('AbortError')
+      }
+      service.report(error)
+    }
     return event
   }
   class IDBRequest extends EventTarget {
@@ -243,7 +255,7 @@
       try{req._done(operation())}
       catch(error){
         if(req.readyState==='pending'){
-          if(!req._fail(error)){this._aborted=true;this.error=error}
+          if(!req._fail(error)&&!this._aborted){this._aborted=true;this.error=error}
         }else{this._aborted=true;this.error=exception('AbortError')}
       }
       later(()=>this._next())
@@ -425,7 +437,7 @@
           schema.version=version
           const tx=new IDBTransaction(db,db.objectStoreNames,'versionchange',req)
           db._upgrade=tx;tx._rev=revision;tx._copy=schema;req.transaction=tx;req.result=db;req.readyState='done'
-          try{emit(req,'upgradeneeded',{oldVersion,newVersion:version})}catch{tx.abort()}
+          emit(req,'upgradeneeded',{oldVersion,newVersion:version})
           later(()=>tx._next())
         }catch(e){req._fail(e);advance()}
       })
