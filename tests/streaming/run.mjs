@@ -27,7 +27,7 @@ try {
   if (run.error) throw run.error
   assert.equal(run.status, 0, log.slice(-4000))
   const result = log.match(/test result: ok\. (\d+) passed; 0 failed; 0 ignored;/)
-  assert(Number(result?.[1]) >= 11, 'Missing mandatory streaming tests')
+  assert(Number(result?.[1]) >= 14, 'Missing mandatory streaming tests')
   assert.match(log, /before EOF: \/signal\/123\/loading/)
   const schedules = log.match(/passed (\d+) two-part schedules and a bytewise response/)
   assert(Number(schedules?.[1]) >= 400, 'Missing split coverage')
