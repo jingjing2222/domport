@@ -49,6 +49,7 @@
     }
     class PageTransitionEvent extends Event {
       constructor(type, init={}) { super(type,init); this.persisted=!!init.persisted }
+      get [Symbol.toStringTag]() { return 'PageTransitionEvent' }
     }
     scope.PageTransitionEvent=PageTransitionEvent
     let hidden=false
@@ -60,10 +61,31 @@
         hidden=false
         dispatch([doc],new Event('visibilitychange',{bubbles:true}),true)
       }
-      dispatch([scope],new PageTransitionEvent(type,{persisted}),true)
+      const event = new PageTransitionEvent(type,{persisted,bubbles:true,cancelable:true})
+      Object.defineProperty(event,'target',{value:doc})
+      dispatch([scope],event,true)
       if (type==='pagehide') {
         hidden=true
         dispatch([doc],new Event('visibilitychange',{bubbles:true}),true)
+      }
+    }
+    let settleFonts, fontReady
+    class FontFaceSet extends EventTarget {
+      get status(){return settleFonts ? 'loading' : 'loaded'}
+      get ready(){return fontReady}
+    }
+    const fonts = new FontFaceSet()
+    fontReady = Promise.resolve(fonts)
+    Object.defineProperty(doc, 'fonts', {value:fonts})
+    dom.fontLoading = loading => {
+      if (loading && !settleFonts) {
+        fontReady = new Promise(resolve => {settleFonts = resolve})
+        dispatch([fonts],new Event('loading'),true)
+      } else if (!loading && settleFonts) {
+        const resolve = settleFonts
+        settleFonts = undefined
+        resolve(fonts)
+        dispatch([fonts],new Event('loadingdone'),true)
       }
     }
     dom.windowLoad=()=>{

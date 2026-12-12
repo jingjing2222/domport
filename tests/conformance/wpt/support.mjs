@@ -15,6 +15,7 @@ export const wptSupport = [
   'html/syntax/parsing/resources/chunked-response.py',
   'html/webappapis/dynamic-markup-insertion/document-write/007.js',
   'html/webappapis/dynamic-markup-insertion/document-write/008.js',
+  'html/webappapis/dynamic-markup-insertion/document-write/008-1.js',
   'html/webappapis/scripting/event-loops/resources/common.js',
   'tools/wptserve/wptserve/', 'tools/wptserve/setup.py',
   'tools/localpaths.py', 'tools/serve/', 'tools/manifest/', 'tools/metadata/', 'tools/gitignore/',

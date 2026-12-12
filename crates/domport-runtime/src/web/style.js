@@ -93,7 +93,10 @@
   const finite = x => Number.isFinite(x) ? x : 0
   function offset(node, axis) {
     const parent = node.offsetParent
-    return Math.round(port.frame(id(node))[axis] - (parent ? port.frame(id(parent))[axis] : 0))
+    const border = parent && port.computed
+      ? parseFloat(port.computed(id(parent), axis === 0 ? 'border-left-width' : 'border-top-width', '')) || 0
+      : 0
+    return Math.round(port.frame(id(node))[axis] - (parent ? port.frame(id(parent))[axis] + border : 0))
   }
   define(Element.prototype, {
     getBoundingClientRect() { return new DOMRect(...port.rect(id(this))) },
@@ -110,6 +113,10 @@
     scrollTo(options, y) {
       const { left = this.scrollLeft, top = this.scrollTop } = arguments.length === 2 ? { left: options, top: y } : options
       port.setScroll(id(this), finite(Number(left)), finite(Number(top)))
+    },
+    scrollBy(options = {}, y) {
+      const { left = 0, top = 0 } = arguments.length === 2 ? {left:options, top:y} : options
+      this.scrollTo(this.scrollLeft + finite(Number(left)), this.scrollTop + finite(Number(top)))
     },
     get clientWidth() { return this === document.documentElement ? innerWidth : Math.round(port.scrollMetrics(id(this))[2]) },
     get clientHeight() { return this === document.documentElement ? innerHeight : Math.round(port.scrollMetrics(id(this))[3]) },
@@ -143,6 +150,7 @@
     get innerHeight() { return Math.round(port.viewport?.()[1] ?? 0) },
     get devicePixelRatio() { return port.viewport?.()[2] ?? 1 },
     scrollTo(...args) { document.scrollingElement?.scrollTo(...args) },
+    scrollBy(...args) { document.scrollingElement?.scrollBy(...args) },
     get scrollX() { return document.scrollingElement?.scrollLeft ?? 0 },
     get scrollY() { return document.scrollingElement?.scrollTop ?? 0 },
     get pageXOffset() { return scrollX },

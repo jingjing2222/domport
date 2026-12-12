@@ -170,6 +170,18 @@
   }
   Object.assign(globalThis, { Window, AbortSignal, AbortController })
   dom.finish = () => {
+    // Window named properties live below regular Window members. Resolve
+    // IDs on demand, including elements inserted by the streaming parser.
+    const root = document
+    const inherited = Object.create(EventTarget.prototype)
+    const lookup = key => typeof key === 'string' && key && !key.startsWith('__dp_')
+      ? root.getElementById(key) : null
+    Object.setPrototypeOf(Window.prototype, new Proxy(inherited, {
+      has(target,key) { return Reflect.has(target,key) || !!lookup(key) },
+      get(target,key,receiver) {
+        return Reflect.has(target,key) ? Reflect.get(target,key,receiver) : lookup(key) ?? undefined
+      }
+    }))
     Object.setPrototypeOf(globalThis, Window.prototype)
     for (const name of ['setTimeout','setInterval','clearTimeout','clearInterval','requestAnimationFrame',
       'cancelAnimationFrame','queueMicrotask','getComputedStyle','addEventListener','removeEventListener','dispatchEvent']) {

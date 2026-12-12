@@ -259,6 +259,12 @@ impl Resources {
         self.check()?;
         self.fetches.change_context()
     }
+    pub(crate) fn fonts_loading(&self) -> bool {
+        self.assets.iter().any(|(dependency, state)| {
+            matches!(dependency.asset, Asset::Font(_))
+                && matches!(state, AssetState::Loading { .. })
+        })
+    }
     pub fn pending(&self) -> Pending {
         let mut counts = Pending::default();
         for flags in self.fetches.blockers() {

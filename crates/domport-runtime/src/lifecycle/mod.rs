@@ -106,6 +106,7 @@ pub struct Page {
     blocked: bool,
     displayed: bool,
     aborted: bool,
+    fonts_loading: bool,
     closed: bool,
     trace: VecDeque<Trace>,
     sequence: u64,
@@ -185,6 +186,7 @@ impl Page {
             blocked: false,
             displayed: false,
             aborted: false,
+            fonts_loading: false,
             closed: false,
             trace: Default::default(),
             sequence: 0,
@@ -325,6 +327,7 @@ impl Page {
         self.blocked = false;
         self.displayed = false;
         self.aborted = false;
+        self.fonts_loading = false;
         self.submitted = None;
         self.clock.elapsed = 0;
         self.note(Event::Replaced);
@@ -378,6 +381,12 @@ impl Page {
             return Ok(true);
         }
         progress |= self.refresh()?;
+        let loading = self.graph.borrow().fonts_loading();
+        if loading != self.fonts_loading {
+            self.fonts_loading = loading;
+            vm.turn(|ctx| web::call::<()>(ctx, "fontLoading", (loading,)))?;
+            progress = true;
+        }
         if self.notice()? {
             return Ok(true);
         }
