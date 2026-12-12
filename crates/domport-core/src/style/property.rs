@@ -228,6 +228,61 @@ fn border(name: &str, value: &str, parts: &[&str], emit: &mut impl FnMut(&str, &
     }
 }
 
+fn omitted_grid_line(start: &str) -> &str {
+    let mut parser = Parser::new(start);
+    if parser.expect_ident().is_ok() && parser.is_exhausted() && !start.eq_ignore_ascii_case("span")
+    {
+        start
+    } else {
+        "auto"
+    }
+}
+
+fn grid_template(value: &str, emit: &mut impl FnMut(&str, &str)) {
+    if wide(value) || value == "none" {
+        for name in ["rows", "columns", "areas"] {
+            emit(&format!("grid-template-{name}"), value);
+        }
+        return;
+    }
+    let parts = components(value);
+    let split = parts.iter().position(|s| *s == "/").unwrap_or(parts.len());
+    let columns = if split < parts.len() {
+        parts[split + 1..].join(" ")
+    } else {
+        "none".into()
+    };
+    let mut areas = vec![];
+    let mut rows = vec![];
+    let mut index = 0;
+    while index < split {
+        let item = parts[index];
+        if item.starts_with(['"', '\'']) {
+            areas.push(item);
+            let next = parts.get(index + 1).copied().unwrap_or("/");
+            if next.starts_with(['"', '\'', '[', '/']) {
+                rows.push("auto");
+            } else {
+                rows.push(next);
+                index += 1;
+            }
+        } else {
+            rows.push(item);
+        }
+        index += 1;
+    }
+    if !rows.is_empty() && !columns.is_empty() && (split < parts.len() || !areas.is_empty()) {
+        emit("grid-template-rows", &rows.join(" "));
+        emit("grid-template-columns", &columns);
+        let areas = if areas.is_empty() {
+            "none".into()
+        } else {
+            areas.join(" ")
+        };
+        emit("grid-template-areas", &areas);
+    }
+}
+
 pub(super) fn expand(name: &str, value: &str, mut emit: impl FnMut(&str, &str)) {
     let parts = || components(value);
     match name {
@@ -321,10 +376,38 @@ pub(super) fn expand(name: &str, value: &str, mut emit: impl FnMut(&str, &str)) 
             emit("flex-direction", direction);
             emit("flex-wrap", wrap);
         }
+        "grid-template" => grid_template(value, &mut emit),
+        "grid-area" => {
+            let parts: Vec<_> = value.split('/').map(str::trim).collect();
+            if parts.len() > 4 || parts.iter().any(|s| s.is_empty()) {
+                return;
+            }
+            let row = parts[0];
+            let col = parts
+                .get(1)
+                .copied()
+                .unwrap_or_else(|| omitted_grid_line(row));
+            emit("grid-row-start", row);
+            emit("grid-column-start", col);
+            emit(
+                "grid-row-end",
+                parts
+                    .get(2)
+                    .copied()
+                    .unwrap_or_else(|| omitted_grid_line(row)),
+            );
+            emit(
+                "grid-column-end",
+                parts
+                    .get(3)
+                    .copied()
+                    .unwrap_or_else(|| omitted_grid_line(col)),
+            );
+        }
         "grid-row" | "grid-column" => {
             let (a, b) = value
                 .split_once('/')
-                .unwrap_or((value, if wide(value) { value } else { "auto" }));
+                .unwrap_or_else(|| (value, omitted_grid_line(value)));
             emit(&format!("{name}-start"), a.trim());
             emit(&format!("{name}-end"), b.trim());
         }

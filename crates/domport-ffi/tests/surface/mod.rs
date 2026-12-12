@@ -381,3 +381,25 @@ fn disposal_marks_realm_closed_before_every_callback_even_if_another_panics() ->
     assert_eq!(dp_close(h), OK);
     Ok(())
 }
+
+#[test]
+fn width_observation_is_the_js_read_even_when_the_frame_already_changed() -> PortResult<()> {
+    let h = create();
+    let mut out = DpWidthRead::default();
+    let g=load(h, b"const b=document.createElement('div');document.body.appendChild(b); b.style.width='137px'");
+    assert_eq!(unsafe { dp_last_width_read(h, g, &mut out) }, EMPTY);
+    with_surface(h, |s| {
+        s.vm()?.execute("void b.offsetWidth; b.style.width='243px'")
+    })?;
+    let batch = flush(h);
+    assert_eq!(&contents(&batch)[59..63], &243f32.to_le_bytes());
+    assert_eq!(unsafe { dp_last_width_read(h, g, &mut out) }, OK);
+    assert_eq!((out.node_id, out.sequence, out.width), (2, 1, 137));
+    assert_eq!(dp_release_buffer(batch.token), OK);
+    let next = load(h, SCRIPT);
+    assert_eq!(unsafe { dp_last_width_read(h, g, &mut out) }, DP_STALE);
+    assert_eq!(unsafe { dp_last_width_read(h, next, &mut out) }, OK);
+    assert_eq!((out.sequence, out.width), (1, 300));
+    assert_eq!(dp_close(h), OK);
+    Ok(())
+}

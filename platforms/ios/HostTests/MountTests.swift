@@ -79,6 +79,48 @@ private func third() -> Data { packet([op(5, 2), op(6, 2)], base: 2) }
     for bad in invalid { #expect(throws: MountError.self) { try MountBatch.decode(bad) } }
 }
 
+@Test func layoutFieldsRequireNegotiationAndValidateEveryComponent() throws {
+    func image(_ key: UInt64, kind: UInt8 = 3) -> Data {
+        op(1, 2) + Data([kind, 8]) + le(key)
+    }
+    func matrix(_ value: Float) -> Data {
+        let values: [Float] = [1, 0, 0, 1, 12, value]
+        return op(3, 2) + Data([16]) + values.reduce(into: Data()) { $0 += le($1.bitPattern) }
+    }
+    let packetBytes = packet([image(7), matrix(17)])
+    #expect(throws: MountError.self) { try MountBatch.decode(packetBytes) }
+    let batch = try MountBatch.decode(packetBytes, layout: true)
+    #expect(batch.imageKeys == [7])
+    guard case let .update(_, properties) = batch.operations.last else {
+        Issue.record("missing transform")
+        return
+    }
+    #expect(properties.transform == CGAffineTransform(translationX: 12, y: 17))
+    for length in 0..<packetBytes.count {
+        #expect(throws: MountError.self) { try MountBatch.decode(packetBytes.prefix(length), layout: true) }
+    }
+    for bad in [image(0), image(UInt64.max), image(1, kind: 1), matrix(.infinity),
+                matrix(.nan), op(3, 2) + Data([32])] {
+        #expect(throws: MountError.self) { try MountBatch.decode(packet([bad]), layout: true) }
+    }
+    let clear = try MountBatch.decode(packet([op(3, 2) + Data([8]) + le(UInt64(0))]), layout: true)
+    #expect(clear.imageKeys.isEmpty)
+    for axes: UInt8 in 0...3 {
+        let update = packet([op(3, 2) + Data([64, axes])])
+        #expect(throws: MountError.self) { try MountBatch.decode(update, layout: true) }
+        let decoded = try MountBatch.decode(update, layout: true, clipping: true)
+        guard case let .update(_, mask) = decoded.operations.first else {
+            Issue.record("missing clip update")
+            return
+        }
+        #expect(mask.clipping == axes)
+    }
+    for bad in [op(3, 2) + Data([64]), op(3, 2) + Data([64, 4]),
+                op(3, 2) + Data([128, 1]), op(1, 3) + Data([2, 64, 1])] {
+        #expect(throws: MountError.self) { try MountBatch.decode(packet([bad]), layout: true, clipping: true) }
+    }
+}
+
 @Test func decodesUnalignedSlicesAndUnicode() throws {
     let id = UInt64.max
     let value = "한글 · 🫧\0"

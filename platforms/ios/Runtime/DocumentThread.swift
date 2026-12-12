@@ -1,0 +1,254 @@
+#if canImport(UIKit) && canImport(DomportCore)
+import DomportCore
+import Foundation
+
+enum DocumentCommand: Sendable {
+    case resize(HostViewport)
+    case load(LocalDocument, kind: UInt32)
+    case trusted(TrustedInput)
+    case reply(RuntimeCall, ExtensionResponse)
+    case access(UInt64, RuntimeMethod, RuntimeAccess, UInt64)
+    case tap(NativeTap)
+    case ack(generation: UInt64, revision: UInt64, applied: Bool)
+    case frame
+}
+
+enum DocumentOutput: Sendable {
+    case trust(DocumentTrust?)
+    case request(RuntimeCall)
+    case event(RuntimeEvent)
+    case batch(generation: UInt64, batch: MountBatch, images: [UInt64: DomportImage], byteCount: Int)
+}
+
+/// Only the inbox crosses threads. The surface, VM and all borrowed C pointers
+/// live in the dedicated thread's stack, including during shutdown.
+final class DocumentInbox: @unchecked Sendable {
+    private let lock = NSCondition()
+    private var commands: [DocumentCommand] = []
+    private var stopped = false
+
+    func send(_ command: DocumentCommand) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !stopped else { return }
+        if case .resize = command, case .resize = commands.last { commands.removeLast() }
+        commands.append(command)
+        lock.signal()
+    }
+
+    func stop() {
+        lock.lock()
+        stopped = true
+        commands.removeAll()
+        lock.signal()
+        lock.unlock()
+    }
+
+    private func next() -> DocumentCommand? {
+        lock.lock()
+        defer { lock.unlock() }
+        while !stopped && commands.isEmpty { lock.wait() }
+        return stopped ? nil : commands.removeFirst()
+    }
+
+    func start(surface: UInt64, viewport: HostViewport,
+               deliver: @escaping @MainActor @Sendable (DocumentOutput) -> Void) {
+        let thread = Thread { [self] in
+            var session = Session(deliver: { output in
+                DispatchQueue.main.async { deliver(output) }
+            })
+            if session.create(surface, viewport) {
+                while let command = next() {
+                    autoreleasepool { session.perform(command) }
+                }
+            }
+            session.close()
+            stop()
+        }
+        thread.name = "Domport.Document.\(surface)"
+        thread.qualityOfService = .userInitiated
+        thread.start()
+    }
+}
+
+private extension HostViewport {
+    var native: DpViewport {
+        DpViewport(width: Float(size.width), height: Float(size.height), scale: Float(scale))
+    }
+}
+
+private struct Session {
+    let deliver: (DocumentOutput) -> Void
+    var handle: DpHandle = 0
+    var generation: UInt64 = 0
+    var lastRead: UInt64 = 0
+    var awaitingAck = false
+    var requestedFrame = false
+    var trust: DocumentTrust?
+    var accessRevisions: [RuntimeMethod: UInt64] = [:]
+
+    func emit(_ event: RuntimeEvent) { deliver(.event(event)) }
+
+    func check(_ status: DpStatus, _ operation: String) -> Bool {
+        guard status == DP_OK else {
+            emit(.failed(generation: generation, operation: operation, status: status))
+            return false
+        }
+        return true
+    }
+
+    mutating func create(_ id: UInt64, _ viewport: HostViewport) -> Bool {
+        precondition(!Thread.isMainThread)
+        guard dp_abi_version() == DP_ABI_VERSION else {
+            emit(.failed(generation: 0, operation: "abi", status: DP_INCOMPATIBLE))
+            return false
+        }
+        let status = dp_create(id, viewport.native, &handle)
+        guard check(status, "create") else { return false }
+#if canImport(DomportTextCore)
+        guard check(DomportText.register(handle: handle), "text") else { return false }
+#endif
+#if canImport(DomportImageCore)
+        guard check(DomportImages.register(handle: handle), "layout") else { return false }
+#endif
+        emit(.started(documentThread: pthread_mach_thread_np(pthread_self())))
+        return true
+    }
+
+    mutating func perform(_ command: DocumentCommand) {
+        switch command {
+        case .resize(let viewport):
+            guard check(dp_resize(handle, viewport.native), "resize") else { return }
+        case .load(let document, let kind):
+            var next: UInt64 = 0
+            let url = Data(document.baseURL.absoluteString.utf8)
+            let status = document.content.withUnsafeBytes { source in
+                url.withUnsafeBytes { base in
+                    dp_load(handle, kind,
+                            DpBytes(data: source.bindMemory(to: UInt8.self).baseAddress, len: source.count),
+                            DpBytes(data: base.bindMemory(to: UInt8.self).baseAddress, len: base.count), &next)
+                }
+            }
+            // A failed candidate leaves the old generation and pending ACK intact.
+            guard check(status, "load") else { return }
+            commit(next, trusted: nil)
+        case .trusted(let input):
+            var next: UInt64 = 0
+            guard check(input.load(handle: handle, generation: &next), "trustedLoad") else { return }
+            commit(next, trusted: input.trust)
+        case let .reply(call, response):
+            guard call.raw.generation == generation, trust?.isLive == true else { return }
+            let status = call.complete(response, handle: handle)
+            guard status != DP_STALE, check(status, "extensionComplete") else { return }
+            observeRead()
+        case let .access(target, method, access, revision):
+            guard target == generation, trust?.isLive == true else { return }
+            let status = dp_extension_access(handle, target, method.rawValue, access.rawValue)
+            guard status != DP_STALE, check(status, "extensionAccess") else { return }
+            accessRevisions[method] = revision
+            observeRead()
+        case .tap(let tap):
+            let status = dp_click(handle, DpClick(
+                surface_id: tap.surfaceId, generation: tap.generation, revision: tap.revision,
+                view_id: tap.viewId, x: tap.x, y: tap.y, monotonic_ns: tap.monotonicNs))
+            if status == DP_STALE {
+                emit(.staleTap(tap))
+                return
+            }
+            guard check(status, "click") else { return }
+            emit(.deliveredTap(tap))
+            observeRead()
+        case let .ack(batchGeneration, revision, applied):
+            let status = dp_ack(handle, batchGeneration, revision, applied ? 1 : 0)
+            if status == DP_STALE && batchGeneration != generation { return }
+            guard check(status, "ack") else { return }
+            awaitingAck = false
+            emit(.acknowledged(generation: batchGeneration, revision: revision, applied: applied))
+            // A rejected transaction needs an explicit retry, never a tight loop.
+            guard applied else { return }
+        case .frame:
+            requestedFrame = true
+        }
+        // Promise jobs may produce work with no mount or while awaiting an ACK.
+        drainExtensions()
+        flush()
+    }
+
+    mutating func commit(_ next: UInt64, trusted: DocumentTrust?) {
+        trust?.revoke()
+        trust = trusted
+        accessRevisions.removeAll()
+        generation = next
+        lastRead = 0
+        awaitingAck = false
+        requestedFrame = false
+        deliver(.trust(trust))
+        emit(.committed(generation: next))
+        observeRead()
+    }
+
+    func drainExtensions() {
+        guard trust?.isLive == true else { return }
+        while true {
+            var raw = DpExtensionCall()
+            let status = dp_extension_next(handle, generation, &raw)
+            guard status != DP_EMPTY, check(status, "extensionNext") else { return }
+            guard let method = RuntimeMethod(rawValue: raw.operation) else {
+                _ = check(dp_extension_cancel(handle, raw), "extensionCancel")
+                continue
+            }
+            deliver(.request(RuntimeCall(raw: raw, method: method,
+                                         accessRevision: accessRevisions[method, default: 0])))
+        }
+    }
+
+    mutating func observeRead() {
+        var observation = DpWidthRead()
+        let status = dp_last_width_read(handle, generation, &observation)
+        if status == DP_EMPTY { return }
+        guard check(status, "lastWidthRead"), observation.sequence > lastRead else { return }
+        lastRead = observation.sequence
+        emit(.widthRead(generation: generation, viewId: observation.node_id,
+                        sequence: observation.sequence, width: observation.width))
+    }
+
+    mutating func flush() {
+        guard generation > 0, !awaitingAck else { return }
+        var batch = DpBuffer()
+        let status = dp_flush(handle, &batch)
+        if status == DP_EMPTY {
+            if requestedFrame { emit(.idle(generation: generation)) }
+            requestedFrame = false
+            return
+        }
+        guard check(status, "flush") else { return }
+        // Make one owned copy for the asynchronous UIKit hop. The C lease is
+        // returned before posting even if disposal races this delivery.
+        let bytes = batch.data.map { Data(bytes: $0, count: batch.len) }
+        let released = dp_release_buffer(batch.token)
+        guard check(released, "release") else { return }
+        guard let bytes, !bytes.isEmpty else {
+            emit(.failed(generation: generation, operation: "buffer", status: DP_INVALID))
+            return
+        }
+        emit(.released(generation: generation, byteCount: bytes.count))
+        do {
+            let decoded = try MountBatch.decode(bytes, layout: true, clipping: true)
+            let images = try DomportImages.prepare(decoded, handle: handle)
+            awaitingAck = true
+            deliver(.batch(generation: generation, batch: decoded, images: images, byteCount: bytes.count))
+        } catch {
+            let base = (try? MountBatch.decode(bytes, layout: true, clipping: true).base) ?? 0
+            _ = dp_ack(handle, generation, base, 0)
+            emit(.failed(generation: generation, operation: "layout", status: DP_INVALID))
+        }
+    }
+
+    mutating func close() {
+        trust?.revoke()
+        let status = handle == 0 ? DP_OK : dp_close(handle)
+        handle = 0
+        emit(.closed(status: status))
+    }
+}
+#endif

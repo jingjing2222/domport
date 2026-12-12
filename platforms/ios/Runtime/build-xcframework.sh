@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Produce the optional binary dependency outside the source checkout.
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+output="${1:?Pass a new absolute DomportCore.xcframework output path}"
+[[ "$output" == /*/DomportCore.xcframework && ! -e "$output" ]] || exit 2
+profile="${2:-debug}"
+case "$profile" in
+    debug) cargo_profile=dev ;;
+    release) cargo_profile=release ;;
+    *) echo "Expected debug or release" >&2; exit 2 ;;
+esac
+headers="$(mktemp -d "${TMPDIR:-/tmp}/domport-headers.XXXXXXXX")"
+trap 'rm -rf "$headers"' EXIT
+cp contracts/include/domport.h crates/domport-ffi/src/extensions/domport_extensions.h "$headers/"
+echo 'module DomportCore { header "domport.h" header "domport_extensions.h" export * }' > "$headers/module.modulemap"
+if [[ -f crates/domport-ffi/src/text/domport_text.h && -f platforms/ios/Text/DomportText.swift ]]; then
+    cp crates/domport-ffi/src/text/domport_text.h "$headers/"
+    echo 'module DomportTextCore { header "domport_text.h" export * }' >> "$headers/module.modulemap"
+fi
+cp crates/domport-ffi/src/images/domport_images.h "$headers/"
+echo 'module DomportImageCore { header "domport_images.h" export * }' >> "$headers/module.modulemap"
+cargo build --locked -p domport-ffi --target aarch64-apple-ios --target aarch64-apple-ios-sim \
+    --profile "$cargo_profile"
+lib="$(cd "${CARGO_TARGET_DIR:-target}" && pwd)"
+device="$lib/aarch64-apple-ios/$profile/libdomport.a"
+sim="$lib/aarch64-apple-ios-sim/$profile/libdomport.a"
+shasum -a 256 "$device" "$sim" "$headers"/*.h
+mkdir -p "$(dirname "$output")"
+xcodebuild -create-xcframework \
+    -library "$device" -headers "$headers" \
+    -library "$sim" -headers "$headers" \
+    -output "$output"

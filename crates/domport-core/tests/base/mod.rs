@@ -637,3 +637,41 @@ fn deep_input_stays_off_the_call_stack() -> PortResult<()> {
     assert_eq!(d.flush()?.unwrap().ops.len(), 1);
     Ok(())
 }
+
+#[test]
+fn native_controls_own_their_text_without_losing_dom_descendants() -> PortResult<()> {
+    let mut d = doc();
+    let mut host = MockMount::new(ID);
+    let button = d.create_element("button")?;
+    let span = d.create_element("span")?;
+    let hidden = d.create_element("span")?;
+    let editor = d.create_element("textarea")?;
+    d.set_text(button, "Check ")?;
+    d.set_text(span, "extensions")?;
+    d.set_text(hidden, "hidden")?;
+    d.set_style(hidden, "display", "none")?;
+    d.append_child(button, span)?;
+    d.append_child(button, hidden)?;
+    d.set_text(editor, "한글🎉")?;
+    d.append_child(d.body()?, button)?;
+    d.append_child(d.body()?, editor)?;
+    apply(&mut d, &mut host)?;
+    assert_eq!(host.views.len(), 3);
+    assert_eq!(d.text_content(button)?, "Check extensionshidden");
+    assert_eq!(
+        host.views[&button].props.text.as_deref(),
+        Some("Check extensions")
+    );
+    assert_eq!(host.views[&editor].props.text.as_deref(), Some("한글🎉"));
+    d.set_text(span, "again")?;
+    apply(&mut d, &mut host)?;
+    assert_eq!(
+        host.views[&button].props.text.as_deref(),
+        Some("Check again")
+    );
+    d.set_text(button, "")?;
+    apply(&mut d, &mut host)?;
+    assert_eq!(host.views[&button].props.text.as_deref(), Some(""));
+    assert_eq!(host.creations, 2);
+    Ok(())
+}

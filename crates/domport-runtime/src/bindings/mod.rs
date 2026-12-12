@@ -3,16 +3,28 @@
 //! the object by argument, so its methods never appear on the global object.
 use crate::contract::*;
 use rquickjs::{Ctx, Exception, Function, Object, Result as JsResult};
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
-fn bridge<T>(ctx: &Ctx<'_>, result: PortResult<T>) -> JsResult<T> {
+pub(crate) fn bridge<T>(ctx: &Ctx<'_>, result: PortResult<T>) -> JsResult<T> {
     result.map_err(|error| Exception::throw_message(ctx, &error.to_string()))
 }
 
-pub(crate) fn install<'js>(
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WidthRead {
+    pub node: NodeId,
+    pub sequence: u64,
+    pub width: i32,
+}
+
+pub(crate) fn install<'js, D: DocumentPort + 'static>(
     ctx: &Ctx<'js>,
-    doc: SharedDocument,
+    doc: Rc<RefCell<D>>,
+    state: &crate::web::State,
     diagnostics: Rc<RefCell<Vec<String>>>,
+    reads: Rc<Cell<Option<WidthRead>>>,
 ) -> JsResult<Function<'js>> {
     let port = Object::new(ctx.clone())?;
     macro_rules! bind {
@@ -80,7 +92,27 @@ pub(crate) fn install<'js>(
     bind!("style", |d, id: u64, name: String| d.style(id, &name));
     bind!("setStyle", |d, id: u64, name: String, value: String| d
         .set_style(id, &name, &value));
-    bind!("width", |d, id: u64| d.offset_width(id));
+    bind!("rect", |d, id: u64| {
+        let f = d.bounding_rect(id)?;
+        Ok(vec![f.x, f.y, f.width, f.height])
+    });
+    bind!("scrollMetrics", |d, id: u64| Ok(d
+        .scroll_metrics(id)?
+        .to_vec()));
+    bind!("setScroll", |d, id: u64, x: f32, y: f32| d
+        .set_scroll(id, x, y));
+    bind!("width", |d, id: u64| {
+        let width = d.offset_width(id)?;
+        let sequence = reads
+            .get()
+            .map_or(1, |last| last.sequence.saturating_add(1));
+        reads.set(Some(WidthRead {
+            node: id,
+            sequence,
+            width,
+        }));
+        Ok(width)
+    });
     bind!("frame", |d, id: u64| {
         let f = d.frame(id)?;
         Ok(vec![f.x, f.y, f.width, f.height])
@@ -117,5 +149,6 @@ pub(crate) fn install<'js>(
         })?,
     )?;
     let boot: Function = ctx.eval(include_str!("dom.js"))?;
-    boot.call((port,))
+    let dom = boot.call((port.clone(),))?;
+    crate::web::install(ctx, state, port, dom, doc)
 }
