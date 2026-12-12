@@ -249,11 +249,11 @@ private enum Scenario: String, CaseIterable {
     try await probe.wait { probe.closes == 1 }
     let request = ExtensionRequest(surfaceId: 7, generation: generation, requestId: .max,
                                    capability: "domport.haptics", major: 1, methodId: 1, payload: Data())
-    var cancelled = false
-    recorder.provider.submit(request) { if case .cancelled = $0 { cancelled = true } }
-    #expect(cancelled && recorder.invocations.count == count)
+    var lateReplies = 0
+    recorder.provider.submit(request) { _ in lateReplies += 1 }
+    #expect(lateReplies == 0 && recorder.invocations.count == count)
     trace.record("shutdown", generation: generation, [
-        "closes": recorder.closes, "lateCalls": recorder.invocations.count - count, "rejected": cancelled
+        "closes": recorder.closes, "lateCalls": recorder.invocations.count - count, "lateReplies": lateReplies
     ])
 }
 

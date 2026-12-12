@@ -30,7 +30,9 @@ import UIKit
         return
     }
     provider.close(generation: 1)
-    guard case .cancelled = try submit(6) else { Issue.record("Invocation after close"); return }
+    let late = ExtensionRequest(surfaceId: 10, generation: 1, requestId: 6, capability: "domport.haptics",
+                                major: 1, methodId: 1, payload: Data())
+    provider.submit(late) { _ in Issue.record("Reply after close") }
 }
 
 @Test @MainActor func policyChangeDuringDispatchCancelsBeforeTheSideEffect() throws {
@@ -43,10 +45,8 @@ import UIKit
     }
     pending = provider
     provider.onInvocation = { _ in Issue.record("Side effect after revocation") }
-    var cancelled = false
     let request = ExtensionRequest(surfaceId: 7, generation: 1, requestId: 1, capability: "domport.haptics",
                                    major: 1, methodId: 1, payload: Data())
-    provider.submit(request) { if case .cancelled = $0 { cancelled = true } }
-    #expect(cancelled)
+    provider.submit(request) { _ in Issue.record("Reply after policy closed the document") }
 }
 #endif

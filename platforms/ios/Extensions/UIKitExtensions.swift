@@ -105,7 +105,11 @@ private extension DomportMethod {
     }
 
     public func submit(_ request: ExtensionRequest, completion: @escaping @MainActor (ExtensionResponse) -> Void) {
-        completion(invoke(request))
+        guard request.generation > retiredThrough else { return }
+        let response = invoke(request)
+        // The host's policy or diagnostic observer may synchronously close
+        // the document. No reply can escape a retired generation.
+        if request.generation > retiredThrough { completion(response) }
     }
 
     private func invoke(_ request: ExtensionRequest) -> ExtensionResponse {

@@ -137,7 +137,7 @@ export function verifyScenarios(events, requirements, out) {
     }
     const shutdown = one(rows, 'shutdown')
     assert.equal(shutdown, rows.at(-1))
-    assert.equal(shutdown.data.rejected, true)
+    assert.equal(shutdown.data.lateReplies, 0)
     assert.equal(shutdown.data.lateCalls, 0)
     assert.equal(shutdown.data.closes, key === 'replacement' ? 2 : 1)
   }
