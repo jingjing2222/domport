@@ -1,0 +1,36 @@
+# Native text layout
+
+`NativeTextBackend` belongs to one surface. Register it on the document thread after `dp_create` using `DomportText.register(handle:)` on iOS or `dp_register_android_text(env, handle)` on Android. Android's consumer rules preserve the Java method invoked through JNI. All measurements run synchronously on that same thread. The host retains the callback and its context until a successful replacement, unregistration, or close. Android uses only JNI local references within each call. A failed document load leaves the old registration and current document intact.
+
+Core Text uses `CTTypesetter` to break paragraphs and `CTRun` to map shaped glyphs back to UTF-16. Android uses `StaticLayout`, ICU visual runs and native run advances. The Android backend shapes at eight subpixels per CSS pixel to preserve fractional widths. Android 31 and newer also expose actual glyph IDs and fallback `Font` objects through `TextRunShaper`. On Android 24–30, the OS supplies the line and cluster geometry, and the glyph and face lists stay empty. Family resolution tries the supplied families in order, then uses the system font. Both OS shapers select fallback faces for missing characters.
+
+## Shared geometry
+
+`Document::text_layout(text_node)` returns the `Rc<ParagraphLayout>` used for the current block. `Document::measure_paragraph` handles independent content such as an editor's provisional text. A `TextPort::measure` caller receives the same line fragments. Unregistered surfaces preserve the original block layout for native hosts without a text backend. Explicit measurements there return `Unsupported`. Once registered, host failures propagate to the caller.
+
+Each line has a paragraph-local frame and baseline in CSS pixels. Its UTF-16 range is half-open. `caret_x` has one entry per UTF-16 code unit plus the final boundary. Paragraph geometry adds affinity at wraps and direction changes. Consumers add the text node's document frame origin to the results of `caret_rect` and `selection_rects`. Subtract that origin before calling `hit_test`. Selections may have several rectangles on the same line. `cluster_at` and `glyphs_at` resolve offsets inside a grapheme to one cluster, including Hangul jamo and joined emoji. A cluster can own zero or several glyphs. `snap` keeps input edits at valid boundaries.
+
+The per-document cache includes text, family, size, width, locale, direction and font revision. It holds up to 32 entries within an 8 MiB budget. Call `set_font_revision` with an increased revision when a font finishes loading to invalidate cached geometry. Replacing a document starts a fresh cache and leaves old documents unable to reach the callback.
+
+## Measurement packets
+
+Numbers are little-endian. Lengths, indices, directions and counts are `u32`, coordinates are finite `f32`, and the font revision is `u64`. Each string has a byte length followed by UTF-8 bytes. Direction is zero for LTR and one for RTL.
+
+* `DPT1` carries the font revision, size, available width, direction, family, locale, text, cluster count and the end offset of each extended grapheme in logical UTF-16 order.
+* `DPL1` carries the echoed revision and line count. Each line has x, y, width, height, baseline and a cluster count. Each cluster carries leading x, trailing x, direction, glyph count and a list of `(glyph index, face index)` pairs. The packet ends with a face count and the face names. The face table uses zero-based indices.
+
+Both request and reply are borrowed only during the callback. The sink copies the reply before returning. A successful measurement must deliver exactly one reply. `domport_text.h` describes the C lifetime and thread contract.
+
+## Verification
+
+Portable tests validate bounds, malformed and truncated packets, UTF-16 ranges, cache invalidation, lifecycle and callback ownership. Run them with `cargo test --locked -p domport-core -p domport-ffi text::`.
+
+Use a booted arm64 iOS simulator and an arm64 Android 31+ emulator selected by `DOMPORT_SIMULATOR` and `ANDROID_SERIAL`. Set the Rust and native SDK cross-build environments, including `CC_aarch64_linux_android` for the API 24 NDK driver. Each command needs a fresh absolute output directory.
+
+```sh
+out=$(mktemp -d)
+node tests/text/run.mjs --stage integration --platform ios --sha "$(git rev-parse HEAD)" --out "$out/ios"
+node tests/text/run.mjs --stage integration --platform android --sha "$(git rev-parse HEAD)" --out "$out/android"
+```
+
+The runner links the actual Rust library into both probes. The Android instrumentation APK uses a disposable key and a unique package and is removed on exit. The iOS probe also builds the device slice. Each probe loads HTML twice, reads layout synchronously after width and font changes, verifies text and its frame in the mount packet, acknowledges the generation and exercises a failed provisional script. The paragraph suite compares selection edges and hit positions against independent Core Text or Android `Layout` queries in two fonts. It checks all cluster edges, fallback faces, mixed scripts, narrow overflow, hard breaks, empty content and reflow. Native font metrics can differ across operating systems. Both must preserve the logical offsets and match their own platform geometry.

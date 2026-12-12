@@ -9,8 +9,10 @@ use crate::block::{BlockLayout, LayoutStats};
 use crate::contract::*;
 use crate::events::Listeners;
 use crate::mount::MountState;
+use crate::text::{NativeTextBackend, NativeTextPort, ParagraphLayout, TextStats};
 use inline::Declarations;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 #[cfg(test)]
 #[path = "../../tests/base/mod.rs"]
@@ -79,6 +81,8 @@ pub struct Document {
     layout: BlockLayout,
     mount: MountState,
     render_dirty: bool,
+    text: NativeTextPort,
+    font_revision: u64,
 }
 
 impl Document {
@@ -114,6 +118,8 @@ impl Document {
             layout: BlockLayout::default(),
             mount: MountState::default(),
             render_dirty: false,
+            text: NativeTextPort::default(),
+            font_revision: 0,
         };
         result.install_node(DOCUMENT_NODE, NodeKind::Document, None);
         Ok(result)
@@ -127,15 +133,51 @@ impl Document {
         if generation <= self.id.generation {
             return Err(PortError::Stale);
         }
-        let new = Self::new(
+        let mut new = Self::new(
             DocumentId {
                 generation,
                 ..self.id
             },
             self.viewport,
         )?;
+        new.text = self.text.next_document();
+        new.font_revision = self.font_revision;
         self.close();
         Ok(new)
+    }
+
+    pub fn set_text_backend(&mut self, backend: Option<&NativeTextBackend>) -> PortResult<()> {
+        self.check()?;
+        self.text = backend.map(NativeTextBackend::port).unwrap_or_default();
+        self.layout = BlockLayout::default();
+        self.invalidate(self.body().unwrap_or(DOCUMENT_NODE));
+        Ok(())
+    }
+    pub fn measure_paragraph(&mut self, paragraph: &Paragraph) -> PortResult<Rc<ParagraphLayout>> {
+        self.check()?;
+        self.text.layout(paragraph)
+    }
+    pub fn set_font_revision(&mut self, revision: u64) -> PortResult<()> {
+        self.check()?;
+        if revision < self.font_revision {
+            return Err(PortError::Stale);
+        }
+        if revision != self.font_revision {
+            self.font_revision = revision;
+            self.text.clear();
+            self.layout = BlockLayout::default();
+            self.invalidate(self.body().unwrap_or(DOCUMENT_NODE));
+        }
+        Ok(())
+    }
+    pub fn text_layout(&mut self, node: NodeId) -> PortResult<Rc<ParagraphLayout>> {
+        if self.frame(node)?.height == 0. {
+            return Err(PortError::NotFound);
+        }
+        self.layout.paragraph(node).ok_or(PortError::NotFound)
+    }
+    pub fn text_stats(&self) -> TextStats {
+        self.text.stats()
     }
 
     pub fn viewport(&self) -> Viewport {
@@ -193,7 +235,13 @@ impl Document {
         self.check()?;
         if self.layout.dirty() {
             let body = self.body().ok();
-            self.layout.update(&self.tree, body, self.viewport)?;
+            self.layout.update(
+                &self.tree,
+                body,
+                self.viewport,
+                &mut self.text,
+                self.font_revision,
+            )?;
         }
         Ok(())
     }
@@ -356,6 +404,7 @@ impl DocumentPort for Document {
     fn close(&mut self) {
         self.closed = true;
         self.tree = Tree::default();
+        self.text = NativeTextPort::default();
         self.listeners = Listeners::default();
         self.layout = BlockLayout::default();
         self.mount = MountState::default();
