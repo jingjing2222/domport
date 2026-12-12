@@ -276,6 +276,14 @@
     removeAttribute(name) { port.setAttribute(id(this), attributeName(this, name), null) }
   }
   class HTMLElement extends Element {
+    constructor(secret) {
+      if (secret!==token && api.construction?.ctor===new.target) {
+        const element=api.construction.element
+        api.construction=null
+        return element
+      }
+      super(secret)
+    }
     get offsetWidth() { return port.width(id(this)) }
     get offsetHeight() { return Math.round(port.frame(id(this))[3]) }
     click() { this.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true })) }

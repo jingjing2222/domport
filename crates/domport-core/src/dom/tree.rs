@@ -137,6 +137,17 @@ impl Document {
             .map(|n| n.id))
     }
 
+    /// HTML defines textarea default values, titles and inline sheets by
+    /// their direct text children, excluding descendants of other elements.
+    pub fn child_text(&self, id: NodeId) -> PortResult<String> {
+        let mut text = String::new();
+        for &child in &self.node_ref(id)?.children {
+            if let NodeKind::Text(value) = &self.node_ref(child)?.kind {
+                text.push_str(value);
+            }
+        }
+        Ok(text)
+    }
     pub fn text_content(&self, id: NodeId) -> PortResult<String> {
         if let NodeKind::Comment(data) | NodeKind::Text(data) = &self.node_ref(id)?.kind {
             return Ok(data.clone());
@@ -160,6 +171,21 @@ impl Document {
         let id = self.allocate(NodeKind::Document)?;
         self.tree.detached_owners.insert(id, id);
         Ok(id)
+    }
+
+    /// Parser and DOM-created templates share a single contents fragment.
+    pub fn template_contents(&mut self, id: NodeId) -> PortResult<NodeId> {
+        if !matches!(&self.node_ref(id)?.kind,NodeKind::Element(tag) if tag=="template") {
+            return Err(PortError::Invalid);
+        }
+        if let Some(&fragment) = self.tree.template_contents.get(&id) {
+            return Ok(fragment);
+        }
+        let fragment = self.create_fragment()?;
+        let owner = self.node_document(id)?;
+        self.assign_document(owner, fragment);
+        self.tree.template_contents.insert(id, fragment);
+        Ok(fragment)
     }
 
     pub fn node_document(&self, id: NodeId) -> PortResult<NodeId> {

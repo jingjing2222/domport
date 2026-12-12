@@ -91,6 +91,27 @@
     return new CSSStyleDeclaration(token, node, true, pseudo ?? '')
   }
   const finite = x => Number.isFinite(x) ? x : 0
+  const sheets = new WeakMap()
+  class CSSStyleSheet {
+    constructor(secret,ownerNode) {
+      if (secret!==token) throw TypeError('Illegal constructor')
+      this.ownerNode=ownerNode
+    }
+    get cssRules() {
+      const rules=(port.sheetRules(id(this.ownerNode)) ?? []).map(cssText=>({cssText,parentStyleSheet:this}))
+      Object.defineProperty(rules,'item',{value:index=>rules[index>>>0]??null})
+      return rules
+    }
+  }
+  class HTMLStyleElement extends HTMLElement {
+    get sheet(){
+      if (port.sheetRules?.(id(this))==null) return null
+      if (!sheets.has(this)) sheets.set(this,new CSSStyleSheet(token,this))
+      return sheets.get(this)
+    }
+  }
+  Object.assign(globalThis,{HTMLStyleElement,CSSStyleSheet})
+  dom.specialize('style',HTMLStyleElement)
   function offset(node, axis) {
     const parent = node.offsetParent
     const border = parent && port.computed

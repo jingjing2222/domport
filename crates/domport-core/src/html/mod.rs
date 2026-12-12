@@ -94,12 +94,24 @@ impl<A: DomAccess> HtmlParser<A> {
     }
 
     pub fn with_scripting(access: A, charset: Option<&str>, scripting: bool) -> PortResult<Self> {
-        let (document, root) = access.with_dom(|doc| {
-            let root = doc.document_node();
-            if !doc.children(root)?.is_empty() {
+        let root = access.with_dom(|doc| Ok(doc.document_node()))?;
+        Self::with_root(access, root, charset, scripting)
+    }
+    /// Parse a document allocated in this arena, including a document created
+    /// by DOMParser or an initially empty same-origin browsing context.
+    pub fn with_root(
+        access: A,
+        root: NodeId,
+        charset: Option<&str>,
+        scripting: bool,
+    ) -> PortResult<Self> {
+        let document = access.with_dom(|doc| {
+            if !matches!(doc.node_ref(root)?.kind, NodeKind::Document)
+                || !doc.children(root)?.is_empty()
+            {
                 return Err(PortError::Hierarchy);
             }
-            Ok((doc.identity(), root))
+            Ok(doc.identity())
         })?;
         let builder = TreeBuilder::new(
             Sink::new(access, document, root),
@@ -227,6 +239,7 @@ impl<A: DomAccess> HtmlParser<A> {
         loop {
             let queue = self.pauses.last().map_or(&self.input, |p| &p.writes);
             let status = self.tokenizer.feed(queue);
+            self.sink().flush_text();
             self.sink().check()?;
             match status {
                 TokenizerResult::Done => {
@@ -245,7 +258,7 @@ impl<A: DomAccess> HtmlParser<A> {
                         || !self
                             .sink()
                             .access
-                            .with_dom(|doc| doc.is_connected(handle.id))?;
+                            .with_dom(|doc| doc.contains(self.sink().root, handle.id))?;
                     if inert {
                         self.sink()
                             .metadata
@@ -418,6 +431,7 @@ fn fragment_in<A: DomAccess>(
     }
     tokenizer.end();
     let sink = tokenizer.sink.sink;
+    sink.flush_text();
     sink.check()?;
     sink.access.with_dom(|doc| {
         let container = doc.first_child(root)?.ok_or(PortError::Hierarchy)?;

@@ -102,7 +102,7 @@ fn sanitize(value: &str, multiline: bool) -> String {
 
 fn default_value(doc: &Document, id: NodeId, config: Config) -> PortResult<String> {
     if config.multiline {
-        return Ok(sanitize(&doc.text_content(id)?, true));
+        return Ok(sanitize(&doc.child_text(id)?, true));
     }
     Ok(sanitize(
         doc.node_ref(id)?

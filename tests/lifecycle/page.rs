@@ -1187,3 +1187,41 @@ fn parser_script_reports_before_microtasks_and_load_writes_at_the_same_insertion
     );
     Ok(())
 }
+
+#[test]
+fn inert_parse_and_nested_writes_share_the_arena_without_crossing_style_or_script_scopes()
+-> PortResult<()> {
+    let mut f = Fixture::new(URL)?;
+    f.feed(
+        "<!doctype html><body><style>body{color:red}</style><iframe></iframe>",
+        true,
+    )?;
+    let vm = f.page.vm()?;
+    vm.execute(r#"
+        const inert=new DOMParser().parseFromString('<!doctype html><p>first\rnext\nlast<script>globalThis.leak=true</script>','text/html')
+        const child=frames[0].document
+        child.open()
+        child.write('<style>body {color:rgb(1, 2, 3)}</style><body><div id=t>')
+        const t=child.getElementById('t')
+        const obs=new MutationObserver(()=>{})
+        obs.observe(t,{subtree:true,childList:true,characterData:true,characterDataOldValue:true})
+        child.write('a&amp;b</ignored>c')
+        child.write('d</div><script>document.write("<i>child</i>")</script>')
+        child.close()
+        const changes=obs.takeRecords().map(r=>[r.type,r.oldValue])
+    "#)?;
+    assert!(vm.eval::<bool>(r#"!globalThis.leak && inert.doctype.name==='html' &&
+        inert.querySelector('p').firstChild.data==='first\nnext\nlast' &&
+        child.querySelector('i').textContent==='child' && child.querySelector('i').ownerDocument===child &&
+        !document.querySelector('i') && t.textContent==='a&bcd'"#)?);
+    assert_eq!(
+        vm.eval::<String>("JSON.stringify(changes)")?,
+        r#"[["childList",null],["characterData","a&b"],["characterData","a&bc"]]"#
+    );
+    assert!(vm.eval::<bool>(
+        r#"child.querySelector('style').sheet.cssRules.length===1 &&
+        child.defaultView.getComputedStyle(child.body).color==='rgb(1, 2, 3)' &&
+        getComputedStyle(document.body).color!=='rgb(1, 2, 3)'"#
+    )?);
+    Ok(())
+}

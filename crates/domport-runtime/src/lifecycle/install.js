@@ -1,8 +1,9 @@
 (function pageHooks(port, dom) {
   'use strict'
   const {dispatch, targets, events, id, failure, handler, wrap} = dom
-  dom.setupPage = (post, child, parentIsTop, origin, sheet, allowed) => {
+  dom.setupPage = (post, child, parentIsTop, origin, sheet, allowed,nested) => {
     const scope = globalThis, doc = document
+    dom.allowChild=nested
     const compile = Function, defer = queueMicrotask
     dom.compileHandler = (element, name, source) => {
       if (allowed(id(element), name, source)) return compile('event',source)
@@ -39,6 +40,7 @@
             return current
           }
           Object.defineProperty(proxy,'document',{get:active})
+          Object.defineProperty(proxy,'customElements',{get:()=>dom.registry(active())})
           for (const name of ['Window','Document','XMLDocument','Node','Element','HTMLElement',
             'DocumentFragment','DOMException','Event','EventTarget','Text','Range','getComputedStyle']) {
             Object.defineProperty(proxy,name,{get(){ active(); return scope[name] }})

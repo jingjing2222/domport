@@ -1,5 +1,6 @@
 //! Generated Web IDL, a per-document module graph and the HTML task model.
 //! The host supplies monotonic time and rendering opportunities separately.
+mod attached;
 mod document;
 mod modules;
 mod workers;
@@ -72,6 +73,7 @@ pub(crate) fn install<'js>(
         crate::forms::install(ctx, &port, &doc, &state.forms)?;
         crate::scripts::install(ctx, &port, &state.script_signals, doc.clone())?;
         crate::resources::bindings::install(ctx, &port, &state.resource_signals, doc.clone())?;
+        attached::install(ctx, &port, doc.clone(), &state.metadata)?;
         document::install(ctx, &port, doc, &state.metadata)?;
     }
     workers::install(ctx, &port, state.modules.clone(), state.resources.clone())?;
@@ -88,6 +90,7 @@ pub(crate) fn install<'js>(
         include_str!("style.js"),
         include_str!("mutations.js"),
         include_str!("tasks.js"),
+        include_str!("attached.js"),
         include_str!("../scripts/elements.js"),
         include_str!("workers.js"),
         include_str!("../pointer/input.js"),

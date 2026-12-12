@@ -179,12 +179,39 @@ pub(super) fn install<'js>(
     });
     bind!("computed", |d, id: u64, name: String, pseudo: String| {
         if !d.is_connected(id)? {
-            Ok(String::new())
+            if d.node_document(id)? == d.document_node() || !d.contains(d.node_document(id)?, id)? {
+                return Ok(String::new());
+            }
+            Ok(d.attached_styles(id)?
+                .cached(id)
+                .map_or_else(String::new, |s| s.property_value(&name)))
         } else if pseudo.is_empty() {
             d.resolved_property(id, &name)
         } else {
             Ok(d.pseudo_style(id, &pseudo)?.property_value(&name))
         }
+    });
+    bind!("sheetRules", |d, id: u64| {
+        let detached;
+        let style = if d.is_connected(id)? {
+            d.styles()?
+        } else if d.node_document(id)? != d.document_node()
+            && d.contains(d.node_document(id)?, id)?
+        {
+            detached = d.attached_styles(id)?;
+            &detached
+        } else {
+            return Ok(None);
+        };
+        Ok(style
+            .sheet(domport_core::style::SheetId::Element(id))
+            .map(|sheet| {
+                sheet
+                    .rules()
+                    .iter()
+                    .map(|r| r.css_text())
+                    .collect::<Vec<_>>()
+            }))
     });
     bind!("setProperty", |d,
                           id: u64,
@@ -235,11 +262,7 @@ pub(super) fn install<'js>(
         "namespace",
         Function::new(ctx.clone(), move |id: u64| ns.get(id).0)?,
     )?;
-    let templates = info.clone();
-    port.set(
-        "template",
-        Function::new(ctx.clone(), move |id: u64| templates.get(id).1)?,
-    )?;
+    bind!("template", |d, id: u64| d.template_contents(id));
     let fragments = info.fragments.clone();
     let tree = doc.clone();
     port.set(

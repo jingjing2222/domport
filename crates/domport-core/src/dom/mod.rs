@@ -69,6 +69,7 @@ pub(crate) struct Tree {
     // Ordinary nodes belong to DOCUMENT_NODE. Keep only exceptions for inert
     // HTML documents, including nodes retained after their removal.
     detached_owners: HashMap<NodeId, NodeId>,
+    template_contents: HashMap<NodeId, NodeId>,
     explicit_radios: HashMap<NodeId, Option<NodeId>>,
     dirty_controls: std::collections::HashSet<NodeId>,
     attribute_order: HashMap<NodeId, Vec<attributes::Entry>>,
@@ -607,8 +608,7 @@ impl Document {
         if !chars
             .next()
             .is_some_and(|c| !c.is_ascii() || c.is_ascii_alphabetic() || matches!(c, '_' | ':'))
-            || !chars
-                .all(|c| !matches!(c, '\0' | '\t' | '\n' | '\x0c' | '\r' | ' ' | '/' | '>'))
+            || !chars.all(|c| !matches!(c, '\0' | '\t' | '\n' | '\x0c' | '\r' | ' ' | '/' | '>'))
         {
             return Err(PortError::Syntax);
         }
@@ -673,6 +673,13 @@ impl Document {
         self.semantics_version = self.semantics_version.wrapping_add(1);
         self.render_dirty = true;
         Ok(&mut self.tree.computed)
+    }
+    pub fn attached_styles(&self, node: NodeId) -> PortResult<StyleEngine> {
+        let owner = self.node_document(node)?;
+        if owner == self.document_node() || !self.contains(owner, node)? {
+            return Err(PortError::NotFound);
+        }
+        StyleEngine::snapshot(self, owner)
     }
     pub fn computed_style(&mut self, id: NodeId) -> PortResult<&ComputedStyle> {
         self.require_element(id)?;

@@ -149,10 +149,30 @@ impl Endpoint {
                         .is_ok()
                 },
             )?;
+            let owner = Rc::downgrade(owner);
+            let nested = Function::new(ctx.clone(), move |source: String, nonce: String| {
+                owner.upgrade().is_some_and(|page| {
+                    page.scripting
+                        && !page.retired.get()
+                        && page.policy.realm() == crate::policy::Realm::Web
+                        && page
+                            .client
+                            .check_inline("script", &nonce, &source, false, true)
+                            .is_ok()
+                })
+            })?;
             web::call(
                 ctx,
                 "setupPage",
-                (post, child, parent_is_top, origin.as_str(), sheet, allowed),
+                (
+                    post,
+                    child,
+                    parent_is_top,
+                    origin.as_str(),
+                    sheet,
+                    allowed,
+                    nested,
+                ),
             )
         })
     }

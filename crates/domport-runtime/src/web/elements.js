@@ -151,10 +151,11 @@
     }
     select() { this.setSelectionRange(0, this.value.length) }
   }
+  const childText = node => node ? Array.from(node.childNodes).filter(n=>n.nodeType===3).map(n=>n.data).join('') : ''
   class HTMLTextAreaElement extends HTMLInputElement {
-    get defaultValue() { return this.textContent }
+    get defaultValue() { return childText(this) }
     set defaultValue(v) { this.textContent = v }
-    get value() { return this._value ?? this.textContent }
+    get value() { return this._value ?? this.defaultValue }
     set value(v) { this._value = String(v ?? '') }
   }
   class HTMLButtonElement extends HTMLElement {}
@@ -251,7 +252,7 @@
     get scripts() { return this.getElementsByTagName('script') },
     get forms() { return this.getElementsByTagName('form') },
     get images() { return this.getElementsByTagName('img') },
-    get title() { return this.head?.querySelector('title')?.textContent ?? '' },
+    get title() { return childText(this.head?.querySelector('title')).replace(/[\t\n\f\r ]+/g,' ').replace(/^ | $/g,'') },
     set title(v) {
       if (!this.head) return
       const title = this.head.querySelector('title') ?? this.head.appendChild(this.createElement('title'))
