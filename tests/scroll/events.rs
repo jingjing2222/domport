@@ -135,3 +135,75 @@ fn separate_touches_release_capture_and_passive_handlers_cannot_cancel() -> Port
     assert!(vm.take_diagnostics().is_empty());
     Ok(())
 }
+
+#[test]
+fn mobile_fixture_uses_inverse_coordinates_and_reports_native_inertia() -> PortResult<()> {
+    let (vm, mut pointer) = fixture(include_str!("fixture.js"))?;
+    vm.enable_native_scroll()?;
+    let mut sequence = 0;
+    let mut hit = pointer.hit;
+    let revision = vm.with_document(|doc| {
+        if let Some(batch) = doc.flush()? {
+            doc.ack(1, batch.revision, true)?;
+        }
+        Ok(doc.applied_revision())
+    })?;
+    hit.revision = revision;
+    let plan = vm.input_plan(Ok)?.unwrap();
+    assert_eq!(&plan[0..4], b"DPS1");
+    let mut send = |id, phase, x, y| {
+        pointer.hit = Tap {
+            view_id: id,
+            x,
+            y,
+            ..hit
+        };
+        pointer.phase = phase;
+        pointer.buttons = if matches!(phase, Phase::Up | Phase::Cancel) {
+            0
+        } else {
+            1
+        };
+        vm.pointer(pointer)
+    };
+    let mut scroll = |id, y, done| {
+        sequence += 1;
+        vm.native_scroll(
+            Tap {
+                view_id: id,
+                x: 0.,
+                y,
+                ..hit
+            },
+            sequence,
+            done,
+        )
+    };
+    send(4, Phase::Down, 150., 104.)?;
+    send(4, Phase::Move, 150., 58.)?;
+    send(4, Phase::Up, 150., 58.)?;
+    send(6, Phase::Down, 150., 204.)?;
+    send(6, Phase::Cancel, 150., 160.)?;
+    scroll(5, 121., false)?;
+    scroll(5, 121., true)?;
+    send(7, Phase::Down, 120., 264.)?;
+    send(7, Phase::Up, 120., 264.)?;
+    vm.click(Tap {
+        view_id: 7,
+        x: 120.,
+        y: 264.,
+        ..hit
+    })?;
+    assert_eq!(vm.eval::<String>("stats.hit.join(',')")?, "120,264,40,16");
+    assert!(vm.input_plan(Ok)?.is_some());
+    scroll(5, 37., false)?;
+    scroll(5, 37., true)?;
+    send(10, Phase::Down, 150., 380.)?;
+    send(10, Phase::Cancel, 150., 320.)?;
+    scroll(2, 183., false)?;
+    scroll(2, 225., false)?;
+    scroll(2, 225., true)?;
+    assert!(vm.eval::<bool>("stats.focus && stats.clicks===1 && stats.cancelled===2 && stats.touchCancelled===2 && stats.capture===1 && stats.moved===1 && stats.released===1 && stats.beforeOuter===0 && stats.afterScript===37 && stats.stickyError===0 && stats.finalPosition===225 && stats.blockedMs>=200 && stats.output===1")?, "{}",vm.eval::<String>("JSON.stringify(stats)")?);
+    assert!(vm.take_diagnostics().is_empty());
+    Ok(())
+}

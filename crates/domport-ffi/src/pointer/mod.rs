@@ -96,7 +96,7 @@ pub unsafe extern "C" fn dp_input_plan(
             let buffer = surface.vm()?.input_plan(buffers::retain)?;
             let status = if buffer.is_some() { DP_OK } else { DP_EMPTY };
             unsafe { write_out(out, buffer.unwrap_or_default())? }
-            Ok(status)
+            Ok(status as DpStatus)
         })
     })
 }

@@ -33,7 +33,7 @@ fn scroll_lease_replay_and_programmatic_reply_are_guarded_by_revision() {
                 },
                 &mut handle
             ),
-            DP_OK
+            DP_OK as DpStatus
         );
         assert_eq!(
             dp_load(
@@ -43,21 +43,30 @@ fn scroll_lease_replay_and_programmatic_reply_are_guarded_by_revision() {
                 bytes(b"test.js"),
                 &mut generation
             ),
-            DP_OK
+            DP_OK as DpStatus
         );
         assert_eq!(dp_enable_native_scroll(handle, generation + 1), DP_STALE);
-        assert_eq!(dp_enable_native_scroll(handle, generation), DP_OK);
-        assert_eq!(dp_input_plan(handle, generation, &mut out), DP_EMPTY);
-        assert_eq!(dp_flush(handle, &mut out), DP_OK);
-        assert_eq!(dp_release_buffer(out.token), DP_OK);
-        assert_eq!(dp_ack(handle, generation, 1, 1), DP_OK);
-        assert_eq!(dp_input_plan(handle, generation, &mut out), DP_OK);
+        assert_eq!(
+            dp_enable_native_scroll(handle, generation),
+            DP_OK as DpStatus
+        );
+        assert_eq!(
+            dp_input_plan(handle, generation, &mut out),
+            DP_EMPTY as DpStatus
+        );
+        assert_eq!(dp_flush(handle, &mut out), DP_OK as DpStatus);
+        assert_eq!(dp_release_buffer(out.token), DP_OK as DpStatus);
+        assert_eq!(dp_ack(handle, generation, 1, 1), DP_OK as DpStatus);
+        assert_eq!(
+            dp_input_plan(handle, generation, &mut out),
+            DP_OK as DpStatus
+        );
         let data = std::slice::from_raw_parts(out.data, out.len);
         assert_eq!(&data[0..4], b"DPS1");
         assert_eq!(data.len(), 40 + 2 * 80);
         assert_eq!(u32::from_le_bytes(data[140..144].try_into().unwrap()), 12);
-        assert_eq!(dp_release_buffer(out.token), DP_OK);
-        assert_ne!(dp_release_buffer(out.token), DP_OK);
+        assert_eq!(dp_release_buffer(out.token), DP_OK as DpStatus);
+        assert_ne!(dp_release_buffer(out.token), DP_OK as DpStatus);
         let mut sample = DpScrollSample {
             position: DpClick {
                 surface_id: 90,
@@ -71,25 +80,31 @@ fn scroll_lease_replay_and_programmatic_reply_are_guarded_by_revision() {
             sequence: 1,
             finished: 0,
         };
-        assert_eq!(dp_scroll(handle, sample), DP_OK);
+        assert_eq!(dp_scroll(handle, sample), DP_OK as DpStatus);
         assert_eq!(dp_scroll(handle, sample), DP_STALE);
-        assert_eq!(dp_input_plan(handle, generation, &mut out), DP_OK);
+        assert_eq!(
+            dp_input_plan(handle, generation, &mut out),
+            DP_OK as DpStatus
+        );
         let data = std::slice::from_raw_parts(out.data, out.len);
         assert_eq!(u64::from_le_bytes(data[32..40].try_into().unwrap()), 1);
         assert_eq!(f32::from_le_bytes(data[148..152].try_into().unwrap()), 67.);
-        assert_eq!(dp_release_buffer(out.token), DP_OK);
+        assert_eq!(dp_release_buffer(out.token), DP_OK as DpStatus);
         sample.sequence += 1;
         sample.position.y = 68.;
-        assert_eq!(dp_scroll(handle, sample), DP_OK);
-        assert_eq!(dp_flush(handle, &mut out), DP_EMPTY);
-        assert_eq!(dp_input_plan(handle, generation, &mut out), DP_EMPTY);
+        assert_eq!(dp_scroll(handle, sample), DP_OK as DpStatus);
+        assert_eq!(dp_flush(handle, &mut out), DP_EMPTY as DpStatus);
+        assert_eq!(
+            dp_input_plan(handle, generation, &mut out),
+            DP_EMPTY as DpStatus
+        );
         sample.sequence += 1;
         sample.position.revision += 1;
         assert_eq!(dp_scroll(handle, sample), DP_STALE);
         sample.position.revision = 1;
         sample.position.view_id = 3;
         assert_eq!(dp_scroll(handle, sample), DP_STALE);
-        assert_eq!(dp_close(handle), DP_OK);
+        assert_eq!(dp_close(handle), DP_OK as DpStatus);
         assert_eq!(dp_scroll(handle, sample), DP_CLOSED);
     }
 }

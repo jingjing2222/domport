@@ -1,1 +1,2 @@
 -keep class dev.domport.SurfaceNative { *; }
+-keep class dev.domport.ScrollNative { *; }

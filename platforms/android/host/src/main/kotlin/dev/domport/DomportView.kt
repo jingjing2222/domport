@@ -42,6 +42,8 @@ open class NativeBox @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
 ) : ViewGroup(context, attrs) {
+    internal var allowsTouches = true
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean = allowsTouches && super.dispatchTouchEvent(event)
     init { clipChildren = false; clipToPadding = false }
     override fun generateDefaultLayoutParams(): LayoutParams = FrameParams()
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
@@ -81,6 +83,12 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     var viewProvider: NativeViewProvider? = null
     var onTap: ((NativeTap) -> Unit)? = null
     var onApplied: ((HostEvent) -> Unit)? = null
+    var onScrollObservation: ((ScrollObservation) -> Unit)? = null
+    private var scroll: ScrollCoordinator? = null
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean =
+        scroll?.dispatch(event) { super.dispatchTouchEvent(it) } ?: super.dispatchTouchEvent(event)
+    internal fun installInput(plan: InputPlan) = scroll?.apply(plan)
     override var onFirstMount: ((HostEvent) -> Unit)? = null
     override var onFirstContentPresented: ((HostEvent) -> Unit)? = null
     override var onError: ((HostFailure) -> Unit)? = null
@@ -97,6 +105,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         mainThread()
         check(!disposed && runtime == null)
         runtime = port
+        if (port is NativeRuntime) scroll = ScrollCoordinator(this, port, views)
         extensions = providers
         port.attach(this, providers)
         viewport?.let(port::resize)
@@ -115,6 +124,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         presented = false
     }
     private fun clearViews() {
+        scroll?.clear()
         tree?.let { extensions?.close(it.generation) }
         views.values.forEach { view ->
             // The surface survives document replacement. Android may already
@@ -223,6 +233,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             if (viewProvider != null) require(view !in views.values && view !in fresh.values)
             fresh[op.id] = view
         }
+        scroll?.beforeMount()
         for (op in batch.ops) {
             val id = op.id
             when (op) {
@@ -255,6 +266,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             }
         }
         transaction.commit()
+        scroll?.afterMount()
         val event = HostEvent(surfaceId, generation, revision, System.nanoTime())
         if (batch.base == 0L) onFirstMount?.invoke(event)
         onApplied?.invoke(event)
@@ -309,6 +321,8 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         extensions = null
         viewProvider = null
         onTap = null
+        onScrollObservation = null
+        scroll = null
         onApplied = null
         onFirstMount = null
         onFirstContentPresented = null
