@@ -263,7 +263,7 @@
     setAttribute(name, value) { port.setAttribute(id(this), String(name).toLowerCase(), String(value)) }
     removeAttribute(name) { port.setAttribute(id(this), String(name).toLowerCase(), null) }
     getBoundingClientRect() {
-      const [x, y, width, height] = port.frame(id(this))
+      const [x, y, width, height] = port.rect(id(this))
       return { x, y, width, height, left: x, top: y, right: x + width, bottom: y + height }
     }
   }

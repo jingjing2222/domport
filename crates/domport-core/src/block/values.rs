@@ -120,7 +120,7 @@ impl BoxStyle {
 
 use crate::style::used_length as length;
 
-pub(super) fn color(value: &str) -> Option<u32> {
+pub(crate) fn color(value: &str) -> Option<u32> {
     if value.is_empty() {
         return None;
     }

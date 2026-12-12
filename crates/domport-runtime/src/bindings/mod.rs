@@ -81,6 +81,15 @@ pub(crate) fn install<'js>(
     bind!("setStyle", |d, id: u64, name: String, value: String| d
         .set_style(id, &name, &value));
     bind!("width", |d, id: u64| d.offset_width(id));
+    bind!("rect", |d, id: u64| {
+        let f = d.bounding_rect(id)?;
+        Ok(vec![f.x, f.y, f.width, f.height])
+    });
+    bind!("scrollMetrics", |d, id: u64| Ok(d
+        .scroll_metrics(id)?
+        .to_vec()));
+    bind!("setScroll", |d, id: u64, x: f32, y: f32| d
+        .set_scroll(id, x, y));
     bind!("frame", |d, id: u64| {
         let f = d.frame(id)?;
         Ok(vec![f.x, f.y, f.width, f.height])

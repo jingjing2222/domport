@@ -1,0 +1,211 @@
+use super::*;
+use crate::{dom::Document, html::HtmlParser};
+use std::cell::RefCell;
+
+const ID: DocumentId = DocumentId {
+    surface: 43,
+    generation: 7,
+};
+const VP: Viewport = Viewport {
+    width: 360.,
+    height: 720.,
+    scale: 3.,
+};
+fn parse(source: &str) -> PortResult<Document> {
+    let doc = Rc::new(RefCell::new(Document::empty(ID, VP)?));
+    let mut parser = HtmlParser::new(doc.clone(), Some("utf-8"))?;
+    assert_eq!(
+        parser.feed(ID, source.as_bytes(), true)?,
+        ParserState::Complete
+    );
+    drop(parser);
+    Ok(Rc::try_unwrap(doc).ok().unwrap().into_inner())
+}
+fn find(doc: &Document, name: &str) -> NodeId {
+    doc.get_element_by_id(name).unwrap().unwrap()
+}
+fn approx(frame: Frame, want: [f32; 4]) {
+    let actual = [frame.x, frame.y, frame.width, frame.height];
+    for (v, w) in actual.into_iter().zip(want) {
+        assert!((v - w).abs() < 0.01, "expected {want:?}, got {actual:?}");
+    }
+}
+#[test]
+fn flex_growth_contents_order_and_rotation_update_the_live_scene() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><style>
+    #flex{display:flex;gap:10px;align-items:center;height:100px}
+    #slot{display:contents} #a{width:60px;height:30px}
+    #b{flex:1;height:40px} #c{flex:2;height:20px}
+    @media (orientation:landscape){#a{order:3;width:100px}}
+    </style><main id=flex><div id=slot><div id=a></div><div id=b></div></div><div id=c></div></main>"#,
+    )?;
+    let [flex, slot, a, b, c] = ["flex", "slot", "a", "b", "c"].map(|n| find(&doc, n));
+    approx(doc.frame(slot)?, [0.; 4]);
+    approx(doc.frame(a)?, [0., 35., 60., 30.]);
+    approx(doc.frame(b)?, [70., 30., 280. / 3., 40.]);
+    approx(doc.frame(c)?, [80. + 280. / 3., 40., 560. / 3., 20.]);
+    let first = doc.flush()?.unwrap();
+    assert!(
+        !first
+            .ops
+            .iter()
+            .any(|op| matches!(op,MountOp::Create{id,..}if *id==slot))
+    );
+    assert!(
+        first
+            .ops
+            .iter()
+            .any(|op| matches!(op,MountOp::Insert{id,parent,..}if *id==b&&*parent==flex))
+    );
+    doc.ack(ID.generation, first.revision, true)?;
+    let stats = doc.layout_stats();
+    for _ in 0..100 {
+        doc.frame(b)?;
+        doc.bounding_rect(c)?;
+    }
+    assert_eq!(doc.layout_stats(), stats);
+    doc.resize(Viewport {
+        width: 720.,
+        height: 360.,
+        ..VP
+    })?;
+    approx(doc.frame(b)?, [0., 30., 200., 40.]);
+    approx(doc.frame(c)?, [210., 40., 400., 20.]);
+    approx(doc.frame(a)?, [620., 35., 100., 30.]);
+    doc.resize(VP)?;
+    approx(doc.frame(a)?, [0., 35., 60., 30.]);
+    doc.set_style(a, "width", "120px")?;
+    approx(doc.frame(b)?, [130., 30., 220. / 3., 40.]);
+    assert!(
+        doc.flush()?
+            .unwrap()
+            .ops
+            .iter()
+            .all(|op| matches!(op, MountOp::Update { .. }))
+    );
+    Ok(())
+}
+
+#[test]
+fn grid_tracks_wrap_and_fractional_edges() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><style>
+    #g{display:grid;box-sizing:border-box;width:350px;padding:10px;column-gap:10px;row-gap:4px;
+       grid-template-columns:100px repeat(2,minmax(0,1fr)); grid-auto-rows:35px}
+    #b{grid-column:span 2} #c{grid-row:span 2}
+    </style><div id=g><div id=a></div><div id=b></div><div id=c></div><div id=d></div></div>"#,
+    )?;
+    let [g, a, b, c, d] = ["g", "a", "b", "c", "d"].map(|n| find(&doc, n));
+    approx(doc.frame(a)?, [10., 10., 100., 35.]);
+    approx(doc.frame(b)?, [120., 10., 220., 35.]);
+    approx(doc.frame(c)?, [10., 49., 100., 74.]);
+    approx(doc.frame(d)?, [120., 49., 105., 35.]);
+    approx(doc.frame(g)?, [0., 0., 350., 133.]);
+    doc.set_style(g, "width", "349.5px")?;
+    approx(doc.frame(d)?, [120., 49., 104.75, 35.]);
+    doc.set_style(g, "grid-template-columns", "repeat(2000,1fr)")?;
+    assert_eq!(doc.frame(g), Err(PortError::Quota));
+    doc.set_style(g, "grid-template-columns", "100px 1fr 1fr")?;
+    approx(doc.frame(d)?, [120., 49., 104.75, 35.]);
+    Ok(())
+}
+
+#[test]
+fn transforms_compose_with_scrolling_position_origin_and_hit_testing() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><style>
+    #scroll{width:150px;height:80px;overflow:auto;transform-origin:top left;transform:translate(8px,12px) scale(2)}
+    #p{height:300px;position:relative}
+    #child{position:absolute;top:60px;left:40px;width:30px;height:10px;transform-origin:0 0;transform:rotate(90deg)}
+    </style><div id=scroll><div id=p><div id=child></div></div></div>"#,
+    )?;
+    let [scroll, child] = ["scroll", "child"].map(|n| find(&doc, n));
+    approx(doc.frame(child)?, [40., 60., 30., 10.]);
+    approx(doc.bounding_rect(child)?, [68., 132., 20., 60.]);
+    assert_eq!(doc.hit_test(78., 140.)?, Some(child));
+    assert_ne!(doc.hit_test(78., 180.)?, Some(child));
+    assert_eq!(doc.scroll_metrics(scroll)?[5], 300.);
+    doc.set_scroll(scroll, 30., 50.)?;
+    assert_eq!(doc.scroll_metrics(scroll)?[..2], [0., 50.]);
+    approx(doc.bounding_rect(child)?, [68., 32., 20., 60.]);
+    approx(doc.frame(child)?, [40., 60., 30., 10.]);
+    assert_eq!(doc.hit_test(78., 80.)?, Some(child));
+    doc.set_style(child, "transform", "scale(0)")?;
+    assert_eq!(doc.world_transform(child)?.unwrap().inverse(), None);
+    assert_ne!(doc.hit_test(88., 32.)?, Some(child));
+    assert_eq!(
+        doc.set_scroll(scroll, f32::INFINITY, 0.),
+        Err(PortError::Invalid)
+    );
+    Ok(())
+}
+
+#[test]
+fn image_delivery_is_generation_and_source_scoped_and_size_is_intrinsic() -> PortResult<()> {
+    let backend = ImageBackend::new(|data| ImageSize::checked(data[0] as u32, data[1] as u32));
+    let mut doc = parse("<!doctype html><img id=pic src='a.png'>")?;
+    doc.set_image_backend(Some(&backend))?;
+    let pic = find(&doc, "pic");
+    let a = doc.begin_image(pic)?;
+    doc.set_attribute(pic, "src", Some("b.png"))?;
+    assert_eq!(doc.finish_image(&a, &[60, 20]), Err(PortError::Stale));
+    let b = doc.begin_image(pic)?;
+    doc.cancel_image(&b)?;
+    assert_eq!(doc.finish_image(&b, &[60, 20]), Err(PortError::Stale));
+    let b = doc.begin_image(pic)?;
+    assert_eq!(doc.finish_image(&b, &[]), Err(PortError::Invalid));
+    assert_eq!(doc.finish_image(&b, &[0, 20]), Err(PortError::Invalid));
+    assert_eq!(ImageSize::checked(5000, 5000), Err(PortError::Quota));
+    doc.finish_image(&b, &[60, 20])?;
+    approx(doc.frame(pic)?, [0., 0., 60., 20.]);
+    assert_eq!(doc.finish_image(&b, &[60, 20]), Err(PortError::Stale));
+    doc.set_style(pic, "width", "120px")?;
+    approx(doc.frame(pic)?, [0., 0., 120., 40.]);
+    let batch = doc.flush()?.unwrap();
+    let key = batch
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            MountOp::Create { initial, .. } => initial.image,
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(doc.image_bytes(key)?.as_ref(), &[60, 20]);
+    assert_eq!(
+        batch.encode_with_layout(true)?.len(),
+        batch.encode()?.len() + 8
+    );
+    doc.ack(ID.generation, batch.revision, true)?;
+    doc.set_attribute(pic, "src", Some("c.png"))?;
+    assert_eq!(doc.image_bytes(key), Err(PortError::Stale));
+    assert!(
+        doc.flush()?
+            .unwrap()
+            .ops
+            .iter()
+            .any(|op| matches!(op,MountOp::Update{patch,..}if patch.image==Some(0)))
+    );
+    let mut next = doc.replacement(ID.generation + 1)?;
+    assert_eq!(next.finish_image(&b, &[60, 20]), Err(PortError::Stale));
+    Ok(())
+}
+
+#[test]
+fn deep_native_grid_tree_preserves_every_descendant() -> PortResult<()> {
+    let mut doc = Document::new(ID, VP)?;
+    let mut parent = doc.body()?;
+    for _ in 0..80 {
+        let node = doc.create_element("div")?;
+        doc.set_attribute(
+            node,
+            "style",
+            Some("display:grid;grid-template-columns:1fr;grid-auto-rows:20px"),
+        )?;
+        doc.append_child(parent, node)?;
+        parent = node;
+    }
+    assert_eq!(doc.offset_width(parent)?, 360);
+    assert_eq!(doc.flush()?.unwrap().ops.len(), 160);
+    Ok(())
+}
