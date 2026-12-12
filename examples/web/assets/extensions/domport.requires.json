@@ -1,0 +1,32 @@
+{
+  "features": [
+    {
+      "id": "domport.android.probe",
+      "major": 1,
+      "methods": [
+        1
+      ],
+      "minMinor": 0,
+      "required": false
+    },
+    {
+      "id": "domport.haptics",
+      "major": 1,
+      "methods": [
+        1
+      ],
+      "minMinor": 0,
+      "required": false
+    },
+    {
+      "id": "domport.ios.probe",
+      "major": 1,
+      "methods": [
+        1
+      ],
+      "minMinor": 0,
+      "required": false
+    }
+  ],
+  "format": 1
+}
