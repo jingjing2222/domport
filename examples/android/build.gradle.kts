@@ -2,6 +2,9 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+val accessibilityProbe = providers.gradleProperty("domportAccessibilityProbe").isPresent
+val imeProbe = providers.gradleProperty("domportImeProbe").isPresent
+val scrollProbe = providers.gradleProperty("domportScrollProbe").isPresent
 val bridgeProbe = providers.gradleProperty("domportBridgeProbe").isPresent
 val frameworks = providers.gradleProperty("domportFrameworkFixtures").orNull
 val layoutProbe = providers.gradleProperty("domportLayoutProbe").isPresent
@@ -12,6 +15,9 @@ android {
     defaultConfig {
         applicationId = when {
             frameworks != null -> "dev.domport.frameworks"
+            accessibilityProbe -> "dev.domport.accessibilityprobe"
+            imeProbe -> "dev.domport.imeprobe"
+            scrollProbe -> "dev.domport.scrollprobe"
             layoutProbe -> "dev.domport.layoutprobe"
             bridgeProbe -> "dev.domport.bridgeprobe"
             else -> "dev.domport.playground"
@@ -31,9 +37,24 @@ android {
         val provisional = project.providers.gradleProperty("domportProvisional").isPresent
         when {
             frameworks != null -> {
-                require(!provisional && !bridgeProbe && !layoutProbe && file(frameworks).isDirectory)
+                require(!provisional && !accessibilityProbe && !imeProbe && !scrollProbe && !bridgeProbe && !layoutProbe && file(frameworks).isDirectory)
                 assets.srcDir(frameworks)
                 java.srcDir("../../tests/frameworks/android/app")
+            }
+            accessibilityProbe -> {
+                require(!provisional && !imeProbe && !scrollProbe && !bridgeProbe && !layoutProbe)
+                assets.srcDir("../../tests/accessibility/assets")
+                java.srcDir("../../tests/accessibility/android")
+            }
+            imeProbe -> {
+                require(!provisional && !scrollProbe && !bridgeProbe && !layoutProbe)
+                assets.srcDir("../../tests/ime/assets")
+                java.srcDir("../../tests/ime/android")
+            }
+            scrollProbe -> {
+                require(!provisional && !bridgeProbe && !layoutProbe)
+                assets.srcDir("../../tests/scroll/assets")
+                java.srcDir("../../tests/scroll/android")
             }
             layoutProbe -> {
                 require(!provisional && !bridgeProbe)

@@ -19,6 +19,9 @@ pub use modules::Execution;
 
 pub(crate) struct State {
     pub(crate) metadata: document::Metadata,
+    pub(crate) input: RefCell<crate::pointer::InputState>,
+    pub(crate) forms: Rc<RefCell<domport_core::forms::Editors>>,
+    pub(crate) accessibility: RefCell<domport_core::accessibility::Tree>,
     modules: modules::Sources,
     resources: crate::policy::Budget,
     now: Cell<u64>,
@@ -38,6 +41,9 @@ impl State {
         })));
         Self {
             metadata: document::Metadata::default(),
+            input: RefCell::default(),
+            forms: Rc::default(),
+            accessibility: RefCell::default(),
             modules,
             resources,
             now: Cell::new(0),
@@ -57,6 +63,7 @@ pub(crate) fn install<'js>(
     doc: Rc<dyn Any>,
 ) -> JsResult<Function<'js>> {
     if let Ok(doc) = doc.downcast::<RefCell<Document>>() {
+        crate::forms::install(ctx, &port, &doc, &state.forms)?;
         document::install(ctx, &port, doc, &state.metadata)?;
     }
     workers::install(ctx, &port, state.modules.clone(), state.resources.clone())?;
@@ -68,6 +75,9 @@ pub(crate) fn install<'js>(
         include_str!("mutations.js"),
         include_str!("tasks.js"),
         include_str!("workers.js"),
+        include_str!("../pointer/input.js"),
+        include_str!("../forms/editing.js"),
+        include_str!("../accessibility/actions.js"),
     ] {
         let install: Function = ctx.eval(source)?;
         install.call::<_, ()>((port.clone(), dom.clone()))?;
@@ -83,7 +93,7 @@ pub(crate) fn install<'js>(
     Ok(click)
 }
 
-fn call<'js, T: rquickjs::FromJs<'js>>(
+pub(crate) fn call<'js, T: rquickjs::FromJs<'js>>(
     ctx: &Ctx<'js>,
     name: &str,
     args: impl IntoArgs<'js>,

@@ -23,7 +23,7 @@ public enum RuntimeEvent: Sendable {
 
 /// A single-use adapter for one surface. The document thread starts when the
 /// first real viewport arrives. No synchronous UI-to-document wait is needed.
-@MainActor public final class DomportDocumentRuntime: DomportRuntime {
+@MainActor public final class DomportDocumentRuntime: DomportRuntime, NativeInputPort, NativeEditorPort, NativeAccessibilityPort {
     public var onEvent: ((RuntimeEvent) -> Void)?
     private weak var host: DomportView?
     private let inbox = DocumentInbox()
@@ -102,6 +102,19 @@ public enum RuntimeEvent: Sendable {
         }
     }
 
+    func sendPointer(_ pointer: NativePointer) {
+        if !disposed { inbox.send(.pointer(pointer)) }
+    }
+    func sendAccessibility(_ request: AccessibilityRequest) {
+        if !disposed { inbox.send(.accessibility(request)) }
+    }
+    func sendEdit(_ edit: NativeEdit) {
+        if !disposed { inbox.send(.edit(edit)) }
+    }
+    func sendPosition(_ position: NativePosition) {
+        if !disposed { inbox.send(.scroll(position)) }
+    }
+
     public func click(_ tap: NativeTap) {
         guard !disposed else { return }
         inbox.send(.tap(tap))
@@ -122,6 +135,15 @@ public enum RuntimeEvent: Sendable {
         }
         guard !disposed, let host, !host.isDisposed else { return }
         switch output {
+        case .accessibility(let plan): host.installAccessibility(plan)
+        case .editors(let plan):
+            do { try host.installEditors(plan) }
+            catch { reject("editors", host: host) }
+        case .input(let plan):
+            do { try host.installInput(plan) }
+            catch { reject("input", host: host) }
+        case let .processed(generation, sample):
+            if generation == host.generation { host.onScrollObservation?(sample) }
         case .trust(let trust):
             nativeDispatch.replace(with: trust)
         case .request(let call):

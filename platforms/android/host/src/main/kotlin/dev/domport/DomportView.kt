@@ -42,6 +42,12 @@ open class NativeBox @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
 ) : ViewGroup(context, attrs) {
+    internal var allowsTouches = true
+    internal fun placeViewport(viewport: ScrollView, width: Float, height: Float) {
+        val bounds = FrameParams(CssFrame(0f, 0f, width, height))
+        if (viewport.parent == null) addView(viewport, bounds) else viewport.layoutParams = bounds
+    }
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean = allowsTouches && super.dispatchTouchEvent(event)
     init { clipChildren = false; clipToPadding = false }
     override fun generateDefaultLayoutParams(): LayoutParams = FrameParams()
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
@@ -52,7 +58,8 @@ open class NativeBox @JvmOverloads constructor(
             val params = child.layoutParams as FrameParams
             val x = params.absoluteX
             val y = params.absoluteY
-            params.align(layoutParams as? FrameParams, scale)
+            val ownerParams = layoutParams as? FrameParams ?: (parent as? NativeViewport)?.layoutParams as? FrameParams
+            params.align(ownerParams, scale)
             if (x != params.absoluteX || y != params.absoluteY) child.forceLayout()
             child.measure(MeasureSpec.makeMeasureSpec(params.width, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(params.height, MeasureSpec.EXACTLY))
@@ -81,6 +88,30 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     var viewProvider: NativeViewProvider? = null
     var onTap: ((NativeTap) -> Unit)? = null
     var onApplied: ((HostEvent) -> Unit)? = null
+    var onScrollObservation: ((ScrollObservation) -> Unit)? = null
+    private var scroll: ScrollCoordinator? = null
+    private var editors: EditorCoordinator? = null
+    private var semantics: DomportAccessibility? = null
+    var onAccessibilityObservation: ((AccessibilityObservation) -> Unit)? = null
+    val accessibilityFocusedNode: Long? get() = semantics?.focusedNode
+    fun accessibilityTraversal(): List<Int> = semantics?.traversal().orEmpty()
+    internal fun installAccessibility(plan: AccessibilityPlan) = semantics?.apply(plan)
+    override fun getAccessibilityNodeProvider(): android.view.accessibility.AccessibilityNodeProvider? {
+        val provider = semantics
+        if (provider != null && provider.installed) {
+            // Preserve native host-supplied descriptions on nonsemantic views.
+            if (provider.hasEntries || views.values.none { it.contentDescription != null }) return provider
+        }
+        return super.getAccessibilityNodeProvider()
+    }
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean =
+        semantics?.hover(event) == true || super.dispatchHoverEvent(event)
+    var onEditorObservation: ((EditorObservation) -> Unit)? = null
+    internal fun installEditors(plan: EditorPlan) = editors?.apply(plan)
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean =
+        scroll?.dispatch(event) { super.dispatchTouchEvent(it) } ?: super.dispatchTouchEvent(event)
+    internal fun installInput(plan: InputPlan) = scroll?.apply(plan)
     override var onFirstMount: ((HostEvent) -> Unit)? = null
     override var onFirstContentPresented: ((HostEvent) -> Unit)? = null
     override var onError: ((HostFailure) -> Unit)? = null
@@ -97,6 +128,12 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         mainThread()
         check(!disposed && runtime == null)
         runtime = port
+        if (port is NativeRuntime) {
+            scroll = ScrollCoordinator(this, port, views)
+            editors = EditorCoordinator(this, port, views)
+            semantics = DomportAccessibility(this, port)
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        }
         extensions = providers
         port.attach(this, providers)
         viewport?.let(port::resize)
@@ -115,6 +152,9 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         presented = false
     }
     private fun clearViews() {
+        semantics?.clear()
+        editors?.clear()
+        scroll?.clear()
         tree?.let { extensions?.close(it.generation) }
         views.values.forEach { view ->
             // The surface survives document replacement. Android may already
@@ -135,7 +175,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             ViewKind.BOX -> NativeBox(context)
             ViewKind.TEXT -> TextView(context).apply { includeFontPadding = false }
             ViewKind.IMAGE -> ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_XY }
-            ViewKind.EDITOR -> EditText(context)
+            ViewKind.EDITOR -> if (editors == null) EditText(context) else DomportEditText(context)
             ViewKind.BUTTON -> Button(context)
             ViewKind.SCROLL -> ScrollView(context)
         }
@@ -205,7 +245,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             view.requestLayout()
         }
         props.rgba?.let { view.setBackgroundColor(Integer.rotateRight(it, 8)) }
-        props.text?.let { (view as TextView).text = it }
+        if (view !is DomportEditText) props.text?.let { (view as TextView).text = it }
         props.image?.let { (view as ImageView).setImageBitmap(images[it]) }
         props.transform?.let { applyCssMatrix(view, it, resources.displayMetrics.density) }
     }
@@ -223,6 +263,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             if (viewProvider != null) require(view !in views.values && view !in fresh.values)
             fresh[op.id] = view
         }
+        scroll?.beforeMount()
         for (op in batch.ops) {
             val id = op.id
             when (op) {
@@ -236,7 +277,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
                 is Op.Insert -> {
                     val view = views.getValue(id)
                     if (op.move) (view.parent as ViewGroup).removeView(view)
-                    val parent = views.getValue(op.parent) as ViewGroup
+                    val parent = scroll?.container(op.parent) ?: views.getValue(op.parent) as ViewGroup
                     val p = params.getValue(id)
                     parent.addView(view, op.index, if (parent is ScrollView) android.widget.FrameLayout.LayoutParams(p.width, p.height) else p)
                 }
@@ -255,6 +296,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             }
         }
         transaction.commit()
+        scroll?.afterMount()
         val event = HostEvent(surfaceId, generation, revision, System.nanoTime())
         if (batch.base == 0L) onFirstMount?.invoke(event)
         onApplied?.invoke(event)
@@ -309,6 +351,12 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         extensions = null
         viewProvider = null
         onTap = null
+        onScrollObservation = null
+        scroll = null
+        editors = null
+        semantics = null
+        onAccessibilityObservation = null
+        onEditorObservation = null
         onApplied = null
         onFirstMount = null
         onFirstContentPresented = null

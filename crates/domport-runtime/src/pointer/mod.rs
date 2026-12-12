@@ -1,0 +1,138 @@
+//! Native input is enqueued on the same document thread as script evaluation.
+//! No callback below holds a DOM or router borrow while executing user JS.
+use crate::{contract::*, vm::Vm, web};
+use domport_core::{
+    dom::Document,
+    pointer::{
+        Device, Router, Sample,
+        plan::{Plan, Version},
+    },
+};
+
+#[derive(Default)]
+pub(crate) struct InputState {
+    router: Router,
+    native: bool,
+    last: Option<Version>,
+    sequence: u64,
+    scrollers: std::collections::HashSet<NodeId>,
+}
+
+impl Vm<Document> {
+    pub fn enable_native_scroll(&self) -> PortResult<()> {
+        self.with_document(|doc| doc.set_native_scroll(true))?;
+        self.web
+            .input
+            .try_borrow_mut()
+            .map_err(|_| PortError::Busy)?
+            .native = true;
+        Ok(())
+    }
+
+    /// Native offsets already moved on the UI thread. Mark that version as
+    /// observed before invoking JS, so a synchronous scrollTo in the listener
+    /// is still sent back to the native viewport.
+    pub fn native_scroll(&self, position: Tap, sequence: u64, finished: bool) -> PortResult<()> {
+        let (target, root) = self.with_document(|doc| {
+            let mut input = self
+                .web
+                .input
+                .try_borrow_mut()
+                .map_err(|_| PortError::Busy)?;
+            if !input.native
+                || sequence <= input.sequence
+                || !input.scrollers.contains(&position.view_id)
+            {
+                return Err(PortError::Stale);
+            }
+            if position.monotonic_ns == 0 || position.x < 0. || position.y < 0. {
+                return Err(PortError::Invalid);
+            }
+            let target = doc.click(position)?.target;
+            let previous = doc.scroll_version();
+            doc.set_scroll(target, position.x, position.y)?;
+            if let Some(last) = &mut input.last {
+                last.observe_native_position(previous, doc.scroll_version());
+            }
+            input.sequence = sequence;
+            Ok((target, target == doc.body()?))
+        })?;
+        self.turn(|ctx| {
+            web::call::<bool>(
+                ctx,
+                "nativeScroll",
+                (target, root, finished, position.monotonic_ns as f64 / 1e6),
+            )
+        })?;
+        Ok(())
+    }
+
+    pub fn input_plan<T>(
+        &self,
+        transfer: impl FnOnce(Vec<u8>) -> PortResult<T>,
+    ) -> PortResult<Option<T>> {
+        self.with_document(|doc| {
+            let mut input = self
+                .web
+                .input
+                .try_borrow_mut()
+                .map_err(|_| PortError::Busy)?;
+            if !input.native
+                || doc.applied_revision() == 0
+                || input.last == Some(Version::current(doc))
+            {
+                return Ok(None);
+            }
+            let plan = Plan::prepare(doc, input.sequence)?;
+            let retained = transfer(plan.bytes)?;
+            input.scrollers = plan.scrollers;
+            input.last = Some(Version::current(doc));
+            Ok(Some(retained))
+        })
+    }
+
+    /// Whether the event was accepted for its default action. Scrolling itself
+    /// is negotiated by touch-action on the UI thread, never by a sync reply.
+    pub fn pointer(&self, sample: Sample) -> PortResult<bool> {
+        let route = self.with_document(|doc| {
+            self.web
+                .input
+                .try_borrow_mut()
+                .map_err(|_| PortError::Busy)?
+                .router
+                .route(doc, sample)
+        })?;
+        let hit = sample.hit;
+        let device = match sample.device {
+            Device::Mouse => "mouse",
+            Device::Pen => "pen",
+            Device::Touch => "touch",
+        };
+        self.turn(|ctx| {
+            web::call(
+                ctx,
+                "nativePointer",
+                (
+                    route.target,
+                    sample.phase as u32,
+                    sample.pointer,
+                    device,
+                    route.primary,
+                    vec![
+                        hit.x as f64,
+                        hit.y as f64,
+                        sample.pressure as f64,
+                        sample.width as f64,
+                        sample.height as f64,
+                        sample.buttons as f64,
+                        hit.monotonic_ns as f64 / 1e6,
+                    ],
+                ),
+            )
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../../tests/scroll/events.rs"]
+mod tests;

@@ -1,0 +1,110 @@
+#if DOMPORT_RUNTIME
+import CryptoKit
+import Domport
+import UIKit
+
+/// Compiled only into the isolated scroll test. The app observes real UIKit
+/// geometry and rendered output. All DOM behavior comes from the shared JS.
+final class RuntimePlaygroundController: UIViewController {
+    private let runtime = DomportDocumentRuntime()
+    private lazy var host = DomportView(surfaceId: 7, runtime: runtime)
+    private let status = UILabel()
+    private var rows: [[String: Any]] = []
+    private var frames: [[String: Any]] = []
+    private var taps: [UInt64] = []
+    private var initial: UIView?
+    private var count = 0
+    private var previous: CGFloat = -1
+    private var link: CADisplayLink?
+    private var digest = ""
+    private var result: String?
+    private var failure: String?
+    private var phase = "Starting"
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        status.frame = CGRect(x: 16, y: 64, width: 350, height: 48)
+        status.accessibilityIdentifier = "scroll.status"
+        status.text = phase
+        view.addSubview(status)
+        host.frame = CGRect(x: 16, y: 125, width: 320, height: 490)
+        view.addSubview(host)
+        host.onTap = { [weak self] tap in self?.taps.append(tap.viewId) }
+        host.onScrollObservation = { [weak self] value in self?.observe(value) }
+        host.onError = { [weak self] error in self?.fail(error.code) }
+        runtime.onEvent = { [weak self] event in
+            guard let self else { return }
+            if case .mounted = event {
+                if initial == nil {
+                    initial = host.mountedView(id: 2)
+                    count = host.creationCount
+                }
+                if let title = (host.mountedView(id: 8) as? UIButton)?.currentTitle, title.hasPrefix("{") {
+                    result = title
+                    setPhase("Finished")
+                }
+            }
+        }
+        let link = CADisplayLink(target: self, selector: #selector(sample))
+        self.link = link
+        link.add(to: .main, forMode: .common)
+        do {
+            let source = try Data(contentsOf: Bundle.main.url(forResource: "render", withExtension: "js")!)
+            digest = SHA256.hash(data: source).map { String(format: "%02x", $0) }.joined()
+            try runtime.loadTestScript(LocalDocument(baseURL: URL(string: "https://fixture.invalid/scroll.js")!,
+                                                     content: source))
+        } catch { fail(String(describing: error)) }
+    }
+
+    private func fail(_ message: String) {
+        failure = message
+        setPhase("Failed")
+    }
+
+    private func setPhase(_ state: String) {
+        phase = state
+        status.text = state
+        save()
+    }
+
+    private func observe(_ event: ScrollObservation) {
+        rows.append(["phase": event.phase, "view": event.viewId, "sequence": event.sequence,
+                     "time": String(event.monotonicNs), "duration": String(event.durationNs),
+                     "x": event.x, "y": event.y, "main": Thread.isMainThread])
+        if event.phase == "plan" && phase == "Starting" { setPhase("Ready") }
+        if event.viewId == 5 && event.phase == "processedEnd" && phase == "Ready" { setPhase("Nested") }
+        if event.viewId == 5 && event.phase == "script" { setPhase("Script") }
+        if event.phase == "processedEnd" || event.phase == "plan" { save() }
+    }
+
+    @objc private func sample() {
+        guard let container = host.mountedView(id: 2),
+              let viewport = container.subviews.compactMap({ $0 as? UIScrollView }).first,
+              let sticky = host.mountedView(id: 3) else { return }
+        let position = viewport.contentOffset.y
+        guard position != previous else { return }
+        previous = position
+        let origin = sticky.convert(CGPoint.zero, to: host)
+        frames.append(["time": String(DispatchTime.now().uptimeNanoseconds),
+                       "y": position, "sticky": origin.y, "viewCount": host.creationCount,
+                       "same": initial === container, "main": Thread.isMainThread,
+                       "inertia": viewport.isDecelerating])
+    }
+
+    private func save() {
+        let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("scroll.json")
+        let trace: [String: Any] = [
+            "sha": Bundle.main.infoDictionary?["DomportBuild"] as? String ?? "",
+            "digest": digest, "phase": phase, "events": rows, "frames": frames, "taps": taps,
+            "creationCount": count, "output": result ?? "", "error": failure ?? "",
+            "revision": host.revision, "generation": host.generation,
+            "same": initial != nil && initial === host.mountedView(id: 2)
+        ]
+        do {
+            try JSONSerialization.data(withJSONObject: trace).write(to: file, options: .atomic)
+        } catch { status.text = "Recording error" }
+    }
+}
+#endif

@@ -12,7 +12,10 @@ def link = tasks.register('buildDomportNative', Exec) {
     }, new File(repo, 'Cargo.toml'), new File(repo, 'Cargo.lock'),
         new File(repo, 'generated/extensions/rust'), new File(repo, 'contracts'),
         fileTree(new File(repo, 'platforms/android/text/src/main/cpp')),
+        fileTree(new File(repo, 'platforms/android/scroll/src/main/cpp')),
         fileTree(new File(repo, 'platforms/android/images/src/main/cpp')),
+        fileTree(new File(repo, 'platforms/android/editing/src/main/cpp')),
+        fileTree(new File(repo, 'platforms/android/accessibility/src/main/cpp')),
         new File(source, 'build.sh'), new File(source, 'src/main/cpp'))
     inputs.property('frameworks', frameworks)
     if (frameworks) inputs.file(new File(repo, 'tests/frameworks/android/fixture.c'))
