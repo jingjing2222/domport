@@ -48,7 +48,8 @@ async function launch(opts,execute) {
       assert.equal(target({platform,stage,serial}).arch,'aarch64')
     }
     assert.equal(head(),sha)
-    await withDevice({physical,sha,serial,appId,nonce,artifact},session=>execute(session,{binary,archive}))
+    const count=schedule?.trials.length??0
+    await withDevice({physical,sha,serial,appId,nonce,artifact,count},session=>execute(session,{binary,archive}))
     assert.equal(head(),sha)
     return {binary,archive}
   } finally {

@@ -94,7 +94,7 @@ async function rehearsal(io,appId,artifact,run) {
 
 // A read error after the handshake is a failed observation. Reconnect only
 // while waiting for a freshly installed process to start its listening socket.
-async function receive({port,io,nonce,sha,position,handle}) {
+async function receive({port,io,nonce,sha,position,count,handle}) {
   const timeout=performance.now()+90000
   let child=null
   while(performance.now()<timeout) {
@@ -112,6 +112,7 @@ async function receive({port,io,nonce,sha,position,handle}) {
         if(op==='ready'){
           assert.equal(child,null)
           assert.equal(data.sha,sha)
+          assert.equal(data.count,count)
           assert.equal(data.emptyRoot,true,'Unexpected private scene files')
           io.own(pid)
           child=pid
@@ -135,7 +136,7 @@ async function receive({port,io,nonce,sha,position,handle}) {
   throw new Unavailable('Android scene did not announce readiness')
 }
 
-export async function withDevice({physical,sha,serial,appId,nonce,artifact},run) {
+export async function withDevice({physical,sha,serial,appId,nonce,artifact,count},run) {
   applicationId(appId)
   assert.match(appId,/^dev\.domport\.performance\.r[a-f0-9]{16,64}$/)
   const endpoint='localabstract:dpperformance.'+sha.slice(0,8)+'.'+appId.split('.').at(-1)
@@ -147,7 +148,7 @@ export async function withDevice({physical,sha,serial,appId,nonce,artifact},run)
     await run(async(position,handle)=>{
       if(position>0)io.reset()
       await session.launch()
-      await receive({port,io,nonce,sha,position,handle})
+      await receive({port,io,nonce,sha,position,count,handle})
     })
   }
   try {

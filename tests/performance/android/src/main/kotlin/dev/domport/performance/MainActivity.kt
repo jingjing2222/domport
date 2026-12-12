@@ -46,7 +46,12 @@ class MainActivity : Activity() {
                     val x = (floor(width / scale) * scale).roundToInt()
                     val y = (floor(height / scale) * scale).roundToInt()
                     root.layoutParams = FrameLayout.LayoutParams(x, y)
-                    driver.setup { position ->
+                    val deadline = now()+5_000_000_000L
+                    fun measured(position: Int) {
+                        if (root.isLayoutRequested && now()<deadline) {
+                            root.postOnAnimation { measured(position) }
+                            return
+                        }
                         val loc = IntArray(2)
                         root.getLocationOnScreen(loc)
                         check(root.width == x && root.height == y)
@@ -57,6 +62,7 @@ class MainActivity : Activity() {
                             "remainder" to JSONArray(listOf(width - root.width, height - root.height)), "scale" to scale)
                         start(position, observed)
                     }
+                    driver.setup(::measured)
                 }
             }
             w
