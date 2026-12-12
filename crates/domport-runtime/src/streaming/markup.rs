@@ -16,6 +16,8 @@ struct Pending {
 pub(super) struct Markup(Rc<RefCell<Pending>>);
 impl Markup {
     pub fn install(&self, vm: &Vm<Document>, loader: &HtmlLoader, limit: usize) -> PortResult<()> {
+        let owner = Rc::downgrade(&self.0);
+        loader.replacement_pending(move || owner.upgrade().is_none_or(|p| p.borrow().opening));
         let pending = Rc::downgrade(&self.0);
         let active = loader.active_point();
         vm.turn(|ctx| {

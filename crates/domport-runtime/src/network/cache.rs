@@ -13,18 +13,39 @@ use serde::{Deserialize, Serialize};
 use std::time::UNIX_EPOCH;
 
 pub(super) const MAX_ENTRY: usize = 4 * 1024 * 1024;
-pub(super) fn key(r: &Resource, url: &str, headers: &Headers) -> String {
-    digest(
-        serde_json::to_vec(&(
-            url,
-            &r.mode,
-            &r.credentials,
-            &r.destination,
-            &r.integrity,
-            headers,
-        ))
-        .expect("serializable key"),
-    )
+fn prefix(url: &url::Url) -> String {
+    let mut target = url.clone();
+    target.set_fragment(None);
+    format!("{}:", digest(target.as_str()))
+}
+pub(super) fn invalidate(
+    db: &Bucket,
+    url: &url::Url,
+    headers: &Headers,
+) -> crate::contract::PortResult<()> {
+    let mut prefixes = vec![prefix(url)];
+    for name in ["location", "content-location"] {
+        if let Some(value) = one(headers, name)
+            && let Ok(related) = url.join(value)
+            && related.origin() == url.origin()
+        {
+            prefixes.push(prefix(&related));
+        }
+    }
+    db.invalidate_http(&prefixes)
+}
+pub(super) fn key(r: &Resource, url: &url::Url, headers: &Headers) -> String {
+    prefix(url)
+        + &digest(
+            serde_json::to_vec(&(
+                &r.mode,
+                &r.credentials,
+                &r.destination,
+                &r.integrity,
+                headers,
+            ))
+            .expect("serializable key"),
+        )
 }
 fn directives(headers: &Headers) -> impl Iterator<Item = (&str, Option<&str>)> {
     values(headers, "cache-control")
@@ -144,9 +165,9 @@ impl Entry {
         response.body = body.into();
         Some(response)
     }
-    pub fn save(&self, db: &Bucket, key: &str) {
+    pub fn save(&self, db: &Bucket, key: &str, epoch: u64) {
         if self.body.len() > MAX_ENTRY || !self.allowed() {
-            let _ = db.put(key, None);
+            let _ = db.apply_http(epoch, &[(key.into(), None)]);
             return;
         }
         let Ok(metadata) = serde_json::to_vec(self) else {
@@ -157,12 +178,51 @@ impl Entry {
         bytes.extend_from_slice(&self.body);
         // Caching is optional. A full cache must never turn a valid fetch
         // into a document failure or disturb other origins' quotas.
-        if db.put(key, Some(bytes.clone())) == Err(crate::contract::PortError::Quota)
+        if db.apply_http(epoch, &[(key.into(), Some(bytes.clone()))])
+            == Err(crate::contract::PortError::Quota)
             && let Ok(keys) = db.keys()
         {
             let mut changes: Vec<_> = keys.into_iter().take(16).map(|k| (k, None)).collect();
             changes.push((key.into(), Some(bytes)));
-            let _ = db.apply(None, &changes, false);
+            let _ = db.apply_http(epoch, &changes);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{contract::PortError, storage::Database};
+
+    #[test]
+    fn late_get_cannot_resurrect_invalidated_variants() {
+        let db = Database::memory().unwrap().bucket("http".into(), 4096);
+        let url = url::Url::parse("https://store.test/items").unwrap();
+        let first = format!("{}en", prefix(&url));
+        let second = format!("{}ko", prefix(&url));
+        let other = "another unrelated resource".to_owned();
+        let stale = db.http_epoch().unwrap();
+        db.apply_http(
+            stale,
+            &[
+                (first.clone(), Some(vec![1])),
+                (other.clone(), Some(vec![9])),
+            ],
+        )
+        .unwrap();
+        db.apply_http(stale, &[(second.clone(), Some(vec![2]))])
+            .unwrap();
+        invalidate(&db, &url, &vec![]).unwrap();
+        assert_eq!(db.get(&other).unwrap(), Some(vec![9]));
+        assert_eq!(db.get(&first).unwrap(), None);
+        assert_eq!(db.get(&second).unwrap(), None);
+        let fresh = db.http_epoch().unwrap();
+        db.apply_http(fresh, &[(first.clone(), Some(vec![3]))])
+            .unwrap();
+        assert_eq!(
+            db.apply_http(stale, &[(first.clone(), Some(vec![1]))]),
+            Err(PortError::Stale)
+        );
+        assert_eq!(db.get(&first).unwrap(), Some(vec![3]));
     }
 }
