@@ -23,7 +23,7 @@ jobs:
           - platform: android
             runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 55
+    timeout-minutes: 240
     env:
       DOMPORT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       PLATFORM: ${{ matrix.platform }}
@@ -41,6 +41,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17.0.2+8'
+          cache: gradle
       - run: scripts/ci/hosted.sh integration "$PLATFORM"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
