@@ -34,6 +34,7 @@ struct Stream {
     parser: RefCell<Parser>,
     active: Cell<Option<InsertionPoint>>,
     trusted_local: Cell<bool>,
+    replacing: RefCell<Option<Box<dyn Fn() -> bool>>>,
     written_policy: RefCell<Option<WrittenPolicy>>,
     written_errors: RefCell<Vec<(InsertionPoint, String)>>,
     evaluated: RefCell<HashSet<u64>>,
@@ -71,6 +72,7 @@ impl HtmlLoader {
             parser: RefCell::new(parser),
             active: Cell::new(None),
             trusted_local: Cell::new(false),
+            replacing: RefCell::default(),
             written_policy: RefCell::default(),
             written_errors: RefCell::default(),
             evaluated: RefCell::default(),
@@ -119,6 +121,10 @@ impl HtmlLoader {
     /// classic. Other scripts stay paused for normal document-thread routing.
     pub(crate) fn written_policy(&self, policy: WrittenPolicy) {
         self.stream.written_policy.replace(Some(policy));
+    }
+
+    pub(crate) fn replacement_pending(&self, check: impl Fn() -> bool + 'static) {
+        self.stream.replacing.replace(Some(Box::new(check)));
     }
 
     pub(crate) fn active_point(&self) -> impl Fn() -> bool + 'static {
@@ -332,6 +338,17 @@ impl Stream {
                             self.written_errors
                                 .borrow_mut()
                                 .push((point, error.to_string()));
+                        }
+                        // document.open defers the realm swap until this stack
+                        // unwinds. Never resume any of the abandoned parser's
+                        // insertion points, even when the old point is still live.
+                        if self
+                            .replacing
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|check| check())
+                        {
+                            break;
                         }
                         // A deeper external script can be waiting for bytes. Leave
                         // both insertion points intact until the scheduler resumes.

@@ -444,6 +444,32 @@ fn nested_exceptions_restore_current_script_and_do_not_repeat_execution() -> Por
 }
 
 #[test]
+fn nested_open_retires_the_unparsed_write_before_a_second_script_can_run() -> PortResult<()> {
+    let (mut stream, policy) = job(vec![], Limits::default())?;
+    let data = br#"<!doctype html><script>
+      const replace='document.open();document.write("<p id=fresh>new document</p>");document.close()'
+      const stale='document.open();document.write("<p id=stale>retired script</p>");document.close()'
+      document.write('<script>'+replace+'<\/script><script>'+stale+'<\/script>')
+    </script><script src="unreachable"></script>"#;
+    stream.offer(ID, REQUEST, data)?;
+    assert!(matches!(ready(&mut stream)?, Progress::Replaced { .. }));
+    assert_eq!(ready(&mut stream)?, Progress::Complete);
+    assert_eq!(
+        policy.nested.get(),
+        1,
+        "no second policy consultation after document.open"
+    );
+    assert_eq!(policy.opened.get(), 1);
+    assert!(policy.requested.borrow().is_empty());
+    assert!(
+        stream.vm().eval::<bool>(
+            "!!document.getElementById('fresh') && !document.getElementById('stale')"
+        )?
+    );
+    Ok(())
+}
+
+#[test]
 fn replacement_retires_the_old_tail_timers_and_requests_at_a_turn_boundary() -> PortResult<()> {
     let (mut stream, policy) = job(vec![], Limits::default())?;
     let old = stream.vm().clone();
