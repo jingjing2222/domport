@@ -77,7 +77,7 @@ struct PageSource {
 enum Initiator {
     Host,
     History,
-    PageQueue,
+    PageQueue(Option<EntryKey>),
     Retry(Option<Rc<PageSource>>),
 }
 struct FailedNavigation {
@@ -366,7 +366,7 @@ impl Controller {
         )
     }
     fn admit(&mut self, mut input: Navigation, initiator: Initiator) -> PortResult<RequestId> {
-        let queued = matches!(initiator, Initiator::PageQueue);
+        let queued = matches!(initiator, Initiator::PageQueue(_));
         self.observe_local_navigation()?;
         if self.events.len() > 256 {
             return Err(PortError::Quota);
@@ -431,10 +431,14 @@ impl Controller {
             generation,
         };
         let settings = self.settings.as_ref().ok_or(PortError::Closed)?;
+        let target = match &initiator {
+            Initiator::PageQueue(key) => key.clone(),
+            _ => history.pin(&input.action)?,
+        };
         let source = match initiator {
             Initiator::Host => None,
             Initiator::Retry(source) => source,
-            Initiator::History | Initiator::PageQueue => Some(Rc::new(PageSource {
+            Initiator::History | Initiator::PageQueue(_) => Some(Rc::new(PageSource {
                 url: history.current().ok_or(PortError::Closed)?.to_string(),
                 headers: self
                     .current
@@ -467,7 +471,6 @@ impl Controller {
         if input.action == Action::Replace && self.current.is_none() {
             input.action = Action::Push
         }
-        let target = history.pin(&input.action)?;
         client.start_with(input.resource(owner, id), options)?;
         // Supersede queued input only once validation and admission have
         // succeeded. A rejected host call leaves the page queue intact.
@@ -649,9 +652,9 @@ impl Controller {
             return Ok(true);
         }
         if let Some(doc) = &self.current
-            && let Some(nav) = doc.client.take_navigation()?
+            && let Some((nav, target)) = doc.client.take_pinned_navigation()?
         {
-            self.admit(nav, Initiator::PageQueue)?;
+            self.admit(nav, Initiator::PageQueue(target))?;
             return Ok(true);
         }
         Ok(false)
