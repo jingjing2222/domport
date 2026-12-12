@@ -1,0 +1,329 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { appendFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { target } from '../../conformance/target.mjs'
+import { build, digest } from './build.mjs'
+import { withDevice, device } from './control.mjs'
+
+const root=fileURLToPath(new URL('../../../',import.meta.url))
+const name='android-samples.jsonl'
+const viewportFile='android-viewport.json'
+const hash=/^[a-f0-9]{64}$/
+const head=()=>execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim()
+const line=record=>JSON.stringify(record)+'\n'
+
+export function viewportOf(observed) {
+  const {bounds,insets,scale}=observed
+  assert(Array.isArray(bounds)&&bounds.length===2&&bounds.every(v=>Number.isInteger(v)&&v>0&&v<=8192))
+  assert(Array.isArray(insets)&&insets.length===4&&insets.every(v=>Number.isInteger(v)&&v>=0))
+  assert(Number.isFinite(scale)&&scale>=1&&scale<=8)
+  const [l,t,r,b]=insets
+  const width=Math.floor((bounds[0]-l-r)/scale),height=Math.floor((bounds[1]-t-b)/scale)
+  assert(width>=200&&height>=200)
+  const occupied=[Math.round(width*scale),Math.round(height*scale)]
+  assert.deepEqual(observed.content,occupied)
+  assert.deepEqual(observed.remainder,[bounds[0]-l-r-occupied[0],bounds[1]-t-b-occupied[1]])
+  return {width,height,scale}
+}
+
+async function launch(opts,execute) {
+  const {out,sha,stage,physical,assets,schedule}=opts
+  const platform=opts.platform??'android'
+  assert.equal(sha,head())
+  const serial=device({platform,physical,stage})
+  const appId='dev.domport.performance.r'+randomBytes(16).toString('hex')
+  const nonce=randomBytes(32).toString('hex')
+  const work=mkdtempSync(join(tmpdir(),'dp-scene-android-'))
+  mkdirSync(out,{recursive:true})
+  try {
+    const {artifact,binary,archive}=await build({out,assets,work,schedule,sha,appId,nonce})
+    if(!physical){
+      // Prebuild while the dedicated emulator belongs to a different suite.
+      // Inspection, forwarding and installation all wait for the same slot.
+      await opts.beforeLaunch?.()
+      assert.equal(target({platform,stage,serial}).arch,'aarch64')
+    }
+    assert.equal(head(),sha)
+    await withDevice({physical,sha,serial,appId,nonce,artifact},session=>execute(session,{binary,archive}))
+    assert.equal(head(),sha)
+    return {binary,archive}
+  } finally {
+    // The APK contains an anonymous capture, ephemeral private TLS key,
+    // and host nonce. Keep only its digest outside this private directory.
+    rmSync(work,{recursive:true,force:true})
+  }
+}
+
+export async function viewportAndroid(opts) {
+  let result
+  await launch({...opts,schedule:undefined},async (execute,{binary})=>{
+    await execute(0,async (op,data)=>{
+      assert.equal(op,'viewport')
+      assert.equal(result,undefined)
+      result=viewportOf(data)
+      writeFileSync(join(opts.out,viewportFile),line({sha:opts.sha,stage:opts.stage,physical:opts.physical,binary,
+        observed:data,viewport:result}),{flag:'wx',mode:0o600})
+      return {retired:true}
+    })
+  })
+  return result
+}
+
+export function controlGesture(bounds,rect,task) {
+  const viewport=viewportOf(bounds)
+  const [x,y,w,h]=rect
+  assert.equal(rect.length,4)
+  assert(rect.every(Number.isFinite)&&x>=0&&y>=0&&w>0&&h>0&&x+w<=viewport.width&&y+h<=viewport.height)
+  const [left,top]=bounds.insets
+  const point=(x,y)=>[left+Math.round(x*viewport.scale),top+Math.round(y*viewport.scale)]
+  if(task==='tap')return ['tap',...point(x+w/2,y+h/2)]
+  assert.equal(task,'scroll')
+  return ['swipe',...point(x+w/2,y+h*.75),...point(x+w/2,y+h*.25),200]
+}
+
+function validateSchedule({sha,stage,physical,viewport,schedule}) {
+  assert.equal(schedule.protocol,1)
+  assert.equal(schedule.sha,sha)
+  assert.equal(schedule.stage,stage)
+  assert.equal(schedule.platform,'android')
+  assert.equal(schedule.physical,physical)
+  assert.deepEqual(schedule.viewport,viewport)
+  assert(schedule.trials?.length)
+  const ids=new Set()
+  for(const t of schedule.trials){
+    assert(Number.isSafeInteger(t.index)&&t.index>=0&&!ids.has(t.index))
+    ids.add(t.index)
+    assert(Number.isSafeInteger(t.cell)&&t.cell>=0)
+    assert.equal(t.cell,schedule.cell)
+    assert(['webview','domport','native'].includes(t.host))
+    assert(['cold-reset','warm-primed'].includes(t.cache))
+    assert([60,120].includes(t.hz))
+    assert(['web','local'].includes(t.source))
+    assert.match(t.payloadSHA256,hash)
+  }
+}
+
+export async function runAndroid(opts) {
+  const {out,sha,assets,schedule,viewport,onTrial}=opts
+  validateSchedule(opts)
+  const views=JSON.parse(readFileSync(join(assets,'views.json')))
+  const path=join(out,name)
+  let count=0
+  const identity=await launch(opts,async (execute,{binary,archive})=>{
+    writeFileSync(path,line({protocol:1,sha,binary,archive,platform:'android',physical:schedule.physical,
+      stage:schedule.stage,cell:schedule.cell,viewport}),{flag:'wx',mode:0o600})
+    for(const trial of schedule.trials){
+      const controls={},tapRect=views[trial.key].view.tap.rect
+      let row
+      try {
+        await execute(count,async(op,data,io,pid)=>{
+          assert.equal(op==='row'?data.trial.index:data.index,trial.index)
+          if(op==='bounds'){
+            assert(!controls.bounds)
+            assert.deepEqual(viewportOf(data.observed),viewport)
+            controls.bounds=data.observed
+            return {}
+          }
+          assert(controls.bounds)
+          if(op==='memory'){
+            const {key}=data
+            assert(['idle','settled'].includes(key)&&!controls[key])
+            assert.equal(key==='settled',!!controls.idle)
+            controls[key]=io.memory(pid,trial.host,key,trial.cache==='warm-primed')
+            return {measurement:controls[key]}
+          }
+          if(op==='tap'||op==='scroll'){
+            assert(controls.idle&&!controls[op]&&(op==='tap'||trial.scene==='scroll-200ms'&&controls.tap))
+            const rect=op==='tap'?tapRect:views[trial.key].view.scroll.rect
+            const gesture=controlGesture(controls.bounds,rect,op)
+            controls[op]={rect,gesture}
+            io.input(pid,gesture)
+            return {}
+          }
+          assert.equal(op,'row')
+          assert.deepEqual(data.trial,trial)
+          assert.equal(data.sha,sha)
+          assert(['PASS','FAIL'].includes(data.status))
+          row=data
+          return {retired:true}
+        })
+        assert(row)
+      } catch(error) {
+        // Never replace a failed launch, input, or display with a retry.
+        // Keep a redacted reason and any already delivered OS measurements.
+        row={...row,sha,trial,status:'FAIL',reason:'Incomplete Android capture ('+
+          (error.code==='DOMPORT_UNAVAILABLE'?'device unavailable':'transport or identity error')+')'}
+      }
+      appendFileSync(path,line({row,controls}),{flush:true})
+      count++
+      await onTrial(row)
+    }
+  })
+  return {...identity,count,sources:{path:name,sha256:digest(readFileSync(path))}}
+}
+
+function corroborate(row,controls,viewport) {
+  assert.deepEqual(viewportOf(controls.bounds),viewport)
+  assert.deepEqual(row.environment.observed,controls.bounds)
+  for(const key of ['idle','settled']){
+    const measurement=controls[key]
+    assert.deepEqual(row.memory[key],measurement)
+    if(!measurement.complete){
+      assert.equal(measurement.complete,false)
+      assert(row.unavailable.includes('Incomplete '+key+' child PSS'))
+      continue
+    }
+    assert(measurement.attributed)
+    assert.equal(measurement.boundBefore,measurement.boundAfter)
+    assert.equal(measurement.boundBefore,measurement.children.length)
+    assert.deepEqual(measurement.bindingsBefore,measurement.bindingsAfter)
+    assert.equal(new Set(measurement.bindingsBefore).size,measurement.children.length)
+    for(const label of measurement.bindingsBefore)assert.match(label,hash)
+    assert([measurement.self,...measurement.children].every(n=>Number.isSafeInteger(n)&&n>0))
+    if(row.trial.host==='webview'&&key==='settled')assert(measurement.children.length)
+    if(row.trial.host!=='webview'||key==='idle'&&!row.primed)assert(!measurement.children.length)
+  }
+  assert.equal(row.memory.metric,'pss')
+  assert.deepEqual(row.environment.viewport,[viewport.width,viewport.height])
+  assert.equal(row.environment.scale,viewport.scale)
+  assert.equal(row.cleanProfile,true)
+  assert.equal(row.trial.payloadSHA256,row.payloadSHA256)
+  assert.deepEqual(row.contacts.map(item=>item.phase),['down','up'])
+  for(const item of row.contacts){
+    assert(BigInt(item.dispatchNs)>=BigInt(item.hardwareNs))
+    assert(Math.abs(item.x-row.tap.x)<1&&Math.abs(item.y-row.tap.y)<1)
+  }
+  assert.equal(row.contacts[1].hardwareNs,row.clock.input)
+  assert.equal(row.contacts[1].dispatchNs,row.clock.inputDispatch)
+  assert(BigInt(row.clock.entry)<BigInt(row.clock.body)&&BigInt(row.clock.body)<BigInt(row.contacts[0].hardwareNs))
+  assert(BigInt(row.clock.inputDispatch)<BigInt(row.clock.response))
+  assert(BigInt(row.clock.settled)>=BigInt(row.clock.body)+5_000_000_000n)
+  assert(BigInt(row.clock.settledEnd)>=BigInt(row.clock.settled))
+  assert.equal(row.counters.vsyncs,row.clock.periods.filter(p=>BigInt(p)>0n).length)
+  assert.equal(row.counters.presentedFrames,row.windowFrames.length)
+  let previous=0n
+  for(const frame of row.windowFrames){
+    const time=BigInt(frame.vsyncNs)
+    assert(previous<=time&&time<=BigInt(row.clock.settledEnd))
+    assert(BigInt(frame.durationNs)>0n&&BigInt(frame.swapNs)>=0n)
+    assert(BigInt(frame.layoutNs)>=0n&&BigInt(frame.drawNs)>=0n)
+    assert(Number.isInteger(frame.dropped)&&frame.dropped>=0)
+    previous=time
+  }
+  if(!row.windowFrames.length||row.windowFrames.some(f=>f.dropped))
+    assert(row.unavailable.includes('Missing completed window frames'))
+  for(const event of row.trial.scene==='scroll-200ms'?['tap','scroll']:['tap']){
+    const {gesture,rect}=controls[event]
+    assert.deepEqual(gesture,controlGesture(controls.bounds,rect,event))
+    if(event==='tap'){
+      const [l,t]=controls.bounds.insets
+      assert(Math.abs(row.tap.x-(gesture[1]-l)/viewport.scale)<1 &&
+        Math.abs(row.tap.y-(gesture[2]-t)/viewport.scale)<1,'Input did not reach the target')
+    }
+  }
+  assert.equal(row.display.method,'PixelCopy.window')
+  const {before,after}=row.display.change
+  for(const digest of [before,after,row.display.before.pixelSHA256,row.display.after.pixelSHA256])assert.match(digest,hash)
+  assert.notEqual(before,after)
+  assert.equal(row.display.after.pixelSHA256,after)
+  for(const field of ['before','after']){
+    const marker=row.display[field]
+    assert(marker.ink>0&&marker.samples>0)
+    assert.equal(typeof marker.text,'string')
+    assert(marker.rect.length===4&&marker.rect.every(Number.isFinite))
+    assert(BigInt(row.clock[field==='before'?'entry':'input'])<=BigInt(marker.earliestNs))
+    assert(BigInt(marker.earliestNs)<=BigInt(marker.sampleStartNs)&&BigInt(marker.sampleStartNs)<BigInt(marker.latestNs))
+    assert.equal(marker.latestNs,row.clock[field==='before'?'body':'response'])
+    if(marker.text===''){
+      const [x,y,w,h]=marker.rect.map(v=>v*viewport.scale)
+      for(const [i,v] of [x,y,w,h].entries())assert(Math.abs(v-marker.pixelBounds[i])<=1.5)
+    }
+  }
+  if(row.trial.scene==='flex-grid-images')for(const field of ['control','after']){
+    const images=row.display[field].imagePixels
+    assert.equal(images.length,9)
+    for(const image of images)assert.match(image.pixelSHA256,hash)
+    assert.equal(new Set(images.map(image=>image.rect.slice(0,2).join('/'))).size,9)
+  }
+  if(row.trial.scene==='geometry-read-loop'&&row.trial.host==='native')assert(row.counters.geometryReads>=1024)
+  const fonts=new Set(row.environment.fonts)
+  if(row.trial.source==='web'||row.trial.scene==='hangul-paragraph')assert(fonts.size>0&&row.environment.glyphs.length)
+  for(const font of fonts)assert.match(font,hash)
+  for(const face of row.environment.faces){
+    assert.match(face.sourceSHA256,hash)
+    assert.match(face.decodedSHA256,hash)
+  }
+  for(const run of row.environment.glyphs){
+    assert(run.count>0&&run.fonts.length&&run.fonts.every(f=>fonts.has(f)))
+    if(run.source==='webview-css-and-os-shape'){
+      assert.equal(run.faceAvailable,true)
+      assert(Number.isFinite(run.browserAdvance)&&Number.isFinite(run.advance))
+    }
+    assert.match(run.glyphSHA256,hash)
+  }
+  if(row.trial.scene==='scroll-200ms'){
+    const {scroll}=row
+    const a=BigInt(scroll.start),b=BigInt(scroll.end)
+    assert(a>BigInt(row.clock.response)&&b-a>=200_000_000n)
+    assert.equal(scroll.frames,scroll.samples.length)
+    assert(scroll.frames>=2&&scroll.offsetAfter>scroll.offsetBefore)
+    const hashes=new Set()
+    for(const sample of scroll.samples){
+      assert.match(sample.pixelSHA256,hash)
+      hashes.add(sample.pixelSHA256)
+      assert(BigInt(sample.sampleStartNs)>=a&&BigInt(sample.sampleStartNs)<BigInt(sample.time)&&BigInt(sample.time)<=b)
+    }
+    assert(hashes.size>=2)
+    const proof=scroll.receipt
+    assert(BigInt(scroll.touchNs)>BigInt(row.clock.response)&&BigInt(scroll.releaseNs)>BigInt(scroll.touchNs))
+    if(row.trial.host==='domport'){
+      assert.equal(proof.source,'dp_pointer')
+      assert.equal(BigInt(proof.durationNs),b-a)
+      assert(a>=BigInt(scroll.touchNs)&&a<BigInt(scroll.releaseNs))
+      assert(scroll.observations.some(e=>e.phase==='drag'&&BigInt(e.at)>=a&&BigInt(e.at)<b&&e.offset>scroll.offsetBefore))
+    }else if(row.trial.host==='webview'){
+      const {mappingStart,mappingEnd,sampleMs,turn}=proof
+      assert.equal(proof.source,'performance.now')
+      assert(turn.blockedMs>=200&&sampleMs>=turn.end&&turn.end>turn.start&&sampleMs-turn.start<5000)
+      const low=BigInt(mappingStart),high=BigInt(mappingEnd)
+      assert(low<high)
+      const midpoint=low+(high-low)/2n
+      const mapped=ms=>midpoint-BigInt(Math.trunc((sampleMs-ms)*1e6))
+      assert.equal(a,mapped(turn.start))
+      assert.equal(b,mapped(turn.end))
+    }else{
+      assert.equal(proof.source,'native-contact')
+      assert.equal(proof.blocked,false)
+      assert.equal(a,BigInt(scroll.touchNs))
+    }
+  }
+}
+
+export function verifyAndroid({out,record,rows,schedule}) {
+  assert.equal(record.sources.path,name)
+  const raw=resolve(out,name)
+  assert(lstatSync(raw).isFile())
+  const source=readFileSync(raw)
+  assert.equal(digest(source),record.sources.sha256)
+  assert.equal(source.at(-1),10)
+  const [header,...samples]=source.toString('utf8').slice(0,-1).split('\n').map(s=>JSON.parse(s))
+  assert.match(record.archive,hash)
+  assert.match(record.binary,hash)
+  assert.deepEqual(header,{protocol:1,sha:schedule.sha,binary:record.binary,archive:record.archive,
+    platform:'android',physical:schedule.physical,stage:schedule.stage,cell:schedule.cell,viewport:schedule.viewport})
+  assert.equal(samples.length,rows.length)
+  assert.equal(samples.length,schedule.trials.length)
+  assert.equal(samples.length,record.count)
+  return samples.map(({row,controls},i)=>{
+    assert.deepEqual(row,rows[i])
+    assert.deepEqual(row.trial,schedule.trials[i])
+    assert.equal(row.sha,schedule.sha)
+    if(row.status==='PASS')corroborate(row,controls,schedule.viewport)
+    else assert(row.status==='FAIL'&&row.reason)
+    return row
+  })
+}

@@ -1,0 +1,25 @@
+# Android matched scene driver
+
+The campaign runner calls `viewportAndroid`, `runAndroid` and `verifyAndroid` from [index.mjs](index.mjs). It supplies the [shared schedule](../scenes/schedule.mjs), [scene inputs](../scenes/PROTOCOL.md) and a new directory for each cell.
+
+## Isolation
+
+The physical path uses the common handset identity and installation checks. It requires the exact revision selected for the run and the pinned handset, display and Android build. Only an explicit integration rehearsal can use a pinned ARM64 emulator. An optional `beforeLaunch` callback in a rehearsal releases the prepared APK when the emulator is free. The driver checks the revision again after the callback.
+
+A standalone viewport probe observes visible system and cutout insets, density, full bounds and the actual content rectangle. It rounds CSS dimensions down and records remaining pixels. Each trial must independently reproduce those measurements. The host can request a refresh rate on its own window. It never changes global display, font, permission or certificate settings.
+
+The Release APK uses a fresh application ID, an ephemeral private sandbox and a per-launcher nonce. The app requires a signed non-debuggable build. The Android front end checks the package, ARM64 library, signature, shell profiling attribute and all staged file hashes. Only a private loopback root from the prepared web assets can grant extra TLS trust. The native server and test CA require the explicit performance build option. The APK, nonce, captured response bodies and keys stay out of the retained evidence.
+
+## Observations
+
+Each row starts a new process and a clean profile. A warm row completes the same page once, releases its priming view and retains that profile. Actual presentation comes from Window PixelCopy. Label, geometry and color observations use Android widgets or a read-only WebView inspection. Body and tap response each retain their sampling interval. The driver scans solid color edges and compares the same physical region on either side of a tap. When a solid box shrinks, it includes the previous bounds. The nine-image case retains individual visible image crops by digest.
+
+The launcher injects input only after verifying the foreground process, display and component. The activity records both touch contacts and their dispatch times. A swipe records a stream of PixelCopy strip hashes during the measured blocking interval. The standalone native control remains responsive without a script. The browser records its clock mapping and the Domport observer measures the actual synchronous pointer call.
+
+Completed window frame metrics are separate from display callback periods. Native text runs use the paints on the displayed controls. Android WebView keeps renderer glyph objects private, so the browser records its actual CSS, font availability, advances and pixels alongside an explicitly identified Android shaping comparison. Per-font evidence includes the bytes used by Android and both compressed and decoded web-font hashes. The host defers hashing until after settled memory collection.
+
+PSS includes the app and its bound renderer children. The process identities must match immediately before and after measurement. Only randomized labels for those bindings are retained. Missing or changing membership prevents a complete measurement. The private control channel records input and OS observations independently of the app's report.
+
+The driver retains failed rows and calls the supplied observer in schedule order. The offline verifier reopens the raw capture and checks its digest, schedule, clocks, frames, contacts, application observations and independent OS evidence. The shared verifier compares peer geometry, glyph sources, network behavior and performance thresholds.
+
+Run the offline corruption and device admission tests with `node --test tests/performance/android/index.test.mjs`.

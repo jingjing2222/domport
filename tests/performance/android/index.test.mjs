@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { mkdtempSync, writeFileSync, rmSync, appendFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { viewportOf, controlGesture, verifyAndroid } from './index.mjs'
+import { device, focused, processSample } from './control.mjs'
+import { digest } from './build.mjs'
+
+const observed={bounds:[1080,2424],insets:[0,85,0,185],content:[1079,2153],remainder:[1,1],scale:2.625}
+const viewport={width:411,height:820,scale:2.625}
+const key='dev.domport.performance.r'+('ab'.repeat(16))
+const sha='a'.repeat(40),hash='f'.repeat(64),archive='b'.repeat(64)
+const trial={index:914,cell:4,host:'native',scene:'render',source:'local',cache:'cold-reset',payloadSHA256:hash}
+const schedule={protocol:1,sha,platform:'android',physical:false,stage:'integration',cell:4,viewport,trials:[trial]}
+
+test('viewport rounds only after subtracting both cutouts and insets',()=>{
+  assert.deepEqual(viewportOf(observed),viewport)
+  assert.throws(()=>viewportOf({...observed,remainder:[1,0]}))
+  assert.throws(()=>viewportOf({...observed,content:[1080,2153]}))
+  assert.throws(()=>viewportOf({...observed,scale:Infinity}))
+  assert.deepEqual(controlGesture(observed,[0,0,300,48],'tap'),['tap',394,148])
+  assert.throws(()=>controlGesture(observed,[400,5,40,50],'tap'))
+  const [name,x1,y1,x2,y2,duration]=controlGesture(observed,[8,112,395,692],'scroll')
+  assert.deepEqual([name,x1,x2,duration],['swipe',539,539,200])
+  assert(y1>y2)
+})
+
+test('exact focused display and fresh test package guard physical input',()=>{
+  const activity='dev.domport.performance.MainActivity'
+  const sample=(id=key,d=0)=>'Display: mDisplayId='+d+'\n mCurrentFocus=Window{1ad u0 '+id+'/'+activity+'}\n'
+  assert(focused(sample(),key))
+  assert(!focused(sample()+sample(),key))
+  assert(!focused(sample(key,1),key))
+  assert(!focused(sample(key+'0'),key))
+  assert.throws(()=>focused(sample(),'dev.domport.performance'))
+  assert.throws(()=>device({platform:'android',physical:false,stage:'candidate'}))
+  assert.throws(()=>device({platform:'ios',physical:false,stage:'integration'}))
+})
+
+test('renderer joins require the same attributable processes on both sides of PSS',()=>{
+  const args={self:2048,first:[9,17],last:[9,17],children:[108,304],host:'webview',key:'settled'}
+  const proof=processSample(args)
+  assert.equal(proof.complete,true)
+  assert.equal(proof.boundBefore,proof.boundAfter)
+  assert.equal(processSample({...args,first:[9,18]}).complete,false)
+  assert.equal(processSample({...args,last:null}).complete,false)
+  assert.equal(processSample({...args,children:[108,null]}).complete,false)
+  assert.equal(processSample({...args,first:[],last:[],children:[]}).complete,false)
+  assert.equal(processSample({...args,key:'idle'}).complete,false)
+  assert.equal(processSample({...args,key:'idle',primed:true}).complete,true)
+  assert.equal(processSample({...args,host:'domport'}).complete,false)
+})
+
+function receipt(){
+  const point=(start,end,pixelSHA256)=>({earliestNs:start,sampleStartNs:start,latestNs:end,pixelSHA256,
+    text:'',rect:[0,0,300,48],pixelBounds:[0,0,788,126],ink:20,samples:1})
+  const sample=processSample({first:[],last:[],self:987,children:[],host:'native',key:'idle'})
+  const controls={bounds:observed,idle:sample,settled:sample,tap:{rect:[0,0,300,48],gesture:['tap',394,148]}}
+  const row={trial,sha,status:'PASS',cleanProfile:true,payloadSHA256:hash,tap:{x:150,y:24},
+    environment:{scale:2.625,viewport:[411,820],observed,faces:[],fonts:[],glyphs:[]},
+    memory:{metric:'pss',idle:sample,settled:sample},display:{method:'PixelCopy.window',
+      before:point('5','10',hash),after:point('20','30',archive),change:{before:hash,after:archive}},
+    contacts:[{phase:'down',hardwareNs:'12',dispatchNs:'13',x:150,y:24},{phase:'up',hardwareNs:'15',dispatchNs:'16',x:150,y:24}],
+    windowFrames:[{vsyncNs:'12',durationNs:'6',layoutNs:'1',drawNs:'2',swapNs:'1',dropped:0}],
+    counters:{presentedFrames:1,vsyncs:2},unavailable:[],
+    clock:{periods:['1','0','1'],entry:'1',body:'10',input:'15',inputDispatch:'16',response:'30',settled:'5000000010',settledEnd:'5000000020'}}
+  return {row,controls}
+}
+
+test('offline verification binds global indices, input, image change, bounds and OS samples',()=>{
+  const out=mkdtempSync(join(tmpdir(),'dp-measure-test-'))
+  try {
+    const raw=join(out,'android-samples.jsonl')
+    const prepare=({row,controls})=>{
+      const header={...schedule,binary:hash,archive}
+      delete header.trials
+      const bytes=[header,{row,controls}].map(v=>JSON.stringify(v)+'\n').join('')
+      writeFileSync(raw,bytes)
+      const record={binary:hash,archive,count:1,sources:{path:'android-samples.jsonl',sha256:digest(bytes)}}
+      return ()=>verifyAndroid({out,record,rows:[row],schedule})
+    }
+    const sample=receipt()
+    const run=prepare(sample)
+    assert.deepEqual(run(),[sample.row])
+    appendFileSync(raw,'\n')
+    assert.throws(run)
+    for(const mutation of [
+      s=>{s.row.trial={...trial,index:0}},
+      s=>{s.row.display.change.before=s.row.display.change.after},
+      s=>{s.row.clock.settled='4999999999'},
+      s=>{s.controls.idle={...s.controls.idle,self:48}},
+      s=>{s.controls.tap.gesture[1]++},
+      s=>{s.row.contacts.pop()},
+      s=>{s.row.display.after.pixelBounds[2]=500},
+      s=>{s.row.counters.presentedFrames=s.row.counters.vsyncs},
+      s=>{s.row.windowFrames[0].dropped=1},
+      s=>{s.controls.idle.bindingsAfter=[archive]},
+    ]) {
+      const changed=structuredClone(receipt())
+      mutation(changed)
+      assert.throws(prepare(changed))
+    }
+    const failure={row:{trial,status:'FAIL',reason:'No frame',sha},controls:{}}
+    assert.deepEqual(prepare(failure)(),[failure.row])
+  } finally { rmSync(out,{recursive:true,force:true}) }
+})
