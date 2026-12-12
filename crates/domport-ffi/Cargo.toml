@@ -9,6 +9,9 @@ publish.workspace = true
 name = "domport"
 crate-type = ["rlib", "staticlib", "cdylib"]
 
+[features]
+framework-fixtures = ["domport-runtime/framework-fixtures"]
+
 [dependencies]
 domport-core.workspace = true
 domport-runtime.workspace = true

@@ -206,6 +206,7 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, port: &Object<'js>, sources: Sources)
                 };
                 let errors = output.clone();
                 let thread = thread::Builder::new()
+                    .stack_size(2 * 1024 * 1024)
                     .name(format!("domport-worker-{id}"))
                     .spawn(move || {
                         let _permit = permit;
