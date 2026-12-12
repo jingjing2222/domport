@@ -1,0 +1,105 @@
+{
+  "contracts": [
+    {
+      "clientName": "probe",
+      "entry": "./probe",
+      "id": "domport.android.probe",
+      "major": 1,
+      "methods": [
+        {
+          "args": [],
+          "id": 1,
+          "name": "ping",
+          "returns": {
+            "kind": "promise",
+            "value": {
+              "kind": "result",
+              "value": {
+                "kind": "string"
+              }
+            }
+          },
+          "scope": "probe.ping",
+          "slot": "__dp_domport_android_probe_v1_m1",
+          "thread": "ui"
+        }
+      ],
+      "minor": 0,
+      "nativeName": "AndroidProbe",
+      "package": "@domport/android",
+      "source": "packages/android/specs/probe.domport.ts",
+      "targets": [
+        "android"
+      ],
+      "testOnly": true
+    },
+    {
+      "clientName": "haptics",
+      "entry": ".",
+      "id": "domport.haptics",
+      "major": 1,
+      "methods": [
+        {
+          "args": [],
+          "id": 1,
+          "name": "selectionChanged",
+          "returns": {
+            "kind": "promise",
+            "value": {
+              "kind": "result",
+              "value": {
+                "kind": "void"
+              }
+            }
+          },
+          "scope": "haptics.selection",
+          "slot": "__dp_domport_haptics_v1_m1",
+          "thread": "ui"
+        }
+      ],
+      "minor": 0,
+      "nativeName": "Haptics",
+      "package": "@domport/haptics",
+      "source": "packages/haptics/specs/haptics.domport.ts",
+      "targets": [
+        "ios",
+        "android"
+      ],
+      "testOnly": false
+    },
+    {
+      "clientName": "probe",
+      "entry": "./probe",
+      "id": "domport.ios.probe",
+      "major": 1,
+      "methods": [
+        {
+          "args": [],
+          "id": 1,
+          "name": "ping",
+          "returns": {
+            "kind": "promise",
+            "value": {
+              "kind": "result",
+              "value": {
+                "kind": "string"
+              }
+            }
+          },
+          "scope": "probe.ping",
+          "slot": "__dp_domport_ios_probe_v1_m1",
+          "thread": "ui"
+        }
+      ],
+      "minor": 0,
+      "nativeName": "IosProbe",
+      "package": "@domport/ios",
+      "source": "packages/ios/specs/probe.domport.ts",
+      "targets": [
+        "ios"
+      ],
+      "testOnly": true
+    }
+  ],
+  "format": 1
+}

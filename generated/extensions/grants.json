@@ -1,0 +1,29 @@
+{
+  "bindings": [
+    {
+      "capability": "domport.android.probe",
+      "major": 1,
+      "method": 1,
+      "minor": 0,
+      "slot": "__dp_domport_android_probe_v1_m1",
+      "testOnly": true
+    },
+    {
+      "capability": "domport.haptics",
+      "major": 1,
+      "method": 1,
+      "minor": 0,
+      "slot": "__dp_domport_haptics_v1_m1",
+      "testOnly": false
+    },
+    {
+      "capability": "domport.ios.probe",
+      "major": 1,
+      "method": 1,
+      "minor": 0,
+      "slot": "__dp_domport_ios_probe_v1_m1",
+      "testOnly": true
+    }
+  ],
+  "format": 1
+}
