@@ -60,6 +60,11 @@ impl Lease {
             token: self.0.token,
         }
     }
+    /// Strict identity for an application registration. Reopening an identical
+    /// directory may apply different trusted keys or registration permissions.
+    pub(crate) fn pinned_by(&self, store: &Store) -> bool {
+        Arc::ptr_eq(&self.0.root, &store.root)
+    }
     pub(crate) fn belongs(&self, store: &Store) -> bool {
         self.0.root == store.root
             && self.manifest().engine == store.config.engine

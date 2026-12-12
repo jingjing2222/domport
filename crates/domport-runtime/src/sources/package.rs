@@ -3,8 +3,34 @@ use crate::{navigation::Navigation, network::Client};
 use percent_encoding::percent_decode_str;
 use url::Url;
 
+// A successful gate pin owns a launch even before the first loader step.
+// The initial document closes it when disposed. The fallback drop covers
+// validation errors, cancellation and replacement while still provisional.
+struct Launch {
+    gate: Rc<dyn StartupGate>,
+    document: DocumentId,
+    lease: Lease,
+    closed: Cell<bool>,
+}
+impl Launch {
+    fn close(&self) -> PortResult<()> {
+        if !self.closed.get() {
+            self.gate
+                .signal(self.document, &self.lease, LaunchSignal::Closed, false)?;
+            self.closed.set(true);
+        }
+        Ok(())
+    }
+}
+impl Drop for Launch {
+    fn drop(&mut self) {
+        let _ = self.close();
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Selection {
+    launch: Rc<Launch>,
     app: Rc<Application>,
     pub lease: Lease,
     policy: Rc<ApplicationPolicy>,
@@ -17,9 +43,19 @@ fn asset_url(lease: &Lease, name: &str) -> PortResult<Url> {
 }
 
 impl Selection {
-    pub(super) fn new(app: Rc<Application>, lease: Lease) -> PortResult<Self> {
+    pub(super) fn new(
+        app: Rc<Application>,
+        document: DocumentId,
+        lease: Lease,
+    ) -> PortResult<Self> {
+        let launch = Rc::new(Launch {
+            gate: app.gate.clone(),
+            document,
+            lease: lease.clone(),
+            closed: Cell::new(false),
+        });
         let cfg = app.store.registration();
-        if !lease.belongs(&app.store) {
+        if !lease.pinned_by(&app.store) {
             return Err(PortError::Denied);
         }
         let mut policy = ApplicationPolicy::new(&cfg.app, &cfg.channel, &cfg.origin, &app.account)?;
@@ -37,6 +73,7 @@ impl Selection {
             }
         }
         Ok(Self {
+            launch,
             app,
             lease,
             policy: Rc::new(policy),
@@ -45,35 +82,11 @@ impl Selection {
     pub fn entry(&self) -> PortResult<Navigation> {
         Navigation::get(asset_url(&self.lease, &self.lease.manifest().entry)?.as_str())
     }
-    fn path<'a>(&'a self, url: &Url) -> PortResult<Option<&'a versions::Asset>> {
-        let m = self.lease.manifest();
-        if url.origin().ascii_serialization() != m.origin {
-            return Ok(None);
-        }
-        let Some(relative) = url.path().strip_prefix(&m.mount) else {
-            return Ok(None);
-        };
-        let path = percent_decode_str(relative)
-            .decode_utf8()
-            .map_err(|_| PortError::Denied)?;
-        let Some(asset) = m.asset(&path) else {
-            return Ok(None);
-        };
-        if asset_url(&self.lease, &asset.path)?.path() != url.path() {
-            return Err(PortError::Denied);
-        }
-        let query = url.query().map(|s| format!("?{s}")).unwrap_or_default();
-        if !asset.queries.contains(&query) {
-            return Err(PortError::Denied);
-        }
-        Ok(Some(asset))
-    }
     pub fn internal(&self, navigation: &Navigation) -> PortResult<bool> {
         if navigation.method != "GET" || navigation.form {
             return Ok(false);
         }
-        Ok(self
-            .path(&navigation.url)?
+        Ok(path(&self.lease, &navigation.url)?
             .is_some_and(|asset| asset.mime.starts_with("text/html;")))
     }
     pub fn bind(&self, document: DocumentId, initial: bool) -> Rc<Bound> {
@@ -143,7 +156,7 @@ impl Bound {
         if !requirements.features.is_empty() {
             // Install only generated methods. Author code runs later through
             // normal HTML parsing, CSP and the shared script scheduler.
-            let session = ExtensionSession::load(vm, "", host, requirements)?;
+            let session = ExtensionSession::install(vm, host, requirements)?;
             *self.extensions.borrow_mut() = Some(Rc::new(session));
         }
         Ok(())
@@ -160,37 +173,24 @@ impl Bound {
         if request.request.document != self.document {
             return Err(PortError::Stale);
         }
-        if request.request.method != "GET"
-            || matches!(
-                request.destination.as_str(),
-                "fetch" | "xhr" | "beacon" | "serviceworker" | "form"
-            )
-        {
-            return Ok(None);
-        }
-        let manifest = p.lease.manifest();
-        if url.origin().ascii_serialization() != manifest.origin
-            || !url.path().starts_with(&manifest.mount)
-        {
-            return Ok(None);
-        }
-        // A local static miss is terminal. Do not run a newer CDN asset
-        // just because an entry was omitted from the pinned index.
-        let asset = p.path(url)?.ok_or(PortError::NotFound)?;
-        Ok(Some((p.lease.clone(), asset.clone())))
+        Ok(super::static_asset(&p.lease, url, request)?.map(|asset| (p.lease.clone(), asset)))
     }
     pub fn signal(&self, signal: LaunchSignal, body: bool) -> PortResult<()> {
         if !self.initial {
             return Ok(());
         }
+        let launch = &self.package.launch;
+        if matches!(signal, LaunchSignal::Closed) {
+            return launch.close();
+        }
+        if launch.closed.get() || self.document != launch.document {
+            return Err(PortError::Stale);
+        }
         match &signal {
-            LaunchSignal::Mounted(revision) => {
-                if *revision <= self.acknowledged.get() {
-                    return Err(PortError::Stale);
-                }
-                self.acknowledged.set(*revision);
+            LaunchSignal::Mounted(revision) if *revision <= self.acknowledged.get() => {
+                return Err(PortError::Stale);
             }
-            LaunchSignal::Initialized if self.initialized.replace(true) => return Ok(()),
+            LaunchSignal::Initialized if self.initialized.get() => return Ok(()),
             LaunchSignal::Presented {
                 revision,
                 monotonic_ns,
@@ -204,12 +204,16 @@ impl Bound {
             }
             _ => (),
         }
-        let presentation = matches!(signal, LaunchSignal::Presented { .. });
-        self.package
-            .app
+        launch
             .gate
-            .signal(self.document, &self.package.lease, signal, body)?;
-        if presentation {
+            .signal(self.document, &launch.lease, signal.clone(), body)?;
+        if let LaunchSignal::Mounted(revision) = signal {
+            self.acknowledged.set(revision);
+        }
+        if matches!(signal, LaunchSignal::Initialized) {
+            self.initialized.set(true);
+        }
+        if matches!(signal, LaunchSignal::Presented { .. }) {
             self.presented.set(true);
             if let Some(entry) = self.update.borrow_mut().as_mut() {
                 // A transient update problem cannot fail a valid launch.
@@ -226,4 +230,53 @@ impl Drop for Bound {
         }
         let _ = self.signal(LaunchSignal::Closed, false);
     }
+}
+
+fn path<'a>(lease: &'a Lease, url: &Url) -> PortResult<Option<&'a versions::Asset>> {
+    let m = lease.manifest();
+    if url.origin().ascii_serialization() != m.origin {
+        return Ok(None);
+    }
+    let Some(relative) = url.path().strip_prefix(&m.mount) else {
+        return Ok(None);
+    };
+    let path = percent_decode_str(relative)
+        .decode_utf8()
+        .map_err(|_| PortError::Denied)?;
+    let Some(asset) = m.asset(&path) else {
+        return Ok(None);
+    };
+    if asset_url(lease, &asset.path)?.path() != url.path() {
+        return Err(PortError::Denied);
+    }
+    let query = url.query().map(|s| format!("?{s}")).unwrap_or_default();
+    if !asset.queries.contains(&query) {
+        return Err(PortError::Denied);
+    }
+    Ok(Some(asset))
+}
+
+pub(crate) fn static_asset(
+    lease: &Lease,
+    url: &Url,
+    request: &Resource,
+) -> PortResult<Option<versions::Asset>> {
+    if request.request.method != "GET"
+        || matches!(
+            request.destination.as_str(),
+            "fetch" | "xhr" | "beacon" | "serviceworker" | "form"
+        )
+    {
+        return Ok(None);
+    }
+    let manifest = lease.manifest();
+    if url.origin().ascii_serialization() != manifest.origin
+        || !url.path().starts_with(&manifest.mount)
+    {
+        return Ok(None);
+    }
+    // A local static miss is terminal. Do not run a newer CDN asset
+    // just because an entry was omitted from the pinned index.
+    let asset = path(lease, url)?.ok_or(PortError::NotFound)?;
+    Ok(Some(asset.clone()))
 }
