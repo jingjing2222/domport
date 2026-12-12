@@ -175,11 +175,8 @@ impl HtmlLoader {
             return Err(PortError::Stale);
         }
         let replacement = Self::new(next, base_url, charset)?;
-        self.vm.with_document(|doc| {
-            doc.close();
-            Ok(())
-        })?;
         self.cancel(old);
+        self.vm.revoke();
         *self = replacement;
         Ok(())
     }
