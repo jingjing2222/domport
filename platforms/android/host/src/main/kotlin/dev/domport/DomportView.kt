@@ -1,7 +1,10 @@
 package dev.domport
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
 import android.os.Looper
 import android.util.AttributeSet
 import android.view.MotionEvent
@@ -17,6 +20,7 @@ import java.net.URI
 import java.nio.ByteBuffer
 
 private class FrameParams(var css: CssFrame = CssFrame(0f, 0f, 0f, 0f)) : ViewGroup.LayoutParams(0, 0) {
+    var clipping = 0
     var absoluteX = 0f
     var absoluteY = 0f
     var leftPx = 0
@@ -35,6 +39,25 @@ private class FrameParams(var css: CssFrame = CssFrame(0f, 0f, 0f, 0f)) : ViewGr
     }
 }
 
+// The geometry validator bounds absolute edges to one billion physical
+// pixels. Extend over that whole interval on a visible axis.
+private const val CLIP_LIMIT = 1_000_000_000
+internal fun applyCssClip(view: View, axes: Int) {
+    if (view is NativeBox) {
+        view.cssClipAxes = axes
+    } else if (view is ViewGroup) {
+        // Keep custom box providers on the same path, including resize.
+        view.clipChildren = false
+        view.clipToPadding = false
+        view.clipBounds = when (axes) {
+            1 -> Rect(0, -CLIP_LIMIT, view.width, CLIP_LIMIT)
+            2 -> Rect(-CLIP_LIMIT, 0, CLIP_LIMIT, view.height)
+            3 -> Rect(0, 0, view.width, view.height)
+            else -> null
+        }
+    }
+}
+
 /** CSS supplies parent-relative boxes. Snap edges, rather than rounding widths
  * independently, so adjacent fractional-width boxes share a common edge. */
 open class NativeBox @JvmOverloads constructor(
@@ -42,6 +65,31 @@ open class NativeBox @JvmOverloads constructor(
     attrs: AttributeSet? = null,
 ) : ViewGroup(context, attrs) {
     init { clipChildren = false; clipToPadding = false }
+    internal var cssClipAxes: Int = 0
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+    override fun dispatchDraw(canvas: Canvas) {
+        if (cssClipAxes == 0) {
+            super.dispatchDraw(canvas)
+            return
+        }
+        val checkpoint = canvas.save()
+        try {
+            val x = cssClipAxes and 1 != 0
+            val y = cssClipAxes and 2 != 0
+            canvas.clipRect(
+                if (x) scrollX else -CLIP_LIMIT, if (y) scrollY else -CLIP_LIMIT,
+                if (x) scrollX + width else CLIP_LIMIT, if (y) scrollY + height else CLIP_LIMIT
+            )
+            super.dispatchDraw(canvas)
+        } finally {
+            canvas.restoreToCount(checkpoint)
+        }
+    }
     override fun generateDefaultLayoutParams(): LayoutParams = FrameParams()
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         setMeasuredDimension(resolveSize(suggestedMinimumWidth, widthSpec), resolveSize(suggestedMinimumHeight, heightSpec))
@@ -62,6 +110,7 @@ open class NativeBox @JvmOverloads constructor(
             val child = getChildAt(i)
             val p = child.layoutParams as FrameParams
             child.layout(p.leftPx, p.topPx, p.leftPx + p.width, p.topPx + p.height)
+            if (p.clipping != 0 && child !is NativeBox) applyCssClip(child, p.clipping)
         }
     }
 }
@@ -133,13 +182,14 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         val view = viewProvider?.create(op.kind, op.id) ?: when (op.kind) {
             ViewKind.BOX -> NativeBox(context)
             ViewKind.TEXT -> TextView(context).apply { includeFontPadding = false }
-            ViewKind.IMAGE -> ImageView(context)
+            ViewKind.IMAGE -> ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_XY }
             ViewKind.EDITOR -> EditText(context)
             ViewKind.BUTTON -> Button(context)
             ViewKind.SCROLL -> ScrollView(context)
         }
         require(view.parent == null && view !== this)
         if (op.kind == ViewKind.BOX || op.kind == ViewKind.SCROLL) require(view is ViewGroup)
+        if (op.kind == ViewKind.IMAGE) require(view is ImageView)
         if (op.kind in listOf(ViewKind.TEXT, ViewKind.BUTTON, ViewKind.EDITOR)) require(view is TextView)
         installClick(view, op.id)
         return view
@@ -189,7 +239,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             }
         }
     }
-    private fun patch(id: Long, props: Props) {
+    private fun patch(id: Long, props: Props, images: Map<Long, Bitmap>) {
         val view = views.getValue(id)
         props.frame?.let { frame ->
             val p = params.getValue(id)
@@ -204,13 +254,20 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         }
         props.rgba?.let { view.setBackgroundColor(Integer.rotateRight(it, 8)) }
         props.text?.let { (view as TextView).text = it }
+        props.image?.let { (view as ImageView).setImageBitmap(images[it]) }
+        props.transform?.let { applyCssMatrix(view, it, resources.displayMetrics.density) }
+        props.clipping?.let { axes ->
+            params[id]?.clipping = axes
+            applyCssClip(view, axes)
+        }
     }
     /** Decode, validate topology and prepare native allocations before touching the tree. */
-    fun applyBatch(bytes: ByteBuffer): HostEvent {
+    fun applyBatch(bytes: ByteBuffer): HostEvent = applyBatch(Dpm1.decode(bytes), emptyMap())
+    internal fun applyBatch(batch: Batch, images: Map<Long, Bitmap>): HostEvent {
         mainThread()
         check(!disposed)
         val current = checkNotNull(tree)
-        val batch = Dpm1.decode(bytes)
+        require(batch.imageKeys().all(images::containsKey))
         val transaction = current.Transaction(batch, resources.displayMetrics.density)
         val fresh = mutableMapOf<Long, View>()
         for (op in batch.ops) if (op is Op.Create) {
@@ -225,9 +282,9 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
                     views[id] = fresh.getValue(id)
                     params[id] = FrameParams()
                     creationCount++
-                    patch(id, op.props)
+                    patch(id, op.props, images)
                 }
-                is Op.Update -> patch(id, op.props)
+                is Op.Update -> patch(id, op.props, images)
                 is Op.Insert -> {
                     val view = views.getValue(id)
                     if (op.move) (view.parent as ViewGroup).removeView(view)

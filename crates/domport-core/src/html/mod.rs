@@ -194,6 +194,17 @@ impl<A: DomAccess> HtmlParser<A> {
         })
     }
 
+    /// A later write from an outer script follows any pending nested script
+    /// in its insertion queue. Only the active nested point may be resumed.
+    pub fn queue_outer_write(&mut self, point: InsertionPoint, markup: &str) -> PortResult<()> {
+        self.check(point.document)?;
+        let Some(outer) = self.pauses.iter().rev().skip(1).find(|p| p.point == point) else {
+            return Err(PortError::Stale);
+        };
+        outer.writes.push_back(markup.into());
+        Ok(())
+    }
+
     /// Parse into this document with the original context namespace, even
     /// when a foreign element's local name also exists in HTML.
     pub fn fragment(&self, context: NodeId, markup: &str) -> PortResult<HtmlFragment>

@@ -116,6 +116,17 @@ pub trait DocumentPort {
     fn set_style(&mut self, node: NodeId, name: &str, value: &str) -> PortResult<()>;
     fn style(&self, node: NodeId, name: &str) -> PortResult<String>;
     fn frame(&mut self, node: NodeId) -> PortResult<Frame>;
+    /// Axis-aligned viewport bounds after ancestor scroll and transforms.
+    fn bounding_rect(&mut self, node: NodeId) -> PortResult<Frame> {
+        self.frame(node)
+    }
+    fn scroll_metrics(&mut self, node: NodeId) -> PortResult<[f32; 6]> {
+        let f = self.frame(node)?;
+        Ok([0., 0., f.width, f.height, f.width, f.height])
+    }
+    fn set_scroll(&mut self, _node: NodeId, _x: f32, _y: f32) -> PortResult<()> {
+        Err(PortError::Unsupported)
+    }
     fn offset_width(&mut self, node: NodeId) -> PortResult<i32> {
         Ok(self.frame(node)?.width.round() as i32)
     }

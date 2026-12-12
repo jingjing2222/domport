@@ -1,5 +1,7 @@
+import { runtimeDigest } from '../../../tests/harness/android-runtime.mjs'
 import assert from 'node:assert/strict'
 import { verify } from './verify.mjs'
+import { androidImage } from '../../../tests/harness/evidence.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -37,9 +39,7 @@ try {
   const abi=adb('shell','getprop','ro.product.cpu.abi')
   assert(['arm64-v8a','x86_64'].includes(abi))
   const screen=adb('shell','wm','size'), density=adb('shell','wm','density')
-  const pins=JSON.parse(readFileSync('contracts/matrix/runners.json')).android.avdImages
-  const profile=pins.find(p=>p.fingerprint===osBuild && screen.endsWith(p.screen) && density.endsWith(' '+p.dpi))
-  assert(profile,'Expected frozen AVD image, screen and density')
+  const profile=androidImage({stage,abi,osBuild,screen,density})
   const runner=process.env.RUNNER ?? 'local-arm64'
   assert.match(runner,/^[a-zA-Z0-9_.-]+$/)
   const device=profile.model, model=adb('shell','getprop','ro.product.model')
@@ -57,9 +57,8 @@ try {
     assert.deepEqual(packed,readFileSync('examples/web/assets/extensions/'+name))
     save(name,packed)
   }
-  const binary=exec('unzip',['-p',apk,'lib/'+abi+'/libdomport_android.so'],{encoding:'buffer',maxBuffer:128<<20})
-  assert.equal(binary.subarray(0,4).toString('hex'),'7f454c46')
-  json('native.json',{abi,osBuild,model,screen,density,sha256:createHash('sha256').update(binary).digest('hex')})
+  const sha256=await runtimeDigest(apk,abi)
+  json('native.json',{abi,osBuild,model,screen,density,sha256})
   const installedBefore = adb('shell','pm','list','packages',pkg).split(/\r?\n/)
   if (installedBefore.includes('package:'+pkg)) assert.match(adb('uninstall',pkg),/Success/)
   assert.match(adb('install','-t',apk),/Success/)
