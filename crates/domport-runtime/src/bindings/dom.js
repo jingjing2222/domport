@@ -244,6 +244,8 @@
     set data(value) { this.nodeValue = value }
     get length() { return this.data.length }
   }
+  const attributeName = (element, name) => element.namespaceURI === 'http://www.w3.org/1999/xhtml'
+    ? String(name).replace(/[A-Z]/g, c => c.toLowerCase()) : String(name)
   class Element extends Node {
     get localName() { return port.name(id(this)) }
     get tagName() { return this.nodeName }
@@ -252,11 +254,11 @@
     set id(value) { this.setAttribute('id', value) }
     get className() { return this.getAttribute('class') ?? '' }
     set className(value) { this.setAttribute('class', value) }
-    getAttribute(name) { return port.attribute(id(this), String(name).toLowerCase()) ?? null }
+    getAttribute(name) { return port.attribute(id(this), attributeName(this, name)) ?? null }
     hasAttribute(name) { return this.getAttribute(name) !== null }
     getAttributeNames() { return port.attributes(id(this)) }
-    setAttribute(name, value) { port.setAttribute(id(this), String(name).toLowerCase(), String(value)) }
-    removeAttribute(name) { port.setAttribute(id(this), String(name).toLowerCase(), null) }
+    setAttribute(name, value) { port.setAttribute(id(this), attributeName(this, name), String(value)) }
+    removeAttribute(name) { port.setAttribute(id(this), attributeName(this, name), null) }
   }
   class HTMLElement extends Element {
     get offsetWidth() { return port.width(id(this)) }
