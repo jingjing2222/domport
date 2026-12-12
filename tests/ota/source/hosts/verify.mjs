@@ -61,7 +61,7 @@ export function verify(trace, site, platform) {
     for (const [j, item] of [shown,edited].entries()) {
       assert.equal(item.phase, (j ? 'edited' : 'shown') + (i+1))
       assert(item.scale > 0 && item.x >= 0 && item.y > 0)
-      assert.equal(item.class, platform === 'ios' ? 'UIView' : 'dev.domport.NativeBox')
+      assert.equal(item.class, platform === 'ios' ? 'OverflowBox' : 'dev.domport.NativeBox')
       assert(Math.abs(item.w - (widths[i]-50*j) * item.scale) <= 1)
       assert(Math.abs(item.h - 48 * item.scale) <= 1)
     }

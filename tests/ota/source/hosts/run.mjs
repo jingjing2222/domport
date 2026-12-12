@@ -39,7 +39,15 @@ try {
     }
     assert.equal(sha, git('rev-parse', 'HEAD'))
     assert(site.offline(), 'Update service still running at reentry')
-    const proof = verify(read('trace.json'), site, platform)
+    const trace = read('trace.json')
+    const proof = verify(trace, site, platform)
+    // The ordinary platform base view cannot substitute for the SDK box.
+    for (const phase of ['shown1', 'edited4']) {
+      const counterfeit = structuredClone(trace)
+      counterfeit.find(row => row.type === 'ready' && row.phase === phase).class =
+        platform === 'ios' ? 'UIView' : 'android.view.View'
+      assert.throws(() => verify(counterfeit, site, platform), { code: 'ERR_ASSERTION' })
+    }
     json('observations.json', { ...read('observations.json'), ...proof, requests: 'requests.json' })
     json('result.json', { sha, status: 'PASS', evidence: 'observations.json' })
     console.log(platform, sha, proof)
