@@ -1,0 +1,403 @@
+{
+  "format": 1,
+  "interfaces": [
+    {
+      "attributes": [],
+      "name": "EventTarget",
+      "operations": [
+        "constructor",
+        "addEventListener",
+        "removeEventListener",
+        "dispatchEvent"
+      ],
+      "parent": null
+    },
+    {
+      "attributes": [
+        "type",
+        "target",
+        "currentTarget",
+        "eventPhase",
+        "bubbles",
+        "cancelable",
+        "composed",
+        "defaultPrevented",
+        "timeStamp",
+        "cancelBubble",
+        "returnValue"
+      ],
+      "name": "Event",
+      "operations": [
+        "constructor",
+        "preventDefault",
+        "stopPropagation",
+        "stopImmediatePropagation",
+        "composedPath",
+        "initEvent"
+      ],
+      "parent": null
+    },
+    {
+      "attributes": [
+        "detail"
+      ],
+      "name": "CustomEvent",
+      "operations": [
+        "constructor"
+      ],
+      "parent": "Event"
+    },
+    {
+      "attributes": [
+        "clientX",
+        "clientY",
+        "button",
+        "buttons"
+      ],
+      "name": "MouseEvent",
+      "operations": [
+        "constructor"
+      ],
+      "parent": "Event"
+    },
+    {
+      "attributes": [
+        "aborted",
+        "reason"
+      ],
+      "name": "AbortSignal",
+      "operations": [
+        "throwIfAborted"
+      ],
+      "parent": "EventTarget"
+    },
+    {
+      "attributes": [
+        "signal"
+      ],
+      "name": "AbortController",
+      "operations": [
+        "constructor",
+        "abort"
+      ],
+      "parent": null
+    },
+    {
+      "attributes": [
+        "nodeType",
+        "nodeName",
+        "ownerDocument",
+        "parentNode",
+        "parentElement",
+        "childNodes",
+        "firstChild",
+        "lastChild",
+        "previousSibling",
+        "nextSibling",
+        "isConnected",
+        "nodeValue",
+        "textContent"
+      ],
+      "name": "Node",
+      "operations": [
+        "hasChildNodes",
+        "contains",
+        "isSameNode",
+        "isEqualNode",
+        "getRootNode",
+        "cloneNode",
+        "compareDocumentPosition",
+        "insertBefore",
+        "appendChild",
+        "replaceChild",
+        "removeChild",
+        "normalize"
+      ],
+      "parent": "EventTarget"
+    },
+    {
+      "attributes": [
+        "data",
+        "length"
+      ],
+      "name": "CharacterData",
+      "operations": [
+        "substringData",
+        "appendData",
+        "deleteData",
+        "insertData",
+        "replaceData",
+        "before",
+        "after",
+        "replaceWith",
+        "remove"
+      ],
+      "parent": "Node"
+    },
+    {
+      "attributes": [
+        "wholeText"
+      ],
+      "name": "Text",
+      "operations": [
+        "constructor",
+        "splitText"
+      ],
+      "parent": "CharacterData"
+    },
+    {
+      "attributes": [],
+      "name": "Comment",
+      "operations": [
+        "constructor"
+      ],
+      "parent": "CharacterData"
+    },
+    {
+      "attributes": [
+        "length"
+      ],
+      "name": "NodeList",
+      "operations": [
+        "item"
+      ],
+      "parent": null
+    },
+    {
+      "attributes": [
+        "length"
+      ],
+      "name": "HTMLCollection",
+      "operations": [
+        "item",
+        "namedItem"
+      ],
+      "parent": null
+    },
+    {
+      "attributes": [
+        "length",
+        "value"
+      ],
+      "name": "DOMTokenList",
+      "operations": [
+        "item",
+        "contains",
+        "add",
+        "remove",
+        "toggle",
+        "replace"
+      ],
+      "parent": null
+    },
+    {
+      "attributes": [
+        "namespaceURI",
+        "prefix",
+        "localName",
+        "tagName",
+        "id",
+        "className",
+        "classList",
+        "innerHTML",
+        "outerHTML",
+        "children",
+        "firstElementChild",
+        "lastElementChild",
+        "childElementCount"
+      ],
+      "name": "Element",
+      "operations": [
+        "getAttribute",
+        "getAttributeNS",
+        "getAttributeNames",
+        "hasAttribute",
+        "hasAttributes",
+        "setAttribute",
+        "setAttributeNS",
+        "removeAttribute",
+        "removeAttributeNS",
+        "toggleAttribute",
+        "matches",
+        "closest",
+        "getElementsByTagName",
+        "getElementsByClassName",
+        "insertAdjacentHTML",
+        "getBoundingClientRect",
+        "getClientRects",
+        "scrollTo",
+        "prepend",
+        "append",
+        "replaceChildren",
+        "querySelector",
+        "querySelectorAll",
+        "before",
+        "after",
+        "replaceWith",
+        "remove"
+      ],
+      "parent": "Node"
+    },
+    {
+      "attributes": [
+        "style",
+        "offsetWidth",
+        "offsetHeight",
+        "offsetLeft",
+        "offsetTop",
+        "offsetParent",
+        "title",
+        "hidden",
+        "autofocus",
+        "dataset"
+      ],
+      "name": "HTMLElement",
+      "operations": [
+        "click",
+        "focus",
+        "blur"
+      ],
+      "parent": "Element"
+    },
+    {
+      "attributes": [
+        "children",
+        "firstElementChild",
+        "lastElementChild",
+        "childElementCount"
+      ],
+      "name": "DocumentFragment",
+      "operations": [
+        "constructor",
+        "getElementById",
+        "prepend",
+        "append",
+        "replaceChildren",
+        "querySelector",
+        "querySelectorAll"
+      ],
+      "parent": "Node"
+    },
+    {
+      "attributes": [
+        "documentElement",
+        "head",
+        "body",
+        "activeElement",
+        "readyState",
+        "currentScript",
+        "title",
+        "children",
+        "firstElementChild",
+        "lastElementChild",
+        "childElementCount"
+      ],
+      "name": "Document",
+      "operations": [
+        "createElement",
+        "createElementNS",
+        "createTextNode",
+        "createComment",
+        "createDocumentFragment",
+        "createEvent",
+        "getElementById",
+        "getElementsByTagName",
+        "getElementsByClassName",
+        "importNode",
+        "prepend",
+        "append",
+        "replaceChildren",
+        "querySelector",
+        "querySelectorAll"
+      ],
+      "parent": "Node"
+    },
+    {
+      "attributes": [
+        "cssText",
+        "length"
+      ],
+      "name": "CSSStyleDeclaration",
+      "operations": [
+        "item",
+        "getPropertyValue",
+        "getPropertyPriority",
+        "setProperty",
+        "removeProperty"
+      ],
+      "parent": null
+    },
+    {
+      "attributes": [
+        "x",
+        "y",
+        "width",
+        "height",
+        "top",
+        "bottom",
+        "left",
+        "right"
+      ],
+      "name": "DOMRect",
+      "operations": [
+        "constructor",
+        "toJSON"
+      ],
+      "parent": null
+    },
+    {
+      "attributes": [],
+      "name": "MutationObserver",
+      "operations": [
+        "constructor",
+        "observe",
+        "disconnect",
+        "takeRecords"
+      ],
+      "parent": null
+    },
+    {
+      "attributes": [
+        "type",
+        "target",
+        "addedNodes",
+        "removedNodes",
+        "previousSibling",
+        "nextSibling",
+        "attributeName",
+        "attributeNamespace",
+        "oldValue"
+      ],
+      "name": "MutationRecord",
+      "operations": [],
+      "parent": null
+    },
+    {
+      "attributes": [],
+      "name": "Worker",
+      "operations": [
+        "constructor",
+        "postMessage",
+        "terminate"
+      ],
+      "parent": "EventTarget"
+    },
+    {
+      "attributes": [],
+      "name": "Window",
+      "operations": [
+        "queueMicrotask",
+        "requestAnimationFrame",
+        "cancelAnimationFrame",
+        "setTimeout",
+        "setInterval",
+        "clearTimeout",
+        "clearInterval",
+        "getComputedStyle"
+      ],
+      "parent": "EventTarget"
+    }
+  ],
+  "sha256": "1b09d0f0b980cfa5b285b2bb6cbd931504fb178d98cba1307b4102592f133166",
+  "source": "packages/codegen/src/webidl/dom.webidl"
+}
