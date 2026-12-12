@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { artifact, digest, matrix, runners, validateMatrix, validateProof } from '../../tests/harness/evidence.mjs'
 import { inspect, runtimeVersions } from '../../tests/harness/environment.mjs'
 import { Blocked, save } from '../../tests/harness/log.mjs'
+import { integrationEntry, verifyDevelopment } from './hosted-tasks.mjs'
 import { checkReferences, checkWordPress } from '../../tests/harness/services.mjs'
 
 export const tasks = JSON.parse(readFileSync(new URL('./tasks.json', import.meta.url)))
@@ -40,7 +41,8 @@ export function runArgs(entry, { sha, stage, platform, base, head }, out) {
 }
 
 export async function invokeTask(run, task, required = true) {
-  const { id, entry, scope } = task
+  const { id, scope } = task
+  const {entry,smoke} = integrationEntry(task,run.summary)
   const { platform, sha } = run.summary
   if (!ready(task)) {
     run.unavailable(id, 'Entry not yet implemented: ' + (builtins[entry]?.[0] ?? entry), 'NOT RUN', required)
@@ -48,7 +50,7 @@ export async function invokeTask(run, task, required = true) {
   }
   if (scope === 'full') return full(run)
   const replay = id === 'P04' || id === 'P05'
-  const host = replay ? 'contract-' + platform : scope === 'shared' ? 'shared' : platform
+  const host = smoke ? 'development-' + platform : replay ? 'contract-' + platform : scope === 'shared' ? 'shared' : platform
   await run.step(id, host, async ({ exec }) => {
     if (entry in builtins) {
       for (const cmd of builtins[entry].slice(1)) {
@@ -78,18 +80,22 @@ export async function invokeTask(run, task, required = true) {
       verify(trace, sha)
       return { engine: 'contract', trace: 'P05/trace.jsonl' }
     }
-    await exec(runArgs(entry, run.summary, out))
+    // An implemented suite with a missing or broken hosted entry must
+    // fail. Only absent future work orders can be reported as NOT RUN.
+    assert.ok(existsSync(entry),'Missing integration runner '+entry)
+    await exec(runArgs(entry, run.summary, out), {timeout: id === 'O06' && !smoke ? 72 * 60 * 60 * 1000 : 60 * 60 * 1000})
     const result = JSON.parse(artifact(out, 'result.json'))
     assert.equal(result.sha, sha, 'Wrong execution SHA for ' + id)
     if (['BLOCKED', 'NOT RUN'].includes(result.status)) throw new Blocked(id + ' ' + result.status)
     assert.equal(result.status, 'PASS')
+    if(smoke)verifyDevelopment(result,run.summary)
     const evidence = artifact(out, result.evidence)
     if (id === 'P14' || id === 'P15') {
       validateProof(out, JSON.parse(evidence), {
         sha, platform, stage: run.summary.stage, check: id === 'P14' ? 'render' : 'extensions'
       })
     }
-    return { result: id + '/result.json' }
+    return { result: id + '/result.json', ...(smoke ? {smoke:true,acceptance:false} : {}) }
   })
 }
 
@@ -209,7 +215,9 @@ export async function full(run) {
     const environment = inspect(platform)
     write(JSON.stringify(environment) + '\n')
     if (!environment.pinnedPhysicalDevice) throw new Blocked('Missing pinned ' + platform + ' hardware')
-    await exec(runArgs(runner.entry, run.summary, out), { timeout: 5 * 60 * 60 * 1000 })
+    // The frozen startup matrix alone includes 6,930 trials with a
+    // five-second settlement interval on each physical device.
+    await exec(runArgs(runner.entry, run.summary, out), { timeout: 7 * 24 * 60 * 60 * 1000 })
     report = JSON.parse(artifact(out, 'result.json'))
     const inputs = validateMatrix(out, report, run.summary)
     return { stage, platform, inputs, result: 'execution/result.json' }
