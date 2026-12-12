@@ -51,6 +51,9 @@ impl Document {
         Ok(self.checked(id))
     }
     fn assign_checked(&mut self, id: NodeId, value: bool) {
+        if !value {
+            self.tree.explicit_radios.remove(&id);
+        }
         self.tree.computed.set_state(id, "checked", Some(value));
         self.render_dirty = true;
     }
@@ -88,7 +91,63 @@ impl Document {
             }
         }
     }
+    /// In a connected tree the first element with the requested ID wins,
+    /// including when a non-form shadows a later form. Detached controls
+    /// fall back to their nearest ancestor form during subtree construction.
+    pub fn form_owner(&self, id: NodeId) -> PortResult<Option<NodeId>> {
+        self.require_element(id)?;
+        if let Some(key) = self.tree.nodes[&id].attributes.get("form")
+            && self.is_connected(id)?
+        {
+            return Ok(self
+                .get_element_by_id(key)?
+                .filter(|&p| self.tag_is(p, "form")));
+        }
+        Ok(self
+            .tree
+            .ancestors(id)
+            .skip(1)
+            .find(|&p| self.tag_is(p, "form")))
+    }
+    fn update_form_links(&mut self, removed: &[NodeId]) {
+        // An ID change, insertion or removal can reset an external control's
+        // owner without changing its attributes. Only re-group controls whose
+        // owner actually changed. Most documents have no such radios.
+        let mut changes = self
+            .tree
+            .explicit_radios
+            .iter()
+            .filter_map(|(&id, &prev)| {
+                let owner = self.form_owner(id).ok()?;
+                (owner != prev).then_some((id, prev))
+            })
+            .collect::<Vec<_>>();
+        if changes.len() > 1 {
+            // Several forms may leave the tree in one removal. A checked
+            // control reset by the last removed owner wins the new group.
+            // Never let the randomized hash iteration order choose the peer.
+            let mut rank = HashMap::new();
+            for &root in removed {
+                if let Ok(nodes) = self.subtree(root) {
+                    for node in nodes {
+                        rank.insert(node.id, rank.len());
+                    }
+                }
+            }
+            changes.sort_unstable_by_key(|&(id, old)| {
+                std::cmp::Reverse((old.and_then(|owner| rank.get(&owner).copied()), id))
+            });
+        }
+        for (id, _) in changes {
+            if self.checked(id) {
+                self.clear_radios(id);
+            } else {
+                self.tree.explicit_radios.remove(&id);
+            }
+        }
+    }
     fn clear_radios(&mut self, id: NodeId) {
+        self.tree.explicit_radios.remove(&id);
         let attrs = &self.tree.nodes[&id].attributes;
         let Some(name) = attrs.get("name").filter(|n| !n.is_empty()) else {
             return;
@@ -99,7 +158,10 @@ impl Document {
         {
             return;
         }
-        let form = |node| self.tree.ancestors(node).find(|&p| self.tag_is(p, "form"));
+        let owner = self.form_owner(id).ok().flatten();
+        if attrs.contains_key("form") {
+            self.tree.explicit_radios.insert(id, owner);
+        }
         let root = self.tree.ancestors(id).last().unwrap_or(id);
         let peers = self
             .tree
@@ -112,16 +174,30 @@ impl Document {
                     && a.get("name") == Some(name)
                     && a.get("type")
                         .is_some_and(|t| t.eq_ignore_ascii_case("radio"))
-                    && a.get("form") == attrs.get("form")
-                    && form(other) == form(id)
+                    && self.checked(other)
                     && self.tree.ancestors(other).last() == Some(root)
-                    && self.checked(other))
+                    && self.form_owner(other) == Ok(owner))
                 .then_some(other)
             })
             .collect::<Vec<_>>();
         for other in peers {
             self.assign_checked(other, false);
         }
+    }
+    /// Clone the live checkedness and dirty flag without reflecting a property
+    /// into the attribute list. Form ownership changes only on insertion.
+    pub fn copy_control_state(&mut self, original: NodeId, clone: NodeId) -> PortResult<()> {
+        self.require_element(original)?;
+        self.require_element(clone)?;
+        if self.tag_is(original, "input") || self.tag_is(original, "option") {
+            if let Some(state) = self.tree.computed.control_state(original) {
+                self.assign_checked(clone, state);
+            }
+            if self.tree.dirty_controls.contains(&original) {
+                self.tree.dirty_controls.insert(clone);
+            }
+        }
+        Ok(())
     }
     pub fn set_control_checked(&mut self, id: NodeId, value: bool) -> PortResult<()> {
         self.require_element(id)?;
@@ -196,7 +272,25 @@ impl Document {
                 };
                 self.single_selection(target, keep);
             }
+            MutationKind::Attributes {
+                namespace: None,
+                name,
+                ..
+            } if matches!(name.as_str(), "name" | "type" | "form")
+                && self.tag_is(target, "input")
+                && self.checked(target) =>
+            {
+                self.clear_radios(target);
+            }
+            MutationKind::Attributes {
+                namespace: None,
+                name,
+                ..
+            } if name == "id" => {
+                self.update_form_links(&[]);
+            }
             MutationKind::ChildList { added, removed, .. } => {
+                self.update_form_links(removed);
                 if added
                     .iter()
                     .chain(removed)
@@ -218,9 +312,27 @@ impl Document {
                         self.single_selection(select, prefer);
                     }
                 }
+                // A single insert may connect a whole detached subtree. Collect
+                // checked inputs in tree order before any peer is changed.
+                let mut inputs = Vec::new();
                 for &node in added {
-                    if self.tag_is(node, "input") && self.checked(node) {
-                        self.clear_radios(node);
+                    let mut stack = vec![node];
+                    while let Some(id) = stack.pop() {
+                        if self.tag_is(id, "input") && self.checked(id) {
+                            inputs.push(id);
+                        }
+                        stack.extend(self.tree.nodes[&id].children.iter().rev().copied());
+                    }
+                }
+                for id in inputs {
+                    self.assign_checked(id, true);
+                    // Ownerless controls parsed into a detached fragment
+                    // acquire their group on connection. Do not discard a
+                    // checked attribute before explicit owners can resolve.
+                    if self.is_connected(id) == Ok(true)
+                        || self.form_owner(id).ok().flatten().is_some()
+                    {
+                        self.clear_radios(id);
                     }
                 }
             }

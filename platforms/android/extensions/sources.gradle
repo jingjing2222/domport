@@ -1,0 +1,3 @@
+// Both source sets use precisely the checked-in P03 contract.
+android.sourceSets.main.java.srcDir(file('../../../generated/extensions/android'))
+android.sourceSets.debug.java.srcDir(file('../extensions/src/debug/kotlin'))

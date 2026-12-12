@@ -139,7 +139,11 @@
             if (port.setAttributeNS) port.setAttributeNS(id(clone), ns, name, value)
             else clone.setAttribute(name, value)
           }
-          for (const name of ['value','checked','selected']) if (name in this) clone[name] = this[name]
+          // Reflected values already came through the attribute list. A clean
+          // input and an option with only text must keep following their defaults.
+          if (this instanceof HTMLInputElement && Object.hasOwn(this, '_value')) clone.value = this.value
+          if (port.copyControl) port.copyControl(id(this), id(clone))
+          else if (this instanceof HTMLInputElement) clone.checked = this.checked
           break
         case 3: return document.createTextNode(this.data)
         case 8: return document.createComment(this.data)

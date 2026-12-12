@@ -1,26 +1,10 @@
 (function installMessagePorts(port, dom) {
   'use strict'
   const { targets, events, dispatch, failure, token, handler, postTask } = dom
-  function check(value, seen = new Set()) {
-    if (typeof value === 'symbol' || typeof value === 'function' || targets.has(value) || events.has(value)) {
-      failure('DataCloneError', 'This object cannot be cloned')
-    }
-    if (!value || typeof value !== 'object' || seen.has(value)) return
-    seen.add(value)
-    if (value instanceof Map) for (const [key, item] of value) { check(key, seen); check(item, seen) }
-    else if (value instanceof Set) for (const item of value) check(item, seen)
-    else if (!ArrayBuffer.isView(value)) {
-      for (const name of Object.keys(value)) check(value[name], seen)
-    }
-  }
-  function copy(value, action) {
-    check(value)
-    try { return action(value) }
-    catch (e) {
-      if (e instanceof DOMException) throw e
-      failure('DataCloneError', 'This object cannot be cloned')
-    }
-  }
+  const codec = port.structuredData(port.isProxy,
+    value => targets.has(value) || events.has(value),
+    () => failure('DataCloneError','This object cannot be cloned'))
+  const copy = value => codec.read(codec.deliver(value,port.clone))
   class MessageEvent extends Event {
     constructor(kind, init = {}) {
       super(kind, init)
@@ -63,10 +47,10 @@
       state.waiting.length = 0
     }
     postMessage(data) {
+      const result = copy(data)
       const peer = endpoints.get(this).peer
       const target = endpoints.get(peer)
       if (!target || target.closed) return
-      const result = copy(data, port.clone)
       const deliver = () => { if (!target.closed) message(peer, result) }
       if (target.live) postTask(deliver)
       else target.waiting.push(deliver)
@@ -93,7 +77,7 @@
     }
     postMessage(value) {
       const id = ids.get(this)
-      if (id) copy(value, item => port.workerSend(id, item))
+      if (id) codec.deliver(value, item => port.workerSend(id, item))
     }
     terminate() {
       const id = ids.get(this)
@@ -113,11 +97,11 @@
       if (response.error !== undefined) {
         const event = new ErrorEvent('error', { cancelable: true, message: response.error })
         if (dispatch([worker], event, true)) dom.report(response.error)
-        worker.terminate()
-      } else message(worker, response.data)
+      } else if (!response.closed) message(worker, codec.read(response.data))
+      if (response.closed) worker.terminate()
     }
     return true
   }
   Object.assign(globalThis, { MessageEvent, ErrorEvent, MessagePort, MessageChannel, Worker,
-    structuredClone: value => copy(value, port.clone) })
+    structuredClone: copy })
 })

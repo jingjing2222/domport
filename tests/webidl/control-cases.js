@@ -60,6 +60,101 @@
     expect('listbox no default', [option.selected,select.selectedIndex],[false,-1])
     select.size = 1
     expect('size reset', [option.selected,select.selectedIndex],[true,0])
+    const original = document.createElement('option')
+    original.textContent = 'A'
+    const copied = original.cloneNode(true)
+    expect('clone option state', [copied.hasAttribute('value'), copied.isEqualNode(original)], [false,true])
+    copied.textContent = 'B'
+    expect('clone option follows text',copied.value,'B')
+    const group = document.createElement('div')
+    group.innerHTML = '<div><input name="grp" type="radio" checked></div>'
+    wrap.appendChild(group)
+    const radio = group.querySelector('input')
+    expect('insert radio subtree',[a.checked,b.checked,radio.checked,radio.matches(':checked')],[false,false,true,true])
+    const forms = document.createElement('div')
+    forms.innerHTML = '<form id="f"><input type="radio" name="s"><input type="radio" name="s" form="absent"></form>'+
+      '<input type="radio" name="s" form="f"><input type="radio" name="s">'
+    const [inside,missing,outside,loose] = forms.querySelectorAll('input')
+    const form = forms.firstElementChild
+    expect('detached form fallback',[inside.form === form,missing.form === form,outside.form === null],[true,true,true])
+    wrap.appendChild(forms)
+    const members = form.elements
+    expect('external form members',[members.length,members[0] === inside,members[1] === outside,missing.form === null],[2,true,true,true])
+    inside.checked = true
+    outside.checked = true
+    missing.checked = true
+    const states = () => Array.from(forms.querySelectorAll('input'), n => [n.checked, n.matches(':checked')])
+    expect('radio with explicit form',states(),[[false,false],[true,true],[true,true],[false,false]])
+    form.id = 'new'
+    expect('changed owner', [members.length, outside.form === null, missing.checked, outside.checked],[1,true,false,true])
+    loose.checked = true
+    expect('ownerless radios',states(),[[false,false],[false,false],[false,false],[true,true]])
+    form.id = 'f'
+    outside.checked = true
+    inside.checked = true
+    expect('restored owner',states(),[[true,true],[false,false],[false,false],[true,true]])
+    for (const ids of [['x','y'],['y','x']]) {
+      const box = document.createElement('div')
+      box.innerHTML = '<section><form id="x"></form><form id="y"></form></section>' +
+        ids.map(key => '<input name="joined" type="radio" checked form="' + key + '">').join('')
+      expect('detached markup ' + ids.join(), Array.from(box.querySelectorAll('input'), n => n.checked), [true,true])
+      wrap.appendChild(box)
+      expect('connected owners ' + ids.join(), Array.from(box.querySelectorAll('input'), n => n.form.id), ids)
+      box.firstElementChild.remove()
+      expect('two form removals ' + ids.join(), Array.from(box.querySelectorAll('input:checked'),
+        item => item.getAttribute('form')), ['y'])
+      box.remove()
+    }
+    let reads = 0
+    const obj = {get value() {return ++reads}}
+    const cyclic = {obj,ref:obj,map:new Map([[obj,obj]])}
+    cyclic.self = cyclic
+    const copiedGraph = structuredClone(cyclic)
+    expect('structured data getter', [reads,copiedGraph.ref.value,copiedGraph.obj===copiedGraph.ref,
+      copiedGraph.map.get(copiedGraph.obj)===copiedGraph.obj,copiedGraph.self===copiedGraph],[1,1,true,true,true])
+    const throwing = new Error('getter failure')
+    let caught
+    try {structuredClone({get value() {throw throwing}})} catch (error) {caught=error}
+    expect('getter exception',caught === throwing,true)
+    const number = new Number(7)
+    number.valueOf = () => 0
+    const boxed = structuredClone([number,number,new Boolean(false),Object(7n),new String('abc')])
+    expect('boxed primitives',[boxed[0] === boxed[1], boxed[0] !== number, boxed[0] instanceof Number,
+      boxed[0].valueOf(), boxed[2].valueOf(), boxed[3].valueOf()===7n, boxed[4].valueOf()],
+      [true,true,true,7,false,true,'abc'])
+    const sparse = new Array(27)
+    sparse[5] = number
+    sparse.link = sparse
+    const snap = structuredClone(sparse)
+    expect('sparse array', [snap.length, 0 in snap, 5 in snap, snap.link === snap],[27,false,true,true])
+    const data = new Uint8Array([7,9,1])
+    const view = new DataView(data.buffer,1,2)
+    const binary = structuredClone({view, data, buffer:data.buffer})
+    expect('binary aliases',[binary.view.buffer === binary.data.buffer, binary.buffer === binary.data.buffer,
+      binary.buffer !== data.buffer, binary.view.getUint8(0)],[true,true,true,9])
+    const stamp = new Date(3), pattern = /value/gi
+    let species = 0
+    Object.defineProperty(data.buffer,'constructor',{get(){species++;return ArrayBuffer}})
+    Object.defineProperty(pattern,'source',{get(){species++;return 'fake'}})
+    const snapshot = structuredClone({data,stamp,pattern,get change(){data[0]=42;stamp.setTime(9);return true}})
+    expect('internal slot snapshot',[species,snapshot.data[0],snapshot.stamp.getTime(),
+      snapshot.pattern.source,snapshot.pattern.flags],[0,7,3,'value','gi'])
+    const e = new TypeError('oops',{cause:number})
+    const result = structuredClone([e,number,e])
+    expect('cloned error',[result[0] instanceof TypeError, result[0].message],[true,'oops'])
+    // Record the engine-specific observations separately. The runtime asserts
+    // the full alias/cause contract in cases.rs.
+    report.push(['error alias and cause', [result[0] === result[2],result[0].cause===result[1]]])
+    for (const bad of [Object(Symbol('a')), new Proxy({},{}),new WeakMap(), new Set([()=>1])]) {
+      let error
+      try { structuredClone(bad) } catch (cause) {error=cause}
+      expect('unsupported data',error?.name,'DataCloneError')
+    }
+    const channel = new MessageChannel()
+    channel.port1.postMessage(obj)
+    channel.port1.close()
+    channel.port2.close()
+    expect('message getter',reads,2)
     return report
   } finally {
     wrap.remove()
