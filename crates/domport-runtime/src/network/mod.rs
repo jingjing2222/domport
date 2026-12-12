@@ -255,6 +255,14 @@ impl Client {
     pub fn pending(&self) -> usize {
         self.pending.borrow().len()
     }
+    // Head delivery leaves the exchange queued through the terminal part.
+    // Keep source metadata out of web-visible response headers.
+    pub(crate) fn locally_served(&self, id: RequestId) -> bool {
+        self.pending
+            .borrow()
+            .iter()
+            .any(|item| item.id() == id && item.locally_served())
+    }
     pub fn poll(&self) -> PortResult<Option<(RequestId, ResponsePart)>> {
         self.poll_matching(|id| !self.web.owns(id))
     }

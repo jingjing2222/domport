@@ -100,7 +100,7 @@ pub(super) struct Exchange {
     connection: Option<Connection>,
     replay: VecDeque<Event>,
     ready: VecDeque<ResponsePart>,
-    cache_key: Option<String>,
+    cache_key: Option<cache::Key>,
     previous: Option<cache::Entry>,
     storing: Option<cache::Entry>,
     from_cache: bool,
@@ -139,6 +139,9 @@ impl Exchange {
             body: q.body.clone(),
             form: self.opts.form,
         })
+    }
+    pub(super) fn locally_served(&self) -> bool {
+        self.from_cache
     }
     pub fn id(&self) -> RequestId {
         self.r.request.id
@@ -481,7 +484,7 @@ impl Exchange {
             if entry.allowed() {
                 self.storing = Some(entry)
             } else if (200..300).contains(&status) {
-                let _ = areas.http.put(key, None);
+                key.remove(&areas.http);
             }
         }
         let hidden = self.opaque && self.exposes_web();
@@ -522,7 +525,7 @@ impl Exchange {
                 if let Some(key) = &self.cache_key
                     && let Some(areas) = &c.areas
                 {
-                    let _ = areas.http.put(key, None);
+                    key.remove(&areas.http);
                 }
             } else {
                 entry.body.extend_from_slice(&bytes)

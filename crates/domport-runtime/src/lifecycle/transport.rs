@@ -8,7 +8,8 @@ struct Record {
     initiator: &'static str,
     start: f64,
     head: f64,
-    transferred: u64,
+    decoded: u64,
+    local: bool,
     details: bool,
 }
 pub(super) struct Requests {
@@ -48,7 +49,8 @@ impl Requests {
                     },
                     start: self.now(),
                     head: 0.,
-                    transferred: 0,
+                    decoded: 0,
+                    local: false,
                     details: false,
                 };
                 self.pending.insert(id, timing);
@@ -75,6 +77,7 @@ impl Requests {
                     headers, final_url, ..
                 } => {
                     record.head = self.born.elapsed().as_secs_f64() * 1000.;
+                    record.local = realm.client.locally_served(id);
                     let origin = realm.policy.principal().origin.as_str();
                     record.details = (origin != "null"
                         && [&record.url, final_url].iter().all(|raw| {
@@ -87,7 +90,7 @@ impl Requests {
                                     .any(|v| matches!(v.trim(), "*") || v.trim() == origin)
                         });
                 }
-                ResponsePart::Bytes(data) => record.transferred += data.len() as u64,
+                ResponsePart::Bytes(data) => record.decoded += data.len() as u64,
                 ResponsePart::End | ResponsePart::Failed(_) => publish = self.pending.remove(&id),
                 ResponsePart::Cancelled => {
                     self.pending.remove(&id);
@@ -108,8 +111,8 @@ impl Requests {
                         r.start,
                         r.head,
                         end,
-                        r.transferred,
-                        r.details,
+                        r.decoded,
+                        r.details.then_some(r.local),
                     ),
                 )
             })?;

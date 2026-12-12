@@ -1,6 +1,7 @@
 //! HTTP cache partitioned by document origin, account, app, channel and
-//! release. CacheStorage is separate. Hash all effective request headers,
-//! including the actual cookie value, before adding conditional validators.
+//! release. CacheStorage is separate. Partition by the effective request
+//! headers (including cookies) before adding conditional validators. A
+//! same-origin Referer path is a variant only if named by Vary.
 use super::{
     cookies::seconds,
     security::{one, values},
@@ -34,18 +35,94 @@ pub(super) fn invalidate(
     }
     db.invalidate_http(&prefixes)
 }
-pub(super) fn key(r: &Resource, url: &url::Url, headers: &Headers) -> String {
-    prefix(url)
+#[derive(Clone)]
+pub(super) struct Key {
+    base: String,
+    variant: Option<String>,
+}
+
+pub(super) fn key(r: &Resource, url: &url::Url, headers: &Headers) -> Key {
+    let mut effective = headers.clone();
+    let mut normalized = false;
+    for (name, value) in &mut effective {
+        if name.eq_ignore_ascii_case("referer")
+            && let Ok(source) = url::Url::parse(value)
+            && source.origin() == url.origin()
+        {
+            *value = source.origin().ascii_serialization();
+            normalized = true;
+        }
+    }
+    let base = prefix(url)
         + &digest(
             serde_json::to_vec(&(
                 &r.mode,
                 &r.credentials,
                 &r.destination,
                 &r.integrity,
-                headers,
+                effective,
             ))
             .expect("serializable key"),
+        );
+    let variant = normalized.then(|| {
+        format!(
+            "{}:{}",
+            base,
+            digest(serde_json::to_vec(headers).expect("headers"))
         )
+    });
+    Key { base, variant }
+}
+
+impl Key {
+    // An empty base record selects the exact referring-URL variants. A
+    // response body is always prefixed by a non-empty metadata block.
+    fn read(&self, db: &Bucket) -> Option<Vec<u8>> {
+        let bytes = db.get(&self.base).ok()??;
+        if bytes.is_empty() {
+            db.get(self.variant.as_ref()?).ok()?
+        } else {
+            Some(bytes)
+        }
+    }
+
+    pub fn remove(&self, db: &Bucket) {
+        let active = self
+            .variant
+            .as_ref()
+            .filter(|_| matches!(db.get(&self.base), Ok(Some(bytes)) if bytes.is_empty()));
+        let _ = db.put(active.unwrap_or(&self.base), None);
+    }
+
+    fn store(&self, db: &Bucket, vary: bool, bytes: Vec<u8>, epoch: u64) {
+        let mut changes = Vec::new();
+        if vary && let Some(variant) = &self.variant {
+            // A transition back to Vary (or eviction of the marker) must
+            // never resurrect a variant from an older cache policy.
+            if !matches!(db.get(&self.base), Ok(Some(old)) if old.is_empty()) {
+                let Ok(keys) = db.keys() else { return };
+                let prefix = format!("{}:", self.base);
+                changes.extend(
+                    keys.into_iter()
+                        .filter(|k| k.starts_with(&prefix))
+                        .map(|k| (k, None)),
+                );
+            }
+            changes.push((self.base.clone(), Some(vec![])));
+            changes.push((variant.clone(), Some(bytes)));
+        } else {
+            changes.push((self.base.clone(), Some(bytes)));
+        }
+        // Both the marker and body share the invalidation epoch and one
+        // transaction. Eviction cannot create a half-written response.
+        if db.apply_http(epoch, &changes) == Err(crate::contract::PortError::Quota)
+            && let Ok(keys) = db.keys()
+        {
+            let mut retry: Vec<_> = keys.into_iter().take(16).map(|k| (k, None)).collect();
+            retry.extend(changes);
+            let _ = db.apply_http(epoch, &retry);
+        }
+    }
 }
 fn directives(headers: &Headers) -> impl Iterator<Item = (&str, Option<&str>)> {
     values(headers, "cache-control")
@@ -154,8 +231,8 @@ impl Entry {
             && !values(&self.headers, "vary").any(|line| line.split(',').any(|v| v.trim() == "*"))
             && !values(&self.headers, "content-range").any(|_| true)
     }
-    pub fn load(db: &Bucket, key: &str) -> Option<Self> {
-        let bytes = db.get(key).ok()??;
+    pub fn load(db: &Bucket, key: &Key) -> Option<Self> {
+        let bytes = key.read(db)?;
         let len = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
         let mut response: Self = serde_json::from_slice(bytes.get(4..4 + len)?).ok()?;
         let body = bytes.get(4 + len..)?;
@@ -165,9 +242,9 @@ impl Entry {
         response.body = body.into();
         Some(response)
     }
-    pub fn save(&self, db: &Bucket, key: &str, epoch: u64) {
+    pub fn save(&self, db: &Bucket, key: &Key, epoch: u64) {
         if self.body.len() > MAX_ENTRY || !self.allowed() {
-            let _ = db.apply_http(epoch, &[(key.into(), None)]);
+            let _ = db.apply_http(epoch, &[(key.base.clone(), None)]);
             return;
         }
         let Ok(metadata) = serde_json::to_vec(self) else {
@@ -176,16 +253,11 @@ impl Entry {
         let mut bytes = (metadata.len() as u32).to_le_bytes().to_vec();
         bytes.extend(metadata);
         bytes.extend_from_slice(&self.body);
-        // Caching is optional. A full cache must never turn a valid fetch
-        // into a document failure or disturb other origins' quotas.
-        if db.apply_http(epoch, &[(key.into(), Some(bytes.clone()))])
-            == Err(crate::contract::PortError::Quota)
-            && let Ok(keys) = db.keys()
-        {
-            let mut changes: Vec<_> = keys.into_iter().take(16).map(|k| (k, None)).collect();
-            changes.push((key.into(), Some(bytes)));
-            let _ = db.apply_http(epoch, &changes);
-        }
+        let vary = values(&self.headers, "vary").any(|line| {
+            line.split(',')
+                .any(|v| v.trim().eq_ignore_ascii_case("referer"))
+        });
+        key.store(db, vary, bytes, epoch);
     }
 }
 
@@ -193,6 +265,31 @@ impl Entry {
 mod tests {
     use super::*;
     use crate::{contract::PortError, storage::Database};
+
+    #[test]
+    fn varying_referrers_do_not_resurrect_after_policy_changes() {
+        let db = Database::memory().unwrap().bucket("cache".into(), 4096);
+        let first = Key {
+            base: "target".into(),
+            variant: Some("target:first".into()),
+        };
+        let next = Key {
+            base: "target".into(),
+            variant: Some("target:next".into()),
+        };
+        let epoch = db.http_epoch().unwrap();
+        first.store(&db, true, vec![1], epoch);
+        assert!(next.read(&db).is_none());
+        next.store(&db, true, vec![2], epoch);
+        assert_eq!(first.read(&db), Some(vec![1]));
+        first.store(&db, false, vec![3], epoch);
+        assert_eq!(next.read(&db), Some(vec![3]));
+        first.store(&db, true, vec![4], epoch);
+        assert!(next.read(&db).is_none());
+        assert_eq!(first.read(&db), Some(vec![4]));
+        first.remove(&db);
+        assert!(first.read(&db).is_none());
+    }
 
     #[test]
     fn late_get_cannot_resurrect_invalidated_variants() {
