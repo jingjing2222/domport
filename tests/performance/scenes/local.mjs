@@ -28,7 +28,7 @@ export function localInput(key,viewport) {
   assert(Number.isInteger(viewport.height)&&viewport.height>=384)
   const head='<!doctype html><html><head><meta charset="utf-8">'+
     '<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">'+
-    '<style>html,body{margin:0;padding:0;background:white}body{font-family:sans-serif}'+
+    '<style>html,body{margin:0;padding:0;background:white}body{font-family:system-ui}'+
     '#card{width:240px;height:48px;background:#0066ff}</style></head><body>'
   let markup='',script
   if(key==='render'||key==='render-color')script=key==='render'?box:color

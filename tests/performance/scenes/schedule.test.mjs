@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { keys, schedules } from './schedule.mjs'
+import { localInput } from './local.mjs'
 
 const identity = { sha: '1'.repeat(40), platform: 'ios', stage: 'candidate', physical: true }
 const viewport = { width: 402, height: 796, scale: 3 }
@@ -10,6 +11,13 @@ const fixtures = Object.fromEntries(keys.map((key, i) => {
     network: i < 6 ? 'offline' : i === 9 ? 'tail-held' : 'loopback',
     apiDelayMs: 0, waitsForAPI: false, view: { viewport } }]
 }))
+
+test('the shared Hangul fixture requests the system font on both device geometries', () => {
+  const android = { width: 411, height: 845, scale: 2.625 }
+  const html = localInput('hangul-paragraph', viewport)
+  assert.deepEqual(html, localInput('hangul-paragraph', android))
+  assert.match(html.toString(), /body\{font-family:system-ui\}/)
+})
 
 test('fixed 64 cells retain all 20,160 trials and rotate the first host', () => {
   const cells = schedules(identity, viewport, fixtures)
