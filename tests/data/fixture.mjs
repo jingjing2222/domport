@@ -119,10 +119,16 @@ try {
               e.respondWith(new Response('not held'))
               e.waitUntil(new Promise(()=>{}))
             }
+            if(path === '/pass'){
+              if(e.request.mode!=='navigate'||e.request.clone().mode!=='navigate'||new Request(e.request).mode!=='same-origin')
+                return e.respondWith(new Response('bad mode'))
+              e.respondWith(fetch(e.request).then(async r=>new Response('worker:'+await r.text())))
+            }
             if(path === '/proxy') e.respondWith(fetch('/api?id=8'))
             if(path === '/fail') e.respondWith(Promise.reject(new Error('network')))
           })
         `)
+      case '/pass':return res.end('network')
       case '/bad-sw.js':
         res.setHeader('content-type','application/javascript')
         return res.end("addEventListener('install',e=>e.waitUntil(Promise.reject('failed')))")
@@ -132,6 +138,12 @@ try {
       case '/bad-js':res.setHeader('x-content-type-options','nosniff');return res.end('throw new Error()')
       case '/gzip':res.setHeader('content-encoding','gzip');return res.end(gzipSync('한😀'))
       case '/brotli':res.setHeader('content-encoding','br');return res.end(brotliCompressSync('한😀'))
+      case '/mutable':
+        if(m==='GET') res.setHeader('cache-control','private,max-age=600')
+        if(h['x-error'])return res.writeHead(409).end()
+        if(h['x-related'])res.setHeader('content-location','/related')
+        return res.end(String(count))
+      case '/related':
       case '/max':res.setHeader('cache-control','private,max-age=600');return res.end(String(count))
       case '/vary':res.setHeader('cache-control','max-age=600');res.setHeader('vary','*');return res.end(String(count))
       case '/revalidate':

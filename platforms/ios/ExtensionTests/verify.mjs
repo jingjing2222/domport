@@ -31,10 +31,11 @@ function one(rows, type) {
   return hits[0]
 }
 
-export function decode(log, device, context) {
+export function decode(stream, device, context) {
   assert.equal(device.modelName, 'iPhone 17 Pro')
-  const events = Array.from(log.matchAll(/^DOMPORT_SWIFT_EVENT ([A-Za-z0-9+/=]+)\r?$/gm), ([, value]) => {
-    const row = JSON.parse(Buffer.from(value, 'base64'))
+  assert(stream.endsWith('\n'), 'Truncated native trace')
+  const events = stream.slice(0, -1).split('\n').map(line => {
+    const row = JSON.parse(line)
     assert.equal(row.deviceModel, 'iPhone18,1')
     assert.equal(row.sha, context.sha)
     assert.equal(row.runner, context.runner)

@@ -1,3 +1,4 @@
+import { runtimeDigest } from '../../../tests/harness/android-runtime.mjs'
 import assert from 'node:assert/strict'
 import { verify } from './verify.mjs'
 import { androidImage } from '../../../tests/harness/evidence.mjs'
@@ -56,9 +57,8 @@ try {
     assert.deepEqual(packed,readFileSync('examples/web/assets/extensions/'+name))
     save(name,packed)
   }
-  const binary=exec('unzip',['-p',apk,'lib/'+abi+'/libdomport_android.so'],{encoding:'buffer',maxBuffer:128<<20})
-  assert.equal(binary.subarray(0,4).toString('hex'),'7f454c46')
-  json('native.json',{abi,osBuild,model,screen,density,sha256:createHash('sha256').update(binary).digest('hex')})
+  const sha256=await runtimeDigest(apk,abi)
+  json('native.json',{abi,osBuild,model,screen,density,sha256})
   const installedBefore = adb('shell','pm','list','packages',pkg).split(/\r?\n/)
   if (installedBefore.includes('package:'+pkg)) assert.match(adb('uninstall',pkg),/Success/)
   assert.match(adb('install','-t',apk),/Success/)
