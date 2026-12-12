@@ -227,7 +227,8 @@ impl Client {
         self.pending.borrow_mut().retain(|v| v.id() != id)
     }
     pub fn cancel_all(&self) {
-        self.pending.borrow_mut().clear()
+        self.pending.borrow_mut().clear();
+        self.web.clear()
     }
     pub fn pending(&self) -> usize {
         self.pending.borrow().len()
