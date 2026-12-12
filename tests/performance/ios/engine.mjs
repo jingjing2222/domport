@@ -98,7 +98,9 @@ function build({ input, appId, sha, physical, compileOnly, work }) {
   command('cargo', args, root, 3600000)
   current(sha)
   const library = resolve(root, process.env.CARGO_TARGET_DIR ?? 'target', target, 'release', 'libdomport.a')
-  const symbols = command('xcrun', ['nm', '-gjU', library])
+  // Inspect the Mach-O symbols consumed by ld. Rust's embedded LLVM IR
+  // may use attributes newer than the platform's bitcode reader accepts.
+  const symbols = command('xcrun', ['nm', '--no-llvm-bc', '-gjU', library])
   assert(symbols.split('\n').includes('_dp_engine_probe'), 'Missing engine-probe implementation')
   copyFileSync(library, join(work, 'libdomport.a'))
   copyFileSync(input, join(work, 'engine-input.json'))
