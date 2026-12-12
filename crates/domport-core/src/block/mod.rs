@@ -1,13 +1,16 @@
-//! Synchronous CSS-pixel block layout. Intrinsic text and replaced-element
-//! measurement belong to the host text and layout integrations. This baseline
-//! never waits for platform views and never rounds geometry to device pixels.
+//! Synchronous CSS-pixel block layout. Text measurement uses the registered
+//! backend on the document thread. Geometry never waits for platform views.
 mod values;
 
 use crate::contract::*;
 use crate::dom::{HOST_ROOT, Tree};
+use crate::layout::{self, Inputs};
 use crate::mount::Scene;
+use crate::text::ParagraphLayout;
 use std::collections::HashMap;
-use values::{BoxStyle, Edges, color};
+use std::rc::Rc;
+pub(crate) use values::color;
+use values::{BoxStyle, Edges};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct LayoutStats {
@@ -21,22 +24,32 @@ pub(crate) struct BlockLayout {
     dirty: bool,
     body: Option<NodeId>,
     boxes: HashMap<NodeId, Block>,
+    pub(crate) complex: Option<layout::Engine>,
+    scanned: bool,
 }
 
 struct Block {
     available: f32,
+    locale: Option<Rc<str>>,
     frame: Frame,
     margin: Edges,
     visible: bool,
     background: Option<u32>,
+    paragraph: Option<Rc<ParagraphLayout>>,
 }
 
 enum Task {
-    Enter(NodeId, f32),
-    Finish(NodeId, f32, BoxStyle),
+    Enter(NodeId, f32, Option<Rc<str>>),
+    Finish(NodeId, f32, BoxStyle, Option<Rc<str>>),
 }
 
 impl BlockLayout {
+    pub fn paragraph(&self, node: NodeId) -> Option<Rc<ParagraphLayout>> {
+        if let Some(engine) = &self.complex {
+            return engine.paragraph(node);
+        }
+        self.boxes.get(&node)?.paragraph.clone()
+    }
     pub fn stats(&self) -> LayoutStats {
         self.stats
     }
@@ -46,6 +59,9 @@ impl BlockLayout {
 
     pub fn invalidate(&mut self, tree: &Tree, node: NodeId) {
         self.dirty = true;
+        if self.complex.is_none() && self.scanned && layout::required(tree, node) {
+            self.complex = Some(layout::Engine::default());
+        }
         // Width flows down, automatic block height flows up. Keep other
         // branches cached, including siblings that may only change position.
         for ancestor in tree.ancestors(node) {
@@ -59,51 +75,132 @@ impl BlockLayout {
         &mut self,
         tree: &Tree,
         body: Option<NodeId>,
-        viewport: Viewport,
+        mut inputs: Inputs<'_>,
     ) -> PortResult<()> {
         self.body = body;
         let Some(root) = body else {
+            self.complex = None;
+            self.scanned = false;
             self.dirty = false;
             return Ok(());
         };
-        let mut tasks = vec![Task::Enter(root, viewport.width)];
+        if !self.scanned {
+            self.scanned = true;
+            if tree.nodes.keys().any(|id| layout::required(tree, *id)) {
+                self.complex = Some(layout::Engine::default())
+            }
+        }
+        if inputs.native_scroll && self.complex.is_none() {
+            self.complex = Some(layout::Engine::default())
+        }
+        if let Some(engine) = &mut self.complex {
+            self.boxes.clear();
+            self.stats.passes += 1;
+            self.stats.visits += engine.update(tree, root, &mut inputs)? as u64;
+            self.dirty = false;
+            return Ok(());
+        }
+        let viewport = inputs.viewport;
+        let text = inputs.text;
+        let font_revision = inputs.revision;
+        // The body may inherit its language from html, outside the box tree.
+        let locale = tree
+            .ancestors(root)
+            .skip(1)
+            .find_map(|n| tree.nodes[&n].attributes.get("lang"))
+            .map(|value| Rc::from(value.as_str()));
+        let mut tasks = vec![Task::Enter(root, viewport.width, locale)];
         self.stats.passes += 1;
         while let Some(task) = tasks.pop() {
             match task {
-                Task::Enter(id, available) => {
-                    if self
-                        .boxes
-                        .get(&id)
-                        .is_some_and(|b| b.available == available)
+                Task::Enter(id, available, inherited) => {
+                    let node = &tree.nodes[&id];
+                    let locale = node
+                        .attributes
+                        .get("lang")
+                        .map(|value| Rc::from(value.as_str()))
+                        .or(inherited);
+                    // A parent's inherited font can change at a fixed width.
+                    let shape = text.available() && matches!(node.kind, NodeKind::Text(_));
+                    if !shape
+                        && self
+                            .boxes
+                            .get(&id)
+                            .is_some_and(|b| b.available == available && b.locale == locale)
                     {
                         continue;
                     }
                     self.stats.visits += 1;
-                    let node = &tree.nodes[&id];
                     if hidden(tree, node) {
                         self.boxes.insert(
                             id,
                             Block {
                                 available,
+                                locale,
                                 frame: Frame::default(),
                                 margin: Edges::default(),
                                 visible: false,
                                 background: None,
+                                paragraph: None,
+                            },
+                        );
+                        continue;
+                    }
+                    if shape
+                        && let NodeKind::Text(data) = &node.kind
+                        && !data.trim().is_empty()
+                    {
+                        let parent = node.parent.ok_or(PortError::Hierarchy)?;
+                        let font = tree
+                            .style(parent, "font-size")
+                            .strip_suffix("px")
+                            .and_then(|v| v.parse::<f32>().ok())
+                            .unwrap_or(16.);
+                        let paragraph = Paragraph {
+                            text: data.clone(),
+                            family: tree.style(parent, "font-family").into(),
+                            size: font,
+                            width: available,
+                            locale: locale.as_deref().unwrap_or_default().into(),
+                            rtl: tree.style(parent, "direction") == "rtl",
+                            font_revision,
+                        };
+                        let layout = if font > 0. {
+                            Some(text.layout(&paragraph)?)
+                        } else {
+                            None
+                        };
+                        let frame = Frame {
+                            x: 0.,
+                            y: 0.,
+                            width: available,
+                            height: layout.as_ref().map_or(0., |l| l.height()),
+                        };
+                        self.boxes.insert(
+                            id,
+                            Block {
+                                available,
+                                locale,
+                                frame,
+                                margin: Edges::default(),
+                                visible: layout.is_some(),
+                                background: None,
+                                paragraph: layout,
                             },
                         );
                         continue;
                     }
                     let style = BoxStyle::resolve(tree, id, available);
                     let inner = style.content_width;
-                    tasks.push(Task::Finish(id, available, style));
+                    tasks.push(Task::Finish(id, available, style, locale.clone()));
                     tasks.extend(
                         node.children
                             .iter()
                             .rev()
-                            .map(|child| Task::Enter(*child, inner)),
+                            .map(|child| Task::Enter(*child, inner, locale.clone())),
                     );
                 }
-                Task::Finish(id, available, style) => {
+                Task::Finish(id, available, style, locale) => {
                     let mut y = style.inset.top;
                     for child in &tree.nodes[&id].children {
                         let child = self.boxes.get_mut(child).ok_or(PortError::Invalid)?;
@@ -128,10 +225,12 @@ impl BlockLayout {
                         id,
                         Block {
                             available,
+                            locale,
                             frame,
                             margin: style.margin,
                             visible: true,
                             background,
+                            paragraph: None,
                         },
                     );
                 }
@@ -142,6 +241,9 @@ impl BlockLayout {
     }
 
     pub fn frame(&self, tree: &Tree, node: NodeId) -> Frame {
+        if let Some(engine) = &self.complex {
+            return engine.frame(node);
+        }
         // A removed or hidden ancestor makes even a previously cached box
         // non-observable to offsetWidth/getBoundingClientRect.
         let mut result = Frame::default();
@@ -184,6 +286,9 @@ impl BlockLayout {
     }
 
     pub fn scene(&self, tree: &Tree) -> Scene {
+        if let Some(engine) = &self.complex {
+            return engine.scene(tree);
+        }
         let Some(body) = self.body.filter(|n| self.boxes[n].visible) else {
             return Scene::default();
         };
@@ -231,6 +336,7 @@ impl BlockLayout {
                         frame: Some(frame),
                         background: layout.background,
                         text,
+                        ..Default::default()
                     },
                 );
                 if kind == ViewKind::Box && !node.children.is_empty() {
@@ -242,7 +348,7 @@ impl BlockLayout {
     }
 }
 
-fn hidden(tree: &Tree, node: &NodeSnapshot) -> bool {
+pub(crate) fn hidden(tree: &Tree, node: &NodeSnapshot) -> bool {
     match &node.kind {
         NodeKind::Element(name) => {
             matches!(

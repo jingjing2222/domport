@@ -42,6 +42,12 @@ pub struct Props {
     pub background: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Negotiated DPM1 layout fields. Zero clears a previously installed image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<u64>,
+    /// CSS affine matrix [a,b,c,d,e,f] around the local top-left origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<[f32; 6]>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,13 +105,18 @@ pub trait MountPort {
 /// self-contained. Native adapters validate the whole transaction before use.
 impl MountBatch {
     pub fn encode(&self) -> PortResult<Vec<u8>> {
+        self.encode_with_layout(false)
+    }
+    pub fn encode_with_layout(&self, layout: bool) -> PortResult<Vec<u8>> {
         use super::PortError;
         use MountOp::*;
-        fn props(out: &mut Vec<u8>, p: &Props) -> PortResult<()> {
+        fn props(out: &mut Vec<u8>, p: &Props, layout: bool) -> PortResult<()> {
             out.push(
                 u8::from(p.frame.is_some())
                     | (u8::from(p.background.is_some()) << 1)
-                    | (u8::from(p.text.is_some()) << 2),
+                    | (u8::from(p.text.is_some()) << 2)
+                    | (u8::from(layout && p.image.is_some()) << 3)
+                    | (u8::from(layout && p.transform.is_some()) << 4),
             );
             if let Some(f) = p.frame {
                 if f.width < 0. || f.height < 0. {
@@ -128,6 +139,20 @@ impl MountBatch {
                         .to_le_bytes(),
                 );
                 out.extend(s.as_bytes());
+            }
+            if layout && let Some(key) = p.image {
+                if key > i64::MAX as u64 {
+                    return Err(PortError::Invalid);
+                }
+                out.extend(key.to_le_bytes());
+            }
+            if layout && let Some(matrix) = p.transform {
+                for component in matrix {
+                    if !component.is_finite() {
+                        return Err(PortError::Invalid);
+                    }
+                    out.extend(component.to_le_bytes());
+                }
             }
             Ok(())
         }
@@ -176,7 +201,14 @@ impl MountBatch {
                         ViewKind::Button => 5,
                         ViewKind::Scroll => 6,
                     });
-                    props(&mut bytes, initial)?;
+                    if layout
+                        && initial
+                            .image
+                            .is_some_and(|key| key == 0 || *view != ViewKind::Image)
+                    {
+                        return Err(PortError::Invalid);
+                    }
+                    props(&mut bytes, initial, layout)?;
                 }
                 Insert { parent, index, .. } | Move { parent, index, .. } => {
                     if *parent == 0 || parent == id {
@@ -185,7 +217,7 @@ impl MountBatch {
                     bytes.extend(parent.to_le_bytes());
                     bytes.extend(index.to_le_bytes());
                 }
-                Update { patch, .. } => props(&mut bytes, patch)?,
+                Update { patch, .. } => props(&mut bytes, patch, layout)?,
                 Remove { .. } | Destroy { .. } => {}
             }
         }

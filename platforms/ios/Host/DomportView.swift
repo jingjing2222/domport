@@ -121,6 +121,12 @@ import UIKit
     public func apply(_ data: Data) throws -> UInt64 {
         guard !isDisposed else { throw MountError.disposed }
         let batch = try MountBatch.decode(data)
+        return try apply(batch, images: [:])
+    }
+
+    func apply(_ batch: MountBatch, images: [UInt64: DomportImage]) throws -> UInt64 {
+        guard !isDisposed else { throw MountError.disposed }
+        guard batch.imageKeys.allSatisfy({ images[$0] != nil }) else { throw MountError.malformed }
         // Validation and topology planning are complete before touching UIKit.
         try tree.accept(batch, surface: surfaceId, generation: generation)
         UIView.performWithoutAnimation {
@@ -134,7 +140,7 @@ import UIKit
                     views[id] = view
                     ids[ObjectIdentifier(view)] = id
                     creationCount += 1
-                    configure(view, props)
+                    configure(view, props, images)
                     geometry.insert(id)
                 case let .insert(id, parent, index), let .move(id, parent, index):
                     let view = views[id]!
@@ -143,7 +149,7 @@ import UIKit
                     container.insertSubview(view, at: index)
                     geometry.insert(id)
                 case let .update(id, props):
-                    configure(mountedView(id: id)!, props)
+                    configure(mountedView(id: id)!, props, images)
                     if props.frame != nil { geometry.insert(id) }
                 case let .remove(id):
                     views[id]!.removeFromSuperview()
@@ -192,7 +198,13 @@ import UIKit
         return view
     }
 
-    private func configure(_ view: UIView, _ patch: ViewProperties) {
+    private func configure(_ view: UIView, _ patch: ViewProperties, _ images: [UInt64: DomportImage]) {
+        if let key = patch.image, let image = view as? UIImageView {
+            image.image = images[key].map { UIImage(cgImage: $0.pixels) }
+        }
+        if let matrix = patch.transform {
+            view.transform = matrix
+        }
         if let rgba = patch.background {
             func channel(_ shift: Int) -> CGFloat { CGFloat((rgba >> shift) & 255) / 255 }
             view.backgroundColor = UIColor(red: channel(24), green: channel(16),
@@ -228,7 +240,11 @@ import UIKit
             guard let node = tree.nodes[id] else { continue }
             if let view = views[id] {
                 let frame = MountTree.aligned(node.frame, parent: parent, scale: scale)
-                if view.frame != frame { view.frame = frame }
+                // CSS matrices already include transform-origin. Do not write
+                // UIView.frame while a non-identity transform is installed.
+                view.layer.anchorPoint = .zero
+                view.bounds.size = frame.size
+                view.layer.position = frame.origin
             }
             let origin = CGPoint(x: parent.x + node.frame.origin.x, y: parent.y + node.frame.origin.y)
             for child in node.children { pending.append((child, origin)) }
