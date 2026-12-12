@@ -42,10 +42,14 @@ impl Quotas {
 struct Ledger {
     maximum: Quotas,
     remaining: Cell<Quotas>,
-    closed: Cell<bool>,
+    frames: Cell<usize>,
 }
 #[derive(Clone)]
-pub struct Budget(Rc<Ledger>);
+pub struct Budget {
+    ledger: Rc<Ledger>,
+    closed: Rc<Cell<bool>>,
+    frame: bool,
+}
 #[must_use = "hold this reservation until the resource is released"]
 pub struct Reservation {
     ledger: Rc<Ledger>,
@@ -54,34 +58,55 @@ pub struct Reservation {
 }
 impl Budget {
     pub fn new(limits: Quotas) -> Self {
-        Self(Rc::new(Ledger {
-            maximum: limits,
-            remaining: Cell::new(limits),
-            closed: Cell::new(false),
-        }))
+        Self {
+            ledger: Rc::new(Ledger {
+                maximum: limits,
+                remaining: Cell::new(limits),
+                frames: Cell::new(0),
+            }),
+            closed: Rc::new(Cell::new(false)),
+            frame: false,
+        }
     }
     pub fn limits(&self) -> Quotas {
-        self.0.maximum
+        self.ledger.maximum
     }
     pub fn available(&self) -> Quotas {
-        self.0.remaining.get()
+        self.ledger.remaining.get()
     }
     pub fn reserve(&self, resource: Resource, amount: u64) -> PortResult<Reservation> {
-        if self.0.closed.get() {
+        if self.closed.get() {
             return Err(PortError::Stale);
         }
-        let mut remaining = self.0.remaining.get();
+        let mut remaining = self.ledger.remaining.get();
         let slot = remaining.get(resource);
         *slot = slot.checked_sub(amount).ok_or(PortError::Quota)?;
-        self.0.remaining.set(remaining);
+        self.ledger.remaining.set(remaining);
         Ok(Reservation {
-            ledger: self.0.clone(),
+            ledger: self.ledger.clone(),
             resource,
             amount,
         })
     }
+    pub(super) fn child(&self) -> PortResult<Self> {
+        if self.closed.get() {
+            return Err(PortError::Stale);
+        }
+        let live = self.ledger.frames.get();
+        if live >= 128 {
+            return Err(PortError::Quota);
+        }
+        self.ledger.frames.set(live + 1);
+        Ok(Self {
+            ledger: self.ledger.clone(),
+            closed: Rc::new(Cell::new(false)),
+            frame: true,
+        })
+    }
     pub(super) fn close(&self) {
-        self.0.closed.set(true)
+        if !self.closed.replace(true) && self.frame {
+            self.ledger.frames.set(self.ledger.frames.get() - 1);
+        }
     }
 }
 impl Drop for Reservation {

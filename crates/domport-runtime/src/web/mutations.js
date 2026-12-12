@@ -86,7 +86,7 @@
     }
   }
   function collect() {
-    if (!registered.size || !port.changes) return
+    if (!registered.size || !port.changes) return port.retireChanges?.()
     const changes = port.changes()
     // Unchanged edges can be read directly. Seed the others from the first
     // edit to each edge, then replay the journal in chronological order.
@@ -111,6 +111,7 @@
         for (const handle of raw.added) parents.set(handle, raw.target)
       }
     }
+    port.retireChanges?.()
   }
   dom.collect = collect
   dom.replace = (target, action) => {
@@ -126,7 +127,7 @@
   }
   // Schedule immediately, at the mutation's place among Promise reaction jobs.
   // Parser input has separate checkpoints, including nested document.write.
-  for (const name of ['insert','remove','setText','setAttribute','setStyle','setProperty','parse']) {
+  for (const name of ['insert','remove','setText','setAttribute','setAttributeNS','setStyle','setProperty','parse']) {
     const native = port[name]
     if (native) port[name] = (...args) => { const result = native(...args); collect(); return result }
   }

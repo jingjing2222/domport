@@ -250,8 +250,10 @@ impl DocumentPolicy {
         if self.0.depth.get() >= 32 || children.len() >= 128 {
             return Err(PortError::Quota);
         }
-        let child = Self::ordinary(id, final_url, &self.0.principal.account, false)?;
-        child.0.depth.set(self.0.depth.get() + 1);
+        let mut child = Self::ordinary(id, final_url, &self.0.principal.account, false)?;
+        let child_state = Rc::get_mut(&mut child.0).ok_or(PortError::Busy)?;
+        child_state.budget = self.0.budget.child()?;
+        child_state.depth.set(self.0.depth.get() + 1);
         children.push(Rc::downgrade(&child.0));
         Ok(child)
     }

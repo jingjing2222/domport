@@ -53,6 +53,17 @@ impl Document {
         Ok(())
     }
 
+    /// Called once native mutations have been copied into JS observer queues.
+    /// Styles use a versioned journal and invalidate if an interval was drained.
+    pub fn retire_observations(&mut self) {
+        if self.mutations.len() >= (self.limits.records / 2).clamp(1, 4096)
+            || self.usage.journal >= (self.limits.journal / 2).clamp(1, 1 << 20)
+        {
+            self.mutations.clear();
+            self.usage.journal = 0;
+        }
+    }
+
     pub(super) fn check_journal(&self, records: usize, bytes: usize) -> PortResult<()> {
         if self.limits.records - self.mutations.len() < records
             || self.limits.journal - self.usage.journal < bytes
@@ -76,6 +87,15 @@ impl Document {
         value: Option<&str>,
     ) -> PortResult<()> {
         let old = self.tree.nodes[&id].attributes.get(name).map(String::len);
+        self.account_attribute(old, value, name.len() * 2, name.len())
+    }
+    pub(super) fn account_attribute(
+        &mut self,
+        old: Option<usize>,
+        value: Option<&str>,
+        resident_key: usize,
+        journal_key: usize,
+    ) -> PortResult<()> {
         if old.is_none() && value.is_none() {
             return Ok(());
         }
@@ -84,10 +104,10 @@ impl Document {
         }
         let old_bytes = old.unwrap_or(0);
         let new_bytes = value.map_or(0, str::len);
-        self.check_journal(1, name.len() + old_bytes + new_bytes)?;
+        self.check_journal(1, journal_key + old_bytes + new_bytes)?;
         self.resize_strings(
-            old.map_or(0, |_| name.len() + old_bytes),
-            value.map_or(0, |_| name.len() + new_bytes),
+            old.map_or(0, |_| resident_key + old_bytes),
+            value.map_or(0, |_| resident_key + new_bytes),
         )?;
         self.usage.attributes =
             self.usage.attributes - usize::from(old.is_some()) + usize::from(value.is_some());
@@ -96,11 +116,13 @@ impl Document {
     pub(super) fn change_size(&self, target: NodeId, kind: &MutationKind) -> usize {
         match kind {
             MutationKind::Attributes {
+                namespace,
                 name,
                 old_value,
                 value,
             } => {
                 name.len()
+                    + namespace.as_ref().map_or(0, String::len)
                     + old_value.as_ref().map_or(0, String::len)
                     + value.as_ref().map_or(0, String::len)
             }
