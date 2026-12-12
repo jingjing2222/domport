@@ -11,7 +11,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                options connectionOptions: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: scene)
+#if DOMPORT_RUNTIME
+        window.rootViewController = ProcessInfo.processInfo.arguments.contains("--contract-replay")
+            ? FixtureController() : RuntimePlaygroundController()
+#else
         window.rootViewController = FixtureController()
+#endif
         self.window = window
         window.makeKeyAndVisible()
     }
