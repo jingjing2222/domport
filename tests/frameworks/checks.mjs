@@ -96,6 +96,11 @@ export function checkNative(trace, fixture, observations) {
   assert.deepEqual(records.map(record => record.phase),
     [...(hydrate ? ['server'] : []),'count0','count1','count2'])
   const of = event => events.filter(row => row.event === event)
+  const revisions = records.map((_, index) => index + 1)
+  // An extra stale frame cannot be hidden by a later correction. Each
+  // settled state must be the sole transaction for its phase.
+  assert.deepEqual(records.map(row => row.revision), revisions)
+  assert.deepEqual(of('mount').map(row => row.revision), revisions)
   assert.equal(of('commit').length, 1)
   assert.equal(of('failed').length, 0)
   assert.deepEqual(of('typed').map(({editor, focused}) => [editor, focused]), hydrate ? [[typedValue, true]] : [])
@@ -108,6 +113,11 @@ export function checkNative(trace, fixture, observations) {
     return y >= frame.y && y < frame.y + frame.height
   })
   assert.equal(actionTaps.length, 2)
+  for (const [index, tap] of of('tap').entries()) {
+    const delivery = of('delivery')[index]
+    for (const key of ['generation','revision','id','x','y']) assert.equal(delivery[key], tap[key])
+    assert(events.indexOf(tap) < events.indexOf(delivery))
+  }
   for (const [index, tap] of actionTaps.entries()) {
     const { snapshot, revision, native:{action} } = records.slice(-3)[index]
     assert.equal(tap.generation, snapshot.generation)
