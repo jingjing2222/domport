@@ -141,6 +141,20 @@ test('a WK raster needs one matching native face set and measured advances', t =
     return data
   }
   assert.equal(verifyIOS(web())[0].environment.fonts[0],file)
+  const mixedScript=edit=>web(run=>{
+    const [face]=run.candidates
+    run.candidates=[{...face,kerning:'auto',advance:682.54375},
+      {...face,kerning:'none',advance:682.8328125}]
+    run.advance=682.832763671875
+    edit?.(run)
+  })
+  assert.equal(verifyIOS(mixedScript())[0].environment.webGlyphs[0].matched,true)
+  for(const edit of [
+    run=>{run.candidates[1].pixelSHA256='4'.repeat(64)},
+    run=>{run.candidates[1].advance+=0.02},
+    run=>{run.candidates[1].kerning='unmeasured'},
+    run=>{run.candidates.push({...run.candidates[1],kerning:'auto',files:['8'.repeat(64)]})}
+  ])assert.throws(()=>verifyIOS(mixedScript(edit)))
   for(const edit of [
     row=>{row.environment.faces.push({...row.environment.faces[0]})},
     row=>{row.environment.glyphs=[]},

@@ -152,8 +152,13 @@ func checkedBlob(_ hash: String, in assets: URL) throws -> Data {
         var descriptors = [JSONRow]()
         var matches = [String: NSAttributedString]()
         var tested = Set<String>()
-        for candidate in candidates where tested.insert(candidate.fontName).inserted {
-            let native = NSAttributedString(string: text, attributes: [.font: candidate, .foregroundColor: UIColor.black])
+        // WebKit can shape the whole canvas string with kerning disabled,
+        // including across script boundaries. Keep the two shaping modes
+        // separate and require the same full raster and advance in either.
+        func compare(_ candidate: UIFont, kerning: String) throws {
+            var attributes: [NSAttributedString.Key: Any] = [.font: candidate, .foregroundColor: UIColor.black]
+            if kerning == "none" { attributes[.kern] = 0 }
+            let native = NSAttributedString(string: text, attributes: attributes)
             let line = CTLineCreateWithAttributedString(native)
             let advance = CTLineGetTypographicBounds(line, nil, nil, nil)
             var files = [String]()
@@ -165,7 +170,8 @@ func checkedBlob(_ hash: String, in assets: URL) throws -> Data {
                 names.append(CTFontCopyPostScriptName(face) as String)
                 files.append(identify(face) ?? "unavailable")
             }
-            var evidence: JSONRow = ["names": names, "files": files, "size": size, "advance": advance]
+            var evidence: JSONRow = ["names": names, "files": files, "size": size,
+                                     "advance": advance, "kerning": kerning]
             if abs(advance-width) <= 1.0/64, !files.isEmpty && !files.contains("unavailable") {
                 var bitmap = Data(count: w*h*4)
                 try bitmap.withUnsafeMutableBytes { (data: UnsafeMutableRawBufferPointer) in
@@ -181,10 +187,15 @@ func checkedBlob(_ hash: String, in assets: URL) throws -> Data {
                 let pixels = Data(stride(from: 3, to: bitmap.count, by: 4).map { bitmap[$0] })
                 evidence["pixelSHA256"] = fingerprint(pixels)
                 if pixels == mask && mask.contains(where: { $0 > 0 }) && item["loaded"] as? Bool == true {
-                    matches[files.joined(separator: ",")] = native
+                    let identity = Set(files).sorted().joined(separator: ",")
+                    if matches[identity] == nil { matches[identity] = native }
                 }
             }
             descriptors.append(evidence)
+        }
+        for candidate in candidates where tested.insert(candidate.fontName).inserted {
+            try compare(candidate, kerning: "auto")
+            try compare(candidate, kerning: "none")
         }
         let matched = matches.count == 1
         webRows.append(["pixelSHA256": fingerprint(mask), "width": w, "height": h, "advance": width,

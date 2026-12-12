@@ -139,12 +139,13 @@ function check(row,viewport) {
     const matches=new Set()
     for(const face of sample.candidates) {
       assert.equal(face.files.length,face.names.length)
+      if (face.kerning !== undefined) assert(['auto','none'].includes(face.kerning))
       assert(face.names.every(s=>typeof s==='string' && s.length))
       for(const id of face.files)if(id!=='unavailable')assert.match(id,hash)
       if(face.pixelSHA256!==undefined)assert.match(face.pixelSHA256,hash)
       if(sample.ink===true && sample.loaded===true && face.files.length && !face.files.includes('unavailable')
           && Math.abs(sample.advance-face.advance)<=1/64 && face.pixelSHA256===sample.pixelSHA256) {
-        matches.add(face.files.join(','))
+        matches.add([...new Set(face.files)].sort().join(','))
       }
     }
     assert.equal(sample.matched,matches.size===1)
