@@ -63,20 +63,25 @@ pub struct Host<'a> {
     pub images: Option<&'a domport_core::layout::ImageBackend>,
     pub scripting: bool,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+// A partial response can replace the initiating document before its
+// body fails. Keep the original network policy, never the old VM or grants.
+struct PageSource {
+    url: String,
+    headers: Headers,
+}
 enum Initiator {
     Host,
     History,
     PageQueue,
-    Retry { from_page: bool },
+    Retry(Option<Rc<PageSource>>),
 }
 struct FailedNavigation {
     input: Navigation,
     target: Option<EntryKey>,
-    from_page: bool,
+    source: Option<Rc<PageSource>>,
 }
 struct Pending {
-    from_page: bool,
+    source: Option<Rc<PageSource>>,
     id: RequestId,
     owner: DocumentPolicy,
     client: Client,
@@ -262,17 +267,14 @@ impl Controller {
         self.start(request, true)
     }
     pub fn retry(&mut self) -> PortResult<RequestId> {
-        let (input, from_page) = match &self.retry {
-            Some(failure) => {
-                let mut request = failure.input.clone();
-                if let Some(key) = &failure.target {
-                    request.action = self.history()?.resolve(key)?;
-                }
-                (request, failure.from_page)
-            }
-            None => (self.history()?.traversal(0)?, true),
+        let Some(failure) = &self.retry else {
+            return self.start(self.history()?.traversal(0)?, true);
         };
-        self.admit(input, Initiator::Retry { from_page })
+        let mut input = failure.input.clone();
+        if let Some(key) = &failure.target {
+            input.action = self.history()?.resolve(key)?;
+        }
+        self.admit(input, Initiator::Retry(failure.source.clone()))
     }
     fn observe_local_navigation(&mut self) -> PortResult<bool> {
         if !self
@@ -313,11 +315,7 @@ impl Controller {
         )
     }
     fn admit(&mut self, mut input: Navigation, initiator: Initiator) -> PortResult<RequestId> {
-        let from_page = match initiator {
-            Initiator::Host => false,
-            Initiator::History | Initiator::PageQueue => true,
-            Initiator::Retry { from_page } => from_page,
-        };
+        let queued = matches!(initiator, Initiator::PageQueue);
         self.observe_local_navigation()?;
         if self.events.len() > 256 {
             return Err(PortError::Quota);
@@ -330,7 +328,7 @@ impl Controller {
         let mut local = false;
         // Retrying a failed body always needs a new response, even when
         // pushState has since moved the cursor within the partial document.
-        if !matches!(initiator, Initiator::Retry { .. })
+        if !matches!(initiator, Initiator::Retry(_))
             && let Some(c) = &self.current
         {
             let owner = c.page.identity();
@@ -352,7 +350,7 @@ impl Controller {
             current.client.restore_history(history)?;
             // Discard only actions that predate admission. A hashchange
             // listener may enqueue another navigation during dispatch.
-            if initiator != Initiator::PageQueue {
+            if !queued {
                 current.client.supersede_queued_navigations();
             }
             current.url = input.url.to_string();
@@ -371,25 +369,28 @@ impl Controller {
             generation,
         };
         let settings = self.settings.as_ref().ok_or(PortError::Closed)?;
-        let source = if from_page {
-            history.current().unwrap_or(&input.url)
-        } else {
-            &input.url
+        let source = match initiator {
+            Initiator::Host => None,
+            Initiator::Retry(source) => source,
+            Initiator::History | Initiator::PageQueue => Some(Rc::new(PageSource {
+                url: history.current().ok_or(PortError::Closed)?.to_string(),
+                headers: self
+                    .current
+                    .as_ref()
+                    .ok_or(PortError::Closed)?
+                    .headers
+                    .clone(),
+            })),
         };
-        let policy = DocumentPolicy::web(owner, source.as_str(), &settings.account)?;
-        let headers = if from_page {
-            self.current
-                .as_ref()
-                .map_or_else(Vec::new, |v| v.headers.clone())
-        } else {
-            vec![]
-        };
-        let client = settings
-            .profile
-            .connect(policy.clone(), source.as_str(), headers)?;
+        let url = source
+            .as_ref()
+            .map_or_else(|| input.url.as_str(), |s| s.url.as_str());
+        let policy = DocumentPolicy::web(owner, url, &settings.account)?;
+        let headers = source.as_ref().map_or_else(Vec::new, |s| s.headers.clone());
+        let client = settings.profile.connect(policy.clone(), url, headers)?;
         let options = Options {
             form: input.form,
-            referrer_policy: if from_page {
+            referrer_policy: if source.is_some() {
                 String::new()
             } else {
                 "no-referrer".into()
@@ -408,16 +409,14 @@ impl Controller {
         client.start_with(input.resource(owner, id), options)?;
         // Supersede queued input only once validation and admission have
         // succeeded. A rejected host call leaves the page queue intact.
-        if initiator != Initiator::PageQueue
-            && let Some(current) = &self.current
-        {
+        if !queued && let Some(current) = &self.current {
             current.client.supersede_queued_navigations();
         }
         self.cancel(0)?;
         self.retry = None;
         self.notify(id, Kind::Start, input.url.to_string(), 0);
         self.pending = Some(Pending {
-            from_page,
+            source,
             id,
             owner: policy,
             client,
@@ -595,7 +594,7 @@ impl Controller {
                     self.retry = Some(FailedNavigation {
                         input: pending.input.clone(),
                         target: pending.target.clone(),
-                        from_page: pending.from_page,
+                        source: pending.source.clone(),
                     });
                     self.notify(pending.id, Kind::Failed, pending.input.url.to_string(), 0);
                     if pending.committed

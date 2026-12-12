@@ -74,8 +74,20 @@ export async function withServer(run, {holdNext=false}={}) {
           case '/slow':return setTimeout(()=>{if(!res.destroyed)page(html('Stale'))},900)
           case '/no-content':res.writeHead(204);return res.end()
           case '/download':res.writeHead(200,{'content-disposition':'attachment; filename="note.html"','content-type':'text/html'});return res.end(html('Download'))
+          case '/post-before':
+            res.setHeader('referrer-policy','origin')
+            return page(html('Send', '<form action="/interrupted-post" method="POST">'+
+              '<input type="hidden" name="order" value="27"><button id="post">Send</button></form>'))
           case '/interrupted':
           case '/interrupted-state':
+          case '/interrupted-post':
+            if(path==='/interrupted-post'){
+              const source='https://'+req.headers.host+'/'
+              if(row.method!=='POST'||row.body!=='order=27'||req.headers.referer!==source)
+                return page(html('Wrong initiating context'),409)
+              res.setHeader('content-security-policy',"form-action 'none'")
+              res.setHeader('referrer-policy','no-referrer')
+            }
             if(truncated.has(path))return page(html('Body recovered'))
             truncated.add(path)
             res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','content-length':4096})
