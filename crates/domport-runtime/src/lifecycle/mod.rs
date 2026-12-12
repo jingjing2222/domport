@@ -340,6 +340,7 @@ impl Page {
         let vm = self.vm()?;
         let mut progress = false;
         if !self.stream.replacement_pending() {
+            vm.set_task_clock(monotonic_ns, time)?;
             progress |= self.requests.receive(&self.realm, &self.graph, &vm)?;
             if !self.stream.replacement_pending() {
                 progress |= self.realm.client.pump_web(&vm)?;
@@ -477,7 +478,8 @@ impl Page {
         if persisted && !self.cacheable() {
             return Err(PortError::Busy);
         }
-        self.clock.advance(monotonic_ns)?;
+        let time = self.clock.advance(monotonic_ns)?;
+        self.stream.vm().set_task_clock(monotonic_ns, time)?;
         self.transition(false, persisted)?;
         for child in self.children.values_mut() {
             child.page.hide(persisted, monotonic_ns)?;
@@ -503,9 +505,10 @@ impl Page {
         if !self.clock.frozen {
             return Err(PortError::Stale);
         }
-        self.clock.advance(monotonic_ns)?;
+        let time = self.clock.advance(monotonic_ns)?;
         self.stream.vm().suspend(false)?;
         self.clock.frozen = false;
+        self.stream.vm().set_task_clock(monotonic_ns, time)?;
         self.transition(true, true)?;
         for child in self.children.values_mut() {
             child.page.restore(monotonic_ns)?;
@@ -542,8 +545,9 @@ impl Page {
         if self.stream.replacement_pending() {
             return Ok(false);
         }
-        self.refresh()?;
         let vm = self.vm()?;
+        vm.set_task_clock(monotonic_ns, time)?;
+        self.refresh()?;
         let has_body = vm.with_document(|doc| match doc.body() {
             Ok(_) => Ok(true),
             Err(PortError::NotFound) => Ok(false),

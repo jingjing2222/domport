@@ -1,6 +1,6 @@
 (function installStorage(service){
   'use strict'
-  const {call,absolute,encoded,decoded,parse,stringify}=service
+  const {call,absolute,encoded,decoded,parse,stringify,Blob,blobBytes}=service
   const later=fn=>setTimeout(fn,0)
   const k=(area,op,key,value,revision)=>call('kv',{area,op,key,value,revision})
   const exception=name=>new DOMException(name,name)
@@ -146,7 +146,7 @@
     const refs=new Map(),table=[]
     function encode(v){
       if(v===null||typeof v==='string'||typeof v==='boolean')return v
-      if(typeof v==='number')return Number.isFinite(v)?v:{n:String(v)}
+      if(typeof v==='number')return Object.is(v,-0)?{n:'-0'}:Number.isFinite(v)?v:{n:String(v)}
       if(typeof v==='bigint')return {big:String(v)}
       if(v===undefined)return {undefined:true}
       if(typeof v!=='object'||v instanceof EventTarget)throw exception('DataCloneError')
@@ -154,12 +154,17 @@
       const id=table.length
       refs.set(v,id);table.push(null)
       let tag,body
-      if(v instanceof Date){tag='date';body=v.toISOString()}
+      if(v instanceof Date){tag='date';body=Number.isNaN(v.getTime())?'Invalid Date':v.toISOString()}
+      else if(v instanceof Blob){tag='blob';body=[v.type,encoded(blobBytes(v))]}
       else if(v instanceof Map){tag='map';body=Array.from(v,([k,d])=>[encode(k),encode(d)])}
       else if(v instanceof Set){tag='set';body=Array.from(v,encode)}
       else if(v instanceof RegExp){tag='regexp';body=[v.source,v.flags]}
-      else if(ArrayBuffer.isView(v)||v instanceof ArrayBuffer){
-        tag='binary';body=[v.constructor.name,encoded(v instanceof ArrayBuffer?new Uint8Array(v):new Uint8Array(v.buffer,v.byteOffset,v.byteLength))]
+      else if(ArrayBuffer.isView(v)){
+        const name=v instanceof DataView?'DataView':typedName.call(v)
+        if(!Object.hasOwn(types,name))throw exception('DataCloneError')
+        tag='view';body=[name,encode(v.buffer),v.byteOffset,v.byteLength]
+      }else if(v instanceof ArrayBuffer){
+        tag='binary';body=['ArrayBuffer',encoded(new Uint8Array(v))]
       }else{
         if(typeof v.then==='function'||v instanceof WeakMap||v instanceof WeakSet)throw exception('DataCloneError')
         tag=Array.isArray(v)?'array':'object';body=Object.keys(v).map(key=>[key,encode(v[key])])
@@ -170,7 +175,9 @@
     const root=encode(value)
     return {root,table}
   }
-  const types={Uint8Array,Uint16Array,Uint32Array,Int8Array,Int16Array,Int32Array,Float32Array,Float64Array,Uint8ClampedArray,ArrayBuffer,DataView}
+  const types={Uint8Array,Uint16Array,Uint32Array,Int8Array,Int16Array,Int32Array,Float32Array,Float64Array,Uint8ClampedArray,ArrayBuffer,DataView,BigInt64Array,BigUint64Array}
+  if(typeof Float16Array==='function')types.Float16Array=Float16Array
+  const typedName=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype),Symbol.toStringTag).get
   function unpack(graph){
     const objects=graph.table.map(([tag,b,length])=>{
       switch(tag){
@@ -178,6 +185,7 @@
         case 'set':return new Set()
         case 'date':return new Date(b)
         case 'regexp':return new RegExp(...b)
+        case 'blob':return new Blob([decoded(b[1])],{type:b[0]})
         case 'binary':{
           const [name,bytes]=b,buffer=decoded(bytes).buffer
           if(!Object.hasOwn(types,name))throw exception('DataCloneError')
@@ -193,6 +201,13 @@
       if('big' in v)return BigInt(v.big)
       if('n' in v)return Number(v.n)
     }
+    // All backing stores must exist before constructing views and resolving references.
+    graph.table.forEach(([tag,b],i)=>{
+      if(tag!=='view')return
+      const [name,ref,offset,bytes]=b
+      if(!Object.hasOwn(types,name)||name==='ArrayBuffer')throw exception('DataCloneError')
+      objects[i]=new types[name](decode(ref),offset,bytes/(types[name].BYTES_PER_ELEMENT??1))
+    })
     graph.table.forEach(([tag,b],i)=>{
       const target=objects[i]
       if(tag==='map')for(const [key,value] of b)target.set(decode(key),decode(value))
@@ -270,15 +285,58 @@
     }
     commit(){if(!this._active)throw exception('InvalidStateError');this._active=false}
   }
+  const missing=Symbol()
+  function normalizePath(path,auto){
+    if(path==null)return null
+    const key=Array.isArray(path)?Array.from(path,String):String(path)
+    const valid=part=>part===''||part.split('.').every(id=>/^[$_\p{ID_Start}][$\u200c\u200d_\p{ID_Continue}]*$/u.test(id))
+    if(Array.isArray(key)?!key.every(valid):!valid(key))throw exception('SyntaxError')
+    if(auto&&(Array.isArray(key)||key===''))throw exception('InvalidAccessError')
+    return key
+  }
+  function extract(value,path){
+    if(Array.isArray(path)){
+      const keys=path.map(part=>extract(value,part))
+      return keys.includes(missing)?missing:keys
+    }
+    if(path==='')return value
+    for(const field of path.split('.')){
+      if(typeof value==='string'&&field==='length')value=value.length
+      else if(value!==null&&typeof value==='object'&&Object.hasOwn(value,field))value=value[field]
+      else return missing
+    }
+    return value
+  }
+  // Only walk own properties of the clone. A key path can contain "__proto__".
+  function injectionTarget(value,path){
+    const fields=path.split('.'),last=fields.pop()
+    for(const field of fields){
+      if(value===null||typeof value!=='object')throw exception('DataError')
+      if(!Object.hasOwn(value,field))Object.defineProperty(value,field,{value:{},enumerable:true,writable:true,configurable:true})
+      value=value[field]
+    }
+    if(value===null||typeof value!=='object')throw exception('DataError')
+    return key=>Object.defineProperty(value,last,{value:key,enumerable:true,writable:true,configurable:true})
+  }
   class IDBObjectStore {
     constructor(transaction,name){this.transaction=transaction;this.name=name}
-    get keyPath(){return this.transaction.db._schema.stores.find(x=>x.name===this.name).keyPath}
+    get keyPath(){
+      const path=this.transaction.db._schema.stores.find(x=>x.name===this.name).keyPath
+      return Array.isArray(path)?path.slice():path
+    }
     get autoIncrement(){return this.transaction.db._schema.stores.find(x=>x.name===this.name).auto}
     _put(value,key,add){
       const stored=pack(value)
-      if(this.keyPath!==null&&key!==undefined)throw exception('DataError')
-      if(this.keyPath!==null)key=unpack(stored)?.[this.keyPath]
-      if(key!==undefined)key=copyKey(key)
+      const path=this.keyPath
+      let copy,inject
+      if(path!==null){
+        if(key!==undefined)throw exception('DataError')
+        copy=unpack(stored)
+        const inline=extract(copy,path)
+        if(inline!==missing)key=copyKey(inline)
+        else if(this.autoIncrement)inject=injectionTarget(copy,path)
+        else throw exception('DataError')
+      }else if(key!==undefined)key=copyKey(key)
       else if(!this.autoIncrement)throw exception('DataError')
       return this.transaction._request(this,store=>{
         let data=stored
@@ -286,7 +344,7 @@
           if(store.next>2**53)throw exception('ConstraintError')
           key=store.next
           store.next=key===2**53?2**54:key+1
-          if(store.keyPath!==null){const copy=unpack(data);copy[store.keyPath]=key;data=pack(copy)}
+          if(inject){inject(key);data=pack(copy)}
         }
         const index=keyOf(key)
         if(add&&Object.hasOwn(store.rows,index))throw exception('ConstraintError')
@@ -330,7 +388,8 @@
       if(!this._upgrade)throw exception('InvalidStateError')
       name=String(name)
       if(this.objectStoreNames.contains(name))throw exception('ConstraintError')
-      this._schema.stores.push({name,keyPath:opts.keyPath??null,auto:!!opts.autoIncrement,next:1,rows:{}})
+      const auto=!!opts?.autoIncrement,keyPath=normalizePath(opts?.keyPath,auto)
+      this._schema.stores.push({name,keyPath,auto,next:1,rows:{}})
       this._upgrade.objectStoreNames=this.objectStoreNames
       return this._upgrade.objectStore(name)
     }
@@ -397,6 +456,8 @@
       status:entry.status,statusText:entry.statusText,headers:entry.headers
     })
     response.url=entry.source
+    response.redirected=entry.redirected??false
+    response.type=entry.type??'default'
     return response
   }
   async function snapshot(req,response){
@@ -405,6 +466,10 @@
     const names=(response.headers.get('vary')??'').split(',').map(v=>v.trim().toLowerCase()).filter(Boolean)
     if(names.includes('*'))throw new TypeError('Wildcard vary')
     return {url:normalize(req),source:response.url,status:response.status,statusText:response.statusText,
+      type:response.type,redirected:response.redirected,
+      request:{headers:[...req.headers],mode:req.mode==='navigate'?'same-origin':req.mode,
+        credentials:req.credentials,redirect:req.redirect,integrity:req.integrity,
+        referrerPolicy:req.referrerPolicy,cache:req.cache},
       vary:names.map(k=>[k,req.headers.get(k)]),headers:[...response.headers],
       body:response.body?encoded(await response.bytes()):null}
   }
@@ -418,7 +483,8 @@
     }
     async keys(input,opts){
       const req=input==null?null:requestFor(input)
-      return readCache(identities.get(this)).filter(e=>!req||matches(req,e,opts)).map(e=>new Request(e.url))
+      return readCache(identities.get(this)).filter(e=>!req||matches(req,e,opts)).map(e=>
+        new Request(e.url,e.request??{headers:e.vary.filter(([,value])=>value!==null)}))
     }
     async delete(input,opts){
       const name=identities.get(this),req=requestFor(input),old=readCache(name)
@@ -428,14 +494,15 @@
       return true
     }
     async put(input,response){
-      const name=identities.get(this),req=requestFor(input),entry=await snapshot(req,response)
+      const name=identities.get(this),req=new Request(input),entry=await snapshot(req,response)
       const remaining=readCache(name).filter(e=>!matches(req,e))
       k('caches','set',name,stringify([...remaining,entry]))
     }
     async add(input){return this.addAll([input])}
     async addAll(inputs){
       const settled=await Promise.allSettled(Array.from(inputs,async input=>{
-        const req=requestFor(input)
+        const req=new Request(input)
+        if(req.method!=='GET')throw new TypeError('Expected GET')
         const response=await fetch(req)
         if(!response.ok){await response.body?.cancel();throw new TypeError('Unsuccessful response')}
         return [req,await snapshot(req,response)]

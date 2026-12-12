@@ -256,6 +256,124 @@ fn bom_transport_meta_and_partial_crlf_have_stable_precedence() -> PortResult<()
 }
 
 #[test]
+fn sync_flush_drains_pending_output_before_the_peer_sends_more_input() -> PortResult<()> {
+    for (fill, budget) in [
+        (9_000, 512),
+        (24_000, 64 << 10),
+        (32_768, 3071),
+        (98_733, 1024),
+    ] {
+        let page = format!(
+            "<!doctype html><meta charset=utf-8><!--{}--><script>globalThis.ran=1</script>",
+            "v".repeat(fill)
+        );
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+        let mut zlib = ZlibEncoder::new(Vec::new(), Compression::fast());
+        for target in [&mut gzip as &mut dyn Write, &mut zlib] {
+            target.write_all(page.as_bytes()).unwrap();
+            target.flush().unwrap();
+        }
+        let gzip_at = gzip.get_ref().len();
+        let zlib_at = zlib.get_ref().len();
+        let gz = gzip.finish().unwrap();
+        let deflated = zlib.finish().unwrap();
+        let mut chain = brotli::CompressorWriter::new(Vec::new(), 4096, 4, 18);
+        chain.write_all(&gz[..gzip_at]).unwrap();
+        chain.flush().unwrap();
+        let br_at = chain.get_ref().len();
+        chain.write_all(&gz[gzip_at..]).unwrap();
+        for (coding_name, encoded, at) in [
+            ("gzip", gz, gzip_at),
+            ("deflate", deflated, zlib_at),
+            ("gzip, br", chain.into_inner(), br_at),
+        ] {
+            let limits = Limits {
+                bytes_per_turn: budget,
+                ..Default::default()
+            };
+            let (mut stream, policy) = job(coding(coding_name), limits)?;
+            feed(&mut stream, &encoded[..at])?;
+            assert_eq!(
+                stream.stats().decoded_bytes,
+                page.len(),
+                "{coding_name} {fill} budget {budget}"
+            );
+            assert!(!stream.stats().source_ended);
+            assert_eq!(stream.vm().eval::<i32>("ran")?, 1);
+            feed(&mut stream, &encoded[at..])?;
+            finish(&mut stream)?;
+            assert_eq!(policy.inline.get(), 1);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn each_sync_flush_starts_at_the_correct_compression_window_position() -> PortResult<()> {
+    // The first member and first flush deliberately misalign the next
+    // refill. No compressed tail or network End is sent until script runs.
+    let prefix = b"<!doctype html><meta charset=utf-8>";
+    let html = format!(
+        "<!--{}--><script>globalThis.readyAt=document.readyState</script>",
+        "z".repeat(45_000)
+    );
+    for encoding in ["gzip", "deflate", "members"] {
+        let mut zlib = ZlibEncoder::new(Vec::new(), Compression::fast());
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        let (mut stream, _) = job(
+            coding(if encoding == "members" {
+                "gzip"
+            } else {
+                encoding
+            }),
+            Limits {
+                bytes_per_turn: 1024,
+                ..Default::default()
+            },
+        )?;
+        if encoding == "members" {
+            feed(&mut stream, &gzip(prefix))?;
+        }
+        let first = if encoding == "members" {
+            b"<".as_slice()
+        } else {
+            prefix
+        };
+        let second = if encoding == "members" {
+            &html[1..]
+        } else {
+            &html
+        };
+        for segment in [first, second.as_bytes()] {
+            let data = if encoding == "deflate" {
+                zlib.write_all(segment).unwrap();
+                zlib.flush().unwrap();
+                std::mem::take(zlib.get_mut())
+            } else {
+                gz.write_all(segment).unwrap();
+                gz.flush().unwrap();
+                std::mem::take(gz.get_mut())
+            };
+            feed(&mut stream, &data)?;
+        }
+        assert_eq!(
+            stream.stats().decoded_bytes,
+            prefix.len() + html.len(),
+            "{encoding}"
+        );
+        assert_eq!(stream.vm().eval::<String>("readyAt")?, "loading");
+        let tail = if encoding == "deflate" {
+            zlib.finish().unwrap()
+        } else {
+            gz.finish().unwrap()
+        };
+        feed(&mut stream, &tail)?;
+        finish(&mut stream)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn sync_flush_executes_once_before_eof_then_cancels_every_late_delivery() -> PortResult<()> {
     let head = br#"<!doctype html><meta charset=utf-8><div id=box style="width:123px"></div>
         <script>
@@ -440,6 +558,32 @@ fn nested_exceptions_restore_current_script_and_do_not_repeat_execution() -> Por
     assert_eq!(policy.exceptions.borrow().len(), 2);
     assert!(policy.exceptions.borrow()[0].contains("inside"));
     assert!(policy.exceptions.borrow()[1].contains("outside"));
+    Ok(())
+}
+
+#[test]
+fn nested_open_retires_the_unparsed_write_before_a_second_script_can_run() -> PortResult<()> {
+    let (mut stream, policy) = job(vec![], Limits::default())?;
+    let data = br#"<!doctype html><script>
+      const replace='document.open();document.write("<p id=fresh>new document</p>");document.close()'
+      const stale='document.open();document.write("<p id=stale>retired script</p>");document.close()'
+      document.write('<script>'+replace+'<\/script><script>'+stale+'<\/script>')
+    </script><script src="unreachable"></script>"#;
+    stream.offer(ID, REQUEST, data)?;
+    assert!(matches!(ready(&mut stream)?, Progress::Replaced { .. }));
+    assert_eq!(ready(&mut stream)?, Progress::Complete);
+    assert_eq!(
+        policy.nested.get(),
+        1,
+        "no second policy consultation after document.open"
+    );
+    assert_eq!(policy.opened.get(), 1);
+    assert!(policy.requested.borrow().is_empty());
+    assert!(
+        stream.vm().eval::<bool>(
+            "!!document.getElementById('fresh') && !document.getElementById('stale')"
+        )?
+    );
     Ok(())
 }
 

@@ -128,8 +128,66 @@ impl Bucket {
         changes: &[(String, Option<Vec<u8>>)],
         clear: bool,
     ) -> PortResult<u64> {
+        self.apply_checked(revision, changes, clear, None)
+    }
+    // Keep a separate invalidation counter. Two concurrent GETs may both
+    // populate the cache, but neither may repopulate it after a mutation.
+    fn http_epoch_key(&self) -> String {
+        format!("invalidated:{}", self.id)
+    }
+    fn read_epoch(&self, db: &Connection) -> PortResult<u64> {
+        sql(db
+            .query_row(
+                "SELECT revision FROM dp_generation WHERE bucket=?",
+                [self.http_epoch_key()],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional())
+        .and_then(|v| v.unwrap_or_default().try_into().map_err(|_| PortError::Io))
+    }
+    pub(crate) fn http_epoch(&self) -> PortResult<u64> {
+        let db = self.db.0.try_borrow().map_err(|_| PortError::Busy)?;
+        self.read_epoch(&db)
+    }
+    pub(crate) fn invalidate_http(&self, prefixes: &[String]) -> PortResult<()> {
         let mut db = self.db.0.try_borrow_mut().map_err(|_| PortError::Busy)?;
         let tx = sql(db.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        for prefix in prefixes {
+            // The prefix is a hex digest plus ':', never an SQL wildcard.
+            sql(tx.execute(
+                "DELETE FROM dp_values WHERE bucket=? AND key GLOB ?",
+                params![self.id, format!("{prefix}*")],
+            ))?;
+        }
+        sql(tx.execute(
+            "INSERT INTO dp_generation(bucket,revision) VALUES(?,1)
+            ON CONFLICT(bucket) DO UPDATE SET revision=revision+1",
+            [self.http_epoch_key()],
+        ))?;
+        sql(tx.commit())
+    }
+    pub(crate) fn apply_http(
+        &self,
+        epoch: u64,
+        changes: &[(String, Option<Vec<u8>>)],
+    ) -> PortResult<()> {
+        self.apply_checked(None, changes, false, Some(epoch))
+            .map(drop)
+    }
+    fn apply_checked(
+        &self,
+        revision: Option<u64>,
+        changes: &[(String, Option<Vec<u8>>)],
+        clear: bool,
+        epoch: Option<u64>,
+    ) -> PortResult<u64> {
+        let mut db = self.db.0.try_borrow_mut().map_err(|_| PortError::Busy)?;
+        let tx = sql(db.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        if let Some(epoch) = epoch
+            && self.read_epoch(&tx)? != epoch
+        {
+            return Err(PortError::Stale);
+        }
         let previous: i64 = sql(tx
             .query_row(
                 "SELECT revision FROM dp_generation WHERE bucket=?",

@@ -25,6 +25,7 @@ pub(crate) struct State {
     modules: modules::Sources,
     resources: crate::policy::Budget,
     now: Cell<u64>,
+    host_offset: Cell<u64>,
     jobs: Rc<Cell<usize>>,
 }
 
@@ -46,6 +47,7 @@ impl State {
             modules,
             resources,
             now: Cell::new(0),
+            host_offset: Cell::new(0),
             jobs,
         }
     }
@@ -154,6 +156,20 @@ impl<D: DocumentPort + 'static> Vm<D> {
         Ok(monotonic_ns as f64 / 1e6)
     }
 
+    /// Parser and network callbacks register timers in document time. Only
+    /// host deadlines include the uptime before creation and while frozen.
+    /// Updating the clock must never dispatch queued tasks.
+    pub(crate) fn set_task_clock(&self, host_ns: u64, elapsed_ns: u64) -> PortResult<()> {
+        let offset = host_ns.checked_sub(elapsed_ns).ok_or(PortError::Invalid)?;
+        let changed = self.web.now.get() != elapsed_ns;
+        let time = self.advance(elapsed_ns)?;
+        self.web.host_offset.set(offset);
+        if !changed {
+            return Ok(());
+        }
+        self.turn(|ctx| call(ctx, "setTaskClock", (time,)))
+    }
+
     /// A single task and its complete microtask checkpoint. The caller can
     /// interleave other event sources without draining recursive timer chains.
     pub fn run_one_task(&self, monotonic_ns: u64) -> PortResult<bool> {
@@ -171,9 +187,16 @@ impl<D: DocumentPort + 'static> Vm<D> {
         Ok(count)
     }
 
+    /// Return a deadline on the host's monotonic clock. A restored realm
+    /// resumes with its full remaining delay, even after a long suspension.
     pub fn next_timer_ns(&self) -> PortResult<Option<u64>> {
         let due: Option<f64> = self.turn(|ctx| call(ctx, "nextTimer", ()))?;
-        Ok(due.map(|ms| (ms * 1e6).ceil() as u64))
+        Ok(due.map(|ms| {
+            self.web
+                .host_offset
+                .get()
+                .saturating_add((ms * 1e6).ceil() as u64)
+        }))
     }
 
     /// Snapshot a rendering opportunity once, then run each still-live

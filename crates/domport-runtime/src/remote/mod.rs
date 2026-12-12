@@ -300,7 +300,36 @@ impl Controller {
         };
         self.start(input, true)
     }
+    fn observe_local_navigation(&mut self) -> PortResult<bool> {
+        if !self
+            .current
+            .as_ref()
+            .is_some_and(|doc| doc.client.take_local_navigation())
+        {
+            return Ok(false);
+        }
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|request| !request.committed)
+        {
+            self.cancel(0)?;
+        }
+        let request = self.request_id()?;
+        let current = self.current.as_mut().ok_or(PortError::Closed)?;
+        let href = current
+            .client
+            .history()?
+            .current()
+            .ok_or(PortError::Closed)?
+            .to_string();
+        current.url = href.clone();
+        self.retry = None;
+        self.notify(request, Kind::Fragment, href, 0);
+        Ok(true)
+    }
     pub fn start(&mut self, mut input: Navigation, from_page: bool) -> PortResult<RequestId> {
+        self.observe_local_navigation()?;
         if self.events.len() > 256 {
             return Err(PortError::Quota);
         }
@@ -516,11 +545,28 @@ impl Controller {
             ResponsePart::Failed(_) | ResponsePart::Cancelled => Err(PortError::Io),
         }
     }
+    fn dispatch_page_navigation(&mut self) -> PortResult<bool> {
+        if self.observe_local_navigation()? {
+            return Ok(true);
+        }
+        if let Some(doc) = &self.current
+            && let Some(nav) = doc.client.take_navigation()?
+        {
+            self.start(nav, true)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
     fn advance(
         &mut self,
         viewport: Viewport,
         text: Option<&NativeTextBackend>,
     ) -> PortResult<bool> {
+        // Drain a native click before polling the former request, even if
+        // its response head became available while the event was dispatched.
+        if self.dispatch_page_navigation()? {
+            return Ok(true);
+        }
         let mut work = false;
         if let Some(resume) = self.restoring.take() {
             self.restore_previous(resume, viewport)?;
@@ -570,10 +616,11 @@ impl Controller {
                 self.notify(request, Kind::Commit, url, status);
                 return Ok(true);
             }
-            if let Some(nav) = doc.client.take_navigation()? {
-                self.start(nav, true)?;
-                return Ok(true);
-            }
+        }
+        if self.dispatch_page_navigation()? {
+            return Ok(true);
+        }
+        if let Some(doc) = &mut self.current {
             let href = doc
                 .client
                 .history()?

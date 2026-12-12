@@ -105,9 +105,13 @@ struct RemoteNavigation {
         else if raw.active != 0 { wake = Date(timeIntervalSinceNow: 1.0 / 60) }
         guard raw.kind != 0 else { return (DP_OK, nil) }
         guard let kind = DomportNavigation.Kind(rawValue: raw.kind) else { return (DP_INVALID, nil) }
-        if kind == .start { activeRequest = raw.request }
-        if let request = activeRequest, request != raw.request { return (DP_OK, nil) }
-        if kind != .start && kind != .commit { activeRequest = nil }
+        // The live page can traverse locally while its response body is
+        // still arriving. A fragment has its own ID and leaves that stream live.
+        if kind != .fragment {
+            if kind == .start { activeRequest = raw.request }
+            if let request = activeRequest, request != raw.request { return (DP_OK, nil) }
+            if kind != .start && kind != .commit { activeRequest = nil }
+        }
         return (DP_OK, DomportNavigation(request: raw.request, generation: raw.generation, kind: kind,
                                          httpStatus: Int(raw.http_status), url: url,
                                          park: views.park, restore: views.restore))

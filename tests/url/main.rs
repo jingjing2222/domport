@@ -94,6 +94,170 @@ impl Run {
     }
 }
 
+fn owners_and_traversal(site: &Site) -> PortResult<()> {
+    let url = |path: &str| format!("{}{}", site.base_url, path);
+    for scripting in [true, false] {
+        let profile = Profile::new(Database::memory()?, "owners")?.with_root(site.ca.as_bytes())?;
+        let mut run = Run {
+            surface: Surface::new(
+                19,
+                Viewport {
+                    width: 360.,
+                    height: 640.,
+                    scale: 2.,
+                },
+            )?,
+            epoch: Instant::now(),
+            trace: vec![],
+            commits: vec![],
+        };
+        run.surface.configure_remote(Settings {
+            profile,
+            account: "owners".into(),
+            scripting,
+        })?;
+        run.surface.load_url(&url("/owners"))?;
+        run.until(Kind::Complete)?;
+        let vm = run.surface.vm()?;
+        // Test code activates through the same default action as a native input.
+        vm.eval::<()>("document.getElementById('invalid').click()")?;
+        run.idle(Duration::from_millis(35))?;
+        assert!(vm.eval::<bool>(r#"(() => {
+            const form=document.getElementById('primary')
+            for(const [submitter, expected] of [[document.getElementById('foreign'),'NotFoundError'],[form,'TypeError']]){
+               try { form.requestSubmit(submitter); return false } catch (e) { if (e.name !== expected) return false }
+            }
+            return true
+        })()"#)?);
+        run.idle(Duration::from_millis(35))?;
+        vm.eval::<()>("document.getElementById('outside').click()")?;
+        let done = run.until(Kind::Complete)?;
+        assert_eq!((done.url, done.http_status), (url("/owned"), 200));
+    }
+    let mut run = Run {
+        surface: Surface::new(
+            20,
+            Viewport {
+                width: 360.,
+                height: 640.,
+                scale: 2.,
+            },
+        )?,
+        epoch: Instant::now(),
+        trace: vec![],
+        commits: vec![],
+    };
+    run.surface.configure_remote(Settings {
+        profile: Profile::new(Database::memory()?, "tail")?.with_root(site.ca.as_bytes())?,
+        account: "tail".into(),
+        scripting: true,
+    })?;
+    let first = run.surface.load_url(&url("/held"))?;
+    let document = run.until(Kind::Commit)?.generation;
+    let hash = run.surface.load_url(&url("/held#marker"))?;
+    let event = run.until(Kind::Fragment)?;
+    assert_eq!(
+        (event.request, event.generation, event.url),
+        (hash, document, url("/held#marker"))
+    );
+    let back = run.surface.traverse(-1)?;
+    let event = run.until(Kind::Fragment)?;
+    assert_eq!(
+        (event.request, event.generation, event.url),
+        (back, document, url("/held"))
+    );
+    let done = run.until(Kind::Complete)?;
+    assert_eq!(
+        (done.request, done.generation, done.url),
+        (first, document, url("/held"))
+    );
+    assert_eq!(run.commits.len(), 1);
+    run.idle(Duration::from_millis(35))
+}
+
+fn provisional_click_and_clock(site: &Site) -> PortResult<()> {
+    let url = |path: &str| format!("{}{}", site.base_url, path);
+    let mut run = Run {
+        surface: Surface::new(
+            23,
+            Viewport {
+                width: 360.,
+                height: 640.,
+                scale: 2.,
+            },
+        )?,
+        epoch: Instant::now(),
+        trace: vec![],
+        commits: vec![],
+    };
+    run.surface.configure_remote(Settings {
+        profile: Profile::new(Database::memory()?, "provisional")?.with_root(site.ca.as_bytes())?,
+        account: "reader".into(),
+        scripting: true,
+    })?;
+    run.surface.load_url(&url("/folder/home"))?;
+    let home = run.until(Kind::Complete)?;
+    let vm = run.surface.vm()?;
+    let first = run.surface.load_url(&url("/slow"))?;
+    assert_eq!(run.until(Kind::Start)?.request, first);
+    vm.eval::<()>("document.getElementById('fragment').click()")?;
+    assert_eq!(run.until(Kind::Cancelled)?.request, first);
+    let fragment = run.until(Kind::Fragment)?;
+    assert_eq!(fragment.generation, home.generation);
+    assert_eq!(fragment.url, url("/folder/home#marker"));
+    run.idle(Duration::from_millis(950))?;
+    assert_eq!(run.commits.len(), 1);
+
+    // Queue a new page activation only after the superseded response head
+    // is ready. The next pump must observe the newer page request first.
+    let stale = run.surface.load_url(&url("/slow"))?;
+    assert_eq!(run.until(Kind::Start)?.request, stale);
+    thread::sleep(Duration::from_millis(1100));
+    vm.eval::<()>("document.getElementById('link').click()")?;
+    assert_eq!(run.until(Kind::Cancelled)?.request, stale);
+    assert_eq!(run.until(Kind::Complete)?.url, url("/folder/next"));
+    assert_eq!(run.commits.len(), 2, "stale response replaced current page");
+    run.surface.traverse(-1)?;
+    let restored = run.until(Kind::Complete)?;
+    assert_eq!(restored.url, url("/folder/home#marker"));
+    let vm = run.surface.vm()?;
+
+    // pushState changes the reported location without navigating away from
+    // the page. It must not abort the in-progress network navigation.
+    let second = run.surface.load_url(&url("/slow"))?;
+    assert_eq!(run.until(Kind::Start)?.request, second);
+    vm.eval::<()>("history.pushState({},'', '#state')")?;
+    assert_eq!(run.until(Kind::Fragment)?.generation, restored.generation);
+    assert_eq!(run.until(Kind::Complete)?.request, second);
+
+    // Mobile callers pass process-independent uptime. A ten second timer in
+    // the first response script must not be due on its registration turn.
+    run.surface.load_url(&url("/timer"))?;
+    let base = 1_234_000_000_000_000u64;
+    let start = Instant::now();
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(6));
+        let signal = run
+            .surface
+            .remote_step(base + start.elapsed().as_nanos() as u64)?;
+        if signal.kind == Kind::Complete {
+            break;
+        }
+        if !signal.work {
+            thread::sleep(Duration::from_millis(2))
+        }
+    }
+    let vm = run.surface.vm()?;
+    assert!(!vm.eval::<bool>("fired")?);
+    let due = vm.next_timer_ns()?.expect("pending response timer");
+    assert!(due >= base + 10_000_000_000);
+    run.surface.remote_step(due - 1)?;
+    assert!(!vm.eval::<bool>("fired")?);
+    run.surface.remote_step(due)?;
+    assert!(vm.eval::<bool>("fired")?);
+    Ok(())
+}
+
 fn exercise(site: &Site) -> PortResult<()> {
     let profile =
         Profile::new(Database::memory()?, "profile-one")?.with_root(site.ca.as_bytes())?;
@@ -259,7 +423,12 @@ fn real_navigation_and_authority() {
     BufReader::new(server.stdout.take().unwrap())
         .read_line(&mut line)
         .unwrap();
-    let result = std::panic::catch_unwind(|| exercise(&serde_json::from_str(&line).unwrap()));
+    let result = std::panic::catch_unwind(|| {
+        let site = serde_json::from_str(&line).unwrap();
+        provisional_click_and_clock(&site)?;
+        owners_and_traversal(&site)?;
+        exercise(&site)
+    });
     drop(server.stdin.take());
     assert!(server.wait().unwrap().success());
     result.unwrap().unwrap();
