@@ -48,7 +48,17 @@ public enum DomportText {
                 return DP_INVALID
             }
         })
-        return dp_set_text_backend(handle, backend)
+        let status = dp_set_text_backend(handle, backend)
+        guard status == DP_OK else { return status }
+        let fonts = DpWebFonts(context: nil, install: { _, scope, family, bytes in
+            guard let name = family.data, let input = bytes.data,
+                  family.len <= 4096, bytes.len <= (8 << 20),
+                  let value = String(bytes: UnsafeBufferPointer(start: name, count: family.len), encoding: .utf8)
+                else { return DP_INVALID }
+            return DomportWebFonts.install(scope: scope, family: value, data: Data(bytes: input, count: bytes.len))
+                ? Int32(DP_OK) : DP_INVALID
+        }, release: { _, scope in DomportWebFonts.release(scope: scope) })
+        return dp_set_web_fonts(handle, fonts)
     }
     #endif
 

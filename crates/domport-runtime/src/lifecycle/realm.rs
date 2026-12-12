@@ -5,7 +5,7 @@ use messages::Endpoint;
 
 pub type AssetHandler = dyn Fn(DocumentId, u32, &Asset, &[u8]) -> PortResult<()>;
 #[derive(Clone)]
-pub(super) struct AssetHandlers {
+pub struct AssetHandlers {
     pub install: Rc<AssetHandler>,
     pub release: Rc<dyn Fn(u32)>,
 }
@@ -150,6 +150,9 @@ impl ScriptPolicy for Realm {
         let client = self
             .client
             .fork(policy.clone(), url, self.headers.clone())?;
+        let mut history = self.client.history()?;
+        history.replace_document(old, id)?;
+        client.restore_history(history)?;
         let realm = Rc::new(Realm {
             fonts: fonts::Fonts::new()?,
             retired: Default::default(),

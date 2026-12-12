@@ -2,6 +2,7 @@
 //! distinct lifetime from both the visible page and the next admitted realm.
 //! The UI never drives parsing and a failed candidate never revokes a page.
 mod page;
+mod restoration;
 use crate::{
     contract::*,
     navigation::{Action, History, Navigation},
@@ -12,6 +13,7 @@ use crate::{
 };
 use domport_core::{dom::Document, text::NativeTextBackend};
 pub use page::Page;
+pub use restoration::CachedViews;
 use std::{
     cell::Cell,
     collections::VecDeque,
@@ -41,6 +43,7 @@ pub struct Observation {
     pub url: String,
     pub active: bool,
     pub work: bool,
+    pub views: CachedViews,
 }
 pub struct Settings {
     pub profile: Profile,
@@ -61,6 +64,9 @@ pub struct Host<'a> {
     pub text: Option<&'a NativeTextBackend>,
     pub generations: Rc<Cell<Generation>>,
     pub scripting: bool,
+    pub images: Option<&'a domport_core::layout::ImageBackend>,
+    pub assets: Option<crate::lifecycle::AssetHandlers>,
+    pub native_scroll: bool,
 }
 struct Pending {
     id: RequestId,
@@ -84,6 +90,7 @@ struct Committed {
     status: u16,
     url: String,
     complete: bool,
+    eligible: bool,
     dispose: Vec<Box<dyn FnOnce()>>,
 }
 impl Drop for Committed {
@@ -96,6 +103,11 @@ impl Drop for Committed {
     }
 }
 pub(crate) struct Controller {
+    pub(crate) images: Option<domport_core::layout::ImageBackend>,
+    pub(crate) assets: Option<crate::lifecycle::AssetHandlers>,
+    parked: Option<Committed>,
+    restoring: Option<restoration::Resume>,
+    pub(crate) cache_enabled: bool,
     surface: SurfaceId,
     next_request: RequestId,
     generations: Rc<Cell<Generation>>,
@@ -134,6 +146,11 @@ fn displayable(headers: &Headers) -> bool {
 impl Controller {
     pub fn new(surface: SurfaceId) -> Self {
         Self {
+            images: None,
+            assets: None,
+            parked: None,
+            restoring: None,
+            cache_enabled: false,
             surface,
             next_request: 1,
             generations: Rc::new(Cell::new(0)),
@@ -146,7 +163,7 @@ impl Controller {
         }
     }
     pub fn configure(&mut self, settings: Settings) -> PortResult<()> {
-        if self.pending.is_some() {
+        if self.pending.is_some() || self.restoring.is_some() {
             return Err(PortError::Busy);
         }
         if self.current.is_some()
@@ -156,6 +173,12 @@ impl Controller {
                 .is_some_and(|old| old.account != settings.account)
         {
             return Err(PortError::Denied);
+        }
+        // Profiles may have different trust anchors or storage even when
+        // their account labels match. Never move cached pages across them.
+        self.parked = None;
+        if let Some(current) = &mut self.current {
+            current.eligible = false;
         }
         self.settings = Some(settings);
         Ok(())
@@ -184,7 +207,7 @@ impl Controller {
         self.page().ok_or(PortError::Closed)?.vm()
     }
     pub fn generation(&self) -> Generation {
-        self.page().map_or(0, |v| v.identity().generation)
+        self.page().map_or(0, Page::presentation)
     }
     pub fn url(&self) -> Option<String> {
         let doc = self.current.as_ref()?;
@@ -200,6 +223,8 @@ impl Controller {
     }
     pub fn retire(&mut self) {
         self.pending = None;
+        self.restoring = None;
+        self.parked = None;
         self.events.clear();
         self.retry = None;
         if let Some(mut prior) = self.current.take() {
@@ -215,6 +240,7 @@ impl Controller {
             url,
             active: false,
             work: false,
+            views: Default::default(),
         });
     }
     fn history(&self) -> PortResult<History> {
@@ -224,6 +250,15 @@ impl Controller {
             .unwrap_or_else(|| Ok(History::default()))
     }
     pub fn cancel(&mut self, id: RequestId) -> PortResult<()> {
+        if self
+            .restoring
+            .as_ref()
+            .is_some_and(|r| id == 0 || r.request == id)
+        {
+            let discarded = self.restoring.take().unwrap();
+            self.notify(discarded.request, Kind::Cancelled, discarded.url, 0);
+            return Ok(());
+        }
         if id != 0 && self.pending.as_ref().is_none_or(|r| r.id != id) {
             return Err(PortError::Stale);
         }
@@ -284,6 +319,14 @@ impl Controller {
             )?;
             self.notify(id, Kind::Fragment, input.url.to_string(), 0);
             self.retry = None;
+            return Ok(id);
+        }
+        if self.restoring.is_some() {
+            self.cancel(0)?
+        }
+        if let Action::Traverse(delta) = input.action
+            && self.queue_restore(id, delta, &mut history, &input)?
+        {
             return Ok(id);
         }
         let generation = self.generation_id()?;
@@ -373,6 +416,9 @@ impl Controller {
         let host = Host {
             viewport,
             text,
+            images: self.images.as_ref(),
+            assets: self.assets.clone(),
+            native_scroll: false,
             generations: self.generations.clone(),
             scripting: settings.scripting,
         };
@@ -384,9 +430,11 @@ impl Controller {
             pending.id,
             host,
         )?;
-        if let Some(mut previous) = self.current.take() {
-            previous.page.hide(self.now)
-        }
+        let park = self.leave_current(matches!(
+            effective.action,
+            Action::Push | Action::Traverse(_)
+        ));
+        let eligible = restoration::eligible(&headers, status, &effective);
         self.current = Some(Committed {
             page,
             headers,
@@ -395,11 +443,13 @@ impl Controller {
             status,
             url: url.clone(),
             complete: false,
+            eligible,
             dispose: vec![],
         });
         pending.input = effective;
         pending.committed = true;
         self.notify(pending.id, Kind::Commit, url, status);
+        self.events.back_mut().unwrap().views.park = park;
         Ok(true)
     }
     fn receive(
@@ -455,6 +505,10 @@ impl Controller {
         text: Option<&NativeTextBackend>,
     ) -> PortResult<bool> {
         let mut work = false;
+        if let Some(resume) = self.restoring.take() {
+            self.restore_previous(resume, viewport)?;
+            return Ok(true);
+        }
         if let Some(mut pending) = self.pending.take() {
             match self.receive(&mut pending, viewport, text) {
                 Ok((keep, progress)) => {
@@ -478,7 +532,25 @@ impl Controller {
             return Ok(true);
         }
         if let Some(doc) = &mut self.current {
+            let before = doc.page.identity();
             work |= doc.page.pump(self.now)?;
+            if doc.page.identity() != before {
+                // document.open retired the old client and parser. Old
+                // navigation bytes can no longer be offered to this owner.
+                self.pending = None;
+                doc.client = doc.page.active_client();
+                doc.complete = false;
+                doc.eligible = false;
+                let request = doc.request;
+                let url = doc.url.clone();
+                let status = doc.status;
+                for dispose in doc.dispose.drain(..).rev() {
+                    let _ = catch_unwind(AssertUnwindSafe(dispose));
+                }
+                self.parked = None;
+                self.notify(request, Kind::Commit, url, status);
+                return Ok(true);
+            }
             if let Some(nav) = doc.client.take_navigation()? {
                 self.start(nav, true)?;
                 return Ok(true);
@@ -524,9 +596,13 @@ impl Controller {
             url: String::new(),
             active: false,
             work: false,
+            views: Default::default(),
         });
-        event.active = self.pending.is_some() || self.current.is_some() || !self.events.is_empty();
-        event.work = progress || !self.events.is_empty();
+        event.active = self.pending.is_some()
+            || self.current.is_some()
+            || !self.events.is_empty()
+            || self.restoring.is_some();
+        event.work = progress || !self.events.is_empty() || self.restoring.is_some();
         Ok(event)
     }
 }

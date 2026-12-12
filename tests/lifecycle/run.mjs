@@ -24,16 +24,20 @@ assert(isAbsolute(out) && !existsSync(out))
 const work = mkdtempSync(join(tmpdir(), 'domport-lifecycle-'))
 const events = join(work, 'http.jsonl')
 const assets = join(work, 'assets')
-const phases = ['Before EOF', 'Interactive', 'Ready', 'Styled first']
+const phases = ['Before EOF', 'Interactive', 'Ready', 'Styled first', 'Restored']
 const save = (name, value) => writeFileSync(join(out, name), value)
 const json = (name, value) => save(name, JSON.stringify(value, null, 2) + '\n')
 
 function verify(frames) {
   assert.deepEqual(frames.map(f => f.phase), phases)
-  const [first, second, ready, css] = frames
+  const [first, second, ready, css, restored] = frames
   assert(first.generation > 0 && first.generation === second.generation && first.generation === ready.generation)
   assert(first.revision > 0 && first.revision < second.revision && second.revision < ready.revision)
   assert(css.generation > first.generation && css.revision > 0)
+  assert(restored.generation > css.generation && restored.revision > ready.revision)
+  assert.equal(restored.created, ready.created)
+  assert.equal(restored.images, 2)
+  assert.equal(platform === 'ios' ? restored.font : restored.advance, platform === 'ios' ? ready.font : ready.advance)
   assert.equal(first.images, 1)
   assert.equal(ready.images, 2)
   if (platform === 'ios') {

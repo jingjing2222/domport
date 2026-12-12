@@ -41,6 +41,20 @@ DpStatus dp_retry(DpHandle handle, uint64_t *request);
  * the host before any batch for that generation. When url.token is nonzero,
  * copy its UTF-8 bytes and return the lease via dp_release_buffer. */
 DpStatus dp_remote_step(DpHandle handle, uint64_t monotonic_ns, DpRemoteEvent *event);
+
+/* Optional one-entry native back/forward cache. Once negotiated, always
+ * step this surface through the same entry point. On a COMMIT, take the
+ * previously parked hierarchy if its generation equals restore. Then park
+ * the outgoing hierarchy if its generation equals park. Zero means discard
+ * or start fresh, respectively. All other events carry zero in both fields.
+ * Old inputs are stale. Reattach under the event's new generation before
+ * processing a diff. The two output buffers must be separate. */
+typedef struct DpCachedViews {
+    uint64_t park;
+    uint64_t restore;
+} DpCachedViews;
+DpStatus dp_remote_step_with_cache(DpHandle handle, uint64_t monotonic_ns,
+                                   DpRemoteEvent *event, DpCachedViews *views);
 #ifdef __cplusplus
 }
 #endif

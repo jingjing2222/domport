@@ -72,7 +72,7 @@ final class RuntimePlaygroundController: UIViewController {
         let line = all.compactMap { $0 as? UILabel }.first { $0.text == "IIII" }
         let images = all.compactMap { ($0 as? UIImageView)?.image?.cgImage }
             .filter { $0.width == 24 && $0.height == 12 }
-        let names = ["Before EOF", "Interactive", "Ready", "Styled first"]
+        let names = ["Before EOF", "Interactive", "Ready", "Styled first", "Restored"]
         guard names.contains(title) else { fail("unexpected button " + title); return }
         if title == "Styled first" {
             guard oldGeneration != host.generation, button !== original,
@@ -81,11 +81,12 @@ final class RuntimePlaygroundController: UIViewController {
         } else {
             if original == nil { original = button; oldGeneration = host.generation }
             if originalText == nil { originalText = line }
-            guard original === button, oldGeneration == host.generation,
+            if title == "Ready" && phases.last == "Styled first" && oldGeneration != host.generation { return }
+            guard original === button, (title == "Restored") == (oldGeneration != host.generation),
                   abs(button.bounds.width - 208) < 1,
                   line == nil || line === originalText else { fail("view replaced while streaming"); return }
             if title == "Before EOF" && (line == nil || images.isEmpty) { return }
-            if title == "Ready" {
+            if title == "Ready" || title == "Restored" {
                 guard let line, line.font.fontName == "DomportTestSquare", images.count == 2 else { return }
             }
         }

@@ -312,7 +312,10 @@ fn persisted_restore_reuses_vm_dom_ack_and_timer_without_reinitializing() -> Por
         Err(PortError::Stale)
     );
     assert!(matches!(f.page.render(f.time), Err(PortError::Stale)));
-    assert!(retained.eval::<bool>("document.hidden && document.visibilityState==='hidden'")?);
+    assert_eq!(
+        retained.eval::<bool>("document.hidden"),
+        Err(PortError::Stale)
+    );
     f.page.restore(f.time)?;
     assert_eq!(f.page.restore(f.time), Err(PortError::Stale));
     assert!(Rc::ptr_eq(&retained, &f.page.vm()?));
@@ -646,6 +649,14 @@ fn viewport_activates_only_intersecting_lazy_items_and_body_removal_clears_the_s
 
 #[test]
 fn held_tls_fixture_advances_only_through_native_mount_and_trusted_clicks() {
+    with_held_fixture(drive_held)
+}
+#[test]
+fn url_surface_restores_parked_scene_then_document_open_replaces_owner() {
+    with_held_fixture(drive_restoration)
+}
+
+fn with_held_fixture(drive: fn(&str) -> PortResult<()>) {
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
     let work = tempfile::tempdir().unwrap();
@@ -664,7 +675,7 @@ fn held_tls_fixture_advances_only_through_native_mount_and_trusted_clicks() {
     BufReader::new(fixture.stdout.take().unwrap())
         .read_line(&mut config)
         .unwrap();
-    let outcome = std::panic::catch_unwind(|| drive_held(&config));
+    let outcome = std::panic::catch_unwind(|| drive(&config));
     drop(fixture.stdin.take());
     let child = fixture.wait().unwrap();
     let trace = std::fs::read_to_string(log).unwrap_or_default();
@@ -801,4 +812,138 @@ fn drive_held(config: &str) -> PortResult<()> {
         ["Before EOF", "Interactive", "Ready", "Styled first"]
     );
     Ok(())
+}
+
+fn drive_restoration(config: &str) -> PortResult<()> {
+    use crate::{
+        document::Surface,
+        network::Profile,
+        remote::{Kind, Settings},
+        storage::Database,
+    };
+    use std::time::{Duration, Instant};
+    let env: serde_json::Value = serde_json::from_str(config).unwrap();
+    let profile = Profile::new(Database::memory()?, "held")?
+        .with_root(env["ca"].as_str().unwrap().as_bytes())?;
+    let mut surface = Surface::new(DOC.surface, VIEW)?;
+    surface.configure_remote(Settings {
+        profile,
+        account: "reader".into(),
+        scripting: true,
+    })?;
+    surface.set_image_backend(ImageBackend::new(|_| ImageSize::checked(24, 12)))?;
+    surface.set_asset_backend(AssetHandlers {
+        install: Rc::new(|_, _, _, _| Ok(())),
+        release: Rc::new(|_| {}),
+    })?;
+    surface.load_url(env["url"].as_str().unwrap())?;
+    let start = Instant::now();
+    let mut commits = Vec::new();
+    let mut labels = Vec::new();
+    let mut target = None;
+    let mut article = None;
+    let mut saved = None;
+    loop {
+        assert!(
+            start.elapsed() < Duration::from_secs(25),
+            "stopped at {labels:?} commits {commits:?}"
+        );
+        let event = surface.remote_step_with_cache(start.elapsed().as_nanos() as u64, true)?;
+        assert_ne!(event.kind, Kind::Failed);
+        if event.kind == Kind::Commit {
+            assert!(commits.last().is_none_or(|&old| old < event.generation));
+            match commits.len() {
+                0 => {
+                    assert_eq!((event.views.park, event.views.restore), (0, 0));
+                    article = Some(surface.vm()?);
+                }
+                1 => {
+                    assert_eq!((event.views.park, event.views.restore), (commits[0], 0));
+                    target = None;
+                    assert_eq!(
+                        article.as_ref().unwrap().eval::<bool>("true"),
+                        Err(PortError::Stale)
+                    );
+                }
+                2 => {
+                    assert_eq!(event.views.restore, commits[0]);
+                    assert!(Rc::ptr_eq(article.as_ref().unwrap(), &surface.vm()?));
+                    let tap: Tap = saved.unwrap();
+                    target = Some(tap.view_id);
+                    assert_eq!(
+                        surface.ack(tap.generation, tap.revision, true),
+                        Err(PortError::Stale)
+                    );
+                    assert_eq!(surface.click(tap), Err(PortError::Stale));
+                }
+                3 => {
+                    assert_eq!((event.views.park, event.views.restore), (0, 0));
+                    assert!(!Rc::ptr_eq(article.as_ref().unwrap(), &surface.vm()?));
+                    assert!(article.as_ref().unwrap().eval::<bool>("true").is_err());
+                    target = None;
+                }
+                _ => panic!("extra commit {event:?}"),
+            }
+            commits.push(event.generation);
+        }
+        if surface.generation().is_some()
+            && let Some(batch) = surface.flush()?
+        {
+            assert_eq!(Some(&batch.generation), commits.last());
+            surface.ack(batch.generation, batch.revision, true)?;
+            for op in &batch.ops {
+                let (node, props) = match op {
+                    MountOp::Create {
+                        id,
+                        view: ViewKind::Button,
+                        initial,
+                    } => (*id, initial),
+                    MountOp::Update { id, patch } if target == Some(*id) => (*id, patch),
+                    MountOp::Create { .. } if commits.len() == 3 => {
+                        panic!("restored page recreated views")
+                    }
+                    _ => continue,
+                };
+                target = Some(node);
+                let Some(label) = props.text.as_deref() else {
+                    continue;
+                };
+                if label == "Waiting" {
+                    continue;
+                }
+                labels.push(label.to_owned());
+                let tap = click(&batch, node);
+                match label {
+                    "Before EOF" | "Interactive" => {}
+                    "Ready" => saved = Some(tap),
+                    "Styled first" => assert_eq!(props.frame.unwrap().width, 123.),
+                    "Restored" => {
+                        assert_eq!(commits.len(), 3);
+                        surface.vm()?.eval::<()>("document.open();document.write('<body><button>Replaced</button>');document.close()")?;
+                        continue;
+                    }
+                    "Replaced" => {
+                        assert_eq!(commits.len(), 4);
+                        assert_eq!(
+                            labels,
+                            [
+                                "Before EOF",
+                                "Interactive",
+                                "Ready",
+                                "Styled first",
+                                "Restored",
+                                "Replaced"
+                            ]
+                        );
+                        return Ok(());
+                    }
+                    other => panic!("unexpected button {other}"),
+                }
+                surface.click(tap)?;
+            }
+        }
+        if !event.work {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
 }

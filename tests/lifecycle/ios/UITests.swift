@@ -7,7 +7,7 @@ import XCTest
         app.launch()
         let status = app.staticTexts["lifecycle.status"]
         let button = app.buttons["lifecycle.advance"]
-        for phase in ["Before EOF", "Interactive", "Ready", "Styled first"] {
+        for phase in ["Before EOF", "Interactive", "Ready", "Styled first", "Restored"] {
             let ready = expectation(
                 for: NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH 'Failed'", phase), evaluatedWith: status)
             wait(for: [ready], timeout: 35)
@@ -24,7 +24,7 @@ import XCTest
             hierarchy.name = phase + " native hierarchy"
             hierarchy.lifetime = .keepAlways
             add(hierarchy)
-            if phase != "Styled first" { button.tap() }
+            if phase != "Restored" { button.tap() }
         }
     }
 }
