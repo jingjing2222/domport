@@ -36,8 +36,13 @@ fn absolute(text: &str) -> PortResult<Url> {
     approved(Url::parse(text).map_err(|_| PortError::Syntax)?)
 }
 
+#[cfg(feature = "framework-fixtures")]
+type FixtureSource = dyn Fn(&str) -> PortResult<Arc<str>> + Send + Sync;
+
 #[derive(Default, Clone)]
 pub(super) struct Graph {
+    #[cfg(feature = "framework-fixtures")]
+    fixture: Option<Arc<FixtureSource>>,
     pub base: Option<Url>,
     pub code: HashMap<String, Arc<str>>,
     workers: HashMap<String, Arc<str>>,
@@ -150,6 +155,13 @@ impl Loader for Sources {
             .get(name)
             .cloned()
             .ok_or_else(|| Error::new_loading(name))?;
+        #[cfg(feature = "framework-fixtures")]
+        if let Some(provider) = &self.0.borrow().fixture {
+            let source = provider(name).map_err(|_| Error::new_loading(name))?;
+            if text != source {
+                return Err(Error::new_loading_message(name, "Fixture source changed"));
+            }
+        }
         let module = Module::declare(ctx.clone(), name, text.as_bytes())?;
         module.meta()?.set("url", name)?;
         Ok(module)
@@ -168,6 +180,11 @@ pub(super) fn install(ctx: &Ctx<'_>) -> JsResult<()> {
 }
 
 impl<D: DocumentPort + 'static> Vm<D> {
+    #[cfg(feature = "framework-fixtures")]
+    pub(crate) fn fixture_source(&self, resolver: Arc<FixtureSource>) {
+        self.web.modules.0.borrow_mut().fixture = Some(resolver);
+    }
+
     pub fn set_script_base(&self, url: &str) -> PortResult<()> {
         self.with_document(|_| Ok(()))?;
         let next = absolute(url)?;
