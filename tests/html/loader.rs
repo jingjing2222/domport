@@ -173,3 +173,28 @@ fn loader_drops_without_forming_a_vm_callback_cycle() -> PortResult<()> {
     assert!(weak.upgrade().is_none());
     Ok(())
 }
+
+#[test]
+fn nested_written_script_errors_leave_the_outer_insertion_point_live() -> PortResult<()> {
+    let vm = realm(ID);
+    let mut loader = HtmlLoader::new(vm.clone(), BASE, None)?;
+    loader.load_local(br#"<body><script>
+        globalThis.steps = []
+        try {
+          document.write('<script>steps.push("nested");throw new Error("written failure")<\/script><em id="one">A</em>')
+        } catch (error) { steps.push('caught') }
+        steps.push('outer')
+        document.write('<script>steps.push("again")<\/script><b id="two">B</b>')
+    </script><i id=tail>C</i><script>
+        steps.push(['one','two','tail'].map(id=>document.getElementById(id).textContent).join(''))
+    </script>"#)?;
+    assert_eq!(loader.state()?, ParserState::Complete);
+    assert_eq!(
+        vm.eval::<String>("steps.join(',')")?,
+        "nested,outer,again,ABC"
+    );
+    let errors = loader.take_written_errors();
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].1.contains("written failure"));
+    Ok(())
+}
