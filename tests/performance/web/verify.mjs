@@ -9,6 +9,20 @@ function ns(value, label) {
 const resource = ({ method, status, routeSHA256, headersSHA256, scheduleSHA256, bytes, sha256, chunks, lastAtMs }) =>
   ({ method, status, routeSHA256, headersSHA256, scheduleSHA256, bytes, sha256, chunks, lastAtMs })
 
+// Bind the full S06 weather response, the visible journal and the Ridge
+// action independently of the server's account of delivered bytes.
+export function verifyStreamSource(source, entry) {
+  assert.equal(digest(canonical(source)), '41bd55eb128c907f2aa4d962b920cfff2872cff7f95570c23f3a32a5fc314653')
+  assert.equal(entry.sha256, source.composedSHA256)
+  assert.equal(entry.bytes, 596)
+  assert.equal(entry.chunks, 2)
+  const offset = source.firstFlightBytes
+  assert.equal(entry.scheduleSHA256, digest(canonical([
+    { offset: 0, size: offset, atMs: 0 },
+    { offset, size: entry.bytes - offset, atMs: 0, waitForVisible: true }
+  ])))
+}
+
 // Check one server receipt independently of the timing verdict. The caller
 // still needs device identity, native pixels, a matched physical WebView and
 // presented input latency. A successful receipt alone certifies none of those.
@@ -38,6 +52,7 @@ export function verifyWebTrial(scene, trial, trace, identity) {
   if (trial.payloadSHA256 !== undefined) assert.equal(trial.payloadSHA256, scene.payloadSHA256)
   const resources = new Map(scene.resources.map(row => [row.routeSHA256, row]))
   assert.ok(resources.size && resources.size === scene.resources.length)
+  if (streaming) verifyStreamSource(scene.source, scene.resources[0])
   const entryHash = scene.resources[0].routeSHA256
   const api = ['react-tooltip','vue-hydration'].includes(trial.scene)
   const actionModule = api ? digest('GET /' + scene.source.fixture + '/action.mjs') : null

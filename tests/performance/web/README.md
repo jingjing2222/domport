@@ -61,9 +61,15 @@ Validate both marker text or pixels and presented change in `after.marker`.
 * `streaming` preserves the S06 first chunk, **Clear skies • 맑음**, byte
   for byte. This performance composition appends the viewport declaration
   from **Hill walks** to the first flight, so WKWebView lays out the early
-  content at device width. The second flight adds the same page’s Ridge link
+  content at device width. The two dated entries from the public S06
+  **Field notes** seed follow that declaration. In calibration, the original
+  short weather marker had layout coordinates but WKWebView presented a
+  white screen until more content arrived. With the journal visible, the
+  original green marker and its text paint before the tail is released.
+  The second flight adds the same page’s Ridge link
   before the closing body tag. Its descriptor binds the original response,
-  both original chunks, each addition, the first flight and the final body
+  both original chunks, the seed bytes, each addition, the first flight
+  and the final body
   to separate SHA-256 digests. All three hosts use the same composed bytes
   without runtime injection. The gate holds the tail until the first body
   pixels have been presented.

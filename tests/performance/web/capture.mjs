@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { createServer } from 'node:https'
 import { join } from 'node:path'
@@ -98,28 +99,44 @@ export async function frameworks({ browser, viewport, work }) {
   })
 }
 
-// Keep both S06 chunks, then bind two authored additions from its index.
-// All three peers receive the same viewport in the first flight and the same
-// actionable Ridge link in the second. Neither comes from a host override.
+// On a held response WKWebView can lay out a short weather marker without
+// presenting a single pixel. Complete the first flight with both public
+// walking-journal entries. Every peer gets the same bytes and the same gate.
 export function composeStream(index, complete) {
   const source = complete.toString()
   const text = index.toString()
   const link = text.match(/<a href="paths\/ridge\.html">Ridge<\/a>/g)
   const meta = text.match(/<meta name="viewport" content="width=device-width, initial-scale=1">/g)
+  const title = text.match(/<h1>Hill walks<\/h1>/g)
   assert.equal(link?.length, 1)
+  assert.equal(title?.length, 1)
   assert.equal(meta?.length, 1)
-  assert.ok(text.indexOf(meta[0]) < text.indexOf(link[0]) && !text.slice(0, text.indexOf(meta[0])).includes('<body'))
+  assert.ok(text.indexOf(meta[0]) < text.indexOf(title[0]) && text.indexOf(title[0]) < text.indexOf(link[0]))
+  assert.ok(!text.slice(0, text.indexOf(meta[0])).includes('<body'))
+  const seed = readFileSync(new URL('../../sites/wordpress/seed.json', import.meta.url))
+  const journal = JSON.parse(seed)
+  assert.deepEqual(journal.posts.map(post => post.slug), ['ridge-path', 'coast-path'])
+  const plain = value => {
+    assert.equal(typeof value, 'string')
+    assert.ok(value.trim() && !/[<>&]/.test(value))
+    return value
+  }
+  const heading = plain(journal.title) + ' · ' + title[0].slice(4, -5)
+  const passage = '<h2>' + heading + '</h2>' + journal.posts.map(post =>
+    '<h3>' + plain(post.title) + '</h3><p>' + plain(post.date) + ' · ' +
+    plain(post.text) + ' ' + plain(post.detail) + '</p>').join('')
   const split = source.indexOf('<p id="tail">')
   assert.ok(split > 0 && source.endsWith('</body>'))
   assert.equal(source.includes('name="viewport"'), false)
   const prefix = Buffer.from(source.slice(0, split))
   const tail = complete.subarray(prefix.length)
-  const first = Buffer.concat([prefix, Buffer.from(meta[0])])
+  const first = Buffer.concat([prefix, Buffer.from(meta[0] + passage)])
   const body = Buffer.concat([first, tail.subarray(0, -7), Buffer.from(link[0] + '</body>')])
   assert.ok(prefix.equals(body.subarray(0, prefix.length)))
-  return { body, first, source: { fixture: 'S06 streaming + S06 viewport and Ridge link',
+  return { body, first, source: { fixture: 'S06 streaming + viewport, Field notes and Ridge link',
     originalSHA256: digest(complete), firstSHA256: digest(prefix), tailSHA256: digest(tail),
-    viewportSHA256: digest(meta[0]), firstFlightSHA256: digest(first),
+    viewportSHA256: digest(meta[0]), seedSHA256: digest(seed), passageSHA256: digest(passage),
+    firstFlightBytes: first.length, firstFlightSHA256: digest(first),
     linkSHA256: digest(link[0]), composedSHA256: digest(body) } }
 }
 
