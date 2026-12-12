@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname,join } from 'node:path'
 import test from 'node:test'
 import { matrix } from '../../harness/evidence.mjs'
-import { remote,verifyRemotePair,verifyScriptComparison } from './remote.mjs'
+import { remote,verifyEventHistory,verifyFrameLinks,verifyRemotePair,verifyScriptComparison } from './remote.mjs'
 
 const sha=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()
 const stage='w13'
@@ -135,4 +135,62 @@ test('script review rejects shuffled events, changed assets and inverted HTTP ba
     corrupt(changed)
     assert.throws(()=>verifyScriptComparison(changed,changed.domport))
   }
+})
+
+
+test('each archived summary event must identify the same presented view and document generation',()=>{
+  // An isolated event encoder control. No product verdict is created.
+  const address={origin:'https://example.test',path:'/'}
+  const node={id:19,native:{attached:true}}
+  const page={surface:3,generation:4,request:7,realmGeneration:1,nodes:{label:node},address,
+    viewCount:4,revision:8,accessibility:[{named:true}],policy:{grants:0,dispatched:0}}
+  const frame={page,label:'home',timeNs:'503',scripting:false}
+  const data={label:'home',scripting:false,index:0,address,views:4,revision:8,
+    sourceGeneration:1,accessibility:1,grants:0,dispatches:0}
+  const event={type:'native-frame',sequence:2,monotonicNs:'503',surfaceId:'3',generation:'4',requestId:'7',
+    elementId:'19',origin:address.origin,data}
+  const trace=[{type:'execution-start'},event,{type:'execution-complete'}]
+  verifyFrameLinks([frame],trace)
+  for (const alter of [
+    record=>{record.generation='5'},
+    record=>{record.monotonicNs='504'},
+    record=>{record.sequence++},
+    record=>{record.requestId='2'},
+    record=>{record.elementId='23'},
+    record=>{record.data.sourceGeneration++},
+    record=>{record.data.dispatches++},
+    record=>{record.data.address.path='/other'},
+    record=>{record.data.label='step-1'},
+    record=>{record.data.accessibility=0}
+  ]) {
+    const altered=structuredClone(trace)
+    alter(altered[1])
+    assert.throws(()=>verifyFrameLinks([frame],altered))
+  }
+  assert.throws(()=>verifyFrameLinks([frame],trace.slice(1)))
+})
+
+
+test('a native activation belongs to exactly one observed count change',()=>{
+  const page={generation:4,nodes:{'#take-step':{id:12}}}
+  const frames=[1,2,3,4].map((eventCount,index)=>({page,eventCount,timeNs:String(10*(index+1))}))
+  const events=[{type:'present',timeNs:'4'},...[12,24,36].map(timeNs=>({
+    type:'activate',timeNs:String(timeNs),id:12,generation:4
+  }))]
+  verifyEventHistory(frames,events,true)
+  const reject=edit=>{
+    const state=structuredClone({frames,events})
+    edit(state)
+    assert.throws(()=>verifyEventHistory(state.frames,state.events,true))
+  }
+  reject(({events})=>events.push({...events.at(-1),timeNs:'41'}))
+  reject(({events})=>{events[2].generation++})
+  reject(({events})=>{events[2].id++})
+  reject(({events})=>{events[2].timeNs='9'})
+  reject(({frames})=>{frames[2].eventCount--})
+  reject(({frames})=>{frames[0].eventCount++})
+  reject(({frames,events})=>{
+    events[2].timeNs='14'
+    frames[1].eventCount=3
+  })
 })

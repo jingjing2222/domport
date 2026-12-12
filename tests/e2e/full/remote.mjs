@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { dirname,isAbsolute,join,relative,resolve,sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { artifact,digest,fullStages,matrix,runners,validateProof } from '../../harness/evidence.mjs'
+import { verifyHTTP,verifyWalk } from '../wordpress/verify.mjs'
 import { scenarios } from '../../ordering/probes.mjs'
 import { check as checkScriptOrder } from '../../script-order/reference.mjs'
 import { negativeChecks,validate } from '../../ordering/validate.mjs'
@@ -296,13 +297,79 @@ function receipts(records,ids) {
 function result(settings,evidence,sources,extra={}) {
   return {status:'PASS',sha:settings.sha,evidence:evidence.path,sha256:evidence.sha256,sources,...extra}
 }
+// Bind the compact P06 events back to the unabridged native snapshots.
+export function verifyFrameLinks(hierarchy,trace) {
+  assert.equal(trace.length,hierarchy.length+2)
+  for (const [index,frame] of hierarchy.entries()) {
+    const {page,label,scripting,timeNs}=frame
+    const row=trace[index+1]
+    const first=Object.values(page.nodes).find(node=>node?.native?.attached)
+    assert.deepEqual([row.type,row.sequence,row.monotonicNs],['native-frame',index+2,timeNs])
+    assert.deepEqual([row.surfaceId,row.generation,row.requestId,row.elementId,row.origin],
+      [String(page.surface),String(page.generation),String(page.request),first?String(first.id):null,page.address.origin])
+    assert.deepEqual(row.data,{label,scripting,index,address:page.address,views:page.viewCount,
+      revision:page.revision,sourceGeneration:page.realmGeneration,accessibility:page.accessibility.length,
+      grants:page.policy.grants,dispatches:page.policy.dispatched})
+  }
+}
+
+export function verifyEventHistory(frames,events,scripting) {
+  let prior=0n
+  for (const event of events) {
+    const time=BigInt(event.timeNs)
+    assert(time>=prior,'Reordered native events')
+    prior=time
+  }
+  let count=0
+  for (const frame of frames) {
+    const n=frame.eventCount
+    assert.ok(Number.isSafeInteger(n) && n>=count && n<=events.length)
+    if (n) assert(BigInt(events[n-1].timeNs)<=BigInt(frame.timeNs),'Future event on a presented frame')
+    if (n<events.length) assert(BigInt(events[n].timeNs)>=BigInt(frame.timeNs),'Missing event on a presented frame')
+    count=n
+  }
+  if (scripting) {
+    const first=frames[0].page
+    const actions=events.filter(e=>['activate','tap'].includes(e.type) &&
+      e.generation===first.generation && e.id===first.nodes['#take-step'].id)
+    assert.equal(actions.length,3,'Unexpected number of native block activations')
+    for(const [index,event] of actions.entries()) {
+      const step=events.indexOf(event)
+      assert(step>=frames[index].eventCount && step<frames[index+1].eventCount,
+        'Expected one activation between consecutive block observations')
+    }
+  }
+}
+
+// Re-evaluate the real server exchanges and native actions on archive review.
+// File identity alone cannot establish that a tap fired once or that a session
+// was denied after expiry. All wire credentials have already been redacted.
+export function verifyWordpressCapture({input,hierarchy,logs,responses,trace},site) {
+  assert.equal(input.url,site.url)
+  assert.equal(input.contentHash,site.contentHash)
+  assert.equal(logs.length,2)
+  assert.equal(responses.length,2)
+  const origin=new URL(site.url).origin
+  assert.equal(new URL(input.core).origin,origin)
+  const fixture={url:site.url,coreURL:input.core,origin}
+  assert.deepEqual(input.recorded,responses.map(rows=>
+    rows.filter(r=>r.type?.startsWith('text/html')).map(r=>r.sha256)))
+  verifyFrameLinks(hierarchy,trace)
+  assert.equal(hierarchy.length,29)
+  for (const [index,events] of logs.entries()) {
+    const scripting=index!==0
+    const frames=hierarchy.filter(frame=>frame.scripting===scripting)
+    verifyEventHistory(frames,events,scripting)
+    verifyHTTP({responses:responses[index]},fixture,scripting)
+    verifyWalk({frames,events},fixture,scripting)
+  }
+}
+
 // These navigation and interaction intervals are direct measurements from
 // each native host. The end of the interaction is the first verified state,
 // so the interval includes observer latency. Performance verdicts use their
 // separate physical-device baselines.
-function timings(out,proof,frames) {
-  const logs=proofFile(out,proof.log)
-  assert.equal(logs.length,2)
+function timings(proof,frames,logs) {
   return logs.map((events,i)=>{
     const scripting=i!==0
     const [home,after]=frames.filter(frame=>frame.scripting===scripting)
@@ -386,14 +453,12 @@ function wordpress(settings,records,siteData) {
         assert.deepEqual(stable(versions),stable(fixture.manifest))
         assert.equal(versions.wrongCARejected,true)
         const hierarchy=proofFile(source,original.hierarchy)
-        assert.equal(hierarchy.length,29)
-        assert.equal(hierarchy.filter(f=>f.scripting).length,20)
-        for (const {page} of hierarchy) {
-          assert.equal(page.webViews,0)
-          assert(page.viewCount>1)
-          assert.deepEqual(page.policy,{realm:'Web',installed:false,grants:0,dispatched:0})
-        }
-        measurements[adapter]=timings(source,original,hierarchy)
+        const logs=proofFile(source,original.log)
+        verifyWordpressCapture({
+          input:proofFile(source,original.input),hierarchy,logs,
+          responses:proofFile(source,original.responses),trace:proofFile(source,original.trace)
+        },{url:row.url,contentHash:versions.contentHash})
+        measurements[adapter]=timings(original,hierarchy,logs)
         originals[adapter]=ref(out,join(prefix,row.proof.path))
       }
       assert.equal(observed[0].url,observed[1].url)
