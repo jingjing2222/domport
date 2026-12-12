@@ -1,0 +1,17 @@
+[
+  {
+    "surfaceId": 7, "generation": 1, "baseRevision": 0, "revision": 1,
+    "ops": [
+      {"kind":"create","id":2,"view":"box","initial":{"frame":{"x":0,"y":0,"width":300,"height":48},"background":65535}},
+      {"kind":"insert","parent":1,"id":2,"index":0}
+    ]
+  },
+  {
+    "surfaceId": 7, "generation": 1, "baseRevision": 1, "revision": 2,
+    "ops": [{"kind":"update","id":2,"patch":{"frame":{"x":0,"y":0,"width":200,"height":48}}}]
+  },
+  {
+    "surfaceId": 7, "generation": 1, "baseRevision": 2, "revision": 3,
+    "ops": [{"kind":"remove","id":2},{"kind":"destroy","id":2}]
+  }
+]

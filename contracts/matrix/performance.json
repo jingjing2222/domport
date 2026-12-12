@@ -1,0 +1,28 @@
+{
+  "protocol": 1,
+  "build": {"rust": "cargo build --locked --release", "ios": "Release -O, arm64, no debugger", "android": "release arm64-v8a, profileable, no debugger"},
+  "hardware": "Use the physical pair in runners.json. Match power, thermal state and effective scale. Do not substitute simulator data.",
+  "refresh": {"requestedHz":[60,120],"rule":"Compare only identical observed refresh-rate strata, use each measured frame period, retain variable-rate samples separately. Block mismatched baselines."},
+  "viewport": "Same full safe-area CSS viewport on each OS for all three hosts. Store bounds, scale, system text size and exact font digests.",
+  "scenes": ["render","render-color","geometry-read-loop","hangul-paragraph","flex-grid-images","scroll-200ms","react-tooltip","vue-hydration","plain-mpa","streaming","wordpress","ready-local","url"],
+  "startup": ["bundled-first-install","stable-reentry","new-candidate","recovery","first-acquisition","url-cold","url-warm"],
+  "baseline": {"content":"system WebView on the identical local or remote payload", "input":"matching UIKit or Android View scene", "memory":"same OS WebView document delta"},
+  "cache": ["cold-reset","warm-primed"],
+  "network": ["loopback","reverse-360ms","reverse-900ms","tail-held","offline","update-delayed-5000ms","update-unreachable"],
+  "samplesPerCell": 100,
+  "warmupRuns": 5,
+  "interleaving": "Rotate native, system WebView and Domport in a Latin square. Reset cold state before each measured run. Never discard a measured sample.",
+  "quantiles": "nearest rank, ceil(q*n), ascending. Missing, failed, skipped, flaky or unmatched observations invalidate the cell.",
+  "time": "monotonic nanoseconds within one OS. Report entry-to-visible-body and input-to-presented-response, including API waits, separately from stage times.",
+  "stages": ["verification","read","vm","parse","evaluate","style","layout","mount","presented","input","response-visible","api-wait"],
+  "memory": "Physical footprint on iOS and proportional set size on Android. Include child processes. Compare median matched idle-to-settled deltas at 5s after content and report growth across 100 documents.",
+  "pass": {
+    "webViewP95RatioStrictlyBelow": {"content":1,"response":1},
+    "webViewMemoryDeltaStrictlyLower":true,
+    "nativeAdditionalDisplayPeriodsMax": {"p95":0.5,"p99":1},
+    "lostInput":0,"readyLocalUpdateWaits":0,"otaJsStarts":0,"mixedVersionLoads":0,
+    "ordinaryWriteUITrips":0,"unchangedReadLayouts":0,"incrementalDifferences":0,
+    "initialCreations":1,"initialBatches":1,"idleBatches":0,"nativeCallsOnImport":0,"identicalRequestsDelivered":2
+  },
+  "counters":["jank","lost-input","copies","allocations","layout-visits","binding-calls","framework-commits","mounts","presented-frames"]
+}

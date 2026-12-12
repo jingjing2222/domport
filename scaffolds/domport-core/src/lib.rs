@@ -1,0 +1,13 @@
+pub mod accessibility;
+pub mod block;
+#[path = "../../../contracts/rust/mod.rs"]
+pub mod contract;
+pub mod dom;
+pub mod events;
+pub mod forms;
+pub mod html;
+pub mod layout;
+pub mod mount;
+pub mod pointer;
+pub mod style;
+pub mod text;

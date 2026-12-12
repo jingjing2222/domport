@@ -1,0 +1,23 @@
+{
+  "environment": "macOS 26.4 (25E246) arm64",
+  "playwright": "1.66.0",
+  "engines": {
+    "chromium": {
+      "revision": 1259,
+      "version": "160.0.8195.19",
+      "sha256": {
+        "chromium_headless_shell-1259/chrome-headless-shell-mac-arm64/chrome-headless-shell": "83a1c817c918894af63c481d9a43ea62a762eed6e9236aa872b6d768dc8428b2"
+      }
+    },
+    "webkit": {
+      "revision": 2405,
+      "version": "27.2",
+      "sha256": {
+        "webkit-2405/Playwright.app/Contents/MacOS/Playwright": "bc08ee903e75047ec0a893ab86e50a8357feefb2b44a6ae0aae341195413fc7c",
+        "webkit-2405/WebKit.framework/Versions/A/WebKit": "af29a17d46035ded708c49dfaeb3417a1554fd50b1e074ad21fc10431947fbe8",
+        "webkit-2405/WebCore.framework/Versions/A/WebCore": "d112856f12f95847ce7635210c8af569e99ffd5b4d8b1d1b96a76ed2ac8117f8",
+        "webkit-2405/JavaScriptCore.framework/Versions/A/JavaScriptCore": "d8b020f169ae495d1a2d457c8233821de538a6f97340086e1209243731d76fe8"
+      }
+    }
+  }
+}
