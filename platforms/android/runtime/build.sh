@@ -27,6 +27,11 @@ case "$profile" in
   release) args+=(--release) ;;
   *) echo "Expected debug or release" >&2; exit 2 ;;
 esac
+sources=(platforms/android/runtime/src/main/cpp/*.c)
+if [[ "${4:-default}" == "framework-fixtures" ]]; then
+    args+=(--features framework-fixtures)
+    sources+=(-Icrates/domport-ffi/src/frameworks tests/frameworks/android/fixture.c)
+fi
 cargo build "${args[@]}"
 out="$destination/$abi"
 mkdir -p "$out"
@@ -35,6 +40,6 @@ mkdir -p "$out"
     -Wl,-soname,libdomport_android.so -Icontracts/include \
     -Icrates/domport-ffi/src/extensions -Icrates/domport-ffi/src/text \
     -Iplatforms/android/text/src/main/cpp \
-    platforms/android/runtime/src/main/cpp/*.c \
+    "${sources[@]}" \
     "${CARGO_TARGET_DIR:-target}/$target/$profile/libdomport.a" -ldl -llog -lm \
     -o "$out/libdomport_android.so"

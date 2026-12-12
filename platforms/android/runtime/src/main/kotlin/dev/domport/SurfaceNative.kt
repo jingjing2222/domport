@@ -24,5 +24,9 @@ internal object SurfaceNative {
     @JvmStatic external fun ack(handle: Long, generation: Long, revision: Long, applied: Boolean): Int
     @JvmStatic external fun click(handle: Long, surface: Long, generation: Long, revision: Long,
         view: Long, x: Float, y: Float, monotonicNs: Long): Int
+    // The three test adapter symbols only exist in the framework-fixtures binary.
+    @JvmStatic external fun frameworkLoad(handle: Long, source: ByteArray): Long
+    @JvmStatic external fun frameworkInspect(handle: Long, generation: Long, editor: ByteArray): ByteArray?
+    @JvmStatic external fun frameworkStack(): Long
     @JvmStatic external fun close(handle: Long): Int
 }
