@@ -25,11 +25,17 @@ ports=()
 server=
 installed=
 droid() { adb -s "$ANDROID_SERIAL" "$@"; }
+stop_fixture() {
+  local pid="$server"
+  server=
+  # The fixture reads one control message. EOF alone on a named pipe can
+  # leave the reader waiting while a simulator child retains a writer.
+  if kill -0 "$pid" 2>/dev/null; then (printf 'close\n' >&7) || true; fi
+  exec 7>&-
+  wait "$pid"
+}
 cleanup() {
-  if [[ -n "$server" ]]; then
-    exec 7>&-
-    wait "$server" || true
-  fi
+  if [[ -n "$server" ]]; then stop_fixture || true; fi
   for port in "${ports[@]:-}"; do
     [[ -z "$port" ]] || droid reverse --remove "tcp:$port" || true
   done
@@ -130,9 +136,7 @@ if [[ "$platform" == android ]]; then
   done
 fi
 execute_probe W11 "$debug/examples/data-probe" "$work/network.json"
-exec 7>&-
-wait "$server"
-server=
+stop_fixture
 
 mkdir "$work/releases"
 node tests/ota/store/generate.mjs "$work/releases"
