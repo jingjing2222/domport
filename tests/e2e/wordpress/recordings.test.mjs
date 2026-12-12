@@ -61,15 +61,19 @@ test('a real conditional module race preserves both captured packets and ordered
       checkSecrets(tape,[cookie,secret,tag,'private-version','private-password'])
       const observed = verifyRecording(tape.live,tape.replay,origin)
       assert.equal(observed.mutable,2)
-      assert.deepEqual(observed.immutable,{ live:7,replay:7,omissions:1,repeats:1,localHits:[1,1],
+      assert.deepEqual(observed.immutable,{ live:7,replay:7,omissions:3,repeats:3,localHits:[1,1],
         revalidated:[2,2],sessionRuns:4,skippedRequests:1,extraRequests:1 })
-      // A second unvalidated guest request used the recorded 200 body from
-      // the later subscriber request. Neither request saw the other's cookies.
-      const copy = tape.replay.responses[1]
-      assert.deepEqual(copy.session.sent,[])
-      const original = tape.live.responses[copy.capture.source]
-      assert.deepEqual(original.session.sent,[1])
-      assert.equal(copy.headersSHA256,original.headersSHA256)
+      // Both the guest and member repeated a previous immutable response.
+      // Keep each bound to the exact credentials of its own original packet.
+      for (const i of [1,4,7]) {
+        const copy = tape.replay.responses[i]
+        const original = tape.live.responses[copy.capture.source]
+        assert.equal(copy.reused,true)
+        assert.equal(copy.capture.request,original.capture.request)
+        assert.deepEqual(copy.session.sent,i===7?[1]:[])
+        assert.deepEqual(copy.session,original.session)
+        assert.equal(copy.headersSHA256,original.headersSHA256)
+      }
       const invalid = alter => {
         const changed = structuredClone(tape.replay)
         alter(changed.responses)
@@ -79,6 +83,10 @@ test('a real conditional module race preserves both captured packets and ordered
       invalid(rows=>{rows[6].capture.conditional=false})
       invalid(rows=>{rows[0].capture.originSHA256='f'.repeat(64)})
       invalid(rows=>{rows[1].session.sent=[1]})
+      invalid(rows=>{rows[1].capture.source=7})
+      const originals = structuredClone(tape.live)
+      originals.responses[7].capture.variant=originals.responses[0].capture.variant
+      assert.throws(()=>verifyRecording(originals,tape.replay,origin),/credential context/)
       invalid(rows=>{rows[1].session=rows[6].session;rows[1].capture.request=rows[6].capture.request})
       invalid(rows=>{rows[0].headersSHA256='f'.repeat(64)})
       invalid(rows=>{rows[0].schedule[0].size++})
@@ -93,13 +101,22 @@ test('a real conditional module race preserves both captured packets and ordered
       invalid(rows=>{rows.push(structuredClone(rows.at(-1)))})
       invalid(rows=>{[rows[5],rows[8]]=[rows[8],rows[5]]})
       for (const reason of ['cache','vary','issued','etag','body']) {
+        const path = '/wp-content/private-'+reason+'.js'
         await assert.rejects(pair(async mode=>{
-          const path = '/wp-content/private-'+reason+'.js'
-          for (const headers of mode==='live' ? [{},{cookie}] : [{cookie},{}]) await get(path,headers)
-        },{sessions:true}),/Private replay crossed request contexts/)
+          await get(path)
+          await get(path,{cookie})
+          if (mode==='replay') await get(path,{cookie})
+        },{sessions:true}),/Unrecorded replay|Private replay cannot repeat/)
       }
-      await assert.rejects(pair(mode=>get(script,mode==='live' ? {} : {cookie}),{sessions:true}),
-        /Unobserved replay request context/)
+      for (const headers of [{cookie},{'x-wp-nonce':secret},{authorization:'Bearer private-code'}])
+        await assert.rejects(pair(mode=>get(script,mode==='live'?{}:headers),{sessions:true}),/Unrecorded replay/)
+      // A member validator must not satisfy a missing guest validator, even
+      // if the two original public responses have exactly the same ETag.
+      await assert.rejects(pair(async mode=>{
+        await get(script)
+        await get(script,{cookie,'if-none-match':tag})
+        if (mode==='replay') await get(script,{'if-none-match':tag})
+      },{sessions:true}),/Unrecorded replay/)
     })
   } finally {
     service.closeAllConnections()
