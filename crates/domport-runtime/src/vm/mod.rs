@@ -42,6 +42,7 @@ pub struct Vm<D: DocumentPort + 'static> {
     document: Rc<RefCell<D>>,
     id: DocumentId,
     diagnostics: Rc<RefCell<Vec<String>>>,
+    reads: Rc<Cell<Option<bindings::WidthRead>>>,
 }
 fn exception(error: impl std::fmt::Display) -> PortError {
     PortError::Exception(error.to_string())
@@ -70,8 +71,9 @@ impl<D: DocumentPort + 'static> Vm<D> {
         runtime.set_max_stack_size(limits.stack_bytes);
         let context = Context::full(&runtime).map_err(exception)?;
         let diagnostics = Rc::new(RefCell::new(vec![]));
+        let reads = Rc::new(Cell::new(None));
         let dispatch = context.with(|ctx| {
-            let f = bindings::install(&ctx, document.clone(), diagnostics.clone())
+            let f = bindings::install(&ctx, document.clone(), diagnostics.clone(), reads.clone())
                 .catch(&ctx)
                 .map_err(exception)?;
             Ok::<_, PortError>(Persistent::save(&ctx, f))
@@ -88,10 +90,17 @@ impl<D: DocumentPort + 'static> Vm<D> {
             document,
             id,
             diagnostics,
+            reads,
         })
     }
     pub fn identity(&self) -> DocumentId {
         self.id
+    }
+    pub fn last_width_read(&self) -> PortResult<Option<bindings::WidthRead>> {
+        if self.revoked.get() {
+            return Err(PortError::Closed);
+        }
+        Ok(self.reads.get())
     }
     pub fn take_diagnostics(&self) -> Vec<String> {
         std::mem::take(&mut *self.diagnostics.borrow_mut())

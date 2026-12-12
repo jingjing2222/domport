@@ -257,6 +257,38 @@ pub extern "C" fn dp_click(handle: DpHandle, event: DpClick) -> DpStatus {
         })
     })
 }
+/// # Safety
+/// Pass aligned writable storage as described in domport.h.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dp_last_width_read(
+    handle: DpHandle,
+    generation: u64,
+    out: *mut DpWidthRead,
+) -> DpStatus {
+    guarded_status(|| {
+        check_out(out)?;
+        with_surface(handle, |surface| {
+            if surface.generation() != Some(generation) {
+                return Err(PortError::Stale);
+            }
+            let Some(value) = surface.vm()?.last_width_read()? else {
+                return Ok(DP_EMPTY as DpStatus);
+            };
+            unsafe {
+                write_out(
+                    out,
+                    DpWidthRead {
+                        node_id: value.node,
+                        sequence: value.sequence,
+                        width: value.width,
+                    },
+                )?;
+            }
+            Ok(DP_OK as DpStatus)
+        })
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn dp_release_buffer(token: u64) -> DpStatus {
     guard(|| buffers::release(token))
@@ -294,6 +326,7 @@ check_abi! {
     dp_flush(DpHandle, *mut DpBuffer) -> DpStatus;
     dp_ack(DpHandle, u64, u64, u8) -> DpStatus;
     dp_click(DpHandle, DpClick) -> DpStatus;
+    dp_last_width_read(DpHandle, u64, *mut DpWidthRead) -> DpStatus;
     dp_release_buffer(u64) -> DpStatus;
     dp_close(DpHandle) -> DpStatus;
 }
