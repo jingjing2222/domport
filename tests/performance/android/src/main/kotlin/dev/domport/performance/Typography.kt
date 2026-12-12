@@ -1,11 +1,16 @@
 package dev.domport.performance
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.fonts.Font
 import android.graphics.fonts.FontFamily
 import android.graphics.text.TextRunShaper
+import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
@@ -14,6 +19,7 @@ import org.json.JSONObject
 import java.io.File
 import java.nio.ByteBuffer
 import java.security.MessageDigest
+import kotlin.math.abs
 
 private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
 internal fun digest(bytes: ByteArray): String = hex(MessageDigest.getInstance("SHA-256").digest(bytes))
@@ -45,6 +51,8 @@ internal class Typography(private val directory: File, private val scale: Float)
     private val decoded = JSONArray()
     private val readings = mutableSetOf<String>()
     private val snapshots = mutableListOf<() -> Unit>()
+    private var missingRaster = false
+    private var unmatchedRaster = false
 
     fun prepare(view: JSONObject) {
         val list = view.optJSONArray("fonts") ?: return
@@ -97,10 +105,10 @@ internal class Typography(private val directory: File, private val scale: Float)
         hex(hash.digest())
     }
 
-    private fun shape(text: String, paint: Paint, rtl: Boolean, source: String) {
+    private fun shape(text: String, paint: Paint, rtl: Boolean, source: String, observation: String = "") {
         if (text.isBlank()) return
         val face = paint.typeface ?: Typeface.DEFAULT
-        val key = digest(listOf(text,face,face.weight,face.isItalic,paint.textSize,rtl,
+        val key = digest(listOf(text,face,face.weight,face.isItalic,paint.textSize,rtl,observation,
             paint.fontVariationSettings,paint.isFakeBoldText,paint.textSkewX).joinToString("/").toByteArray())
         if (!readings.add(key)) return
         val runs = TextRunShaper.shapeTextRun(text,0,text.length,0,text.length,0f,0f,rtl,paint)
@@ -147,11 +155,69 @@ internal class Typography(private val directory: File, private val scale: Float)
         }
     }
 
-    // WebView keeps the renderer's Font objects private. Preserve this
-    // distinction in every run and compare its actual canvas metrics against
-    // the matched OS shaping result instead of claiming direct glyph access.
-    fun browser(runs: JSONArray) {
-        snapshots.add { browserGlyphs(runs) }
+    fun browser(result: JSONObject?) {
+        if (result == null || result.getBoolean("incomplete")) missingRaster = true
+        if (result != null) snapshots.add { browserGlyphs(result.getJSONArray("out")) }
+    }
+
+    private fun alpha(bitmap: Bitmap): ByteArray {
+        val pixels = IntArray(bitmap.width*bitmap.height)
+        bitmap.getPixels(pixels,0,bitmap.width,0,0,bitmap.width,bitmap.height)
+        return ByteArray(pixels.size) { (pixels[it] ushr 24).toByte() }
+    }
+
+    // WebView does not expose renderer Font objects. Compare its actual
+    // detached-canvas mask at CSS size with independently rasterized paints.
+    // Hash the backing files of every candidate, including system fallbacks.
+    private fun attribution(item: JSONObject, expected: JSONArray): JSONObject {
+        val w = item.getInt("w")
+        val h = item.getInt("h")
+        val baseline = item.getInt("y")
+        require(w in 1..4096 && h in 1..512 && baseline in 1 until h)
+        val png = Base64.decode(item.getString("mask"),Base64.DEFAULT)
+        val browser = checkNotNull(BitmapFactory.decodeByteArray(png,0,png.size))
+        require(browser.width == w && browser.height == h)
+        val mask = alpha(browser)
+        browser.recycle()
+        val ink = mask.any { it.toInt()!=0 }
+        val text = item.getString("text")
+        val rtl = item.getString("direction")=="rtl"
+        val available = item.getBoolean("faceAvailable")
+        val advance = item.getDouble("advance")
+        val candidates = JSONArray()
+        val matches = mutableSetOf<List<String>>()
+        val faces = listOf(typeface(item)) + listOf(Typeface.SANS_SERIF,Typeface.SERIF,Typeface.MONOSPACE)
+            .map { Typeface.create(it,weight(item),item.optBoolean("italic")) }
+        val bitmap = Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val size = item.getDouble("fontSize").toFloat()
+        for (face in faces.distinct()) for (variation in listOf(false,true)) {
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                typeface = face
+                textSize = size
+            }
+            if (variation && !paint.setFontVariationSettings(variations(item))) continue
+            for (mode in listOf(Paint.HINTING_ON,Paint.HINTING_OFF)) {
+                paint.hinting = mode
+                val run = TextRunShaper.shapeTextRun(text,0,text.length,0,text.length,0f,0f,rtl,paint)
+                val files = (0 until run.glyphCount()).map {
+                    val id = identify(run.getFont(it))
+                    compressed[id] ?: id
+                }.distinct().sorted()
+                bitmap.eraseColor(Color.TRANSPARENT)
+                canvas.drawTextRun(text,0,text.length,0,text.length,2f,baseline.toFloat(),rtl,paint)
+                val pixels = alpha(bitmap)
+                if (available && ink && files.isNotEmpty() && abs(run.advance-advance)<=1.0/64 &&
+                    pixels.contentEquals(mask)) matches.add(files)
+                candidates.put(record("files" to JSONArray(files),"advance" to run.advance,
+                    "hinting" to mode,"variation" to variation,"pixelSHA256" to digest(pixels)))
+            }
+        }
+        bitmap.recycle()
+        val matched = matches.singleOrNull() == (0 until expected.length()).map { expected.getString(it) }
+        if (!matched) unmatchedRaster = true
+        return record("width" to w,"height" to h,"baseline" to baseline,"size" to size,
+            "ink" to ink,"pixelSHA256" to digest(mask),"candidates" to candidates,"matched" to matched)
     }
 
     private fun browserGlyphs(runs: JSONArray) {
@@ -163,20 +229,25 @@ internal class Typography(private val directory: File, private val scale: Float)
                 textSize = item.getDouble("fontSize").toFloat()*scale
             }
             val length = glyphs.length()
-            shape(item.getString("text"),paint,item.getString("direction")=="rtl","webview-css-and-os-shape")
+            shape(item.getString("text"),paint,item.getString("direction")=="rtl","webview-css-and-os-shape",
+                digest(item.toString().toByteArray()))
             if (glyphs.length() != length) {
-                glyphs.getJSONObject(length).put("browserAdvance",item.getDouble("advance"))
+                val run = glyphs.getJSONObject(length)
+                run.put("browserAdvance",item.getDouble("advance"))
                     .put("cssWeight",weight(item)).put("cssItalic",item.optBoolean("italic"))
                     .put("faceAvailable",item.getBoolean("faceAvailable"))
+                    .put("raster",attribution(item,run.getJSONArray("fonts")))
             }
         }
     }
 
-    fun report(environment: JSONObject) {
+    fun report(environment: JSONObject, unavailable: JSONArray) {
         // The display clock and settled memory interval have ended. Do not
         // charge the text scene for reading and hashing system font files.
         snapshots.forEach { it() }
         snapshots.clear()
+        if (missingRaster) unavailable.put("Incomplete WebView glyph raster capture")
+        if (unmatchedRaster) unavailable.put("WebView glyph raster could not be bound to one native font file set")
         environment.put("faces", decoded).put("glyphs", glyphs).put("fonts", JSONArray(used))
     }
 }

@@ -285,6 +285,7 @@ function corroborate(row,controls,viewport) {
     decoded.set(face.sourceSHA256,face.decodedSHA256)
   }
   const validWeight=value=>Number.isInteger(value)&&value>=1&&value<=1000
+  let unmatched=false
   for(const run of row.environment.glyphs){
     assert(Number.isSafeInteger(run.count)&&run.count>0&&run.fonts.length&&run.fonts.every(f=>fonts.has(f)))
     assert.equal(run.source,row.trial.host==='webview'?'webview-css-and-os-shape':'android-text-paint')
@@ -313,11 +314,40 @@ function corroborate(row,controls,viewport) {
       assert.equal(run.faceAvailable,true)
       assert(validWeight(run.cssWeight)&&typeof run.cssItalic==='boolean')
       assert(Number.isFinite(run.browserAdvance)&&Number.isFinite(run.advance))
+      const mask=run.raster
+      assert(mask&&typeof mask.ink==='boolean')
+      assert.match(mask.pixelSHA256,hash)
+      assert(Number.isFinite(mask.size)&&mask.size>0)
+      assert(Number.isInteger(mask.width)&&mask.width>=1&&mask.width<=4096)
+      assert(Number.isInteger(mask.height)&&mask.height>=1&&mask.height<=512)
+      assert(Number.isInteger(mask.baseline)&&mask.baseline>0&&mask.baseline<mask.height)
+      assert.equal(mask.width,Math.ceil(run.browserAdvance+2*mask.size+4))
+      assert.equal(mask.height,Math.ceil(4*mask.size+4))
+      assert.equal(mask.baseline,Math.ceil(2*mask.size))
+      assert(mask.candidates.length>=2&&mask.candidates.length<=16)
+      const matches=new Set(),modes=new Set()
+      for(const candidate of mask.candidates){
+        assert.match(candidate.pixelSHA256,hash)
+        assert.deepEqual(candidate.files,[...new Set(candidate.files)].sort())
+        for(const file of candidate.files)assert.match(file,hash)
+        assert(Number.isFinite(candidate.advance)&&[0,1].includes(candidate.hinting))
+        assert.equal(typeof candidate.variation,'boolean')
+        modes.add(candidate.hinting)
+        if(mask.ink&&run.faceAvailable&&candidate.files.length&&
+          Math.abs(run.browserAdvance-candidate.advance)<=1/64&&candidate.pixelSHA256===mask.pixelSHA256)
+          matches.add(candidate.files.join(','))
+      }
+      assert.equal(modes.size,2)
+      assert.equal(mask.matched,matches.size===1&&matches.has(run.fonts.join(',')))
+      unmatched||=!mask.matched
+    }else{
+      assert.equal(run.raster,undefined)
     }
     assert.match(run.glyphSHA256,hash)
     assert.match(run.textSHA256,hash)
   }
   assert.deepEqual(row.environment.fonts,[...observedFonts].sort())
+  assert.equal(row.unavailable.includes('WebView glyph raster could not be bound to one native font file set'),unmatched)
   if(row.trial.scene==='scroll-200ms'){
     const {scroll}=row
     const a=BigInt(scroll.start),b=BigInt(scroll.end)

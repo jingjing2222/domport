@@ -127,7 +127,10 @@ test('offline verification binds global indices, input, image change, bounds and
       weight:625,italic:true,cssWeight:625,cssItalic:true,skewX:0,fakeBold:false,
       glyphSHA256:hash,textSHA256:archive,variationSettings:"'wght' 625, 'ital' 1",
       instances:[{sourceSHA256:hash,decodedSHA256:archive,weight:625,slant:1,ttcIndex:0,
-        axes:[{tag:'wght',value:625}]}],browserAdvance:19,advance:19,faceAvailable:true}]
+        axes:[{tag:'wght',value:625}]}],browserAdvance:19,advance:19,faceAvailable:true,
+      raster:{width:55,height:68,baseline:32,size:16,ink:true,matched:true,pixelSHA256:archive,
+        candidates:[{files:[hash],advance:19,hinting:1,variation:false,pixelSHA256:archive},
+          {files:[hash],advance:19,hinting:0,variation:false,pixelSHA256:hash}]}}]
     web.row.memory.settled=web.controls.settled=processSample({self:2048,first:[hash],last:[hash],
       children:[212],host:'webview',key:'settled'})
     web.row.display.control={...web.row.display.before}
@@ -135,6 +138,13 @@ test('offline verification binds global indices, input, image change, bounds and
       Object.assign(web.row.display[phase],{viewport:[411,820],scale:2.625})
     }
     assert.deepEqual(prepare(web,webPlan)(),[web.row])
+    const unmatched=structuredClone(web)
+    const mask=unmatched.row.environment.glyphs[0].raster
+    mask.matched=false
+    mask.candidates[0].pixelSHA256=hash
+    assert.throws(prepare(unmatched,webPlan))
+    unmatched.row.unavailable.push('WebView glyph raster could not be bound to one native font file set')
+    assert.deepEqual(prepare(unmatched,webPlan)(),[unmatched.row])
     for(const mutate of [
       r=>{r.instances=[]},
       r=>{r.italic=2},
@@ -144,6 +154,14 @@ test('offline verification binds global indices, input, image change, bounds and
       r=>{r.instances[0].ttcIndex=-1},
       r=>{r.instances[0].axes.push({tag:'wght',value:400})},
       r=>{r.source='android-text-paint'},
+      r=>{delete r.raster},
+      r=>{r.raster.matched=false},
+      r=>{r.raster.width++},
+      r=>{r.raster.ink=false},
+      r=>{r.raster.candidates[0].pixelSHA256=hash},
+      r=>{r.raster.candidates[0].advance+=1/32},
+      r=>{r.raster.candidates[0].files=[archive]},
+      r=>{r.raster.candidates[1].files=[archive];r.raster.candidates[1].pixelSHA256=archive},
     ]){
       const changed=structuredClone(web)
       mutate(changed.row.environment.glyphs[0])
