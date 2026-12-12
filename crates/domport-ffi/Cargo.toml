@@ -11,8 +11,11 @@ crate-type = ["rlib", "staticlib", "cdylib"]
 
 [features]
 framework-fixtures = ["domport-runtime/framework-fixtures"]
+remote-test-ca = []
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
 domport-core.workspace = true
 domport-runtime.workspace = true
 

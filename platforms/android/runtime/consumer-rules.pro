@@ -1,3 +1,4 @@
 -keep class dev.domport.SurfaceNative { *; }
 -keep class dev.domport.RecoveryNative { *; }
 -keep class dev.domport.MarkerSink { *; }
+-keep class dev.domport.RemoteNative { *; }

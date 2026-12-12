@@ -1,1 +1,294 @@
-//! Reserved for the network implementation. No service is available yet.
+//! Fetch is driven by the document thread. Only owned HTTP messages cross
+//! the I/O boundary. Dropping a request, replacing the page or retiring the
+//! policy invalidates all queued response parts before they reach the VM.
+mod bindings;
+mod cache;
+mod cookies;
+mod exchange;
+mod security;
+mod service;
+mod transport;
+
+use crate::{
+    contract::{Headers, PortError, PortResult, RequestId, Resource, ResourcePort, ResponsePart},
+    policy::{DocumentPolicy, Realm, network_url},
+    storage::{Areas, Database, scope},
+};
+use cookies::Jar;
+use exchange::Exchange;
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    rc::Rc,
+};
+use url::Url;
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub nonce: String,
+    pub referrer_policy: String,
+    pub cache: String,
+    pub redirect: String,
+    pub parser_inserted: bool,
+    pub duplicate_attributes: bool,
+    pub form: bool,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            nonce: String::new(),
+            referrer_policy: String::new(),
+            cache: "default".into(),
+            redirect: "follow".into(),
+            parser_inserted: true,
+            duplicate_attributes: false,
+            form: false,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Profile {
+    db: Database,
+    http: reqwest::Client,
+    tab: String,
+    offline: Rc<Cell<bool>>,
+}
+impl Profile {
+    pub fn new(db: Database, tab: &str) -> PortResult<Self> {
+        if tab.is_empty() || tab.len() > 1024 {
+            return Err(PortError::Invalid);
+        }
+        Ok(Self {
+            db,
+            http: transport::client(None)?,
+            tab: tab.into(),
+            offline: Rc::new(Cell::new(false)),
+        })
+    }
+    /// Only the native embedder holds the Profile. A web response or script
+    /// cannot add a trust root or disable certificate or hostname checks.
+    pub fn with_root(mut self, certificate_pem: &[u8]) -> PortResult<Self> {
+        self.http = transport::client(Some(certificate_pem))?;
+        Ok(self)
+    }
+    pub fn offline(&self, value: bool) {
+        self.offline.set(value)
+    }
+    pub fn connect(
+        &self,
+        policy: DocumentPolicy,
+        final_url: &str,
+        headers: Headers,
+    ) -> PortResult<Client> {
+        let origin = &policy.principal().origin;
+        let opaque = origin == "null" && policy.realm() == Realm::Child;
+        let source = if opaque && final_url.starts_with("data:text/html") {
+            Url::parse(final_url).map_err(|_| PortError::Invalid)?
+        } else {
+            network_url(final_url)?
+        };
+        policy.require_live()?;
+        if !opaque && *origin != source.origin().ascii_serialization() {
+            return Err(PortError::Denied);
+        }
+        let (areas, namespace) = if opaque {
+            (None, String::new())
+        } else {
+            let areas = self.db.document(&policy, &self.tab)?;
+            let p = policy.storage()?;
+            let namespace = scope(&[
+                &p.account,
+                p.app.as_deref().unwrap_or(""),
+                p.channel.as_deref().unwrap_or(""),
+            ]);
+            (Some(areas), namespace)
+        };
+        let web = bindings::State::new(policy.id(), source.clone());
+        Ok(Client {
+            web,
+            service: service::Manager::default(),
+            policy,
+            profile: self.clone(),
+            source,
+            ancestors: vec![],
+            headers,
+            areas,
+            namespace,
+            next: Cell::new(1),
+            pending: RefCell::new(VecDeque::new()),
+        })
+    }
+}
+
+pub struct Client {
+    web: bindings::State,
+    service: service::Manager,
+    profile: Profile,
+    policy: DocumentPolicy,
+    source: Url,
+    ancestors: Vec<Url>,
+    headers: Headers,
+    areas: Option<Areas>,
+    namespace: String,
+    next: Cell<RequestId>,
+    pending: RefCell<VecDeque<Exchange>>,
+}
+impl Client {
+    pub fn new(policy: DocumentPolicy, final_url: &str, headers: Headers) -> PortResult<Self> {
+        Profile::new(Database::memory()?, "default")?.connect(policy, final_url, headers)
+    }
+    pub fn fork(
+        &self,
+        policy: DocumentPolicy,
+        final_url: &str,
+        headers: Headers,
+    ) -> PortResult<Self> {
+        self.policy.require_live()?;
+        if self.policy.principal().account != policy.principal().account {
+            return Err(PortError::Denied);
+        }
+        let mut client = self.profile.connect(policy, final_url, headers)?;
+        if client.policy.realm() == Realm::Child {
+            client.ancestors = self.ancestors.clone();
+            client.ancestors.push(self.source.clone());
+        }
+        Ok(client)
+    }
+    pub fn check_policy(&self, policy: &DocumentPolicy) -> PortResult<()> {
+        self.policy.callback().check(policy)
+    }
+    pub fn storage(&self) -> PortResult<&Areas> {
+        self.policy.require_live()?;
+        self.areas.as_ref().ok_or(PortError::Denied)
+    }
+    fn jar(&self, url: &Url) -> PortResult<Jar> {
+        self.storage()?;
+        Ok(Jar::for_url(&self.profile, &self.namespace, url))
+    }
+    fn same_site(&self, url: &Url) -> bool {
+        cookies::same_site(&self.source, url)
+            && self.ancestors.iter().all(|a| cookies::same_site(a, url))
+    }
+    pub fn cookie(&self) -> PortResult<String> {
+        self.jar(&self.source)?
+            .header(&self.source, true, self.same_site(&self.source), false)
+    }
+    pub fn set_cookie(&self, value: &str) -> PortResult<()> {
+        self.jar(&self.source)?
+            .set(&self.source, value, true, self.same_site(&self.source))
+    }
+    pub fn check_inline(
+        &self,
+        destination: &str,
+        nonce: &str,
+        source: &str,
+        duplicate_attributes: bool,
+        parser_inserted: bool,
+    ) -> PortResult<()> {
+        self.policy.require_live()?;
+        security::inline(
+            &self.headers,
+            destination,
+            nonce,
+            source,
+            duplicate_attributes,
+            parser_inserted,
+        )
+    }
+    pub fn start(&self, r: Resource) -> PortResult<RequestId> {
+        self.start_with(r, Options::default())
+    }
+    pub fn start_with(&self, mut r: Resource, options: Options) -> PortResult<RequestId> {
+        self.policy.require_live()?;
+        if r.request.document != self.policy.id() {
+            return Err(PortError::Stale);
+        }
+        if let Some(lease) = &r.request.lease {
+            self.policy.check_lease(lease)?
+        }
+        let mut queue = self.pending.try_borrow_mut().map_err(|_| PortError::Busy)?;
+        if r.request.id == 0 {
+            loop {
+                let current = self.next.get();
+                self.next
+                    .set(current.checked_add(1).ok_or(PortError::Quota)?);
+                if !queue.iter().any(|x| x.id() == current) {
+                    r.request.id = current;
+                    break;
+                }
+            }
+        } else if queue.iter().any(|x| x.id() == r.request.id) {
+            return Err(PortError::Busy);
+        }
+        let id = r.request.id;
+        let exchange = Exchange::new(self, r, options)?;
+        queue.push_back(exchange);
+        Ok(id)
+    }
+    /// Snapshot on the accepted Head, before End removes the exchange. The
+    /// original action survives, while body, authorization and method reflect
+    /// every redirect since the provisional request was created.
+    pub fn effective_navigation(
+        &self,
+        id: RequestId,
+        action: crate::navigation::Action,
+    ) -> PortResult<crate::navigation::Navigation> {
+        self.policy.require_live()?;
+        self.pending
+            .try_borrow()
+            .map_err(|_| PortError::Busy)?
+            .iter()
+            .find(|item| item.id() == id)
+            .ok_or(PortError::Stale)?
+            .navigation(action)
+    }
+    pub fn cancel(&self, id: RequestId) {
+        self.pending.borrow_mut().retain(|v| v.id() != id)
+    }
+    pub fn cancel_all(&self) {
+        self.pending.borrow_mut().clear();
+        self.web.clear();
+        self.service.clear()
+    }
+    pub fn pending(&self) -> usize {
+        self.pending.borrow().len()
+    }
+    pub fn poll(&self) -> PortResult<Option<(RequestId, ResponsePart)>> {
+        self.poll_matching(|id| !self.web.owns(id))
+    }
+    fn poll_matching(
+        &self,
+        mut include: impl FnMut(RequestId) -> bool,
+    ) -> PortResult<Option<(RequestId, ResponsePart)>> {
+        let mut queue = self.pending.try_borrow_mut().map_err(|_| PortError::Busy)?;
+        if let Err(error) = self.policy.require_live() {
+            queue.clear();
+            return Err(error);
+        }
+        for _ in 0..queue.len() {
+            let Some(mut item) = queue.pop_front() else {
+                break;
+            };
+            let id = item.id();
+            if include(id)
+                && let Some(part) = item.next(self)
+            {
+                if !matches!(
+                    part,
+                    ResponsePart::End | ResponsePart::Cancelled | ResponsePart::Failed(_)
+                ) {
+                    queue.push_back(item)
+                }
+                return Ok(Some((id, part)));
+            }
+            queue.push_back(item)
+        }
+        Ok(None)
+    }
+}
+impl ResourcePort for Client {
+    fn discover(&mut self, resource: Resource) -> PortResult<RequestId> {
+        self.start(resource)
+    }
+}
