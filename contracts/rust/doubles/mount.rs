@@ -64,6 +64,9 @@ impl MockMount {
                 if patch.transform.is_some() {
                     p.transform = patch.transform
                 }
+                if let Some(axes) = patch.clipping {
+                    p.clipping = (axes != 0).then_some(axes);
+                }
             }
             Insert { parent, id, index } | Move { parent, id, index } if *id != 1 => {
                 if matches!(op, Move { .. }) {
