@@ -66,3 +66,35 @@ fn quickjs_observes_layout_transform_scroll_and_reflow_before_the_next_mount() -
         Ok(())
     })
 }
+
+#[test]
+fn shared_sdk_fixture_checks_intrinsic_sizes_before_and_after_click() -> PortResult<()> {
+    use domport_core::layout::{ImageBackend, ImageSize};
+    let id = DocumentId {
+        surface: 18,
+        generation: 1,
+    };
+    let vp = Viewport {
+        width: 392.,
+        height: 692.,
+        scale: 2.625,
+    };
+    let mut doc = Document::empty(id, vp)?;
+    let backend = ImageBackend::new(|data| {
+        assert_eq!(data.get(12..16), Some(b"IHDR".as_slice()));
+        ImageSize::checked(
+            u32::from_be_bytes(data[16..20].try_into().unwrap()),
+            u32::from_be_bytes(data[20..24].try_into().unwrap()),
+        )
+    });
+    doc.set_image_backend(Some(&backend))?;
+    let vm = Rc::new(Vm::new(doc)?);
+    let mut loader = HtmlLoader::new(vm.clone(), "https://example.test/", None)?;
+    loader.load_local(include_bytes!("assets/layout.html"))?;
+    vm.execute("document.getElementById('target').click()")?;
+    vm.with_document(|doc| {
+        let target = doc.get_element_by_id("target")?.unwrap();
+        assert_eq!(doc.bounding_rect(target)?.width, 120.);
+        Ok(())
+    })
+}
