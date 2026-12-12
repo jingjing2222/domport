@@ -152,7 +152,12 @@ export async function withGateway(upstream, use, port = 0) {
       assert.equal(target.origin, new URL(upstream.url).origin)
       const dynamic = req.method === 'POST' || /\/(?:wp-json|wp-admin)\/|\/wp-login\.php/.test(target.pathname)
       const auth = dynamic ? [req.headers['x-wp-nonce'], (req.headers.cookie ?? '').split(/;\s*/).sort()] : []
-      const key = JSON.stringify([req.method, req.url, sha256(payload), auth])
+      // Preload and import can complete in either order. Conditional requests
+      // must never consume the body's slot, nor a cold request receive a 304.
+      // Keep the original validators in memory only, beside the private tape.
+      const validators = [req.headers['if-none-match'], req.headers['if-modified-since']]
+      const conditional = validators.some(value => value !== undefined)
+      const key = JSON.stringify([req.method, req.url, sha256(payload), auth, validators])
       let response
       let reused = false
       if (scope?.mode === 'replay') {
@@ -161,9 +166,13 @@ export async function withGateway(upstream, use, port = 0) {
         response = records?.[index]
         // A preload can race the module loader. Permit a second read of a
         // previously captured immutable resource, never a dynamic or POST reply.
-        if (!response && records && req.method === 'GET' &&
+        if (!response && records && !dynamic && req.method === 'GET' &&
             /\/wp-(content|includes)\/.*\.(m?js|css|woff2?|png|svg|jpe?g)$/.test(target.pathname) &&
-            records.every(r => r.status === 200 && !r.headers['set-cookie'] && r.body.equals(records[0].body))) {
+            records.every(r => r.status === records[0].status &&
+              (r.status === 200 || (conditional && r.status === 304 && !r.body.length)) &&
+              !r.headers['set-cookie'] && r.headers.etag === records[0].headers.etag &&
+              r.headers['last-modified'] === records[0].headers['last-modified'] &&
+              r.body.equals(records[0].body))) {
           response = records[0]
           reused = true
         }
