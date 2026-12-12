@@ -85,6 +85,15 @@ enum Notice {
 }
 type Response = (u32, Notice);
 
+fn is_proxy(value: Value<'_>) -> bool {
+    // SAFETY: the class query only inspects this live value in its own context.
+    unsafe { qjs::JS_IsProxy(value.as_raw()) }
+}
+
+fn structured_data<'js>(ctx: &Ctx<'js>) -> JsResult<Function<'js>> {
+    ctx.eval(include_str!("clone.js"))
+}
+
 type Terminal = Arc<OnceLock<Result<(), String>>>;
 struct Worker {
     terminal: Terminal,
@@ -178,8 +187,15 @@ impl Job {
                 let close =
                     Function::new(ctx.clone(), move || stop.store(true, Ordering::Release))?;
                 let boot: Function = ctx.eval(include_str!("worker-global.js"))?;
-                let receive: Function =
-                    boot.call((send, close, self.name, self.url.clone(), report))?;
+                let receive: Function = boot.call((
+                    send,
+                    close,
+                    self.name,
+                    self.url.clone(),
+                    report,
+                    structured_data(&ctx)?,
+                    Function::new(ctx.clone(), is_proxy)?,
+                ))?;
                 if self.module {
                     let evaluation = Module::import(&ctx, self.url)?;
                     evaluation.finish::<()>()?;
@@ -212,6 +228,8 @@ impl Job {
 
 pub(super) fn install<'js>(ctx: &Ctx<'js>, port: &Object<'js>, sources: Sources) -> JsResult<()> {
     let count = Arc::new(AtomicUsize::new(0));
+    port.set("structuredData", structured_data(ctx)?)?;
+    port.set("isProxy", Function::new(ctx.clone(), is_proxy)?)?;
     let serial = Cell::new(0u32);
     let (output, replies) = mpsc::sync_channel::<Response>(CHANNEL_SIZE);
     let workers = Rc::new(RefCell::new(HashMap::<u32, Worker>::new()));

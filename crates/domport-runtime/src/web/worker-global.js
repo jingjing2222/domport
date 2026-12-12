@@ -1,6 +1,11 @@
-(function installWorker(send, closePort, name, url, report) {
+(function installWorker(send, closePort, name, url, report, structuredData, isProxy) {
   'use strict'
   const scope = globalThis
+  const codec = structuredData(isProxy, value => value === scope, () => {
+    const error = new Error('This object cannot be cloned')
+    error.name = 'DataCloneError'
+    throw error
+  })
   const listeners = { message: new Map(), error: new Map() }
   const handlers = { message: null, error: null }
   // Event handler attributes occupy one position in registration order.
@@ -56,14 +61,7 @@
   }
   Object.assign(scope, {
     self: scope, name, location: Object.freeze({ href: url }),
-    postMessage(value) {
-      try { send(value) }
-      catch (error) {
-        const problem = new Error(error.message)
-        problem.name = 'DataCloneError'
-        throw problem
-      }
-    },
+    postMessage(value) { codec.deliver(value,send) },
     close: closePort,
     addEventListener(type, fn, options) {
       if (fn != null && Object.hasOwn(listeners, type) && !listeners[type].has(fn)) {
@@ -75,5 +73,5 @@
     },
     queueMicrotask(fn) { Promise.resolve().then(fn) }
   })
-  return data => dispatch({ data, type: 'message', isTrusted: true, target: scope })
+  return data => dispatch({ data: codec.read(data), type: 'message', isTrusted: true, target: scope })
 })
