@@ -52,11 +52,36 @@ internal class BodyPresentation {
         stop()
         val ticket = epoch
         fun current() = epoch == ticket && host.generation == mount.generation && host.revision == mount.revision
-        // API 29+ exposes a hardware frame submission callback. Software and
-        // earlier devices observe the next animation tick after traversal.
+        // Pre-draw only proposes a frame. Android can skip submission, and
+        // the candidate can be covered or detached before the commit arrives.
+        // Keep observing this revision until an actual visible frame is known.
+        var pending = false
+        var retries = 0
+        var commit: Runnable? = null
+        fun unregister() {
+            val callback = commit
+            val tree = host.viewTreeObserver
+            if (callback != null && Build.VERSION.SDK_INT >= 29 && tree.isAlive) {
+                tree.unregisterFrameCommitCallback(callback)
+            }
+            commit = null
+        }
+        val retry = Runnable {
+            if (current() && pending) {
+                unregister()
+                pending = false
+                // A timeout requests another traversal. It never establishes
+                // that a frame was displayed. Stop forcing work while covered.
+                if (retries++ < 4 && hasContent(host)) host.postInvalidateOnAnimation()
+            }
+        }
         fun afterTraversal() {
             host.postOnAnimation {
-                if (!current() || !hasContent(host)) return@postOnAnimation
+                if (!current()) return@postOnAnimation
+                host.removeCallbacks(retry)
+                unregister()
+                pending = false
+                if (!hasContent(host)) return@postOnAnimation
                 delivered = mount.generation
                 stop()
                 presented(HostEvent(host.surfaceId, mount.generation, mount.revision, System.nanoTime()))
@@ -64,18 +89,21 @@ internal class BodyPresentation {
         }
         val listener = object : ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
-                if (!current()) return true
-                if (!hasContent(host)) return true
-                cancel?.invoke()
-                cancel = null
+                if (!current() || pending || !hasContent(host)) return true
+                pending = true
                 if (Build.VERSION.SDK_INT >= 29 && host.isHardwareAccelerated) {
-                    host.viewTreeObserver.registerFrameCommitCallback { afterTraversal() }
+                    val callback = Runnable { afterTraversal() }
+                    commit = callback
+                    host.viewTreeObserver.registerFrameCommitCallback(callback)
+                    host.postDelayed(retry, 250)
                 } else afterTraversal()
                 return true
             }
         }
         host.viewTreeObserver.addOnPreDrawListener(listener)
         cancel = {
+            host.removeCallbacks(retry)
+            unregister()
             val tree = host.viewTreeObserver
             if (tree.isAlive) tree.removeOnPreDrawListener(listener)
         }
