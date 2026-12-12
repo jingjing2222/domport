@@ -15,9 +15,9 @@ use std::{
     collections::HashMap,
     rc::Rc,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, SyncSender},
+        mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread,
     time::{Duration, Instant},
@@ -80,11 +80,42 @@ impl Packet {
     }
 }
 
-type Response = (u32, Result<Packet, String>);
+enum Notice {
+    Message(Packet),
+    Exception(String),
+    Fatal(String),
+    Closed,
+}
+type Response = (u32, Notice);
 
+type Terminal = Arc<OnceLock<Result<(), String>>>;
 struct Worker {
+    terminal: Terminal,
     stop: Arc<AtomicBool>,
     input: SyncSender<Packet>,
+}
+
+/// A worker always has room to report completion, even if it fills the data
+/// queue before the first poll. Snapshot the terminal slot *before* draining
+/// to avoid overtaking a last postMessage racing with an empty receive.
+fn next_notice(workers: &HashMap<u32, Worker>, replies: &Receiver<Response>) -> Option<Response> {
+    let ended = workers
+        .iter()
+        .find_map(|(&id, w)| w.terminal.get().map(|result| (id, result)));
+    while let Ok((id, notice)) = replies.try_recv() {
+        if workers.contains_key(&id) {
+            return Some((id, notice));
+        }
+    }
+    ended.map(|(id, result)| {
+        (
+            id,
+            match result {
+                Ok(()) => Notice::Closed,
+                Err(error) => Notice::Fatal(error.clone()),
+            },
+        )
+    })
 }
 
 impl Drop for Worker {
@@ -127,17 +158,24 @@ impl Job {
             let result = (|| -> JsResult<()> {
                 let id = self.id;
                 let output = self.output;
+                let reports = output.clone();
+                let report = Function::new(ctx.clone(), move |message: String| {
+                    // A reported event-handler exception is not a fatal entry
+                    // script error. Reporting never waits for the parent thread.
+                    let _ = reports.try_send((id, Notice::Exception(message)));
+                })?;
                 let send = Function::new(ctx.clone(), move |cx: Ctx<'_>, value: Value<'_>| {
                     let packet = Packet::encode(value)?;
                     output
-                        .try_send((id, Ok(packet)))
+                        .try_send((id, Notice::Message(packet)))
                         .map_err(|_| Exception::throw_range(&cx, "Worker queue full"))
                 })?;
                 let stop = self.stop.clone();
                 let close =
                     Function::new(ctx.clone(), move || stop.store(true, Ordering::Release))?;
                 let boot: Function = ctx.eval(include_str!("worker-global.js"))?;
-                let receive: Function = boot.call((send, close, self.name, self.url.clone()))?;
+                let receive: Function =
+                    boot.call((send, close, self.name, self.url.clone(), report))?;
                 if self.module {
                     let evaluation = Module::import(&ctx, self.url)?;
                     evaluation.finish::<()>()?;
@@ -185,6 +223,9 @@ pub(super) fn install<'js>(
             move |cx: Ctx<'js>, path: String, module: bool, name: String| {
                 let (url, code) = bridge(&cx, sources.0.borrow().worker(&path))?;
                 let id = bridge(&cx, serial.get().checked_add(1).ok_or(PortError::Quota))?;
+                if (spawn.borrow().len() as u64) >= budget.limits().workers {
+                    return bridge(&cx, Err(PortError::Quota));
+                }
                 // Hold the reservation until the worker thread actually exits.
                 // Terminate only requests cancellation and cannot recycle it early.
                 let permit = bridge(&cx, budget.reserve(Resource::Workers, 1))?;
@@ -202,18 +243,27 @@ pub(super) fn install<'js>(
                     output: output.clone(),
                     stop: stop.clone(),
                 };
-                let errors = output.clone();
+                let terminal = Terminal::default();
+                let final_state = terminal.clone();
                 let thread = thread::Builder::new()
                     .name(format!("domport-worker-{id}"))
                     .spawn(move || {
                         let _permit = permit;
-                        if let Err(error) = job.run() {
-                            let _ = errors.try_send((id, Err(error)));
-                        }
+                        let result = job
+                            .run()
+                            .map_err(|error| error.chars().take(8192).collect());
+                        let _ = final_state.set(result);
                     });
                 bridge(&cx, thread.map_err(|_| PortError::Io))?;
-                spawn.borrow_mut().insert(id, Worker { input, stop });
-                Ok::<_, rquickjs::Error>(id)
+                spawn.borrow_mut().insert(
+                    id,
+                    Worker {
+                        input,
+                        stop,
+                        terminal,
+                    },
+                );
+                Ok(id)
             },
         )?,
     )?;
@@ -225,7 +275,10 @@ pub(super) fn install<'js>(
             move |cx: Ctx<'js>, id: u32, value: Value<'js>| {
                 let packet = Packet::encode(value)?;
                 let result = send.borrow().get(&id).map_or(Ok(()), |worker| {
-                    worker.input.try_send(packet).map_err(|_| PortError::Quota)
+                    match worker.input.try_send(packet) {
+                        Ok(()) | Err(TrySendError::Disconnected(_)) => Ok(()),
+                        Err(TrySendError::Full(_)) => Err(PortError::Quota),
+                    }
                 });
                 bridge(&cx, result)
             },
@@ -235,15 +288,21 @@ pub(super) fn install<'js>(
     port.set(
         "workerPoll",
         Function::new(ctx.clone(), move |cx: Ctx<'js>| {
-            while let Ok((id, outcome)) = replies.try_recv() {
-                if !poll.borrow().contains_key(&id) {
-                    continue;
+            let next = next_notice(&poll.borrow(), &replies);
+            if let Some((id, outcome)) = next {
+                if matches!(outcome, Notice::Fatal(_) | Notice::Closed) {
+                    poll.borrow_mut().remove(&id);
                 }
                 let response = Object::new_proto(cx.clone(), None)?;
                 response.set("id", id)?;
                 match outcome {
-                    Ok(value) => response.set("data", value.decode(&cx)?)?,
-                    Err(error) => response.set("error", error)?,
+                    Notice::Message(value) => response.set("data", value.decode(&cx)?)?,
+                    Notice::Exception(error) => response.set("error", error)?,
+                    Notice::Fatal(error) => {
+                        response.set("error", error)?;
+                        response.set("closed", true)?;
+                    }
+                    Notice::Closed => response.set("closed", true)?,
                 }
                 return Ok(Some(response));
             }
@@ -263,4 +322,57 @@ pub(super) fn install<'js>(
         })?,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_follows_every_packet_even_if_no_poll_occurs_until_exit() {
+        for fail in [false, true] {
+            let (input, inbox) = mpsc::sync_channel(1);
+            let (output, replies) = mpsc::sync_channel(CHANNEL_SIZE);
+            let terminal = Terminal::default();
+            let stop = Arc::new(AtomicBool::new(false));
+            let workers = HashMap::from([(
+                1,
+                Worker {
+                    input,
+                    stop: stop.clone(),
+                    terminal: terminal.clone(),
+                },
+            )]);
+            let finish = if fail {
+                "throw Error('failed after last post')"
+            } else {
+                "close()"
+            };
+            let job = Job {
+                id: 1,
+                name: String::new(),
+                url: "https://fixture.test/terminal.js".into(),
+                code: format!("for(let i=0;i<{CHANNEL_SIZE};i++) postMessage(i); {finish}").into(),
+                module: false,
+                graph: Graph::default(),
+                input: inbox,
+                output,
+                stop,
+            };
+            terminal.set(job.run()).unwrap();
+            for _ in 0..CHANNEL_SIZE {
+                assert!(matches!(
+                    next_notice(&workers, &replies),
+                    Some((1, Notice::Message(_)))
+                ));
+            }
+            match next_notice(&workers, &replies) {
+                Some((1, Notice::Fatal(error))) if fail => {
+                    assert!(error.contains("failed after last post"))
+                }
+                Some((1, Notice::Closed)) if !fail => (),
+                _ => panic!("lost terminal notification"),
+            }
+        }
+    }
 }

@@ -2,6 +2,7 @@
 //! Node handles are scoped by DocumentId. A detached subtree still has the same
 //! DOM identities, attributes and listeners, even if its views were destroyed.
 mod attributes;
+mod controls;
 mod limits;
 mod tree;
 pub use limits::DomLimits;
@@ -58,6 +59,8 @@ pub enum MutationKind {
 #[derive(Default)]
 pub(crate) struct Tree {
     pub nodes: HashMap<NodeId, NodeSnapshot>,
+    explicit_radios: HashMap<NodeId, Option<NodeId>>,
+    dirty_controls: std::collections::HashSet<NodeId>,
     attribute_order: HashMap<NodeId, Vec<attributes::Entry>>,
     styles: HashMap<NodeId, Declarations>,
     computed: StyleEngine,
@@ -188,6 +191,7 @@ impl Document {
         self.usage.journal += self.change_size(target, &kind);
         debug_assert!(self.usage.journal <= self.limits.journal);
         debug_assert!(self.mutations.len() < self.limits.records);
+        self.update_controls(target, &kind);
         self.sequence += 1;
         self.mutations.push(Mutation {
             sequence: self.sequence,
