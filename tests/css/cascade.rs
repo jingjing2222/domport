@@ -31,6 +31,51 @@ fn val(doc: &mut Document, id: NodeId, property: &str) -> String {
 }
 
 #[test]
+fn calculated_opacity_resolves_typed_math_and_clamps_after_substitution() -> PortResult<()> {
+    let mut doc = parse("<!doctype html><div id=box style='--alpha:.75'></div>")?;
+    let id = find(&doc, "box");
+    for (expression, expected) in [
+        ("calc(0.5)", "0.5"),
+        ("calc(25% + 37.5%)", "0.625"),
+        ("calc((.25 + .5) / 2)", "0.375"),
+        ("calc(0.5 - 1.5)", "0"),
+        ("calc(90% * 2)", "1"),
+        ("min(.75,.5)", "0.5"),
+        ("max(20%,30%)", "0.3"),
+        ("clamp(.1,.3,.7)", "0.3"),
+        ("calc(var(--alpha) * 0.5)", "0.375"),
+    ] {
+        doc.set_style(id, "opacity", expression)?;
+        assert_eq!(val(&mut doc, id, "opacity"), expected, "{expression}");
+    }
+    doc.set_style(id, "--alpha", ".25")?;
+    assert_eq!(val(&mut doc, id, "opacity"), "0.125");
+    doc.set_style(id, "--alpha", "3px")?;
+    assert_eq!(val(&mut doc, id, "opacity"), "1");
+    Ok(())
+}
+
+#[test]
+fn calculated_opacity_rejects_dimensions_and_mixed_types_before_cascading() -> PortResult<()> {
+    let mut doc = parse("<!doctype html><div id=box></div>")?;
+    let id = find(&doc, "box");
+    for expression in [
+        "calc(2px)",
+        "calc(2px - 2px + 20%)",
+        "calc(25% + 0.25)",
+        "(.5)",
+        "min(20%, .75)",
+        "calc(.5) .3",
+        "calc(.5 + )",
+    ] {
+        let style = format!("opacity:.4; opacity:{expression}");
+        doc.set_attribute(id, "style", Some(&style))?;
+        assert_eq!(val(&mut doc, id, "opacity"), "0.4", "{expression}");
+    }
+    Ok(())
+}
+
+#[test]
 fn nested_layers_use_an_implicit_final_sublayer_and_keep_the_parent_order() -> PortResult<()> {
     let mut doc = parse(
         r#"<!doctype html><style>
