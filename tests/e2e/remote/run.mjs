@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { parseArgs } from 'node:util'
+import { originPlan,verifyOrigins } from './origins.mjs'
 import { imageControls } from './images.mjs'
 import { orderControls } from './order.mjs'
 import { withHosts } from './devices.mjs'
@@ -11,8 +12,10 @@ import { runSite } from '../wordpress/suite.mjs'
 import { cases } from '../../sites/wordpress/site.mjs'
 import { artifact,digest,matrix,validateProof } from '../../harness/evidence.mjs'
 
-const { values: settings } = parseArgs({options:Object.fromEntries(
-  ['stage','sha','platform','out','base','head'].map(k=>[k,{type:'string'}]))})
+const { values: settings } = parseArgs({options:{
+  ...Object.fromEntries(['stage','sha','platform','out','base','head'].map(k=>[k,{type:'string'}])),
+  paired:{type:'boolean'}
+}})
 const {stage,platform,sha,out} = settings
 const git = (...args) => execFileSync('git',args,{encoding:'utf8'}).trim()
 function checkHead() {
@@ -24,6 +27,7 @@ assert(stage && /^[a-z0-9-]+$/.test(stage))
 assert(isAbsolute(out) && !existsSync(out),'Expected a fresh absolute result directory')
 assert(['ios','android'].includes(platform))
 assert.deepEqual(cases,matrix.wordpressCases)
+settings.origins = originPlan(settings)
 mkdirSync(out,{recursive:true})
 const save = (name,value) => writeFileSync(join(out,name),JSON.stringify(value)+'\n',{flag:'wx'})
 const evidence = 'observations.json'
@@ -61,6 +65,7 @@ const observations = await withHosts(settings,async devices=>{
     reactNative:JSON.parse(readFileSync(join(out,platform+'-rn.json'))),plain,scroll,counters,images,order,wordpress}
 })
 checkHead()
+if (settings.origins) observations.endpoints = verifyOrigins(settings,observations)
 save(evidence,observations)
 save('result.json',{sha,status:'PASS',stage,platform,evidence,smoke:observations.smoke})
 console.log('PASS',sha,platform,observations.smoke?'hosted integration smoke':'pinned simulator or AVD',

@@ -17,7 +17,7 @@ const evidence = (out,key,name,data) => {
 }
 const ready = (page,name) => page.complete && page.nodes[name]?.native?.attached
 
-export async function plainControls({out},devices) {
+export async function plainControls({out,origins},devices) {
   return withPlainSite(async site => {
     const cases = []
     for (const device of devices) {
@@ -68,7 +68,7 @@ export async function plainControls({out},devices) {
       })
     }
     return cases
-  })
+  },origins?.plain)
 }
 
 const note = '#root #note'
@@ -96,7 +96,7 @@ async function counter(host,n,initial) {
   return page
 }
 
-export async function frameworks({out},devices) {
+export async function frameworks({out,origins},devices) {
   const fixtures = await build(join(out,'frameworks'))
   const requests = []
   const cases = []
@@ -150,7 +150,7 @@ export async function frameworks({out},devices) {
       })
     }
     return cases
-  })
+  },origins?.frameworks)
 }
 
 // The Fabric parent and the SDK host consume the same overflowing document.

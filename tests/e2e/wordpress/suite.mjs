@@ -44,4 +44,4 @@ export async function deployment(settings,site,devices) {
   return results
 }
 
-export const runSite = (settings,key,devices) => withSite(key,site=>deployment(settings,site,devices))
+export const runSite = (settings,key,devices) => withSite(key,site=>deployment(settings,site,devices),settings.origins?.wordpress[key])

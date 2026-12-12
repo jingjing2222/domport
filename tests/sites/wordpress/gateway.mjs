@@ -135,7 +135,8 @@ function sessionReader() {
 
 // One private endpoint stays at the same origin for live and replay. The raw tape,
 // including authentication state, exists only inside pair() and is never serialized.
-export async function withGateway(upstream, use) {
+export async function withGateway(upstream, use, port = 0) {
+  assert(Number.isInteger(port) && (port===0 || (port>=1024 && port<=65535)))
   const options = certificates()
   let origin
   let active
@@ -190,7 +191,7 @@ export async function withGateway(upstream, use) {
     }).finally(() => pending.delete(task))
     pending.add(task)
   })
-  server.listen(0, '127.0.0.1')
+  server.listen({port, host:'127.0.0.1', exclusive:true})
   await once(server, 'listening')
   origin = 'https://127.0.0.1:' + server.address().port
   const ca = options.ca
@@ -218,6 +219,7 @@ export async function withGateway(upstream, use) {
     }
   }
   try {
+    if (port) assert.equal(server.address().port,port)
     // Prove strict certificate and hostname checks before opening browser contexts.
     await assert.rejects(exchange(origin, upstream.ca), {
       code: /^(UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT_LOCALLY|SELF_SIGNED_CERT_IN_CHAIN)$/

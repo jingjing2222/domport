@@ -14,13 +14,19 @@ The WordPress gateway can enable equality labels for login cookies and dynamical
 - The Android Fabric host checks a pending document layout before drawing. A separate overflowing page exercises scrolling down and back up on both Android hosts, with stable node identity and no layout or mount work during eight forced repaints. The original two-mount RN test remains independent.
 - The loading-order run uses the S07 server and its original gates, event validator, negative controls and screenshots. The SDK loads the supplied URL directly. The untrusted TLS endpoint is deliberately absent from the profile. Native observations accompany each server trace. Resource Timing reports zero network bytes on a local hit and retains its decoded size, subject to origin policy.
 
+- A late script regression compares its own execution timestamp to the recorded end of its resource. Both now use the same document clock, including inside a long host turn. Timers remain controlled by the scheduler.
+- Broken checksum and truncated-image controls use real HTTP responses. They check each native image failure, the completed zero-sized state of the broken resources, one good image and an adjacent clickable button. The checksum case retains the damaged bytes originally used by the ordering probe.
+
 ## Running the suite
 
 Use a clean checkout with the pinned toolchains, Metro dependencies, Docker services and the matrix runner. Reserve the simulator or emulator for the entirety of each command. The RN and SDK applications are disposable and share the same server URL on each target.
 
 ```sh
-node tests/e2e/remote/run.mjs --stage integration --platform ios --sha "$(git rev-parse HEAD)" --out "$PWD/ios-result"
-node tests/e2e/remote/run.mjs --stage integration --platform android --sha "$(git rev-parse HEAD)" --out "$PWD/android-result"
+node tests/e2e/remote/run.mjs --stage integration --paired --platform ios --sha "$(git rev-parse HEAD)" --out "$PWD/ios-result"
+node tests/e2e/remote/run.mjs --stage integration --paired --platform android --sha "$(git rev-parse HEAD)" --out "$PWD/android-result"
+node tests/e2e/remote/pair.mjs --stage integration --sha "$(git rev-parse HEAD)" --ios "$PWD/ios-result" --android "$PWD/android-result" --out "$PWD/paired-result"
 ```
+
+Run the two platforms in sequence when using the same machine. Acceptance stages and paired integration runs bind eight distinct loopback ports derived from the stage and commit. A collision fails before navigation. Neither host can fall back to a different URL. The pairing check reopens the effective addresses and proof artifacts, checks both installation and public paths, and compares all twelve starting URLs across the four actual hosts. Ordinary unpaired development runs keep ephemeral ports.
 
 Use a new absolute output directory for each command. The index links the 24 URL proofs for that platform. Each combination of theme and installation layout runs live and again from the frozen responses, through the SDK and React Native hosts. The Android hosted integration image is marked as a smoke result and cannot substitute for the pinned acceptance runner.
