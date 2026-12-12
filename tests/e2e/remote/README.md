@@ -10,3 +10,17 @@ The WordPress gateway can enable equality labels for login cookies and dynamical
 - The W09 merge kept both native input and accessibility hooks, explicit form and radio ownership, all host probes and JNI sources, pending mount state and the native scroll and framework settings.
 - The S05 merge kept the W06 fixture resolver alongside the S04 import map, resource events and script handling. The generated binding installation includes pointer, editing, accessibility, worker and child window hooks. The root lockfile includes the networking dependencies and the platform support libraries.
 - Real PHP pages exposed missing support for separate HTML documents, hyperlink reflection, filtered tree traversal and live attribute maps. The general DOM changes have independent browser and QuickJS coverage in `tests/webidl/control-cases.js`. The development run without mobile backends was useful for diagnosis. Mobile acceptance requires evidence from each native application.
+- The S01 merge retains both cached view identifiers in Android navigation records. In-document fragments leave the active transport in place. Both native host builds stream and hash the linked runtime and require the observation JNI symbol.
+- The Android Fabric host checks a pending document layout before drawing. A separate overflowing page exercises scrolling down and back up on both Android hosts, with stable node identity and no layout or mount work during eight forced repaints. The original two-mount RN test remains independent.
+- The loading-order run uses the S07 server and its original gates, event validator, negative controls and screenshots. The SDK loads the supplied URL directly. The untrusted TLS endpoint is deliberately absent from the profile. Native observations accompany each server trace. Resource Timing reports zero network bytes on a local hit and retains its decoded size, subject to origin policy.
+
+## Running the suite
+
+Use a clean checkout with the pinned toolchains, Metro dependencies, Docker services and the matrix runner. Reserve the simulator or emulator for the entirety of each command. The RN and SDK applications are disposable and share the same server URL on each target.
+
+```sh
+node tests/e2e/remote/run.mjs --stage integration --platform ios --sha "$(git rev-parse HEAD)" --out "$PWD/ios-result"
+node tests/e2e/remote/run.mjs --stage integration --platform android --sha "$(git rev-parse HEAD)" --out "$PWD/android-result"
+```
+
+Use a new absolute output directory for each command. The index links the 24 URL proofs for that platform. Each combination of theme and installation layout runs live and again from the frozen responses, through the SDK and React Native hosts. The Android hosted integration image is marked as a smoke result and cannot substitute for the pinned acceptance runner.

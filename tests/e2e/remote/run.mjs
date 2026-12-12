@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { parseArgs } from 'node:util'
+import { orderControls } from './order.mjs'
 import { withHosts } from './devices.mjs'
 import { frameworks,plainControls,scrollControl } from './independent.mjs'
 import { runSite } from '../wordpress/suite.mjs'
@@ -36,6 +37,7 @@ const observations = await withHosts(settings,async devices=>{
   assert.equal(new Set(plain.map(r=>r.url)).size,1)
   assert.equal(counters.length,8)
   assert.equal(new Set(counters.map(r=>r.url)).size,4)
+  const order = await orderControls(settings,devices[0])
   const wordpress = []
   for (const key of cases) {
     const rows = await runSite(settings,key,devices)
@@ -54,10 +56,10 @@ const observations = await withHosts(settings,async devices=>{
   assert.equal(wordpress.length,24)
   assert.equal(wordpress.reduce((n,row)=>n+row.frames,0),696)
   return {sha,stage,platform,smoke,device:devices[0].device,osBuild:devices[0].osBuild,
-    reactNative:JSON.parse(readFileSync(join(out,platform+'-rn.json'))),plain,scroll,counters,wordpress}
+    reactNative:JSON.parse(readFileSync(join(out,platform+'-rn.json'))),plain,scroll,counters,order,wordpress}
 })
 checkHead()
 save(evidence,observations)
 save('result.json',{sha,status:'PASS',stage,platform,evidence,smoke:observations.smoke})
 console.log('PASS',sha,platform,observations.smoke?'hosted integration smoke':'pinned simulator or AVD',
-  '24 WordPress proofs, 696 snapshots, 8 framework loads, 2 multi-page and streaming flows')
+  '11 URL loading probes, 10 rejected traces, 24 WordPress proofs, 696 snapshots, 8 framework loads, 2 multi-page and streaming flows')
