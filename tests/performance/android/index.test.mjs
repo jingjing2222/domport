@@ -167,6 +167,36 @@ test('offline verification binds global indices, input, image change, bounds and
       size:16,weight:625,italic:true,advance:19,matched:true,
       files:[{decodedSHA256:archive,ttcIndex:0,sfntSHA256:archive,resizedSHA256:hash}]}
     assert.deepEqual(prepare(bound,webPlan)(),[bound.row])
+    const system=structuredClone(bound)
+    const glyph=system.row.environment.glyphs[0]
+    system.row.environment.faces=[]
+    glyph.instances[0].decodedSHA256=hash
+    glyph.instances[0].systemPostScript='ExampleSans-Regular'
+    const lookup=glyph.raster.binding
+    lookup.byteReplay={pixelSHA256:hash,advance:19}
+    lookup.files[0].decodedSHA256=hash
+    lookup.files[0].local={name:'ExampleSans-Regular',loaded:true,missingRejected:true,uniqueFaces:1}
+    assert.deepEqual(prepare(system,webPlan)(),[system.row])
+    for(const edit of [
+      g=>{g.raster.binding.files[0].local.loaded=false},
+      g=>{g.raster.binding.files[0].local.name='OtherFace'},
+      g=>{g.raster.binding.files[0].local.missingRejected=false},
+      g=>{g.raster.binding.files[0].local.uniqueFaces=2},
+      g=>{g.raster.binding.files[0].denied='ExampleSans-Regular'},
+      g=>{delete g.raster.binding.byteReplay},
+      g=>{g.instances[0].axes[0].value=620},
+      g=>{g.instances[0].systemPostScript='DifferentName'},
+    ]){
+      const changed=structuredClone(system)
+      edit(changed.row.environment.glyphs[0])
+      assert.throws(prepare(changed,webPlan))
+    }
+    const alias=structuredClone(bound)
+    const copy=alias.row.environment.glyphs[0]
+    copy.raster.binding.files[0].local=lookup.files[0].local
+    copy.instances[0].systemPostScript=lookup.files[0].local.name
+    copy.raster.binding.byteReplay=lookup.byteReplay
+    assert.throws(prepare(alias,webPlan))
     for(const mutate of [
       b=>{b.pixelSHA256=hash},b=>{b.textSHA256=hash},b=>{b.size=15},b=>{b.weight=600},
       b=>{b.italic=false},b=>{b.advance=21},b=>{b.files[0].decodedSHA256=hash},

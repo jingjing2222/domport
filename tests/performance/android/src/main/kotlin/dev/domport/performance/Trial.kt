@@ -368,6 +368,15 @@ internal class Trial(
                 }
             } else {
                 captures.put("control",control)
+                if (web) {
+                    val expected=calibration?.getJSONObject("before")?.getJSONObject("tap")
+                        ?.getJSONArray("rect") ?: view.getJSONObject("tap").getJSONArray("rect")
+                    val liveBounds=control.getJSONArray("rect")
+                    if ((0..3).any { kotlin.math.abs(liveBounds.getDouble(it)-expected.getDouble(it))*scale > 1.5 }) {
+                        fail("Measured control differs from the calibrated input area")
+                        return@waitFor
+                    }
+                }
                 inspectFonts(document,typography) {
                     armed = true
                     val request = record("index" to index)

@@ -23,8 +23,13 @@ internal class FontBinding {
     private val requests = JSONArray()
     private val masks = mutableListOf<JSONObject>()
     private val faces = linkedMapOf<Pair<String,Int>,Int>()
+    private val system = mutableMapOf<Pair<String,Int>,Font>()
+    private val names = mutableMapOf<Pair<String,Int>,String>()
 
-    fun register(digest: String, font: Font) { files.putIfAbsent(digest,font) }
+    fun register(digest: String, font: Font, downloaded:Boolean) {
+        files.putIfAbsent(digest,font)
+        if (!downloaded && font.file!=null) system[digest to font.ttcIndex]=font
+    }
 
     fun include(item: JSONObject, run: JSONObject) {
         val mask = run.getJSONObject("raster")
@@ -59,7 +64,10 @@ internal class FontBinding {
                 val expected = faces.keys.elementAt(ids.getInt(it))
                 val file = proof.getJSONObject(it)
                 file.getString("decodedSHA256")==expected.first && file.getInt("ttcIndex")==expected.second &&
-                    file.getString("resizedSHA256")!=sample.getString("pixelSHA256")
+                    file.getString("resizedSHA256")!=sample.getString("pixelSHA256") &&
+                    (!file.has("local") || (file.getJSONObject("local").getString("name")==names[expected] &&
+                        file.getJSONObject("local").getBoolean("loaded") &&
+                        file.getJSONObject("local").getBoolean("missingRejected")))
             }
             val matched = valid && mask.getBoolean("ink") && run.getBoolean("faceAvailable") &&
                 sample.getString("textSHA256")==run.getString("textSHA256") &&
@@ -120,7 +128,21 @@ internal class FontBinding {
                 }
             }
         }
-        val inputs = JSONArray(faces.keys.map { record("sha" to it.first,"index" to it.second) })
+        val inventory = SystemFaces()
+        val inputs = JSONArray(faces.keys.map { id ->
+            val data=record("sha" to id.first,"index" to id.second)
+            val name=system[id]?.let { runCatching { inventory.name(it) }.getOrNull() }
+            if(name!=null){ names[id]=name;data.put("systemName",name) }
+            data
+        })
+        for (run in masks) {
+            val instances=run.getJSONArray("instances")
+            for(i in 0 until instances.length()){
+                val face=instances.getJSONObject(i)
+                val key=face.getString("decodedSHA256") to face.getInt("ttcIndex")
+                names[key]?.let { face.put("systemPostScript",it) }
+            }
+        }
         web.settings.apply {
             javaScriptEnabled=true
             allowFileAccess=false
@@ -187,7 +209,7 @@ async ({input,runs})=>{
     view.setUint32(head+8,(0xb1b0afba-sum)>>>0)
     return out.buffer
   }
-  const loaded=await Promise.all(input.map(async ({sha,index},i)=>{
+  const loaded=await Promise.all(input.map(async ({sha,index,systemName},i)=>{
     let failure='request'
     try {
       const response=await fetch('/'+sha,{credentials:'omit',cache:'no-store'})
@@ -207,7 +229,27 @@ async ({input,runs})=>{
         failure='font'
         await face.load();document.fonts.add(face);faceNames.push(name)
       }
-      return {decodedSHA256,sfntSHA256,ttcIndex:index,faceNames}
+      const value={decodedSHA256,sfntSHA256,ttcIndex:index,faceNames}
+      // Android may hint OS-local and dynamically decoded faces differently.
+      // A local name is permitted only for the uniquely indexed system face,
+      // never for a web font with a similar name. Keep both measurements.
+      if(systemName)try{
+        const missing=new FontFace('dpMissing'+i,'local("DP-Missing-'+i+'")')
+        const missingRejected=await missing.load().then(()=>false,()=>true)
+        if(!missingRejected)throw Error()
+        const names=[]
+        for(const factor of ['100%','137%']){
+          const name='dpLocal'+i+'x'+names.length
+          const face=new FontFace(name,'local("'+systemName+'")',{weight:'1 1000',sizeAdjust:factor})
+          await face.load()
+          if(face.status!=='loaded')throw Error()
+          document.fonts.add(face)
+          names.push(name)
+        }
+        value.localNames=names
+        value.local={name:systemName,loaded:true,missingRejected,uniqueFaces:1}
+      }catch{value.denied=systemName}
+      return value
     }catch{return {failure}}
   }))
   const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true})
@@ -216,21 +258,25 @@ async ({input,runs})=>{
     const {ids,text,size,weight,italic,direction,w,h,y}=run
     const failed=ids.find(i=>loaded[i].failure)
     if(failed!==undefined){results.push({failure:loaded[failed].failure});continue}
-    async function draw(changed){
+    async function draw(changed,system){
       canvas.width=w;canvas.height=h
-      const families=ids.map(i=>loaded[i].faceNames[Number(i===changed)]).join(',')
+      const families=ids.map(i=>(system&&loaded[i].localNames||loaded[i].faceNames)[Number(i===changed)]).join(',')
       ctx.font=(italic?'italic ':'normal ')+weight+' '+size+'px '+families
       ctx.direction=direction;ctx.textAlign='left';ctx.fillText(text,2,y)
       const pixels=ctx.getImageData(0,0,w,h).data,alpha=new Uint8Array(w*h)
       for(let i=0;i<alpha.length;i++)alpha[i]=pixels[i*4+3]
       return {pixelSHA256:await hash(alpha),advance:ctx.measureText(text).width}
     }
-    const normal=await draw(-1),files=[]
+    const bytes=await draw(-1,false),files=[]
+    const system=ids.some(i=>loaded[i].localNames)
+    const normal=system?await draw(-1,true):bytes
     for(const id of ids){
       const {decodedSHA256,sfntSHA256,ttcIndex}=loaded[id]
-      files.push({decodedSHA256,sfntSHA256,ttcIndex,resizedSHA256:(await draw(id)).pixelSHA256})
+      files.push({decodedSHA256,sfntSHA256,ttcIndex,local:loaded[id].local,denied:loaded[id].denied,
+        resizedSHA256:(await draw(id,system)).pixelSHA256})
     }
-    results.push({...normal,files,textSHA256:await hash(new TextEncoder().encode(text)),size,weight,italic})
+    results.push({...normal,files,byteReplay:system?bytes:undefined,
+      textSHA256:await hash(new TextEncoder().encode(text)),size,weight,italic})
   }
   return results
 }

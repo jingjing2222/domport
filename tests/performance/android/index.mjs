@@ -222,6 +222,12 @@ function corroborate(row,controls,viewport) {
       }
     }
   }
+  if(row.trial.source==='web'){
+    const expected=controls.tap.rect, actual=row.display.control.rect
+    assert(actual.length===4&&expected.length===4)
+    assert(actual.every((value,i)=>Math.abs(value-expected[i])*viewport.scale<=1.5),
+      'Measured control differs from the calibrated input area')
+  }
   if(row.trial.host==='webview')for(const phase of ['before','control','after']){
     const sample=row.display[phase]
     assert.deepEqual(sample.viewport,row.environment.viewport,'WebView inner dimensions changed at '+phase)
@@ -371,13 +377,36 @@ function corroborate(row,controls,viewport) {
         assert(validWeight(binding.weight)&&typeof binding.italic==='boolean')
         const faces=new Set(run.instances.map(i=>i.decodedSHA256+'/'+i.ttcIndex))
         const challenged=new Set()
+        const local=new Set()
         for(const f of binding.files){
           for(const item of [f.decodedSHA256,f.sfntSHA256,f.resizedSHA256])assert.match(item,hash)
           assert(Number.isSafeInteger(f.ttcIndex)&&f.ttcIndex>=0)
           const key=f.decodedSHA256+'/'+f.ttcIndex
           assert(faces.has(key)&&!challenged.has(key))
           challenged.add(key)
+          assert(!(f.local&&f.denied))
+          if(f.local||f.denied){
+            const instance=run.instances.find(i=>i.decodedSHA256===f.decodedSHA256&&i.ttcIndex===f.ttcIndex)
+            assert(instance.sourceSHA256===instance.decodedSHA256&&!decoded.has(instance.sourceSHA256))
+            assert.equal(instance.systemPostScript,f.local?.name??f.denied)
+            assert.match(f.local?.name??f.denied,/^[a-zA-Z0-9_.+-]{1,63}$/)
+            for(const axis of instance.axes){
+              if(axis.tag==='wght')assert.equal(axis.value,run.cssWeight)
+              if(axis.tag==='ital')assert.equal(axis.value,Number(run.cssItalic))
+            }
+          }
+          if(f.local){
+            assert.equal(f.local.loaded,true)
+            assert.equal(f.local.missingRejected,true)
+            assert.equal(f.local.uniqueFaces,1)
+            assert(!local.has(f.local.name))
+            local.add(f.local.name)
+          }
         }
+        if(local.size){
+          assert.match(binding.byteReplay.pixelSHA256,hash)
+          assert(Number.isFinite(binding.byteReplay.advance))
+        }else assert.equal(binding.byteReplay,undefined)
         assert.deepEqual(challenged,faces)
         const exact=mask.ink&&run.faceAvailable&&binding.textSHA256===run.textSHA256&&
           binding.pixelSHA256===mask.pixelSHA256&&binding.files.every(f=>f.resizedSHA256!==mask.pixelSHA256)&&

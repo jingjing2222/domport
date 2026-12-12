@@ -120,7 +120,7 @@ internal class Typography(private val directory: File, private val scale: Float)
         for (i in 0 until count) {
             val font = runs.getFont(i)
             val sha = identify(font)
-            if (source=="webview-css-and-os-shape") binding.register(sha,font)
+            if (source=="webview-css-and-os-shape") binding.register(sha,font,compressed.containsKey(sha))
             val file = compressed[sha] ?: sha
             used.add(file)
             fonts.add(file)
