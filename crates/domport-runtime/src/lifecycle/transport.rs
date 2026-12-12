@@ -36,7 +36,7 @@ impl Requests {
                         "image" => "img",
                         _ => "other",
                     },
-                    start: realm.time_origin.elapsed().as_secs_f64() * 1000.,
+                    start: realm.time_origin.now_ms(),
                     head: 0.,
                     decoded: 0,
                     local: false,
@@ -65,7 +65,7 @@ impl Requests {
                 ResponsePart::Head {
                     headers, final_url, ..
                 } => {
-                    record.head = realm.time_origin.elapsed().as_secs_f64() * 1000.;
+                    record.head = realm.time_origin.now_ms();
                     record.local = realm.client.locally_served(id);
                     let origin = realm.policy.principal().origin.as_str();
                     record.details = (origin != "null"
@@ -86,7 +86,7 @@ impl Requests {
                 }
             }
             if let Some(record) = publish {
-                finished.push((record, realm.time_origin.elapsed().as_secs_f64() * 1000.))
+                finished.push((record, realm.time_origin.now_ms()))
             }
         })?;
         for (r, end) in finished {

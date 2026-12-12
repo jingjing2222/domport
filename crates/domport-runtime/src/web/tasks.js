@@ -129,12 +129,13 @@
     }
     return false
   }
-  dom.beginFrame = time => { clock = time; return [...frames.keys()] }
+  let frameTime = 0
+  dom.beginFrame = time => { clock = time; frameTime = dom.eventNow?.() ?? time; return [...frames.keys()] }
   dom.runFrame = id => {
     const callback = frames.get(id)
     if (!callback) return false
     frames.delete(id)
-    invoke(callback, clock)
+    invoke(callback, frameTime)
     return true
   }
   class Window extends EventTarget {

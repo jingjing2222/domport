@@ -3,6 +3,7 @@
 mod attached;
 mod document;
 mod modules;
+mod timeline;
 mod workers;
 mod xml;
 pub(crate) use workers::Packet;
@@ -19,6 +20,7 @@ use std::{
 };
 
 pub use modules::Execution;
+pub(crate) use timeline::Timeline;
 
 pub(crate) struct State {
     pub(crate) metadata: document::Metadata,
@@ -31,6 +33,7 @@ pub(crate) struct State {
     resources: crate::policy::Budget,
     now: Cell<u64>,
     host_offset: Cell<u64>,
+    pub(crate) timeline: std::cell::OnceCell<Rc<Timeline>>,
     jobs: Rc<Cell<usize>>,
 }
 
@@ -56,6 +59,7 @@ impl State {
             resources,
             now: Cell::new(0),
             host_offset: Cell::new(0),
+            timeline: Default::default(),
             jobs,
         }
     }
@@ -189,6 +193,9 @@ impl<D: DocumentPort + 'static> Vm<D> {
         let changed = self.web.now.get() != elapsed_ns;
         let time = self.advance(elapsed_ns)?;
         self.web.host_offset.set(offset);
+        if let Some(clock) = self.web.timeline.get() {
+            clock.tick(host_ns);
+        }
         if !changed {
             return Ok(());
         }
@@ -198,6 +205,9 @@ impl<D: DocumentPort + 'static> Vm<D> {
     /// Native input arrives on the same host uptime clock as frame ticks.
     /// Expose its original sample instant on this realm's paused timeline.
     pub(crate) fn event_timestamp_ms(&self, host_ns: u64) -> f64 {
+        if let Some(clock) = self.web.timeline.get() {
+            return clock.event_ms(host_ns);
+        }
         host_ns.saturating_sub(self.web.host_offset.get()) as f64 / 1e6
     }
 
