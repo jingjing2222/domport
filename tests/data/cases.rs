@@ -344,6 +344,32 @@ pub fn run(config: &str) -> PortResult<()> {
     assert_eq!(send(&c, first("/max"))?.text(), "1");
     assert_eq!(send(&c, first("/max"))?.text(), "1");
     assert_eq!(send(&b, first("/max"))?.text(), "2");
+    let mut variant = first("/mutable#lang");
+    variant
+        .request
+        .headers
+        .push(("accept-language".into(), "ko".into()));
+    assert_eq!(send(&c, first("/mutable"))?.text(), "1");
+    assert_eq!(send(&c, variant.clone())?.text(), "2");
+    assert_eq!(send(&c, first("/mutable#other"))?.text(), "1");
+    assert_eq!(send(&c, first("/related"))?.text(), "1");
+    let mut mutation = first("/mutable");
+    mutation.request.method = "PUT".into();
+    mutation
+        .request
+        .headers
+        .push(("x-error".into(), "yes".into()));
+    assert_eq!(send(&c, mutation.clone())?.status, 409);
+    assert_eq!(send(&c, first("/mutable"))?.text(), "1");
+    mutation.request.headers = vec![("x-related".into(), "yes".into())];
+    assert_eq!(send(&c, mutation.clone())?.text(), "4");
+    assert_eq!(send(&c, first("/mutable"))?.text(), "5");
+    assert_eq!(send(&c, variant)?.text(), "6");
+    assert_eq!(send(&c, first("/related"))?.text(), "2");
+    mutation.request.method = "DELETE".into();
+    assert_eq!(send(&c, mutation)?.text(), "7");
+    assert_eq!(send(&c, first("/mutable"))?.text(), "8");
+    assert_eq!(send(&b, first("/max"))?.text(), "2");
     assert_eq!(send(&c, first("/vary"))?.text(), "1");
     assert_eq!(send(&c, first("/vary"))?.text(), "2");
     assert_eq!(send(&c, first("/revalidate"))?.text(), "original");

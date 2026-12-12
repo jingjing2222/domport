@@ -49,6 +49,15 @@ export async function reference(out, runtime) {
       assert.equal(posts[0].body,'answer=42')
       assert.match(posts[0].cookie,/(^|; )session=visit(;|$)/)
       assert.equal(trace.at(-1)[1].content,'Submitted')
+      await page.goto(baseUrl+'/get-fragment')
+      await page.evaluate(()=>{globalThis.beforeSubmission=true})
+      await page.locator('#send').click()
+      await page.waitForURL(url=>url.href===baseUrl+'/get-fragment?#result')
+      assert.equal(await page.evaluate(()=>globalThis.beforeSubmission),undefined)
+      const getForms=logs.filter(row=>row.url.startsWith('/get-fragment'))
+      assert.deepEqual(getForms.map(row=>[row.method,row.url]),[
+        ['GET','/get-fragment'],['GET','/get-fragment?']
+      ])
       const result={version:browser.version(),trace,requests:logs}
       await writeFile(join(out,name+'.json'),JSON.stringify(result,null,2)+'\n',{flag:'wx'})
       return trace

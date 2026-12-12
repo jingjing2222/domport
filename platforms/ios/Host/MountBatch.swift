@@ -20,6 +20,7 @@ struct ViewProperties: Equatable, Sendable {
     var text: String?
     var image: UInt64?
     var transform: CGAffineTransform?
+    var clipping: UInt8?
     var font: ViewFont?
 }
 /// CTFont is immutable. Retain the face before the document thread releases
@@ -51,7 +52,7 @@ struct MountBatch: Sendable {
     let operations: [MountOperation]
 
     /// Decode while the input is borrowed. No pointer into the buffer escapes.
-    static func decode(_ data: Data, layout: Bool = false, fonts: Bool = false) throws -> Self {
+    static func decode(_ data: Data, layout: Bool = false, fonts: Bool = false, clipping: Bool = false) throws -> Self {
         try data.withUnsafeBytes { bytes in
             var cursor = Cursor(bytes: bytes)
             guard try cursor.read(UInt32.self) == 0x314D5044 else { throw MountError.malformed }
@@ -72,7 +73,8 @@ struct MountBatch: Sendable {
                     guard let kind = ViewKind(rawValue: try cursor.read(UInt8.self)) else {
                         throw MountError.malformed
                     }
-                    let props = try cursor.properties(layout: layout, fonts: fonts)
+                    let props = try cursor.properties(layout: layout, fonts: fonts, clipping: clipping)
+                    if props.clipping != nil && kind != .box { throw MountError.malformed }
                     if let key = props.image, key == 0 || kind != .image { throw MountError.malformed }
                     if props.font != nil && ![.text, .editor, .button].contains(kind) { throw MountError.malformed }
                     operations.append(.create(id, kind, props))
@@ -83,7 +85,7 @@ struct MountBatch: Sendable {
                     operations.append(tag == 2
                         ? .insert(id, parent: parent, index: index)
                         : .move(id, parent: parent, index: index))
-                case 3: operations.append(.update(id, try cursor.properties(layout: layout, fonts: fonts)))
+                case 3: operations.append(.update(id, try cursor.properties(layout: layout, fonts: fonts, clipping: clipping)))
                 case 5: operations.append(.remove(id))
                 case 6: operations.append(.destroy(id))
                 default: throw MountError.malformed
@@ -115,9 +117,9 @@ private struct Cursor {
         return CGFloat(value)
     }
 
-    mutating func properties(layout: Bool, fonts: Bool) throws -> ViewProperties {
+    mutating func properties(layout: Bool, fonts: Bool, clipping: Bool) throws -> ViewProperties {
         let mask = try read(UInt8.self)
-        let allowed: UInt8 = (layout ? 31 : 7) | (fonts ? 32 : 0)
+        let allowed: UInt8 = (layout ? 31 : 7) | (fonts ? 32 : 0) | (layout && clipping ? 64 : 0)
         guard mask & ~allowed == 0 else { throw MountError.malformed }
         var props = ViewProperties()
         if mask & 1 != 0 {
@@ -164,6 +166,11 @@ private struct Cursor {
                 face = try DomportText.resolvedFont(family: family, size: max(0.001, size), locale: "", scope: 0)
             }
             props.font = ViewFont(revision: revision, family: family, size: size, face: face)
+        }
+        if mask & 64 != 0 {
+            let axes = try read(UInt8.self)
+            guard axes <= 3 else { throw MountError.malformed }
+            props.clipping = axes
         }
         return props
     }

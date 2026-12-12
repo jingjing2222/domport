@@ -16,6 +16,8 @@ struct Pending {
 pub(super) struct Markup(Rc<RefCell<Pending>>);
 impl Markup {
     pub fn install(&self, vm: &Vm<Document>, loader: &HtmlLoader, limit: usize) -> PortResult<()> {
+        let owner = Rc::downgrade(&self.0);
+        loader.replacement_pending(move || owner.upgrade().is_none_or(|p| p.borrow().opening));
         let pending = Rc::downgrade(&self.0);
         let active = loader.active_point();
         vm.turn(|ctx| {
@@ -73,6 +75,10 @@ impl Markup {
     }
     pub fn clear(&mut self) {
         self.0 = Rc::default();
+    }
+    /// Discard pending input while retaining the installed document.open hook.
+    pub fn discard_input(&self) {
+        self.0.take();
     }
     pub fn queued(&self) -> usize {
         self.0.borrow().bytes.len()

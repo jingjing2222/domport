@@ -151,10 +151,17 @@ private class URLSession(val activity: Activity, val host: DomportView, val cont
                     replies.forEach { it(ExtensionResponse.Ok(byteArrayOf())) }
                     event("late", "count" to replies.size)
                 }
-                if (pages == 1) runtime.click(checkNotNull(initialTap))
+                if (pages == 1) {
+                    runtime.click(checkNotNull(initialTap))
+                    start("/folder/next#held")
+                }
             }
             DomportNavigation.Kind.COMPLETE -> { complete = value.generation; gate() }
-            DomportNavigation.Kind.FRAGMENT -> ready("fragment")
+            DomportNavigation.Kind.FRAGMENT -> when {
+                pages != 1 -> ready("fragment")
+                value.url.endsWith("#held") -> host.back()
+                else -> check(value.url.endsWith("/folder/next"))
+            }
             DomportNavigation.Kind.CANCELLED -> if (pages == 6) preserved("cancelled")
             DomportNavigation.Kind.NO_CONTENT -> preserved("empty")
             DomportNavigation.Kind.DOWNLOAD -> preserved("download")

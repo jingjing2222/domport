@@ -38,6 +38,14 @@ fn inherited(attrs: &Attributes) -> Attributes {
 }
 
 impl Modules {
+    pub(super) fn abort_loading(&mut self) -> Vec<u64> {
+        for record in self.records.values_mut() {
+            if matches!(record.stage, Stage::Loading(_)) {
+                record.stage = Stage::Failed(PortError::Stale.into());
+            }
+        }
+        std::mem::take(&mut self.imports).into_keys().collect()
+    }
     pub fn associate(&self, resources: &mut Resources, key: &str, node: NodeId) {
         if let Some(record) = self.records.get(key)
             && let Stage::Loading(ticket) = record.stage

@@ -28,6 +28,29 @@ JNIEXPORT jint JNICALL APP(command)(JNIEnv *env, jclass cls, jlong h, jboolean o
     return result;
 }
 
+/* DP_EMPTY is an ordinary document. On DP_OK transfer the app ID only,
+ * releasing the Rust token on every path, including a failed JNI allocation. */
+JNIEXPORT jbyteArray JNICALL APP(owner)(JNIEnv *env, jclass cls, jlong h, jlong generation, jintArray outcome) {
+    (void)cls;
+    if (!outcome || (*env)->GetArrayLength(env, outcome) != 1) return NULL;
+    DpBuffer bytes = {0};
+    jint result = dp_app_extension_owner(h, generation, &bytes);
+    jbyteArray value = NULL;
+    if (result == DP_OK) {
+        if (!bytes.token || !bytes.data || bytes.len == 0 || bytes.len > 128) {
+            result = DP_INVALID;
+        } else {
+            value = (*env)->NewByteArray(env, (jsize)bytes.len);
+            if (value) (*env)->SetByteArrayRegion(env, value, 0, (jsize)bytes.len, (const jbyte *)bytes.data);
+            else result = DP_INTERNAL;
+        }
+        if (bytes.token && dp_release_buffer(bytes.token) != DP_OK) result = DP_INTERNAL;
+    }
+    if ((*env)->ExceptionCheck(env)) return NULL;
+    (*env)->SetIntArrayRegion(env, outcome, 0, 1, &result);
+    return result == DP_OK ? value : NULL;
+}
+
 JNIEXPORT jint JNICALL APP(presented)(JNIEnv *env, jclass cls, jlong h, jlong generation,
                                        jlong revision, jlong ns) {
     (void)env;

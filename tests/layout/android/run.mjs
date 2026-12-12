@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { digest, runners } from '../../harness/evidence.mjs'
+import { androidImage, digest } from '../../harness/evidence.mjs'
 
 export async function android({ out, stage, sha, platform }, source, fixture) {
   assert.equal(platform, 'android')
@@ -32,10 +32,8 @@ export async function android({ out, stage, sha, platform }, source, fixture) {
     assert.equal(prop('sys.boot_completed'), '1')
     const abi = prop('ro.product.cpu.abi')
     const fingerprint = prop('ro.build.fingerprint')
-    const pin = runners.android.avdImages.find(p => p.abi === abi && p.fingerprint === fingerprint)
-    assert(pin, 'Unrecognized Android image')
-    assert(shell('wm', 'size').endsWith(pin.screen))
-    assert(shell('wm', 'density').endsWith(' ' + pin.dpi))
+    const pin = androidImage({ stage, abi, osBuild: fingerprint,
+      screen: shell('wm','size'), density: shell('wm','density') })
     const args = ['--max-workers=2', '-PdomportAbi=' + abi, '-PdomportBuildSha=' + sha,
       '-PdomportLayoutProbe=true', ':domport-android:testDebugUnitTest', ':playground:assembleDebug']
     save('gradle.log', exec('./gradlew', args, { cwd: 'platforms/android', timeout: 900_000 }))

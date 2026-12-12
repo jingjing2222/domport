@@ -6,6 +6,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
 import dev.domport.*
+import dev.domport.extensions.AndroidExtensions
+import dev.domport.extensions.AndroidHaptics
+import dev.domport.generated.DomportExtensionRegistry
 import java.io.File
 import java.net.URI
 import java.security.SecureRandom
@@ -125,7 +128,13 @@ private class SourceSession(val activity: Activity, val host: DomportView, val c
             width = 0
         }
         runtime.onNavigation = ::navigation
-        host.attach(runtime)
+        val registry = DomportExtensionRegistry()
+        registry.registerHaptics(AndroidHaptics(host) { attempt ->
+            event("native", "api" to "View.performHapticFeedback", "document" to host.generation,
+                "main" to (Looper.myLooper() == Looper.getMainLooper()), "invoked" to attempt.invoked,
+                "performed" to (attempt.returned == true), "outcome" to attempt.outcome)
+        })
+        host.attach(runtime, AndroidExtensions(runtime.id, { host.generation }, registry) { null })
         control.setOnClickListener {
             if (phase.startsWith("edited")) {
                 if (page == 4) { finish(); host.dispose() } else enter()

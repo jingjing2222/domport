@@ -138,6 +138,12 @@ try {
       case '/bad-js':res.setHeader('x-content-type-options','nosniff');return res.end('throw new Error()')
       case '/gzip':res.setHeader('content-encoding','gzip');return res.end(gzipSync('한😀'))
       case '/brotli':res.setHeader('content-encoding','br');return res.end(brotliCompressSync('한😀'))
+      case '/mutable':
+        if(m==='GET') res.setHeader('cache-control','private,max-age=600')
+        if(h['x-error'])return res.writeHead(409).end()
+        if(h['x-related'])res.setHeader('content-location','/related')
+        return res.end(String(count))
+      case '/related':
       case '/max':res.setHeader('cache-control','private,max-age=600');return res.end(String(count))
       case '/vary':res.setHeader('cache-control','max-age=600');res.setHeader('vary','*');return res.end(String(count))
       case '/revalidate':
