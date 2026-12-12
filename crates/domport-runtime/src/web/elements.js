@@ -76,7 +76,7 @@
   dom.attributes = node => port.attributeList ? port.attributeList(id(node))
     : node.getAttributeNames().map(name => ['', name, name, node.getAttribute(name)])
   const template = new WeakMap()
-  const nameInfo = (ns, raw) => {
+  const nameInfo = dom.nameInfo = (ns, raw) => {
     const parts = raw.split(':')
     const prefix = parts.length === 2 ? parts[0] : null
     const name = parts.at(-1)

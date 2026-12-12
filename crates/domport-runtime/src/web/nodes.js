@@ -38,7 +38,7 @@
       get(obj, key, receiver) {
         if (index(key)) return read()[key]
         if (key in obj || !named || typeof key !== 'string') return Reflect.get(obj, key, receiver)
-        return receiver.namedItem(key) ?? undefined
+        return (named === 'attributes' ? receiver.getNamedItem(key) : receiver.namedItem(key)) ?? undefined
       },
       set(obj, key, value, receiver) { return !index(key) && Reflect.set(obj, key, value, receiver) },
       has(obj, key) { return index(key) ? +key < read().length : key in obj },
@@ -98,7 +98,7 @@
     return fragment
   }
   function validate(parent, child, replaceAll = false, replace = null) {
-    if (child.contains(parent) || child.nodeType === 9 || ![1,9,11].includes(parent.nodeType)) failure('HierarchyRequestError')
+    if (child.contains(parent) || child.nodeType === 2 || child.nodeType === 9 || ![1,9,11].includes(parent.nodeType)) failure('HierarchyRequestError')
     if (parent.nodeType === 9) {
       let root = !replaceAll && parent.documentElement && parent.documentElement !== replace && parent.documentElement !== child
       for (const n of child.nodeType === 11 ? child.childNodes : [child]) {
@@ -330,6 +330,7 @@
     },
     adoptNode(node) {
       if (node.nodeType === 9) failure('NotSupportedError')
+      if (brands.Attr.has(node)) return dom.adoptAttribute(this, node)
       port.adopt(id(this), id(node))
       return node
     },

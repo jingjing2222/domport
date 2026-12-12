@@ -173,7 +173,32 @@ CharacterData includes ChildNode;
   boolean replace(DOMString token, DOMString newToken);
   attribute DOMString value;
 };
+[Exposed=Window] interface Attr : Node {
+  readonly attribute DOMString? namespaceURI;
+  readonly attribute DOMString? prefix;
+  readonly attribute DOMString localName;
+  readonly attribute DOMString name;
+  attribute DOMString value;
+  readonly attribute Element? ownerElement;
+  readonly attribute boolean specified;
+};
+[Exposed=Window] interface NamedNodeMap {
+  readonly attribute unsigned long length;
+  Attr? item(unsigned long index);
+  Attr? getNamedItem(DOMString qualifiedName);
+  Attr? getNamedItemNS(DOMString? namespace, DOMString localName);
+  Attr? setNamedItem(Attr attr);
+  Attr? setNamedItemNS(Attr attr);
+  Attr removeNamedItem(DOMString qualifiedName);
+  Attr removeNamedItemNS(DOMString? namespace, DOMString localName);
+};
 [Exposed=Window] interface Element : Node {
+  [SameObject] readonly attribute NamedNodeMap attributes;
+  Attr? getAttributeNode(DOMString qualifiedName);
+  Attr? getAttributeNodeNS(DOMString? namespace, DOMString localName);
+  Attr? setAttributeNode(Attr attr);
+  Attr? setAttributeNodeNS(Attr attr);
+  Attr removeAttributeNode(Attr attr);
   readonly attribute DOMString? namespaceURI;
   readonly attribute DOMString? prefix;
   readonly attribute DOMString localName;
@@ -228,7 +253,23 @@ DocumentFragment includes ParentNode;
 [Exposed=Window] interface DOMImplementation {
   Document createHTMLDocument(optional DOMString title);
 };
+[Exposed=Window] interface TreeWalker {
+  readonly attribute Node root;
+  readonly attribute unsigned long whatToShow;
+  readonly attribute object? filter;
+  attribute Node currentNode;
+  Node? parentNode();
+  Node? firstChild();
+  Node? lastChild();
+  Node? previousSibling();
+  Node? nextSibling();
+  Node? previousNode();
+  Node? nextNode();
+};
 [Exposed=Window] interface Document : Node {
+  Attr createAttribute(DOMString localName);
+  Attr createAttributeNS(DOMString? namespace, DOMString qualifiedName);
+  TreeWalker createTreeWalker(Node root, optional unsigned long whatToShow = 4294967295, optional object? filter = null);
   [SameObject] readonly attribute DOMImplementation implementation;
   readonly attribute Element? documentElement;
   readonly attribute HTMLElement? head;

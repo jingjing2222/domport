@@ -77,7 +77,9 @@ pub(crate) fn install<'js>(
     modules::install(ctx)?;
     for source in [
         include_str!("nodes.js"),
+        include_str!("traversal.js"),
         include_str!("elements.js"),
+        include_str!("attributes.js"),
         include_str!("../resources/elements.js"),
         include_str!("style.js"),
         include_str!("mutations.js"),

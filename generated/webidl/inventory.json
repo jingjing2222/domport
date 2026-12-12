@@ -195,6 +195,37 @@
         "namespaceURI",
         "prefix",
         "localName",
+        "name",
+        "value",
+        "ownerElement",
+        "specified"
+      ],
+      "name": "Attr",
+      "operations": [],
+      "parent": "Node"
+    },
+    {
+      "attributes": [
+        "length"
+      ],
+      "name": "NamedNodeMap",
+      "operations": [
+        "item",
+        "getNamedItem",
+        "getNamedItemNS",
+        "setNamedItem",
+        "setNamedItemNS",
+        "removeNamedItem",
+        "removeNamedItemNS"
+      ],
+      "parent": null
+    },
+    {
+      "attributes": [
+        "attributes",
+        "namespaceURI",
+        "prefix",
+        "localName",
         "tagName",
         "id",
         "className",
@@ -208,6 +239,11 @@
       ],
       "name": "Element",
       "operations": [
+        "getAttributeNode",
+        "getAttributeNodeNS",
+        "setAttributeNode",
+        "setAttributeNodeNS",
+        "removeAttributeNode",
         "getAttribute",
         "getAttributeNS",
         "getAttributeNames",
@@ -288,6 +324,25 @@
     },
     {
       "attributes": [
+        "root",
+        "whatToShow",
+        "filter",
+        "currentNode"
+      ],
+      "name": "TreeWalker",
+      "operations": [
+        "parentNode",
+        "firstChild",
+        "lastChild",
+        "previousSibling",
+        "nextSibling",
+        "previousNode",
+        "nextNode"
+      ],
+      "parent": null
+    },
+    {
+      "attributes": [
         "implementation",
         "documentElement",
         "head",
@@ -303,6 +358,9 @@
       ],
       "name": "Document",
       "operations": [
+        "createAttribute",
+        "createAttributeNS",
+        "createTreeWalker",
         "createElement",
         "createElementNS",
         "createTextNode",
@@ -408,6 +466,6 @@
       "parent": "EventTarget"
     }
   ],
-  "sha256": "80dde043c4b9711595e79ec505357dd0393191ff56a77b0229484ca3cb9ed684",
+  "sha256": "b20dc7d5143dea204fe3719f85dc1361dbbf38edf1ac58aa49a0c73791995981",
   "source": "packages/codegen/src/webidl/dom.webidl"
 }
