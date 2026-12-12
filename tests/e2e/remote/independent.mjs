@@ -114,7 +114,7 @@ export async function frameworks({out},devices) {
           const host = await open(device,{url},true)
           try {
             const pending = await host.read('initial',controls,p=>p.nodes['#root']?.native?.attached &&
-              (hydration ? p.nodes[note]?.native?.visible : !p.nodes['#action']),{traces:true})
+              (hydration ? p.nodes[note]?.native?.visible : !p.nodes['#action']),{traces:true,present:hydration})
             assert(!pending.complete)
             let before
             if (hydration) {
