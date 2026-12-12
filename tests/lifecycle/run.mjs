@@ -7,7 +7,7 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { digest, runners } from '../harness/evidence.mjs'
+import { androidImage, digest } from '../harness/evidence.mjs'
 import { withSimulator, xc } from '../../platforms/ios/RuntimeTests/simulator.mjs'
 
 process.chdir(fileURLToPath(new URL('../../', import.meta.url)))
@@ -114,10 +114,7 @@ async function android(config) {
     assert.equal(prop('sys.boot_completed'), '1')
     const abi = prop('ro.product.cpu.abi')
     const fingerprint = prop('ro.build.fingerprint')
-    const pin = runners.android.avdImages.find(p => p.abi === abi && p.fingerprint === fingerprint)
-    assert(pin, 'Unrecognized Android image')
-    assert(shell('wm', 'size').endsWith(pin.screen))
-    assert(shell('wm', 'density').endsWith(' ' + pin.dpi))
+    androidImage({ stage, abi, osBuild: fingerprint, screen: shell('wm', 'size'), density: shell('wm', 'density') })
     mkdirSync(assets)
     writeFileSync(join(assets, 'lifecycle.json'), JSON.stringify(config))
     const args = ['--max-workers=2', '-PdomportAbi=' + abi, '-PdomportBuildSha=' + sha,
