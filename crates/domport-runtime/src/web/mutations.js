@@ -86,7 +86,7 @@
     }
   }
   function collect() {
-    if (!registered.size || !port.changes) return
+    if (!registered.size || !port.changes) return port.retireChanges?.()
     const changes = port.changes()
     // Unchanged edges can be read directly. Seed the others from the first
     // edit to each edge, then replay the journal in chronological order.
@@ -111,6 +111,7 @@
         for (const handle of raw.added) parents.set(handle, raw.target)
       }
     }
+    port.retireChanges?.()
   }
   dom.collect = collect
   dom.replace = (target, action) => {

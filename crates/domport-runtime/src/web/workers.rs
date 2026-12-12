@@ -1,7 +1,11 @@
 //! Dedicated workers. Threads exchange bounded copied data only, with no
 //! document pointer, QuickJS value, host grants or asynchronous UI wait.
 use super::modules::{Graph, Sources};
-use crate::{bindings::bridge, contract::PortError};
+use crate::{
+    bindings::bridge,
+    contract::PortError,
+    policy::{Budget, Resource},
+};
 use rquickjs::{
     CatchResultExt, Context, Ctx, Error, Exception, Function, Module, Object, Result as JsResult,
     Runtime, Value, context::EvalOptions, qjs,
@@ -12,14 +16,13 @@ use std::{
     rc::Rc,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread,
     time::{Duration, Instant},
 };
 
-const MAX_THREADS: usize = 8;
 const MAX_MESSAGE: usize = 1024 * 1024;
 const CHANNEL_SIZE: usize = 32;
 
@@ -132,13 +135,6 @@ impl Drop for Worker {
     }
 }
 
-struct Permit(Arc<AtomicUsize>);
-impl Drop for Permit {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
 struct Job {
     id: u32,
     name: String,
@@ -231,8 +227,12 @@ impl Job {
     }
 }
 
-pub(super) fn install<'js>(ctx: &Ctx<'js>, port: &Object<'js>, sources: Sources) -> JsResult<()> {
-    let count = Arc::new(AtomicUsize::new(0));
+pub(super) fn install<'js>(
+    ctx: &Ctx<'js>,
+    port: &Object<'js>,
+    sources: Sources,
+    budget: Budget,
+) -> JsResult<()> {
     port.set("structuredData", structured_data(ctx)?)?;
     port.set("isProxy", Function::new(ctx.clone(), is_proxy)?)?;
     let serial = Cell::new(0u32);
@@ -246,14 +246,13 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, port: &Object<'js>, sources: Sources)
             move |cx: Ctx<'js>, path: String, module: bool, name: String| {
                 let (url, code) = bridge(&cx, sources.0.borrow().worker(&path))?;
                 let id = bridge(&cx, serial.get().checked_add(1).ok_or(PortError::Quota))?;
-                if count.load(Ordering::Acquire) >= MAX_THREADS
-                    || spawn.borrow().len() >= MAX_THREADS
-                {
+                if (spawn.borrow().len() as u64) >= budget.limits().workers {
                     return bridge(&cx, Err(PortError::Quota));
                 }
+                // Hold the reservation until the worker thread actually exits.
+                // Terminate only requests cancellation and cannot recycle it early.
+                let permit = bridge(&cx, budget.reserve(Resource::Workers, 1))?;
                 serial.set(id);
-                count.fetch_add(1, Ordering::AcqRel);
-                let permit = Permit(count.clone());
                 let (input, inbox) = mpsc::sync_channel(CHANNEL_SIZE);
                 let stop = Arc::new(AtomicBool::new(false));
                 let job = Job {

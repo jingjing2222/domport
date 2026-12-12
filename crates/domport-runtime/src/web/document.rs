@@ -188,6 +188,10 @@ pub(super) fn install<'js>(
     // not drain it just because a script started or stopped observing.
     let cursor = Rc::new(Cell::new(0));
     let reset = cursor.clone();
+    bind!("retireChanges", |d| {
+        d.retire_observations();
+        Ok(())
+    });
     bind!("resetChanges", |d| {
         reset.set(d.mutation_version());
         Ok(())
