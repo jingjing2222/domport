@@ -91,6 +91,21 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     var onScrollObservation: ((ScrollObservation) -> Unit)? = null
     private var scroll: ScrollCoordinator? = null
     private var editors: EditorCoordinator? = null
+    private var semantics: DomportAccessibility? = null
+    var onAccessibilityObservation: ((AccessibilityObservation) -> Unit)? = null
+    val accessibilityFocusedNode: Long? get() = semantics?.focusedNode
+    fun accessibilityTraversal(): List<Int> = semantics?.traversal().orEmpty()
+    internal fun installAccessibility(plan: AccessibilityPlan) = semantics?.apply(plan)
+    override fun getAccessibilityNodeProvider(): android.view.accessibility.AccessibilityNodeProvider? {
+        val provider = semantics
+        if (provider != null && provider.installed) {
+            // Preserve native host-supplied descriptions on nonsemantic views.
+            if (provider.traversal().isNotEmpty() || views.values.none { it.contentDescription != null }) return provider
+        }
+        return super.getAccessibilityNodeProvider()
+    }
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean =
+        semantics?.hover(event) == true || super.dispatchHoverEvent(event)
     var onEditorObservation: ((EditorObservation) -> Unit)? = null
     internal fun installEditors(plan: EditorPlan) = editors?.apply(plan)
 
@@ -116,6 +131,8 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         if (port is NativeRuntime) {
             scroll = ScrollCoordinator(this, port, views)
             editors = EditorCoordinator(this, port, views)
+            semantics = DomportAccessibility(this, port)
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         }
         extensions = providers
         port.attach(this, providers)
@@ -135,6 +152,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         presented = false
     }
     private fun clearViews() {
+        semantics?.clear()
         editors?.clear()
         scroll?.clear()
         tree?.let { extensions?.close(it.generation) }
@@ -336,6 +354,8 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         onScrollObservation = null
         scroll = null
         editors = null
+        semantics = null
+        onAccessibilityObservation = null
         onEditorObservation = null
         onApplied = null
         onFirstMount = null
