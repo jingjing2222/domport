@@ -35,6 +35,10 @@ impl State {
             keepalive: Cell::new(0),
         }
     }
+    pub fn clear(&self) {
+        self.requests.borrow_mut().clear();
+        self.navigations.borrow_mut().clear();
+    }
     pub fn owns(&self, id: RequestId) -> bool {
         self.requests.borrow().contains(&id)
     }
@@ -229,6 +233,51 @@ impl Client {
                 }
                 Ok(json!(ok))
             }
+            "request" => {
+                use base64::{Engine, engine::general_purpose::STANDARD};
+                let request = Request {
+                    id: 0,
+                    document: doc,
+                    url: arg(data, "url")?.into(),
+                    method: arg(data, "method")?.into(),
+                    lease: None,
+                    headers: serde_json::from_value(data["headers"].clone())
+                        .map_err(|_| PortError::Invalid)?,
+                    body: STANDARD
+                        .decode(arg(data, "body")?)
+                        .map_err(|_| PortError::Invalid)?,
+                };
+                let mode = arg(data, "mode")?;
+                if !matches!(mode, "cors" | "same-origin" | "no-cors") {
+                    return Err(PortError::Denied);
+                }
+                let r = Resource {
+                    request,
+                    base: self.source.to_string(),
+                    destination: if data["xhr"] == true { "xhr" } else { "fetch" }.into(),
+                    mode: mode.into(),
+                    credentials: arg(data, "credentials")?.into(),
+                    integrity: arg(data, "integrity")?.into(),
+                    speculative: false,
+                    blockers: Blockers::default(),
+                };
+                let opts = Options {
+                    cache: arg(data, "cache")?.into(),
+                    referrer_policy: arg(data, "referrerPolicy")?.into(),
+                    redirect: arg(data, "redirect")?.into(),
+                    ..Options::default()
+                };
+                let id = self.start_with(r, opts)?;
+                self.web.requests.borrow_mut().insert(id);
+                Ok(json!(id))
+            }
+            "cancel" => {
+                let id = data["id"].as_u64().ok_or(PortError::Invalid)?;
+                if self.web.requests.borrow_mut().remove(&id) {
+                    self.cancel(id)
+                }
+                Ok(Value::Null)
+            }
             _ => Err(PortError::Unsupported),
         }
     }
@@ -267,7 +316,13 @@ impl Client {
                 }
                 .to_string()
             })?;
-            let init: Function = ctx.eval(include_str!("window.js"))?;
+            let init: Function = ctx.eval(concat!(
+                "(function(){const installFetch=",
+                include_str!("fetch.js"),
+                ";return ",
+                include_str!("window.js"),
+                "})()"
+            ))?;
             let dispatch: Function = init.call((port, self.policy.principal().origin.as_str()))?;
             ctx.store_userdata(Hooks(dispatch))
                 .map_err(|_| Exception::throw_message(ctx, "Network hooks busy"))?;
@@ -277,7 +332,10 @@ impl Client {
         Ok(())
     }
     pub fn pump_web(&self, vm: &Rc<Vm<Document>>) -> PortResult<bool> {
-        self.policy.require_live()?;
+        if let Err(e) = self.policy.require_live() {
+            self.cancel_all();
+            return Err(e);
+        }
         if !self
             .web
             .vm

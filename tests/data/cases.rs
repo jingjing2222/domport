@@ -113,6 +113,7 @@ fn send(c: &Client, r: Resource) -> PortResult<ResultBody> {
 pub fn run(config: &str) -> PortResult<()> {
     browser_api()?;
     let s: Site = serde_json::from_str(config).unwrap();
+    web_fetch(&s)?;
     let first = |p: &str| get(&format!("{}{p}", s.first));
     let other = |p: &str| get(&format!("{}{p}", s.second));
     let history_url = format!("{}/start?key=value#ignore", s.first);
@@ -399,5 +400,61 @@ pub fn browser_api() -> PortResult<()> {
     policy.close();
     assert_eq!(client.pump_web(&vm), Err(PortError::Stale));
     println!("PASS URL, cookie and same-document history in QuickJS");
+    Ok(())
+}
+
+fn web_fetch(s: &Site) -> PortResult<()> {
+    use domport_core::dom::Document;
+    use domport_runtime::vm::Vm;
+    use std::rc::Rc;
+    let p = DocumentPolicy::web(id(1), &s.first, "isolated")?;
+    let profile = Profile::new(Database::memory()?, "fetch")?.with_root(s.ca.as_bytes())?;
+    let client = Rc::new(profile.connect(p.clone(), &s.first, vec![])?);
+    let vm = Rc::new(Vm::new(Document::new(
+        id(1),
+        Viewport {
+            width: 360.,
+            height: 720.,
+            scale: 2.,
+        },
+    )?)?);
+    client.install(&vm)?;
+    vm.eval::<()>(&format!(
+        "globalThis.other={:?};globalThis.result='';",
+        s.second
+    ))?;
+    vm.eval::<()>(include_str!("browser.js"))?;
+    let started = Instant::now();
+    loop {
+        assert!(
+            started.elapsed().as_secs() < 15,
+            "QuickJS completion timeout {:?} pending {}",
+            vm.eval::<String>("result"),
+            client.pending()
+        );
+        assert!(client.poll()?.is_none(), "page stole web request");
+        let active = client.pump_web(&vm)?;
+        vm.run_tasks(started.elapsed().as_nanos() as u64)?;
+        let result: String = vm.eval("result")?;
+        if !result.is_empty() {
+            assert_eq!(result, "ok");
+            break;
+        }
+        if !active {
+            thread::sleep(Duration::from_millis(2))
+        }
+    }
+    assert_eq!(client.pending(), 0);
+    vm.eval::<()>(
+        "globalThis.retired=false;fetch('/slow-cookie').then(()=>retired=true,()=>retired=true)",
+    )?;
+    assert_eq!(client.pending(), 1);
+    p.close();
+    assert_eq!(client.pump_web(&vm), Err(PortError::Stale));
+    assert!(!vm.eval::<bool>("retired")?);
+    assert_eq!(client.pending(), 0);
+    println!(
+        "PASS native QuickJS Fetch, XHR, streams, CORS, clone, timeout, abort and replacement"
+    );
     Ok(())
 }
