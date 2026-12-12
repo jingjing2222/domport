@@ -115,7 +115,7 @@ fn indexeddb_terminal_exceptions_cannot_starve_the_request_queue() {
     }
     assert_eq!(
         vm.eval::<String>("idbTrace.join(',')").unwrap(),
-        "upgrade,complete,abort,request,AbortError,kept,VersionError,reopen,delete,done"
+        "upgrade,complete,abort,request,AbortError,observer,AbortError,kept,VersionError,reopen,delete,done"
     );
     let diagnostics = vm.take_diagnostics();
     for label in [
@@ -123,6 +123,7 @@ fn indexeddb_terminal_exceptions_cannot_starve_the_request_queue() {
         "complete",
         "abort",
         "request",
+        "observer",
         "VersionError",
         "reopen",
         "delete",
