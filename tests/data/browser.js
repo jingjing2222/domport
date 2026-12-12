@@ -1,5 +1,13 @@
 (async()=>{
   const assert=(ok,name)=>{if(!ok)throw new Error(name)}
+  const initial=location.href
+  history.replaceState(null,'','/callback?token=secret')
+  history.replaceState(null,'','/home#private')
+  const home=await (await fetch('/echo')).json()
+  assert(home.referer===location.origin+'/home','referrer after replaceState')
+  history.pushState(null,'','/store?q=1')
+  assert((await (await fetch('/echo')).json()).referer===location.origin+'/store?q=1','referrer after pushState')
+  history.replaceState(null,'',initial)
   const stream=await fetch('/late')
   const clone=stream.clone()
   const reader=stream.body.getReader()
