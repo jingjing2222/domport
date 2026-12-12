@@ -27,16 +27,18 @@ function androidHost(project) {
 
     private lateinit var runtime: NativeRuntime
     private lateinit var remote: RemoteControl
-    override fun attached(view: DomportView) {
-        remote = RemoteControl(view,runtime,"rn")
+    override fun attached(view: DomportView, layoutCount: () -> Int) {
+        remote = RemoteControl(view,runtime,"rn",layoutCount)
         remote.configure(JSONObject(File(view.context.filesDir,"start").readText()))
         remote.listen()
     }
 
 `+attached)
-  patch(manager,'interface DomportServices {','interface DomportServices {\n    fun attached(view: DomportView) {}')
+  patch(manager,'interface DomportServices {','interface DomportServices {\n    fun attached(view: DomportView, layoutCount: () -> Int) {}')
+  const measure = '    private fun layOutDocument() {'
+  patch(manager,measure,'    private var layoutPasses = 0\n'+measure+'\n        layoutPasses++')
   const registered = '        document.onError = { emit("error", code = it.code) }'
-  patch(manager,registered,registered+'\n        services.attached(document)')
+  patch(manager,registered,registered+'\n        services.attached(document) { layoutPasses }')
 }
 
 function iosHost(project) {

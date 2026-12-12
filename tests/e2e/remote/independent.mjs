@@ -152,3 +152,53 @@ export async function frameworks({out},devices) {
     return cases
   })
 }
+
+// The Fabric parent and the SDK host consume the same overflowing document.
+// Exercise the actual Android scroll container after asynchronous input plans
+// have been attached. A forced repaint must not cause a new mount or layout.
+export async function scrollControl({out},devices) {
+  const html = '<!doctype html><meta charset="utf-8"><button id="top">Near</button>' +
+    '<div style="height:1800px;background:#eff4fb">Open space</div><button id="end">Far</button>'
+  return withHttpServer((_request,response)=>{
+    response.writeHead(200,{'Content-Type':'text/html','Cache-Control':'no-store'}).end(html)
+  },async url=>{
+    const results = []
+    for (const device of devices) {
+      await device.reverse([port(url)],async()=>{
+        const key = label(device)
+        const host = await open(device,{url},false)
+        try {
+          const selectors = ['#top','#end']
+          const shown = (page,name) => page.nodes[name]?.native?.visible
+          const near = await host.read('near',selectors,p=>
+            ready(p,'#end') && shown(p,'#top') && !shown(p,'#end'))
+          await host.target('#end')
+          const far = await host.read('far',selectors,p=>shown(p,'#end') && !shown(p,'#top'))
+          evidence(out,key,'scrolled.png',await host.screenshot())
+          await host.target('#top')
+          const restored = await host.read('near-again',selectors,p=>shown(p,'#top') && !shown(p,'#end'))
+          for (const id of selectors) {
+            unchanged(near,far,id)
+            unchanged(near,restored,id)
+            assert.equal(restored.nodes[id].native.h,near.nodes[id].native.h)
+            assert.equal(restored.nodes[id].native.w,near.nodes[id].native.w)
+          }
+          assert(far.nodes['#top'].native.y < near.nodes['#top'].native.y)
+          const sample = async()=>{
+            const {revision,layoutPasses,batches,created,generation} = await device.command('redraw')
+            return {revision,layoutPasses,batches,created,generation}
+          }
+          const before = await sample()
+          const after = await sample()
+          assert(before.batches>0)
+          if (device.kind==='rn') assert(before.layoutPasses>0)
+          assert.deepEqual(after,before,'Unnecessary layout or mount work while idle')
+          evidence(out,key,'scroll.json',{url,frames:host.frames,events:host.events,before,after})
+          results.push({key,url,before,after})
+          console.log('Verified scroll and idle redraw',key)
+        } finally { await host.close() }
+      })
+    }
+    return results
+  })
+}

@@ -17,13 +17,14 @@ import org.json.JSONObject
 // Runs only in the disposable acceptance build. Commands never enter a web
 // realm. All information about the document comes from the read-only C call.
 class RemoteControl(private val host: DomportView, private val runtime: NativeRuntime,
-                    private val kind: String) {
+                    private val kind: String, private val layoutCount: () -> Int = { -1 }) {
     private val dir = host.context.filesDir
     private val input = File(dir,"command")
     private val output = File(dir,"response")
     private val rows = JSONArray()
     private var stopped = false
     private var configured = false
+    private var applied = 0
     private var sequence = 0L
 
     private fun event(type: String, vararg fields: Pair<String,Any>) {
@@ -34,6 +35,8 @@ class RemoteControl(private val host: DomportView, private val runtime: NativeRu
     }
 
     fun listen() {
+        val prior = host.onApplied
+        host.onApplied = { applied++; prior?.invoke(it) }
         val oldMount = host.onFirstMount
         val oldFrame = host.onFirstContentPresented
         val oldTap = host.onTap
@@ -81,6 +84,7 @@ class RemoteControl(private val host: DomportView, private val runtime: NativeRu
         reply.put("id",sequence).put("generation",host.generation).put("revision",host.revision)
             .put("kind",kind).put("events",rows).put("created",host.creationCount)
             .put("nativeClass",host.javaClass.name).put("width",host.width).put("height",host.height)
+            .put("layoutPasses",layoutCount()).put("batches",applied)
             .put("timestamp",System.nanoTime().toString())
         val tmp = File(dir,"response.tmp")
         tmp.writeText(reply.toString())
@@ -102,6 +106,17 @@ class RemoteControl(private val host: DomportView, private val runtime: NativeRu
         val op = request.getString("op")
         when (op) {
             "hello" -> Unit
+            "redraw" -> {
+                // An invalidation should draw existing bounds without
+                // requesting another layout or delivering a mount batch.
+                fun frame(remaining: Int) {
+                    if (remaining == 0) return respond()
+                    host.invalidate()
+                    host.postOnAnimation { frame(remaining - 1) }
+                }
+                frame(8)
+                return
+            }
             "open" -> {
                 if (!configured) configure(request)
                 host.loadURL(URI(request.getString("url")))

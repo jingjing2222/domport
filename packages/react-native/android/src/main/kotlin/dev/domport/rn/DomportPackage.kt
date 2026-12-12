@@ -70,25 +70,22 @@ internal class Container(
     private val document = DomportView(react)
     private var closed = false
     private var sequence = 0L
-    private var pending = false
-    private val layoutChildren = Runnable {
-        pending = false
-        if (!closed && isAttachedToWindow && document.isLayoutRequested) layOutDocument()
+    // Fabric fixes this container’s size with Yoga. Android may stop
+    // propagating a descendant request when that parent is already dirty.
+    // Scroll and editor plans are installed after the last mount, so catch
+    // pending work at pre-draw without forcing any idle frame or new batch.
+    private val beforeDraw = android.view.ViewTreeObserver.OnPreDrawListener {
+        if (!closed && document.isLayoutRequested) layOutDocument()
+        true
     }
 
-    // Fabric sizes this container with Yoga, so a descendant requestLayout
-    // may stop at the fixed root. Scroll and input plans can reparent views
-    // after the last mount. Coalesce those requests at the next frame.
-    override fun requestLayout() {
-        super.requestLayout()
-        if (!isAttachedToWindow || closed || pending) return
-        pending = true
-        postOnAnimation(layoutChildren)
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        viewTreeObserver.addOnPreDrawListener(beforeDraw)
     }
 
     override fun onDetachedFromWindow() {
-        removeCallbacks(layoutChildren)
-        pending = false
+        if (viewTreeObserver.isAlive) viewTreeObserver.removeOnPreDrawListener(beforeDraw)
         super.onDetachedFromWindow()
     }
 
@@ -171,6 +168,7 @@ internal class Container(
     fun release() {
         if (closed) return
         closed = true
+        if (viewTreeObserver.isAlive) viewTreeObserver.removeOnPreDrawListener(beforeDraw)
         document.dispose()
         removeView(document)
         services.disposed(document)

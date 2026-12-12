@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { withHosts } from './devices.mjs'
-import { frameworks,plainControls } from './independent.mjs'
+import { frameworks,plainControls,scrollControl } from './independent.mjs'
 import { runSite } from '../wordpress/suite.mjs'
 import { cases } from '../../sites/wordpress/site.mjs'
 import { artifact,digest,matrix,validateProof } from '../../harness/evidence.mjs'
@@ -30,6 +30,7 @@ const observations = await withHosts(settings,async devices=>{
   const smoke = devices.some(d=>d.smoke)
   assert(!smoke || stage==='integration')
   const plain = await plainControls(settings,devices)
+  const scroll = platform === "android" ? await scrollControl(settings,devices) : null
   const counters = await frameworks(settings,devices)
   assert.equal(plain.length,2)
   assert.equal(new Set(plain.map(r=>r.url)).size,1)
@@ -53,7 +54,7 @@ const observations = await withHosts(settings,async devices=>{
   assert.equal(wordpress.length,24)
   assert.equal(wordpress.reduce((n,row)=>n+row.frames,0),696)
   return {sha,stage,platform,smoke,device:devices[0].device,osBuild:devices[0].osBuild,
-    reactNative:JSON.parse(readFileSync(join(out,platform+'-rn.json'))),plain,counters,wordpress}
+    reactNative:JSON.parse(readFileSync(join(out,platform+'-rn.json'))),plain,scroll,counters,wordpress}
 })
 checkHead()
 save(evidence,observations)
