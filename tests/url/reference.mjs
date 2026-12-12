@@ -13,7 +13,12 @@ export async function reference(out, runtime) {
     const trace=[]
     const record=async label=>trace.push([label,JSON.parse(await page.evaluate(observe))])
     try {
-      await page.goto(baseUrl+'/start')
+      // Replace the harness's initial about:blank so history starts at
+      // the same first committed entry as a newly created native surface.
+      await Promise.all([
+        page.waitForURL(baseUrl+'/folder/home'),
+        page.evaluate(url=>location.replace(url),baseUrl+'/start')
+      ])
       assert.equal(page.url(),baseUrl+'/folder/home')
       await record('redirect')
       await page.locator('#fragment').click()
