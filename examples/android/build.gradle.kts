@@ -2,6 +2,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+val accessibilityProbe = providers.gradleProperty("domportAccessibilityProbe").isPresent
 val imeProbe = providers.gradleProperty("domportImeProbe").isPresent
 val scrollProbe = providers.gradleProperty("domportScrollProbe").isPresent
 val bridgeProbe = providers.gradleProperty("domportBridgeProbe").isPresent
@@ -12,6 +13,7 @@ android {
     buildToolsVersion = "36.0.0"
     defaultConfig {
         applicationId = when {
+            accessibilityProbe -> "dev.domport.accessibilityprobe"
             imeProbe -> "dev.domport.imeprobe"
             scrollProbe -> "dev.domport.scrollprobe"
             layoutProbe -> "dev.domport.layoutprobe"
@@ -32,6 +34,11 @@ android {
         val runtimeSample = file("../../platforms/android/runtime/sample")
         val provisional = project.providers.gradleProperty("domportProvisional").isPresent
         when {
+            accessibilityProbe -> {
+                require(!provisional && !imeProbe && !scrollProbe && !bridgeProbe && !layoutProbe)
+                assets.srcDir("../../tests/accessibility/assets")
+                java.srcDir("../../tests/accessibility/android")
+            }
             imeProbe -> {
                 require(!provisional && !scrollProbe && !bridgeProbe && !layoutProbe)
                 assets.srcDir("../../tests/ime/assets")
