@@ -106,6 +106,7 @@ impl Profile {
         };
         let web = bindings::State::new(policy.id(), source.clone());
         Ok(Client {
+            installed: None,
             web,
             service: service::Manager::default(),
             policy,
@@ -122,6 +123,7 @@ impl Profile {
 }
 
 pub struct Client {
+    pub(crate) installed: Option<Rc<crate::sources::Bound>>,
     web: bindings::State,
     service: service::Manager,
     profile: Profile,

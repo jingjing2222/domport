@@ -293,6 +293,22 @@ impl Exchange {
         }
     }
     fn send(&mut self, c: &Client) -> Result<(), String> {
+        // The selected origin, redirect policy and CSP have already been
+        // checked by begin. A redirect is a network decision, never a new
+        // way to borrow the entry's package authority.
+        if self.redirects == 0
+            && let Some(installed) = &c.installed
+            && let Some((lease, file)) = installed
+                .resolve(&self.url, &self.r)
+                .map_err(|_| "unsigned or missing asset")?
+        {
+            c.policy
+                .check_lease(&lease.identity())
+                .map_err(|_| "stale lease")?;
+            self.from_cache = true;
+            self.connection = Some(transport::local(lease, file).map_err(|_| "local read")?);
+            return Ok(());
+        }
         self.worker = c
             .intercept(&self.url, &self.r)
             .map_err(|_| "service worker")?;

@@ -72,6 +72,42 @@ pub(super) fn client(certificate: Option<&[u8]>) -> PortResult<Client> {
     }
     builder.build().map_err(|_| PortError::Io)
 }
+/// Verify bytes on an I/O worker before exposing a single response byte.
+/// Use the same bounded channel, cancellation path, MIME checks and stream
+/// representation as a network response. Never reopen a verified path.
+pub(super) fn local(
+    lease: crate::versions::Lease,
+    file: crate::versions::Asset,
+) -> PortResult<Connection> {
+    let (sender, receiver) = mpsc::channel(3);
+    let task = runtime()?.spawn(async move {
+        let read = tokio::task::spawn_blocking(move || {
+            let bytes = lease.read(&file.path)?;
+            let mut headers = file.headers;
+            headers.push(("content-type".into(), file.mime));
+            headers.push(("content-length".into(), bytes.len().to_string()));
+            Ok::<_, crate::versions::Error>((headers, bytes))
+        })
+        .await;
+        let Ok(Ok((headers, bytes))) = read else {
+            let _ = sender.send(Event::Failure("local integrity")).await;
+            return;
+        };
+        if sender.send(Event::Head(200, headers)).await.is_err() {
+            return;
+        }
+        for slice in bytes.chunks(16384) {
+            if sender.send(Event::Bytes(slice.to_vec())).await.is_err() {
+                return;
+            }
+        }
+        let _ = sender.send(Event::End).await;
+    });
+    Ok(Connection {
+        receiver,
+        task: Some(task),
+    })
+}
 pub(super) fn start(
     client: &Client,
     method: &str,
