@@ -52,7 +52,7 @@ case "$platform" in
         export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim="--target=arm64-apple-ios16.0-simulator -isysroot $simulator_sdk"
         ;;
     android)
-        rustup target add aarch64-linux-android
+        rustup target add aarch64-linux-android x86_64-linux-android
         export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$PATH"
         sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
         ndk="$ANDROID_HOME/ndk/27.1.12297006/toolchains/llvm/prebuilt/linux-x86_64"
@@ -60,21 +60,33 @@ case "$platform" in
         export CC_aarch64_linux_android="$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
         export AR_aarch64_linux_android="$ndk/bin/llvm-ar"
         export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--target=aarch64-linux-android24 --sysroot=$ndk/sysroot"
-        # No KVM permission changes. This x86_64 smoke device is never eligible for final evidence.
-        if [[ -r /dev/kvm && -w /dev/kvm ]]; then
-            image='system-images;android-36;google_apis;x86_64'
-            sdkmanager emulator "$image"
-            export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
-            mkdir "$ANDROID_AVD_HOME"
-            avdmanager create avd --name domport --package "$image" --device pixel_6 <<<no
-            export ANDROID_SERIAL=emulator-5584
-            emulator -avd domport -port 5584 -no-window -no-boot-anim -no-audio \
-                -no-snapshot -gpu swiftshader_indirect >"$out/emulator.log" 2>&1 &
-            emulator_pid=$!
-            timeout 180 adb -s "$ANDROID_SERIAL" wait-for-device
-            # shellcheck disable=SC2016 # Expand the property on the emulator.
-            timeout 180 adb -s "$ANDROID_SERIAL" shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
+        export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$ndk/bin/x86_64-linux-android24-clang"
+        export CC_x86_64_linux_android="$CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER"
+        export AR_x86_64_linux_android="$ndk/bin/llvm-ar"
+        export BINDGEN_EXTRA_CLANG_ARGS_x86_64_linux_android="--target=x86_64-linux-android24 --sysroot=$ndk/sysroot"
+        # No KVM permission changes. The x86_64 smoke device is ineligible for final evidence.
+        image='system-images;android-36;google_apis;x86_64'
+        sdkmanager emulator "$image"
+        export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+        mkdir "$ANDROID_AVD_HOME"
+        avdmanager create avd --name domport --package "$image" --device pixel_6 <<<no
+        export ANDROID_SERIAL=emulator-5584
+        if emulator -accel-check >"$out/accel.log" 2>&1 && [[ -r /dev/kvm && -w /dev/kvm ]]; then
+            accel=on
+            boot_seconds=180
+        else
+            echo "KVM unavailable, running development smoke tests in software"
+            accel=off
+            boot_seconds=600
         fi
+        cat "$out/accel.log"
+        emulator -avd domport -port 5584 -no-window -no-boot-anim -no-audio \
+            -accel "$accel" -no-snapshot -gpu swiftshader_indirect >"$out/emulator.log" 2>&1 &
+        emulator_pid=$!
+        timeout "$boot_seconds" adb -s "$ANDROID_SERIAL" wait-for-device
+        # shellcheck disable=SC2016 # Expand the property on the emulator.
+        timeout "$boot_seconds" adb -s "$ANDROID_SERIAL" shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
+        [[ "$(adb -s "$ANDROID_SERIAL" shell getprop ro.product.cpu.abi | tr -d '\r')" == x86_64 ]]
         ;;
 esac
 

@@ -33,7 +33,7 @@ For iOS, select Xcode in `DEVELOPER_DIR` and its toolchain library directory in 
 node scripts/ci/run.mjs integration --platform ios --sha "$sha" --out "$runs/ios"
 ```
 
-For Android, set `JAVA_HOME` to JDK 17 and `ANDROID_HOME` to the SDK with API 36, Build Tools 36.0.0 and NDK 27.1.12297006. Install the `aarch64-linux-android` Rust target. Set `ANDROID_SERIAL` to a dedicated emulator. The replay installs and removes its sample app. The hosted x86_64 emulator can exercise only a development check.
+For Android, set `JAVA_HOME` to JDK 17 and `ANDROID_HOME` to the SDK with API 36, Build Tools 36.0.0 and NDK 27.1.12297006. Install the `aarch64-linux-android` Rust target and add `x86_64-linux-android` for x86 emulators. Set `ANDROID_SERIAL` to a dedicated emulator. The replay installs and removes its sample app. The hosted x86_64 emulator uses KVM if accessible to the runner and bounded software emulation otherwise. It supplies only a development check.
 
 ```sh
 node scripts/ci/run.mjs integration --platform android --sha "$sha" --out "$runs/android"
