@@ -4,6 +4,10 @@ use super::*;
 use crate::{loader::HtmlLoader, vm::Vm};
 use domport_core::layout::{ImageBackend, ImageSize};
 use std::rc::Rc;
+#[path = "live.rs"]
+mod live;
+#[path = "server.rs"]
+mod server;
 
 const DOC: DocumentId = DocumentId {
     surface: 101,
@@ -26,6 +30,9 @@ struct Page {
 
 impl Page {
     fn new(markup: &str) -> PortResult<Self> {
+        Self::at(URL, markup)
+    }
+    fn at(url: &str, markup: &str) -> PortResult<Self> {
         let mut doc = Document::empty(DOC, VIEW)?;
         // Isolate the W04 inspect callback. Production supplies this function
         // from the device. Reject truncated input and invalid dimensions.
@@ -39,15 +46,15 @@ impl Page {
             )
         });
         doc.set_image_backend(Some(&images))?;
-        let policy = DocumentPolicy::web(DOC, URL, "tests")?;
+        let policy = DocumentPolicy::web(DOC, url, "tests")?;
         let vm = Rc::new(Vm::with_budget(
             doc,
             Default::default(),
             policy.budget().clone(),
         )?);
-        let mut graph = Resources::new(policy, URL)?;
+        let mut graph = Resources::new(policy, url)?;
         graph.bind(&vm)?;
-        let mut loader = HtmlLoader::new(vm.clone(), URL, Some("UTF-8"))?;
+        let mut loader = HtmlLoader::new(vm.clone(), url, Some("UTF-8"))?;
         loader.load_local(format!("<!doctype html>{markup}").as_bytes())?;
         vm.with_document(|doc| graph.update(doc, Discovery::Parser))?;
         Ok(Self {

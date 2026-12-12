@@ -5,7 +5,10 @@ deterministic protocol checks. The P06 entry is `tests/resources/run.mjs`.
 The fixtures drive the real HTML parser, DOM, QuickJS realm and CSS engine.
 The graph tests isolate the transport and native image-inspection contracts.
 They hold individual response bodies and release them in different orders.
-The tiny PNG headers in that suite exercise the size callback only.
+The tiny PNG headers in that suite exercise the size callback only. Separate
+loopback tests use the real HTTP client. They hold individual sockets, observe
+conditional headers and return 304, redirect into a nested stylesheet,
+reverse CSS completion, deny CORS and cancel another outstanding request.
 
 ## Using the scheduler
 
@@ -16,10 +19,9 @@ script and event turns. Use it again on viewport, media or resource changes.
 It reads the current connected document and the realm's changed image sources.
 It neither consumes the mutation observer journal nor stores a second DOM.
 
-Forward each `Command::Start` to the document's W11 client with its options.
-Call `started` with the returned request ID or rejection. Route cancellation
-back to the same client. Feed decoded transport parts into `receive` from
-the document thread. Calling `receive` alone never runs JavaScript. Use tickets
+On the document thread call `submit_to` and `receive_from` with the same
+document's W11 client. Their callbacks record dispatches and response timings.
+Drop the graph borrow before delivering any DOM events. Calling `receive` alone never runs JavaScript. Use tickets
 from `script` and `preload` for the matching consumer's `outcome`, `complete`
 and `cancel` calls. A second document cannot receive the first document's
 bytes. Change the reuse context on response policy changes. HTTP storage,
