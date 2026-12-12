@@ -84,6 +84,28 @@ fn benign_shutdown_unreported_death_and_replaced_attempt() {
 }
 
 #[test]
+fn background_alone_is_benign_but_later_initialization_failure_is_explicit() {
+    let fixture = fixture();
+    let dir = fixture.path();
+    let store = setup(dir, "paused");
+    let gate = Recovery::new(store.clone()).unwrap();
+    let doc = document(1);
+    let lease = gate.pin(doc).unwrap();
+    gate.lifecycle(doc, Signal::Background).unwrap();
+    assert_eq!(store.pin().unwrap().release(), lease.release());
+    gate.signal(doc, &lease, Signal::Failed("initialization".into()), false)
+        .unwrap();
+    assert_eq!(store.pin().unwrap().release().version, 2);
+    assert!(
+        store
+            .state()
+            .unwrap()
+            .quarantine
+            .contains(&lease.release().digest)
+    );
+}
+
+#[test]
 fn initialize_first_with_splash_rejects_wrong_revision_and_tampering() {
     let fixture = fixture();
     let dir = fixture.path();

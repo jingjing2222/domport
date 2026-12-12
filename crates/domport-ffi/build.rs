@@ -9,11 +9,14 @@ fn main() {
     println!("cargo:rerun-if-changed={text}");
     let images = "src/images/domport_images.h";
     println!("cargo:rerun-if-changed={images}");
+    let recovery = "src/recovery/domport_recovery.h";
+    println!("cargo:rerun-if-changed={recovery}");
     bindgen::Builder::default()
         .header(header)
         .header(extensions)
         .header(text)
         .header(images)
+        .header(recovery)
         .clang_arg("-I../../contracts/include")
         .allowlist_type("Dp.*")
         .allowlist_var("DP_.*")

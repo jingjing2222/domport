@@ -84,6 +84,30 @@ class NativeRuntime(
         if (handle == 0L) deferred.addLast(action) else action()
     }
 
+    fun observeStartup(observer: DomportLaunchObserver?) = whenReady {
+        val status = RecoveryNative.observe(handle, observer?.let(::MarkerSink))
+        if (status != OK) error(status, "recoveryObserver")
+    }
+
+    /** Only for a native diagnostic matching the exact launch attempt. */
+    fun confirmStartupCrash(appId: String, ticket: String) = whenReady {
+        val status = RecoveryNative.crash(handle, appId.encodeToByteArray(), ticket.encodeToByteArray())
+        if (status != OK) error(status, "recoveryCrash")
+    }
+
+    fun documentDidEnterBackground() {
+        val generation = active.get()
+        whenReady {
+            val status = RecoveryNative.background(handle, generation)
+            if (status < 0) error(status, "recoveryBackground", generation)
+        }
+    }
+
+    fun readLaunchLog(appId: String, completion: (ByteArray?) -> Unit) = whenReady {
+        val log = RecoveryNative.history(handle, appId.encodeToByteArray())
+        main.post { if (!stopped.get()) completion(log) }
+    }
+
     override fun resize(viewport: HostViewport) = schedule {
         if (handle == 0L) {
             val value = SurfaceNative.create(id, viewport.width, viewport.height, viewport.scale)

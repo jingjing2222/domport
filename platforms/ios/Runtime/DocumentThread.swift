@@ -14,6 +14,9 @@ enum DocumentCommand: Sendable {
     case tap(NativeTap)
     case ack(generation: UInt64, revision: UInt64, applied: Bool)
     case frame
+#if canImport(DomportRecoveryCore)
+    case recovery(RecoveryCommand)
+#endif
 #if canImport(DomportFrameworkCore)
     case framework(Data)
     case inspect(UInt64, Data)
@@ -126,6 +129,10 @@ private struct Session {
 
     mutating func perform(_ command: DocumentCommand) {
         switch command {
+#if canImport(DomportRecoveryCore)
+        case .recovery(let operation):
+            _ = check(operation.perform(handle), "recovery")
+#endif
         case .resize(let viewport):
             guard check(dp_resize(handle, viewport.native), "resize") else { return }
         case .load(let document, let kind):

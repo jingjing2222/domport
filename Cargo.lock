@@ -456,6 +456,8 @@ dependencies = [
  "bindgen",
  "domport-core",
  "domport-runtime",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]

@@ -141,6 +141,19 @@ impl Recovery {
     pub fn history(&self) -> PortResult<Vec<LaunchRecord>> {
         Ok(Journal::open(&self.store).map_err(port)?.history())
     }
+    pub fn history_json(&self) -> PortResult<Vec<u8>> {
+        control::snapshot(self, None)
+    }
+    pub fn close_all(&self) {
+        let docs: Vec<_> = self.live.borrow().keys().copied().collect();
+        for doc in docs {
+            let _ = self.lifecycle(doc, LaunchSignal::Closed);
+        }
+    }
+    pub fn app(&self) -> &str {
+        &self.store.registration().app
+    }
+
     /// Native activity lifecycle notifications have no web or RN JS input.
     pub fn lifecycle(&self, document: DocumentId, signal: LaunchSignal) -> PortResult<()> {
         if !matches!(signal, LaunchSignal::Closed | LaunchSignal::Background) {
@@ -163,6 +176,16 @@ impl Recovery {
         signal: LaunchSignal,
         body: bool,
     ) -> versions::Result<bool> {
+        if launch.settled && !matches!(signal, LaunchSignal::Background | LaunchSignal::Closed) {
+            return Ok(false);
+        }
+        if let LaunchSignal::Mounted(revision) = signal {
+            if revision == 0 || revision < launch.mounted {
+                return Err(versions::Error::Stale);
+            }
+            launch.mounted = revision;
+            return Ok(false);
+        }
         let version = launch.lease.release().version;
         let mut journal = Journal::open(&self.store)?;
         match signal {
@@ -182,14 +205,7 @@ impl Recovery {
                 journal.retire(launch.ticket.take().as_ref());
                 journal.log(document, version, Action::Background)?;
             }
-            _ if launch.settled => return Ok(false),
-            LaunchSignal::Mounted(revision) => {
-                if revision == 0 || revision < launch.mounted {
-                    return Err(versions::Error::Stale);
-                }
-                launch.mounted = revision;
-                return Ok(false);
-            }
+            LaunchSignal::Mounted(_) => unreachable!("handled before journal access"),
             LaunchSignal::Presented {
                 revision,
                 monotonic_ns,
@@ -216,9 +232,8 @@ impl Recovery {
                 journal.log(document, version, Action::Initialized)?;
             }
             LaunchSignal::Failed(_) => {
-                if let Some(ticket) = launch.ticket.as_ref() {
-                    journal.fail(ticket, Action::StartupFailed)?;
-                    journal.replay()?;
+                if launch.lease.role() == Role::Staged {
+                    journal.reject(document, launch.lease.release(), launch.ticket.as_ref())?;
                 } else {
                     journal.log(document, version, Action::StartupFailed)?;
                     journal.save()?;

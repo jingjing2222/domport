@@ -309,6 +309,7 @@ pub extern "C" fn dp_close(handle: DpHandle) -> DpStatus {
                 entries.remove(&handle).ok_or(PortError::Closed)
             })
             .map_err(|_| PortError::Closed)??;
+        crate::recovery::detach(handle);
         drop(removed);
         Ok(())
     })

@@ -149,6 +149,27 @@ impl<'a> Journal<'a> {
         self.log(doc, version, cause)?;
         self.save()
     }
+    pub fn reject(
+        &mut self,
+        doc: DocumentId,
+        release: &Release,
+        ticket: Option<&LaunchTicket>,
+    ) -> Result<()> {
+        // Explicit initialization failure remains conclusive even when a
+        // background transition has already retired the diagnostic receipt.
+        let ticket = match ticket.filter(|t| self.data.pending.iter().any(|p| &p.ticket == *t)) {
+            Some(ticket) => ticket.clone(),
+            None if self.store.state()?.staged.as_ref() == Some(release) => {
+                self.track(doc, release)?
+            }
+            None => {
+                self.log(doc, release.version, Action::Superseded)?;
+                return self.save();
+            }
+        };
+        self.fail(&ticket, Action::StartupFailed)?;
+        self.replay()
+    }
     pub fn replay(&mut self) -> Result<()> {
         while let Some(index) = self.data.pending.iter().position(|p| p.failed) {
             let record = self.data.pending.remove(index);

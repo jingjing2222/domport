@@ -32,7 +32,8 @@ struct Status<'a> {
     stable: Option<u32>,
     staged: Option<u32>,
     bundled: Option<u32>,
-    transfer: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transfer: Option<&'static str>,
     launches: Vec<LaunchRecord>,
 }
 
@@ -87,17 +88,22 @@ impl<'a> Controller<'a> {
                 Some(Err(_)) => "failed",
             },
         };
-        let launches = self.gate.history()?;
-        let state = self.gate.store.state().map_err(port)?;
-        serde_json::to_vec(&Status {
-            app: &config.app,
-            channel: &config.channel,
-            stable: state.stable.map(|r| r.version),
-            staged: state.staged.map(|r| r.version),
-            bundled: state.bundled.map(|r| r.version),
-            transfer,
-            launches,
-        })
-        .map_err(|_| PortError::Invalid)
+        snapshot(self.gate, Some(transfer))
     }
+}
+
+pub(super) fn snapshot(gate: &Recovery, transfer: Option<&'static str>) -> PortResult<Vec<u8>> {
+    let config = gate.store.registration();
+    let launches = gate.history()?;
+    let state = gate.store.state().map_err(port)?;
+    serde_json::to_vec(&Status {
+        app: &config.app,
+        channel: &config.channel,
+        stable: state.stable.map(|r| r.version),
+        staged: state.staged.map(|r| r.version),
+        bundled: state.bundled.map(|r| r.version),
+        transfer,
+        launches,
+    })
+    .map_err(|_| PortError::Invalid)
 }

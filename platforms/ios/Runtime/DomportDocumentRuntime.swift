@@ -90,6 +90,29 @@ public enum RuntimeEvent: Sendable {
         guard !disposed, let host, !host.isDisposed else { throw MountError.disposed }
     }
 
+#if canImport(DomportRecoveryCore)
+    public func observeStartup(_ observer: DomportLaunchObserver?) throws {
+        try requireHost()
+        inbox.send(.recovery(.observer(observer)))
+    }
+
+    /// Require an independent native crash diagnostic for this exact ticket.
+    public func confirmStartupCrash(appId: String, ticket: String) throws {
+        try requireHost()
+        inbox.send(.recovery(.crash(appId, ticket)))
+    }
+
+    public func documentDidEnterBackground() {
+        guard !disposed, let host, !host.isDisposed else { return }
+        inbox.send(.recovery(.background(host.generation)))
+    }
+
+    public func readLaunchLog(appId: String, completion: @escaping @MainActor @Sendable (Data?) -> Void) throws {
+        try requireHost()
+        inbox.send(.recovery(.log(appId, completion)))
+    }
+#endif
+
     public func resize(_ viewport: HostViewport) {
         guard !disposed, let host else { return }
         if started {
