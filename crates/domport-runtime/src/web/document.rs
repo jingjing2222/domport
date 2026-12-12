@@ -3,7 +3,7 @@
 use crate::{bindings::bridge, contract::*};
 use domport_core::{
     dom::{Document, Mutation, MutationKind},
-    html::{HtmlMetadata, parse_fragment},
+    html::{HtmlMetadata, parse_fragment_qualified},
 };
 use rquickjs::{Ctx, Function, Object, Result as JsResult};
 use std::{
@@ -142,13 +142,19 @@ pub(super) fn install<'js>(
     let tree = doc.clone();
     port.set(
         "parse",
-        Function::new(ctx.clone(), move |cx: Ctx<'js>, id: u64, html: String| {
-            let fragment = bridge(&cx, parse_fragment(tree.clone(), id, &html))?;
-            let mut meta = fragments.borrow_mut();
-            meta.namespaces.extend(fragment.metadata.namespaces);
-            meta.templates.extend(fragment.metadata.templates);
-            Ok::<_, rquickjs::Error>(fragment.root)
-        })?,
+        Function::new(
+            ctx.clone(),
+            move |cx: Ctx<'js>, id: u64, html: String, namespace: String, local: String| {
+                let fragment = bridge(
+                    &cx,
+                    parse_fragment_qualified(tree.clone(), id, &html, &namespace, &local),
+                )?;
+                let mut meta = fragments.borrow_mut();
+                meta.namespaces.extend(fragment.metadata.namespaces);
+                meta.templates.extend(fragment.metadata.templates);
+                Ok::<_, rquickjs::Error>(fragment.root)
+            },
+        )?,
     )?;
 
     // Consumers (style, render and the test harness) share the same log. Do

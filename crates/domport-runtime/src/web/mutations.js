@@ -48,15 +48,29 @@
       queue(notify)
     }
   }
-  function dispatch(raw) {
+  function dispatch(raw, parents) {
     const target = wrap(raw.target)
+    // Native parser and host changes can accumulate between checkpoints.
+    // Inspect the parent edges valid at the time of this record.
+    let ancestors
+    function within(root) {
+      if (!ancestors) {
+        ancestors = new Set()
+        let here = raw.target
+        while (here && !ancestors.has(here)) {
+          ancestors.add(here)
+          here = parents?.has(here) ? parents.get(here) : port.parent(here)
+        }
+      }
+      return ancestors.has(id(root))
+    }
     for (const observer of registered) {
       const state = observers.get(observer)
       let matched = false, old = false
       for (const [root, options] of [...state.roots, ...state.transient]) {
-        if (root !== target && (!options.subtree || !root.contains(target))) continue
+        if (root !== target && (!options.subtree || !within(root))) continue
         if (options.subtree && raw.removed?.length) {
-          for (const handle of raw.removed) state.transient.set(wrap(handle), options)
+          for (const handle of raw.removed) state.transient.add([wrap(handle), options])
           schedule(observer)
         }
         if (!options[raw.type]) continue
@@ -73,7 +87,16 @@
   }
   function collect() {
     if (!registered.size || !port.changes) return
-    for (const raw of port.changes()) {
+    const changes = port.changes()
+    // Unchanged edges can be read directly. Seed the others from the first
+    // edit to each edge, then replay the journal in chronological order.
+    const parents = new Map()
+    for (const raw of changes) {
+      if (raw.type !== 'childList') continue
+      for (const handle of raw.removed) if (!parents.has(handle)) parents.set(handle, raw.target)
+      for (const handle of raw.added) if (!parents.has(handle)) parents.set(handle, 0)
+    }
+    for (const raw of changes) {
       if (batch?.target === raw.target && raw.type === 'childList') {
         if (!batch.active) {
           batch.active = true
@@ -82,7 +105,11 @@
         }
         batch.added.push(...raw.added)
         batch.removed.push(...raw.removed)
-      } else dispatch(raw)
+      } else dispatch(raw, parents)
+      if (raw.type === 'childList') {
+        for (const handle of raw.removed) parents.set(handle, 0)
+        for (const handle of raw.added) parents.set(handle, raw.target)
+      }
     }
   }
   dom.collect = collect
@@ -105,7 +132,7 @@
   }
   class MutationObserver {
     constructor(callback) {
-      observers.set(this, { callback, records: [], roots: new Map(), transient: new Map() })
+      observers.set(this, { callback, records: [], roots: new Map(), transient: new Set() })
     }
     observe(root, options) {
       const { attributeFilter, attributeOldValue, characterDataOldValue } = options
@@ -118,7 +145,7 @@
       else collect()
       const state = observers.get(this)
       const previous = state.roots.get(root)
-      for (const [node, config] of state.transient) if (config === previous) state.transient.delete(node)
+      for (const entry of state.transient) if (entry[1] === previous) state.transient.delete(entry)
       state.roots.set(root, options)
       registered.add(this)
     }
