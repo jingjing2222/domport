@@ -7,6 +7,6 @@ case "${ANDROID_SERIAL:-}" in emulator-*) ;; *) echo "Use a dedicated Android em
 mkdir -p "$(dirname "$out")"
 mkdir "$out"
 adb -s "$ANDROID_SERIAL" get-state
-(cd platforms/android && ./gradlew --max-workers 2 :domport-android:testDebugUnitTest \
+(cd platforms/android && ./gradlew -PdomportProvisional=true --max-workers 2 :domport-android:testDebugUnitTest \
   :domport-android:assembleDebug :playground:assembleDebug) | tee "$out/gradle.log"
 node examples/android/replay.mjs "$out" "$(git rev-parse HEAD)"
