@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "types": [],
+    "paths": {
+      "@domport/haptics": ["../../packages/haptics/index.d.ts"],
+      "@domport/ios/probe": ["../../packages/ios/probe.d.ts"],
+      "@domport/android/probe": ["../../packages/android/probe.d.ts"]
+    }
+  },
+  "include": ["extensions.ts"]
+}
