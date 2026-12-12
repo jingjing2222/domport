@@ -121,7 +121,13 @@ export function verify(events,{sha,stage,platform,runner,out,device,osBuild,mode
     const delayed = name==='revoke' || name==='replacement'
     const delivered=forType(rows,'delivered')
     assert.deepEqual(delivered.map(e=>e.requestId),delayed?[]:ids)
-    assert(delivered.every(row=>row.data.result===0))
+    for(const [i,row] of delivered.entries()){
+      assert.equal(row.data.result,0)
+      assert.equal(row.generation,calls[i].generation)
+      assert.equal(row.data.operation,calls[i].data.capability===haptic?1:3)
+      assert.equal(String(row.data.request),calls[i].requestId)
+      assert(row.sequence>results[i].sequence)
+    }
     if(delayed){
       const late=one(rows,'late-replies')
       assert.equal(late.data.offered,6)
@@ -129,7 +135,12 @@ export function verify(events,{sha,stage,platform,runner,out,device,osBuild,mode
       assert.equal(late.generation,name==='replacement'?'2':'1')
       assert.equal(late.data.staleTaps,name==='replacement'?1:0)
       if(name==='replacement') assert.equal(forType(rows,'close')[0].data.pending,3)
-      else assert.deepEqual(new Set(forType(rows,'cancel').map(e=>e.requestId)),new Set(ids))
+      else {
+        const cancelled=forType(rows,'cancel')
+        assert.equal(cancelled.length,calls.length)
+        assert(cancelled.every(e=>e.generation===calls[0].generation))
+        assert.deepEqual(new Set(cancelled.map(e=>e.requestId)),new Set(ids))
+      }
     }
     const end=one(rows,'shutdown')
     assert.equal(end,rows.at(-1))
