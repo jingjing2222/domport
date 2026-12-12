@@ -16,6 +16,8 @@ const TRACE_CAP: usize = 8192;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Options {
+    pub parser_inserted: bool,
+    pub duplicate_attributes: bool,
     pub nonce: String,
     pub referrer_policy: String,
     pub cache: String,
@@ -523,6 +525,9 @@ impl Fetches {
         self.commands.push_back(Command::Cancel(id));
         self.complete(job, Err(failure));
         Ok(())
+    }
+    pub fn accepts(&self, id: RequestId) -> bool {
+        self.by_request.contains_key(&id)
     }
     fn complete(&mut self, job: Ticket, result: Outcome) {
         let Some(data) = self.jobs.get_mut(&job) else {

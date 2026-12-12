@@ -6,6 +6,7 @@ mod elements;
 mod fetch;
 mod frame;
 mod images;
+mod network;
 mod style;
 
 #[cfg(test)]
@@ -24,6 +25,7 @@ use elements::Element;
 use fetch::Fetches;
 pub use fetch::{Command, Failure, Options, Outcome, Phase, Response, Ticket, Trace};
 pub use frame::{FrameInfo, FrameOrigin};
+pub use network::Dispatch;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use style::Dependency;
 pub use style::{Asset, FontFace};
@@ -94,6 +96,8 @@ fn attr<'a>(attrs: &'a Attributes, name: &str) -> &'a str {
 fn options(attrs: &Attributes) -> Options {
     Options {
         nonce: attr(attrs, "nonce").to_owned(),
+        parser_inserted: true,
+        duplicate_attributes: false,
         referrer_policy: attr(attrs, "referrerpolicy").trim().to_ascii_lowercase(),
         cache: String::new(),
     }
@@ -366,7 +370,9 @@ impl Resources {
             blockers,
             false,
         )?;
-        self.discover_with(resource, options(attrs))
+        let mut security = options(attrs);
+        security.parser_inserted = !matches!(queue, Queue::DynamicOrdered | Queue::DynamicAsync);
+        self.discover_with(resource, security)
     }
     /// A preloader may submit speculative discoveries. It cannot advance the
     /// parser, mount content, or run a script by claiming a response.
