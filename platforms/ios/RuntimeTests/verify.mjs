@@ -91,7 +91,8 @@ export function verifyCase(events, input, { out, runner, sha, deviceId }) {
     [update, changed, blue, 2, ack2, idle, 8],
     [next, width, color, 1, ack3, nextIdle, 13]
   ]) {
-    assert.equal(frame.class, 'UIView')
+    // The W04 host mounts its axis-aware UIView subclass for every box.
+    assert.equal(frame.class, 'OverflowBox')
     assert.equal(frame.attached, true)
     assert.equal(frame.children, 1)
     assert.equal(frame.totalCreations, 1)
