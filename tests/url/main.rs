@@ -205,12 +205,26 @@ fn provisional_click_and_clock(site: &Site) -> PortResult<()> {
     run.idle(Duration::from_millis(950))?;
     assert_eq!(run.commits.len(), 1);
 
+    // Queue a new page activation only after the superseded response head
+    // is ready. The next pump must observe the newer page request first.
+    let stale = run.surface.load_url(&url("/slow"))?;
+    assert_eq!(run.until(Kind::Start)?.request, stale);
+    thread::sleep(Duration::from_millis(1100));
+    vm.eval::<()>("document.getElementById('link').click()")?;
+    assert_eq!(run.until(Kind::Cancelled)?.request, stale);
+    assert_eq!(run.until(Kind::Complete)?.url, url("/folder/next"));
+    assert_eq!(run.commits.len(), 2, "stale response replaced current page");
+    run.surface.traverse(-1)?;
+    let restored = run.until(Kind::Complete)?;
+    assert_eq!(restored.url, url("/folder/home#marker"));
+    let vm = run.surface.vm()?;
+
     // pushState changes the reported location without navigating away from
     // the page. It must not abort the in-progress network navigation.
     let second = run.surface.load_url(&url("/slow"))?;
     assert_eq!(run.until(Kind::Start)?.request, second);
     vm.eval::<()>("history.pushState({},'', '#state')")?;
-    assert_eq!(run.until(Kind::Fragment)?.generation, home.generation);
+    assert_eq!(run.until(Kind::Fragment)?.generation, restored.generation);
     assert_eq!(run.until(Kind::Complete)?.request, second);
 
     // Mobile callers pass process-independent uptime. A ten second timer in

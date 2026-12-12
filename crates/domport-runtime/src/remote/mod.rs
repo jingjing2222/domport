@@ -479,6 +479,18 @@ impl Controller {
             ResponsePart::Failed(_) | ResponsePart::Cancelled => Err(PortError::Io),
         }
     }
+    fn dispatch_page_navigation(&mut self) -> PortResult<bool> {
+        if self.observe_local_navigation()? {
+            return Ok(true);
+        }
+        if let Some(doc) = &self.current
+            && let Some(nav) = doc.client.take_navigation()?
+        {
+            self.start(nav, true)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
     fn advance(
         &mut self,
         viewport: Viewport,
@@ -486,7 +498,7 @@ impl Controller {
     ) -> PortResult<bool> {
         // Drain a native click before polling the former request, even if
         // its response head became available while the event was dispatched.
-        if self.observe_local_navigation()? {
+        if self.dispatch_page_navigation()? {
             return Ok(true);
         }
         let mut work = false;
@@ -516,14 +528,10 @@ impl Controller {
             doc.page.vm()?.set_task_clock(self.now)?;
             work |= doc.page.pump(self.now)?;
         }
-        if self.observe_local_navigation()? {
+        if self.dispatch_page_navigation()? {
             return Ok(true);
         }
         if let Some(doc) = &mut self.current {
-            if let Some(nav) = doc.client.take_navigation()? {
-                self.start(nav, true)?;
-                return Ok(true);
-            }
             let href = doc
                 .client
                 .history()?
