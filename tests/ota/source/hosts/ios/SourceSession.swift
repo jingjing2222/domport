@@ -4,7 +4,15 @@ import UIKit
 
 final class RuntimePlaygroundController: UIViewController {
     private let runtime = DomportDocumentRuntime()
-    private lazy var host = DomportView(surfaceId: 22, runtime: runtime)
+    private let input = try! JSONSerialization.jsonObject(with: Data(base64Encoded: "__INPUT__")!) as! [String: Any]
+    private lazy var provider: UIKitExtensions = {
+        let reader = input["reader"] as! [String: Any]
+        let identity = TrustedTestIdentity(app: "reader", origin: reader["origin"] as! String, account: "test-profile")
+        return try! UIKitExtensions(view: view, surfaceId: 22, identity: identity) { principal, method in
+            principal.app == "reader" && method.capability == "domport.haptics" ? .allowed : .policyDenied
+        }
+    }()
+    private lazy var host = DomportView(surfaceId: 22, runtime: runtime, extensions: provider)
     private let control = UIButton(type: .system)
     private let output = URL.documentsDirectory.appendingPathComponent("entry.json")
     private var log: [[String: Any]] = []
@@ -82,7 +90,6 @@ final class RuntimePlaygroundController: UIViewController {
     }
 
     private func register() throws {
-        let input = try JSONSerialization.jsonObject(with: Data(base64Encoded: "__INPUT__")!) as! [String: Any]
         ca = Data((input["ca"] as! String).utf8)
         url = URL(string: input["url"] as! String)!
         let path = URL.documentsDirectory.appendingPathComponent("bundled.dpk")
@@ -121,6 +128,10 @@ final class RuntimePlaygroundController: UIViewController {
             host.topAnchor.constraint(equalTo: control.bottomAnchor),
             host.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
         ])
+        provider.onInvocation = { [weak self] invocation in
+            self?.event("native", ["api": invocation.api, "document": invocation.request.generation,
+                                  "main": invocation.mainThread, "request": invocation.request.requestId])
+        }
         host.onError = { [weak self] error in self?.fail(error) }
         host.onFirstMount = { [weak self] event in self?.event("mount", ["clock": String(event.monotonicNs)]) }
         host.onFirstContentPresented = { [weak self] value in

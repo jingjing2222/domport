@@ -42,7 +42,7 @@ function ios() {
     }
     const binary = join(sim('get_app_container', pkg, 'app'), 'DomportPlayground.debug.dylib')
     const symbols = xc('nm', '-gj', binary).split('\n').filter(s => s.startsWith('_dp_'))
-    for (const op of ['register_app', 'open_app', 'app_presented', 'app_background', 'load_url', 'remote_step_with_cache']) {
+    for (const op of ['register_app', 'open_app', 'app_extension_owner', 'app_presented', 'app_background', 'load_url', 'remote_step_with_cache']) {
       assert(symbols.includes('_dp_' + op), 'Missing exported API ' + op)
     }
     writeFileSync(file('symbols.txt'), symbols.join('\n') + '\n')

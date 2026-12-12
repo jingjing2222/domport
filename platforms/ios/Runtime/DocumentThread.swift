@@ -14,7 +14,7 @@ enum DocumentCommand: Sendable {
     case tap(NativeTap)
     case ack(generation: UInt64, revision: UInt64, applied: Bool)
     case frame
-#if canImport(DomportAppCore)
+#if canImport(DomportAppCore) && canImport(DomportRemoteCore)
     case app(AppCommand)
 #endif
 #if canImport(DomportRemoteCore)
@@ -28,7 +28,7 @@ enum DocumentOutput: Sendable {
     case trust(DocumentTrust?)
     case request(RuntimeCall)
     case event(RuntimeEvent)
-#if canImport(DomportAppCore)
+#if canImport(DomportAppCore) && canImport(DomportRemoteCore)
     case registrationFailed(String)
 #endif
 #if canImport(DomportRemoteCore)
@@ -118,6 +118,9 @@ private struct Session {
     var awaitingAck = false
     var requestedFrame = false
     var trust: DocumentTrust?
+#if canImport(DomportAppCore) && canImport(DomportRemoteCore)
+    var principals = [String: TrustedTestIdentity]()
+#endif
     var accessRevisions: [RuntimeMethod: UInt64] = [:]
 
     func emit(_ event: RuntimeEvent) { deliver(.event(event)) }
@@ -150,13 +153,14 @@ private struct Session {
 
     mutating func perform(_ command: DocumentCommand) {
         switch command {
-#if canImport(DomportAppCore)
+#if canImport(DomportAppCore) && canImport(DomportRemoteCore)
         case .app(let app):
             let result = app.perform(handle)
             switch app {
-            case .register(let name, _):
-                if result != DP_OK { deliver(.registrationFailed(name)) }
+            case .register(let identity, _):
+                if result != DP_OK { deliver(.registrationFailed(identity.app)) }
                 guard check(result, "registerApp") else { return }
+                principals[identity.app] = identity
             case .open:
                 guard check(result, "open") else { return }
                 navigation.startedApp()
@@ -250,7 +254,18 @@ private struct Session {
                 if event.kind == .commit {
                     guard event.generation > generation else { return }
                     deliver(.cachedViews(generation: event.generation, park: event.park, restore: event.restore))
-                    commit(event.generation, trusted: nil)
+                    var next: DocumentTrust?
+#if canImport(DomportAppCore) && canImport(DomportRemoteCore)
+                    if !principals.isEmpty {
+                        let (result, name) = AppCommand.owner(handle, generation: event.generation)
+                        if result == DP_OK, let name, let principal = principals[name] {
+                            next = DocumentTrust(principal)
+                        } else if result != DP_EMPTY {
+                            _ = check(result == DP_OK ? DP_DENIED : result, "appExtensionOwner")
+                        }
+                    }
+#endif
+                    commit(event.generation, trusted: next)
                 }
                 if event.generation == 0 || event.generation == generation || event.kind == .start || event.kind == .downloading {
                     deliver(.navigation(event))
