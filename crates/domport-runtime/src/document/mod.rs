@@ -1,13 +1,19 @@
 //! Each replacement is staged in its own VM. Failure closes the candidate
 //! and leaves the current document and its outstanding ACK intact.
-use crate::{contract::*, loader::HtmlLoader, vm::Vm};
-use domport_core::dom::Document;
+use crate::{
+    contract::*,
+    loader::HtmlLoader,
+    policy::{DocumentPolicy, Resource},
+    vm::Vm,
+};
+use domport_core::{dom::Document, text::NativeTextBackend};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
 };
 
 struct Active {
+    policy: DocumentPolicy,
     vm: Rc<Vm<Document>>,
     loader: Option<HtmlLoader>,
     dispose: Vec<Box<dyn FnOnce()>>,
@@ -16,6 +22,7 @@ struct Active {
 impl Drop for Active {
     fn drop(&mut self) {
         self.vm.mark_revoked();
+        self.policy.retire_with_owner();
         // A host cleanup failure must neither revive an old realm nor
         // prevent other registrations releasing their persistent JS values.
         for dispose in self.dispose.drain(..).rev() {
@@ -34,6 +41,7 @@ pub struct Surface {
     last_generation: Generation,
     next_request: RequestId,
     current: Option<Active>,
+    text: Option<NativeTextBackend>,
 }
 
 impl Surface {
@@ -47,6 +55,7 @@ impl Surface {
             last_generation: 0,
             next_request: 1,
             current: None,
+            text: None,
         })
     }
     pub fn id(&self) -> SurfaceId {
@@ -64,6 +73,11 @@ impl Surface {
     pub fn generation(&self) -> Option<Generation> {
         self.current.as_ref().map(|d| d.vm.identity().generation)
     }
+    pub fn policy(&self) -> PortResult<DocumentPolicy> {
+        let policy = &self.current.as_ref().ok_or(PortError::Closed)?.policy;
+        policy.require_live()?;
+        Ok(policy.clone())
+    }
     pub fn vm(&self) -> PortResult<Rc<Vm<Document>>> {
         self.current
             .as_ref()
@@ -76,6 +90,15 @@ impl Surface {
             .ok_or(PortError::Closed)?
             .dispose
             .push(Box::new(callback));
+        Ok(())
+    }
+    pub fn set_text_backend(&mut self, backend: Option<NativeTextBackend>) -> PortResult<()> {
+        if let Some(current) = &self.current {
+            current
+                .vm
+                .with_document(|doc| doc.set_text_backend(backend.as_ref()))?;
+        }
+        self.text = backend;
         Ok(())
     }
     pub fn resize(&mut self, viewport: Viewport) -> PortResult<()> {
@@ -91,6 +114,7 @@ impl Surface {
     fn stage(
         &mut self,
         create: fn(DocumentId, Viewport) -> PortResult<Document>,
+        admit: impl FnOnce(DocumentId) -> PortResult<DocumentPolicy>,
         prepare: impl FnOnce(&mut Active) -> PortResult<()>,
     ) -> PortResult<Generation> {
         // Never recycle the ID of an unsuccessful candidate. Pending tasks
@@ -100,38 +124,74 @@ impl Surface {
             .checked_add(1)
             .ok_or(PortError::Quota)?;
         self.last_generation = generation;
-        let document = create(
+        let mut document = create(
             DocumentId {
                 surface: self.id,
                 generation,
             },
             self.viewport,
         )?;
+        if let Some(text) = &self.text {
+            document.set_text_backend(Some(text))?;
+        }
+        let policy = admit(document.identity())?;
+        let vm = Rc::new(Vm::with_budget(
+            document,
+            Default::default(),
+            policy.budget().clone(),
+        )?);
+        policy.attach(&vm)?;
         let mut candidate = Active {
-            vm: Rc::new(Vm::new(document)?),
+            policy,
+            vm,
             loader: None,
             dispose: Vec::new(),
         };
         prepare(&mut candidate)?;
+        candidate.policy.require_live()?;
         self.current = Some(candidate);
         Ok(generation)
     }
+    /// Admit a fresh native-selected realm before any JS or provider can run.
+    /// Failed preparation revokes the candidate and preserves the live realm.
+    pub fn replace_with_policy(
+        &mut self,
+        admit: impl FnOnce(DocumentId) -> PortResult<DocumentPolicy>,
+        prepare: impl FnOnce(&Rc<Vm<Document>>, &DocumentPolicy) -> PortResult<()>,
+    ) -> PortResult<Generation> {
+        self.stage(Document::new, admit, |candidate| {
+            prepare(&candidate.vm, &candidate.policy)
+        })
+    }
+
     /// Trusted host initializer. A script needs no extension or native grants.
     pub fn replace_with(
         &mut self,
         source: impl FnOnce(&Rc<Vm<Document>>) -> PortResult<()>,
     ) -> PortResult<Generation> {
-        self.stage(Document::new, |candidate| source(&candidate.vm))
+        self.stage(Document::new, DocumentPolicy::local, |candidate| {
+            source(&candidate.vm)
+        })
     }
     pub fn load_script(&mut self, source: &str, url: &str) -> PortResult<Generation> {
         let filename = if url.is_empty() { "document.js" } else { url };
         if filename.contains('\0') {
             return Err(PortError::Invalid);
         }
-        self.replace_with(|vm| vm.eval_at(source, filename))
+        self.stage(Document::new, DocumentPolicy::local, |candidate| {
+            let _bytes = candidate
+                .policy
+                .budget()
+                .reserve(Resource::ResponseBytes, source.len() as u64)?;
+            candidate.vm.eval_at(source, filename)
+        })
     }
     pub fn load_html(&mut self, bytes: &[u8], url: &str) -> PortResult<Generation> {
-        self.stage(Document::empty, |candidate| {
+        self.stage(Document::empty, DocumentPolicy::local, |candidate| {
+            let _bytes = candidate
+                .policy
+                .budget()
+                .reserve(Resource::ResponseBytes, bytes.len() as u64)?;
             let mut loader = HtmlLoader::new(candidate.vm.clone(), url, None)?;
             loader.load_local(bytes)?;
             candidate.loader = Some(loader);

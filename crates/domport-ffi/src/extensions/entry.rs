@@ -11,6 +11,7 @@ use domport_runtime::{
         Access, ExtensionSession, Host, Invocation, MethodKey, Registration, Requirements, Target,
         generated,
     },
+    policy::{DocumentPolicy, Resource},
 };
 use std::{
     cell::RefCell,
@@ -88,6 +89,9 @@ fn with_session<T>(
 }
 
 unsafe fn principal_field(field: DpBytes) -> PortResult<String> {
+    if field.len > 1024 {
+        return Err(PortError::Quota);
+    }
     let value = str::from_utf8(unsafe { bytes(field)? }).map_err(|_| PortError::Invalid)?;
     if value.contains('\0') {
         return Err(PortError::Invalid);
@@ -157,20 +161,39 @@ pub unsafe extern "C" fn dp_load_extension_script(
     guard(|| {
         check_out(generation)?;
         with_surface(handle, |surface| {
+            if requirements.len > 1 << 20 || script.len > 64 << 20 {
+                return Err(PortError::Quota);
+            }
             let script =
                 str::from_utf8(unsafe { bytes(script)? }).map_err(|_| PortError::Invalid)?;
             let requirements = Requirements::parse(unsafe { bytes(requirements)? })?;
             let host = unsafe { decode_host(host)? };
             let mut staged = None;
-            let id = surface.replace_with(|vm| {
-                staged = Some(Rc::new(ExtensionSession::load(
-                    vm,
-                    script,
-                    host,
-                    &requirements,
-                )?));
-                Ok(())
-            })?;
+            // The native test host, never a requirement supplied by JS, sets
+            // the admission allowlist. Build it for the new generation.
+            let candidate = RefCell::new(Some(host));
+            let id = surface.replace_with_policy(
+                |doc| {
+                    DocumentPolicy::trusted_fixture(
+                        doc,
+                        candidate.borrow().as_ref().ok_or(PortError::Invalid)?,
+                    )
+                },
+                |vm, policy| {
+                    let _bytes = policy
+                        .budget()
+                        .reserve(Resource::ResponseBytes, script.len() as u64)?;
+                    let mut host = candidate.take().ok_or(PortError::Closed)?;
+                    policy.bind(&mut host)?;
+                    staged = Some(Rc::new(ExtensionSession::load(
+                        vm,
+                        script,
+                        host,
+                        &requirements,
+                    )?));
+                    Ok(())
+                },
+            )?;
             // The previous disposal callback already ran at commit. A failed
             // candidate never changes the active registry or its requests.
             let session = staged.ok_or(PortError::Closed)?;

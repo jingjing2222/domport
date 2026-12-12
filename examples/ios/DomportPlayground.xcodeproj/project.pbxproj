@@ -15,6 +15,10 @@
 		805227DCA44B70CA6A07AFE4 /* mount-2.bin in Resources */ = {isa = PBXBuildFile; fileRef = 174F88C4A45C64FEB71B261C /* mount-2.bin */; };
 		851C1BEA82AC63C8A0CFDDCA /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 26C79842059B3A709C5479DB /* Foundation.framework */; };
 		C2DAD89722F3A64D975E397E /* MountTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DFAA5334035F98044D15A36 /* MountTests.swift */; };
+		D0C100000000000000000001 /* RuntimePlayground.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0C000000000000000000001 /* RuntimePlayground.swift */; };
+		D0C100000000000000000002 /* RuntimeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0C000000000000000000002 /* RuntimeUITests.swift */; };
+		D0C100000000000000000003 /* render.js in Resources */ = {isa = PBXBuildFile; fileRef = D0C000000000000000000003 /* render.js */; };
+		D0C100000000000000000004 /* variant.js in Resources */ = {isa = PBXBuildFile; fileRef = D0C000000000000000000004 /* variant.js */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -37,6 +41,10 @@
 		ED8F76EE1A29800CFEAC3DAC /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		ED9775E4279C57CEFCDC89D5 /* mount-1.bin */ = {isa = PBXFileReference; includeInIndex = 1; path = "mount-1.bin"; sourceTree = "<group>"; };
 		F88277F3C056515E58E784B5 /* Playground.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Playground.swift; sourceTree = "<group>"; };
+		D0C000000000000000000001 /* RuntimePlayground.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RuntimePlayground.swift; path = "../../platforms/ios/RuntimeTests/App/RuntimePlayground.swift"; sourceTree = SOURCE_ROOT; };
+		D0C000000000000000000002 /* RuntimeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RuntimeUITests.swift; path = "../../platforms/ios/RuntimeTests/App/RuntimeUITests.swift"; sourceTree = SOURCE_ROOT; };
+		D0C000000000000000000003 /* render.js */ = {isa = PBXFileReference; lastKnownFileType = text; name = render.js; path = "render.js"; sourceTree = "<group>"; };
+		D0C000000000000000000004 /* variant.js */ = {isa = PBXFileReference; lastKnownFileType = text; name = variant.js; path = "../../platforms/ios/RuntimeTests/App/variant.js"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -94,6 +102,8 @@
 				ED9775E4279C57CEFCDC89D5 /* mount-1.bin */,
 				174F88C4A45C64FEB71B261C /* mount-2.bin */,
 				D5C592FD72A7A97FCF700E2C /* mount-3.bin */,
+				D0C000000000000000000003 /* render.js */,
+				D0C000000000000000000004 /* variant.js */,
 			);
 			name = Fixtures;
 			path = ../../contracts/fixtures;
@@ -111,6 +121,7 @@
 			isa = PBXGroup;
 			children = (
 				3DFAA5334035F98044D15A36 /* MountTests.swift */,
+				D0C000000000000000000002 /* RuntimeUITests.swift */,
 			);
 			name = UITests;
 			path = UITests;
@@ -120,6 +131,7 @@
 			isa = PBXGroup;
 			children = (
 				F88277F3C056515E58E784B5 /* Playground.swift */,
+				D0C000000000000000000001 /* RuntimePlayground.swift */,
 				ED8F76EE1A29800CFEAC3DAC /* Info.plist */,
 			);
 			name = App;
@@ -208,6 +220,8 @@
 				06D85CA9D56142D0E7CE64EF /* mount-1.bin in Resources */,
 				805227DCA44B70CA6A07AFE4 /* mount-2.bin in Resources */,
 				22C6F117ACF5FBC070FD0A5F /* mount-3.bin in Resources */,
+				D0C100000000000000000003 /* render.js in Resources */,
+				D0C100000000000000000004 /* variant.js in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -226,6 +240,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				C2DAD89722F3A64D975E397E /* MountTests.swift in Sources */,
+				D0C100000000000000000002 /* RuntimeUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -234,6 +249,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				5AD42ED540ABC4DD148E4A26 /* Playground.swift in Sources */,
+				D0C100000000000000000001 /* RuntimePlayground.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

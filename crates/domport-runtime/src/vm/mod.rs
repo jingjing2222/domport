@@ -3,6 +3,7 @@
 use crate::{
     bindings,
     contract::*,
+    policy::{Budget, Quotas},
     scheduler::{self, TurnBudget},
 };
 use rquickjs::{
@@ -44,6 +45,7 @@ pub struct Vm<D: DocumentPort + 'static> {
     document: Rc<RefCell<D>>,
     id: DocumentId,
     diagnostics: Rc<RefCell<Vec<String>>>,
+    reads: Rc<Cell<Option<bindings::WidthRead>>>,
 }
 fn exception(error: impl std::fmt::Display) -> PortError {
     PortError::Exception(error.to_string())
@@ -54,6 +56,9 @@ impl<D: DocumentPort + 'static> Vm<D> {
         Self::with_limits(document, Limits::default())
     }
     pub fn with_limits(document: D, limits: Limits) -> PortResult<Self> {
+        Self::with_budget(document, limits, Budget::new(Quotas::default()))
+    }
+    pub(crate) fn with_budget(document: D, limits: Limits, resources: Budget) -> PortResult<Self> {
         let id = document.identity();
         let document = Rc::new(RefCell::new(document));
         if id.surface == 0
@@ -70,13 +75,20 @@ impl<D: DocumentPort + 'static> Vm<D> {
         let runtime = Runtime::new().map_err(exception)?;
         runtime.set_memory_limit(limits.heap_bytes);
         runtime.set_max_stack_size(limits.stack_bytes);
-        let web = crate::web::State::new(&runtime);
+        let web = crate::web::State::new(&runtime, resources);
         let context = Context::full(&runtime).map_err(exception)?;
         let diagnostics = Rc::new(RefCell::new(vec![]));
+        let reads = Rc::new(Cell::new(None));
         let dispatch = context.with(|ctx| {
-            let f = bindings::install(&ctx, document.clone(), &web, diagnostics.clone())
-                .catch(&ctx)
-                .map_err(exception)?;
+            let f = bindings::install(
+                &ctx,
+                document.clone(),
+                &web,
+                diagnostics.clone(),
+                reads.clone(),
+            )
+            .catch(&ctx)
+            .map_err(exception)?;
             Ok::<_, PortError>(Persistent::save(&ctx, f))
         })?;
         let budget = TurnBudget::install(&runtime, limits.turn_timeout);
@@ -93,10 +105,17 @@ impl<D: DocumentPort + 'static> Vm<D> {
             document,
             id,
             diagnostics,
+            reads,
         })
     }
     pub fn identity(&self) -> DocumentId {
         self.id
+    }
+    pub fn last_width_read(&self) -> PortResult<Option<bindings::WidthRead>> {
+        if self.revoked.get() {
+            return Err(PortError::Closed);
+        }
+        Ok(self.reads.get())
     }
     pub fn take_diagnostics(&self) -> Vec<String> {
         std::mem::take(&mut *self.diagnostics.borrow_mut())
