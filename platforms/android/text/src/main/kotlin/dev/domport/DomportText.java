@@ -29,6 +29,13 @@ public final class DomportText {
     static Typeface systemTypeface(String family) {
         return Paragraph.typeface(family, 0);
     }
+    // Web text with unknown language must not pick up the UI's locale.
+    // Legacy DPT1 callers without a tag retain the native Paint defaults.
+    static void applyLocale(Paint paint, String tag, boolean typography) {
+        if (!tag.isEmpty()) paint.setTextLocale(Locale.forLanguageTag(tag));
+        else if (typography) paint.setTextLocale(Locale.ROOT);
+    }
+
     private static Typeface genericSans() {
         // Android WebView can resolve generic sans through a Korean primary
         // family while system-ui and form controls continue to use the UI font.
@@ -172,7 +179,7 @@ public final class DomportText {
             paint.setTypeface(typography ? styled(base, weight, italic == 1) : base);
             if (typography && Build.VERSION.SDK_INT >= 26)
                 paint.setFontVariationSettings(variations(weight, italic == 1));
-            if (!locale.isEmpty()) paint.setTextLocale(Locale.forLanguageTag(locale));
+            applyLocale(paint, locale, typography);
             // On a Korean system the generic sans glyphs may come from an
             // installed regional face. Keep their advances, weights and glyphs,
             // but take the normal line strut from Android's default sans.

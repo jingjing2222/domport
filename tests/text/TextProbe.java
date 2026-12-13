@@ -47,6 +47,22 @@ public final class TextProbe extends Instrumentation {
         }
     }
 
+    private static void checkLanguage() {
+        TextPaint paint = new TextPaint();
+        paint.setTextLocale(Locale.KOREA);
+        DomportText.applyLocale(paint, "", false);
+        if (!Locale.KOREA.equals(paint.getTextLocale())) throw new AssertionError("legacy default");
+        DomportText.applyLocale(paint, "", true);
+        if (!Locale.ROOT.equals(paint.getTextLocale())) throw new AssertionError("unknown web language");
+        for (String tag : new String[]{"ko-KR", "zh-Hant", "ja", "und", "ar-EG"}) {
+            DomportText.applyLocale(paint, tag, true);
+            if (!Locale.forLanguageTag(tag).equals(paint.getTextLocale()))
+                throw new AssertionError("document language " + tag);
+        }
+        DomportText.applyLocale(paint, "ja", false);
+        if (!Locale.JAPANESE.equals(paint.getTextLocale())) throw new AssertionError("legacy explicit");
+    }
+
     @Override public void onCreate(Bundle args) {
         input = args.getString("request");
         start();
@@ -64,6 +80,7 @@ public final class TextProbe extends Instrumentation {
     private String runRequest() {
         if (input.equals("surface")) {
             checkFontDirectory();
+            checkLanguage();
             System.loadLibrary("textprobe");
             if (surface() != 0) throw new AssertionError("registered paragraph did not wrap");
             return "PASS live surface DPM1 and DPM2, two HTML replacements each, synchronous width and font reads, failed provisional script, mount and ACK";
