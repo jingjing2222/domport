@@ -87,6 +87,10 @@ export async function open(device,site,scripting,record = () => {}) {
       node = page.nodes[selector]
     }
     assert.ok(node.native.w>0 && node.native.h>0)
+    if (platform === 'android') {
+      const {x,y,w,h,cx,cy} = node.native
+      assert(cx>=x && cx<x+w && cy>=y && cy<y+h,'Tap outside native viewport for '+selector)
+    }
     return {generation:page.generation,node:node.id,...node.native}
   }
   async function tap(selector) {

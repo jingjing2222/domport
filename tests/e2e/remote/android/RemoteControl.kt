@@ -216,7 +216,12 @@ class RemoteControl(private val host: DomportView, private val runtime: NativeRu
             val node = nodes.optJSONObject(selector) ?: continue
             val view = host.nativeView(node.getLong("id")) ?: continue
             val box = Rect()
-            val visible = view.getLocalVisibleRect(box)
+            // Android reports the visible rect in scrolled content coordinates.
+            // Screen taps must use the portion inside the view's own viewport.
+            val visible = view.getLocalVisibleRect(box) && run {
+                box.offset(-view.scrollX, -view.scrollY)
+                box.intersect(0, 0, view.width, view.height)
+            }
             val position = IntArray(2)
             view.getLocationOnScreen(position)
             val native = JSONObject().put("class",view.javaClass.name).put("handle",System.identityHashCode(view))
