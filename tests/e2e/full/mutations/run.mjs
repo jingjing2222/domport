@@ -30,6 +30,8 @@ for (const c of active) {
   assert(/^[\w-]+$/.test(c.id) && c.test && c.defect && c.from && c.from!==c.to)
   if (instruments) {
     assert([
+      'tests/performance/android/src/main/java/dev/domport/performance/FontStack.java',
+      'tests/performance/android/index.mjs',
       'tests/conformance/inventory.mjs',
       'tests/e2e/full/receipts.mjs',
       'tests/e2e/full/remote.mjs',

@@ -28,7 +28,7 @@ internal class FontBinding {
 
     fun register(digest: String, font: Font, downloaded:Boolean) {
         files.putIfAbsent(digest,font)
-        if (!downloaded && font.file!=null) system[digest to font.ttcIndex]=font
+        if (!downloaded) system[digest to font.ttcIndex]=font
     }
 
     fun include(item: JSONObject, run: JSONObject) {
@@ -131,7 +131,11 @@ internal class FontBinding {
         val inventory = SystemFaces()
         val inputs = JSONArray(faces.keys.map { id ->
             val data=record("sha" to id.first,"index" to id.second)
-            val name=system[id]?.let { runCatching { inventory.name(it) }.getOrNull() }
+            val font=system[id]
+            if (font!=null) {
+                data.put("range",FontStack.range(font.style.weight,font.axes.orEmpty().any { it.tag=="wght" }))
+            }
+            val name=font?.let { runCatching { inventory.name(it) }.getOrNull() }
             if(name!=null){ names[id]=name;data.put("systemName",name) }
             data
         })
@@ -209,7 +213,7 @@ async ({input,runs})=>{
     view.setUint32(head+8,(0xb1b0afba-sum)>>>0)
     return out.buffer
   }
-  const loaded=await Promise.all(input.map(async ({sha,index,systemName},i)=>{
+  const loaded=await Promise.all(input.map(async ({sha,index,systemName,range='1 1000'},i)=>{
     let failure='request'
     try {
       const response=await fetch('/'+sha,{credentials:'omit',cache:'no-store'})
@@ -225,11 +229,11 @@ async ({input,runs})=>{
       for(const factor of ['100%','137%']){
         const name='dp'+i+'x'+faceNames.length
         failure='descriptors'
-        const face=new FontFace(name,bytes.slice(0),{weight:'1 1000',sizeAdjust:factor})
+        const face=new FontFace(name,bytes.slice(0),{weight:range,sizeAdjust:factor})
         failure='font'
         await face.load();document.fonts.add(face);faceNames.push(name)
       }
-      const value={decodedSHA256,sfntSHA256,ttcIndex:index,faceNames}
+      const value={decodedSHA256,sfntSHA256,ttcIndex:index,faceNames,range}
       // Android may hint OS-local and dynamically decoded faces differently.
       // A local name is permitted only for the uniquely indexed system face,
       // never for a web font with a similar name. Keep both measurements.
@@ -240,7 +244,7 @@ async ({input,runs})=>{
         const names=[]
         for(const factor of ['100%','137%']){
           const name='dpLocal'+i+'x'+names.length
-          const face=new FontFace(name,'local("'+systemName+'")',{weight:'1 1000',sizeAdjust:factor})
+          const face=new FontFace(name,'local("'+systemName+'")',{weight:range,sizeAdjust:factor})
           await face.load()
           if(face.status!=='loaded')throw Error()
           document.fonts.add(face)
@@ -271,8 +275,8 @@ async ({input,runs})=>{
     const system=ids.some(i=>loaded[i].localNames)
     const normal=system?await draw(-1,true):bytes
     for(const id of ids){
-      const {decodedSHA256,sfntSHA256,ttcIndex}=loaded[id]
-      files.push({decodedSHA256,sfntSHA256,ttcIndex,local:loaded[id].local,denied:loaded[id].denied,
+      const {decodedSHA256,sfntSHA256,ttcIndex,range}=loaded[id]
+      files.push({decodedSHA256,sfntSHA256,ttcIndex,range,local:loaded[id].local,denied:loaded[id].denied,
         resizedSHA256:(await draw(id,system)).pixelSHA256})
     }
     results.push({...normal,files,byteReplay:system?bytes:undefined,

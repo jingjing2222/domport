@@ -79,13 +79,31 @@ internal class Typography(private val directory: File, private val scale: Float)
     fun variations(item: JSONObject): String =
         "'wght' " + weight(item) + ", 'ital' " + (if (item.optBoolean("italic")) 1 else 0)
 
-    fun typeface(item: JSONObject): Typeface {
-        val families = item.optString("fontFamily", "sans-serif").split(',').map { it.trim(' ', '"', '\'').lowercase() }
-        val base = families.firstNotNullOfOrNull { faces[it] } ?: when {
-            families.any { it in listOf("monospace", "courier", "courier new") } -> Typeface.MONOSPACE
-            families.any { it in listOf("times", "times new roman", "serif") } -> Typeface.SERIF
-            else -> Typeface.SANS_SERIF
+    // A CSS generic can select the locale's Hangul face while system-ui
+    // still uses Android's UI family. Derive the candidate from the OS shaper.
+    // It must independently reproduce the browser mask and advance.
+    private val regional = lazy<Pair<Typeface,Font?>> {
+        val ordinary = Typeface.SANS_SERIF to null
+        if (java.util.Locale.getDefault().language != "ko") return@lazy ordinary
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.SANS_SERIF
+            textSize = 40f
         }
+        val sample = TextRunShaper.shapeTextRun("한",0,1,0,1,0f,0f,false,paint)
+        if (sample.glyphCount() != 1 || sample.getGlyphId(0) == 0) return@lazy ordinary
+        val font = sample.getFont(0)
+        if (font.localeList.get(0)?.language != "ko") return@lazy ordinary
+        val primary = Typeface.CustomFallbackBuilder(FontFamily.Builder(font).build()).build()
+        primary to font
+    }
+
+    private fun base(item: JSONObject): Typeface = FontStack.select(
+        item.optString("fontFamily", "sans-serif"),faces,Typeface.SANS_SERIF,
+        { regional.value.first },Typeface.SERIF,Typeface.MONOSPACE
+    )
+
+    fun typeface(item: JSONObject): Typeface {
+        val base = base(item)
         return Typeface.create(base,weight(item),item.optBoolean("italic"))
     }
 
@@ -239,6 +257,18 @@ internal class Typography(private val directory: File, private val scale: Float)
                     .put("cssWeight",weight(item)).put("cssItalic",item.optBoolean("italic"))
                     .put("faceAvailable",item.getBoolean("faceAvailable"))
                     .put("raster",attribution(item,run.getJSONArray("fonts")))
+                // Glyph order and font priority can differ: the first
+                // character can use a fallback before a space or Hangul.
+                val primary = if (regional.isInitialized() && base(item) == regional.value.first)
+                    regional.value.second else null
+                if (primary != null) {
+                    val all = run.getJSONArray("instances")
+                    val priority = identify(primary)
+                    val byCSS = (0 until all.length()).map { all.getJSONObject(it) }.sortedByDescending {
+                        it.getString("decodedSHA256")==priority && it.getInt("ttcIndex")==primary.ttcIndex
+                    }
+                    run.put("instances",JSONArray(byCSS))
+                }
                 binding.include(item,run)
             }
         }

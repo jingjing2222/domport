@@ -53,19 +53,23 @@ test('WebView blocks local network access and only suppresses the exact unauthor
   } finally { rmSync(out,{force:true,recursive:true}) }
 })
 
-test('WebView navigation retires abandoned reads and rejects stale pixels',()=>{
+test('WebView navigation retires abandoned reads and rejects stale pixels',()=>javaAssertions('PageRead'))
+
+test('CSS family order and weight axes control the observed native font',()=>javaAssertions('FontStack'))
+
+function javaAssertions(type){
   const out=mkdtempSync(join(tmpdir(),'dp-page-read-'))
   try {
     const file=(src,name)=>fileURLToPath(new URL('src/'+src+'/java/dev/domport/performance/'+name+'.java',import.meta.url))
-    execFileSync('javac',['-d',out,file('main','PageRead'),file('test','PageReadTest')])
-    const jvm=spawnSync('java',['-ea','-cp',out,'dev.domport.performance.PageReadTest'],
+    execFileSync('javac',['-d',out,file('main',type),file('test',type+'Test')])
+    const jvm=spawnSync('java',['-ea','-cp',out,'dev.domport.performance.'+type+'Test'],
       {encoding:'utf8',timeout:30000})
     if(jvm.error)throw jvm.error
     if(jvm.status!==0 && (jvm.status!==1 || !jvm.stderr.includes('java.lang.AssertionError:')))
-      throw new Error('Unexpected PageReadTest failure: '+jvm.stderr)
+      throw new Error('Unexpected '+type+'Test failure: '+jvm.stderr)
     assert.equal(jvm.status,0,jvm.stderr)
   } finally { rmSync(out,{force:true,recursive:true}) }
-})
+}
 
 test('viewport rounds only after subtracting both cutouts and insets',()=>{
   assert.deepEqual(viewportOf(observed),viewport)
@@ -216,7 +220,7 @@ test('offline verification binds global indices, input, image change, bounds and
     bound.row.unavailable.pop()
     bound.row.environment.glyphs[0].raster.binding={pixelSHA256:archive,textSHA256:archive,
       size:16,weight:625,italic:true,advance:19,matched:true,
-      files:[{decodedSHA256:archive,ttcIndex:0,sfntSHA256:archive,resizedSHA256:hash}]}
+      files:[{decodedSHA256:archive,ttcIndex:0,sfntSHA256:archive,resizedSHA256:hash,range:'1 1000'}]}
     assert.deepEqual(prepare(bound,webPlan)(),[bound.row])
     const system=structuredClone(bound)
     const glyph=system.row.environment.glyphs[0]
@@ -228,7 +232,16 @@ test('offline verification binds global indices, input, image change, bounds and
     lookup.files[0].decodedSHA256=hash
     lookup.files[0].local={name:'ExampleSans-Regular',loaded:true,missingRejected:true,uniqueFaces:1}
     assert.deepEqual(prepare(system,webPlan)(),[system.row])
+    const fixed=structuredClone(system)
+    const regular=fixed.row.environment.glyphs[0]
+    regular.instances[0].axes=[]
+    regular.instances[0].weight=400
+    regular.raster.binding.files[0].range='400'
+    assert.deepEqual(prepare(fixed,webPlan)(),[fixed.row])
+    regular.raster.binding.files[0].range='1 1000'
+    assert.throws(prepare(fixed,webPlan))
     for(const edit of [
+      g=>{g.raster.binding.files[0].range='400'},
       g=>{g.raster.binding.files[0].local.loaded=false},
       g=>{g.raster.binding.files[0].local.name='OtherFace'},
       g=>{g.raster.binding.files[0].local.missingRejected=false},

@@ -385,8 +385,10 @@ function corroborate(row,controls,viewport) {
           assert(faces.has(key)&&!challenged.has(key))
           challenged.add(key)
           assert(!(f.local&&f.denied))
+          const instance=run.instances.find(i=>i.decodedSHA256===f.decodedSHA256&&i.ttcIndex===f.ttcIndex)
+          const variable=instance.axes.some(a=>a.tag==='wght')
+          assert.equal(f.range,decoded.has(instance.sourceSHA256)||variable?'1 1000':String(instance.weight))
           if(f.local||f.denied){
-            const instance=run.instances.find(i=>i.decodedSHA256===f.decodedSHA256&&i.ttcIndex===f.ttcIndex)
             assert(instance.sourceSHA256===instance.decodedSHA256&&!decoded.has(instance.sourceSHA256))
             assert.equal(instance.systemPostScript,f.local?.name??f.denied)
             assert.match(f.local?.name??f.denied,/^[a-zA-Z0-9_.+-]{1,63}$/)
