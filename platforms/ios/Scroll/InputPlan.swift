@@ -54,6 +54,18 @@ struct InputPlan: Sendable {
         let flags, action: UInt32
         let offset, client, extent, lower, upper, start, end, origin: CGPoint
 
+        // A non-overflowing scroll container is already at both boundaries.
+        // Its containment policy still applies without a UIScrollView.
+        enum PanRoute { case outside, chain, contain, scroll }
+        func route(horizontal: Bool, delta: CGFloat, offset: CGPoint) -> PanRoute {
+            guard flags & (horizontal ? 1 : 2) != 0 else { return .outside }
+            let limit = horizontal ? maxX : maxY
+            let position = horizontal ? offset.x : offset.y
+            if flags & (horizontal ? 4 : 8) != 0 && limit > 0 &&
+                (delta < 0 ? position < limit : position > 0) { return .scroll }
+            return flags & (horizontal ? 512 : 1024) != 0 ? .contain : .chain
+        }
+
         var pinned: Bool { flags & 384 != 0 }
         var skipHit: Bool { flags & 64 != 0 }
         var maxX: CGFloat { flags & 1 == 0 ? 0 : max(0, extent.x - client.x) }

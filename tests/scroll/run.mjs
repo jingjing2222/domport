@@ -26,6 +26,8 @@ assert(['integration', 'w13', 'main', 'candidate'].includes(stage))
 const host = execFileSync('cargo', ['test', '--locked', '-p', 'domport-core', '-p', 'domport-runtime',
   '-p', 'domport-ffi', '--lib', 'pointer::'], { encoding: 'utf8', timeout: 900000 })
 for (const test of ['mobile_fixture_uses_inverse_coordinates_and_reports_native_inertia',
+  'short_scroll_containers_retain_per_axis_overscroll_boundaries',
+  'radio_activation_uses_explicit_form_owners_during_click_and_rollback',
   'offsets_use_the_transformed_targets_padding_edge_even_when_bubbling',
   'nested_contact_enters_each_ancestor_and_leaves_in_reverse_order',
   'changing_capture_crosses_only_unshared_element_boundaries',
@@ -55,6 +57,8 @@ function verify(trace) {
   assert.equal(trace.generation, 1)
   const script = JSON.parse(trace.output)
   assert.deepEqual(script.edgeDown, ['child', 'border'])
+  assert.equal(script.shortDown, 1, 'Expected trusted drag on the short panel')
+  assert.equal(script.afterShort, 0, 'An empty contained panel scrolled the outer list')
   assert.equal(script.turnedDown, 1, 'The pan must begin on the counter-oriented child')
   const turned = trace.events.filter(e => e.view === 80 && e.phase === 'drag')
   assert(turned.length > 0 && script.rotatedMax > 15, 'No local scrolling after horizontal drag on rotated box')

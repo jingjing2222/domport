@@ -209,18 +209,19 @@ import UIKit
             guard let element = host.mountedView(id: id) else { return nil }
             let local = useTranslation ? recognizer.translation(in: element) : recognizer.velocity(in: element)
             if !reachedScroller && !intent.permit(action: row.action, local: local) { return nil }
-            guard row.scrolls, let scroller = scrolls[id] else { continue }
-            reachedScroller = true
             let horizontal = abs(local.x) > abs(local.y)
             let delta = horizontal ? local.x : local.y
             guard delta.isFinite, delta != 0 else { return nil }
-            let max = horizontal ? row.maxX : row.maxY
-            let position = horizontal ? scroller.contentOffset.x : scroller.contentOffset.y
-            if row.flags & (horizontal ? 4 : 8) != 0 && (delta < 0 ? position < max : position > 0) {
+            let offset = scrolls[id]?.contentOffset ?? .zero
+            switch row.route(horizontal: horizontal, delta: delta, offset: offset) {
+            case .outside: continue
+            case .contain: return nil
+            case .chain: reachedScroller = true
+            case .scroll:
+                guard scrolls[id] != nil else { return nil }
                 return (id, PanConstraint(action: intent.axes(horizontal: horizontal),
-                                          flags: row.flags, anchor: scroller.contentOffset))
+                                          flags: row.flags, anchor: offset))
             }
-            if row.flags & (horizontal ? 512 : 1024) != 0 { return nil }
         }
         return nil
     }
