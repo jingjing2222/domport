@@ -105,6 +105,16 @@ impl Document {
         }
         Ok(())
     }
+    /// Only views in the accepted composite can participate in native input.
+    /// A child VM never receives its own native acknowledgment.
+    pub fn frame_views(&self) -> PortResult<HashMap<DocumentId, HashMap<NodeId, NodeId>>> {
+        self.check()?;
+        let mut frames = HashMap::<DocumentId, HashMap<NodeId, NodeId>>::new();
+        for (&view, &(document, node)) in self.mount.embedded_views() {
+            frames.entry(document).or_default().insert(node, view);
+        }
+        Ok(frames)
+    }
     pub fn frame_target(&self, tap: Tap) -> PortResult<Option<(DocumentId, NodeId)>> {
         self.check()?;
         if !tap.x.is_finite() || !tap.y.is_finite() {
