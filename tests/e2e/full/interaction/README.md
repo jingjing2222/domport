@@ -63,7 +63,10 @@ run only in W13. They never turn on an accessibility service or select an IME.
 
 The app drives its own InputConnection, nested scroll views, transformed
 targets, haptic extension and accessibility node provider. Touch events
-are dispatched within the test app. Two calls may generate brief physical
+are dispatched within the test app. Every generated motion sample has a
+fixed time and position. The trace includes sample counts and actual delivery
+lag. Scroll motion, JS stalls and frame observations use the device clocks.
+Two calls may generate brief physical
 feedback. There is no system input injection or operator confirmation.
 The temporary app is removed at the end.
 

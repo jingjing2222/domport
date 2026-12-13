@@ -54,20 +54,33 @@ internal class Automatic(private val app: Interaction) {
                 if (!host.dispatchTouchEvent(event)) app.stop("gesture-rejected")
             } finally { event.recycle() }
         }
+        // This is a synthetic input trace. Replay every point even if
+        // a busy main looper delivers a callback late. Never inject future
+        // events. Scroll frames and JS work retain their real device clocks.
+        var offset = 9
+        var samples = 0
+        var maxDelay = 0L
         fun move() {
             if (!ready("scroll")) return
-            val now = SystemClock.uptimeMillis()
-            val fraction = (now - down).toFloat() / duration
-            if (fraction < 1) {
-                send(MotionEvent.ACTION_MOVE, now, from + (to - from) * fraction)
-                host.postDelayed({ move() }, 9)
+            val elapsed = SystemClock.uptimeMillis() - down
+            while (offset < duration && offset <= elapsed) {
+                val y = from + (to - from) * (offset.toFloat() / duration)
+                send(MotionEvent.ACTION_MOVE, down + offset, y)
+                maxDelay = maxOf(maxDelay, elapsed - offset)
+                samples++
+                offset += 9
+            }
+            if (elapsed < duration) {
+                host.postDelayed({ move() }, minOf(offset, duration) - elapsed)
             } else {
-                send(MotionEvent.ACTION_UP, now, to.toFloat())
+                send(MotionEvent.ACTION_UP, down + duration, to.toFloat())
+                app.record("generated-gesture", data("x" to x, "from" to from, "to" to to,
+                    "duration" to duration, "samples" to samples, "maxDelayMs" to maxOf(maxDelay, elapsed - duration)))
                 host.postDelayed({ if (ready("scroll")) next() }, 100)
             }
         }
         send(MotionEvent.ACTION_DOWN, down, from.toFloat())
-        host.postDelayed({ move() }, 9)
+        host.postDelayed({ move() }, offset.toLong())
     }
 
     fun onFeedback() {

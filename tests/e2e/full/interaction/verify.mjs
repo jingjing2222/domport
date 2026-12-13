@@ -176,6 +176,14 @@ export function verify(raw, plan, platform) {
     assert.equal(raw.build, raw.mode === 'android-auto' ? pin.avdImages[0].fingerprint : pin.physical.fingerprint)
     if (raw.mode === 'handset-auto') assert.equal(raw.model, pin.physical.model)
     assert.deepEqual([...new Set(rows.map(row => row.phase))], order, 'Missing automated interaction phase')
+    const gestures = by(rows, 'generated-gesture').map(({phase, data}) => {
+      assert.equal(phase, 'scroll')
+      assert(Number.isSafeInteger(data.maxDelayMs) && data.maxDelayMs >= 0)
+      const { x, from, to, duration, samples } = data
+      return [x, from, to, duration, samples]
+    })
+    assert.deepEqual(gestures, [[145, 103, 54, 170, 18], [145, 214, 135, 130, 14],
+      [85, 170, 170, 48, 5], [85, 170, 170, 48, 5], [120, 264, 264, 48, 5], [145, 396, 245, 105, 11]])
   }
   assert.equal(rows[0].name, 'execution-start')
   assert.equal(one(by(rows, 'execution-start')).mode, raw.mode)
@@ -195,6 +203,7 @@ export function verify(raw, plan, platform) {
     return
   }
   if (human) {
+    assert.equal(by(rows, 'generated-gesture').length, 0)
     const pin = runners[platform].physical
     if (platform === 'ios') assert(raw.simulated === false && raw.build.includes(pin.build))
     else assert(raw.model === pin.model && raw.build === pin.fingerprint)
