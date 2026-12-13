@@ -1,11 +1,11 @@
 <?php
 /**
  * Plugin Name: Field Notes
- * Version: 1.0.0
+ * Version: 1.0.1
  * Description: Walking journal with a subscriber notebook and an interactive counter block.
  */
 defined('ABSPATH') || exit;
-define('FIELD_NOTES_VERSION', '1.0.0');
+define('FIELD_NOTES_VERSION', '1.0.1');
 function notes_asset($name) {
     return plugins_url('field-notes/' . $name, __FILE__);
 }
@@ -14,8 +14,10 @@ foreach (['wp_head', 'wp_footer'] as $hook) {
     add_action($hook, function () use ($hook) { echo "<!-- {$hook}:end -->\n"; }, PHP_INT_MAX);
 }
 add_action('init', function () {
+    // Both blocks use the same Interactivity runtime. Keep them in one
+    // static graph so neither store can hydrate while its peer is loading.
     wp_register_script_module('field-notes/counter', notes_asset('counter.mjs'),
-        ['@wordpress/interactivity'], FIELD_NOTES_VERSION);
+        ['@wordpress/interactivity', '@wordpress/block-library/navigation/view'], FIELD_NOTES_VERSION);
     register_block_type('field-notes/counter', [
         'api_version'=>3, 'supports'=>['interactivity'=>true], 'render_callback'=>function () {
             if (!is_singular() && !doing_action('wp_body_open')) return '';
