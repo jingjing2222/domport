@@ -3,9 +3,11 @@
 //! DOM identities, attributes and listeners, even if its views were destroyed.
 mod attributes;
 mod controls;
+mod frames;
 mod limits;
 mod style_policy;
 mod tree;
+pub use frames::DocumentBackends;
 pub use limits::DomLimits;
 use limits::Usage;
 pub use style_policy::{InlineKind, InlineStyle};
@@ -87,6 +89,7 @@ impl Tree {
 
 pub struct Document {
     id: DocumentId,
+    presentation: Generation,
     viewport: Viewport,
     closed: bool,
     next_id: NodeId,
@@ -98,6 +101,7 @@ pub struct Document {
     sequence: u64,
     layout: BlockLayout,
     mount: MountState,
+    frames: std::collections::BTreeMap<NodeId, crate::mount::FrameScene>,
     render_dirty: bool,
     text: NativeTextPort,
     images: Images,
@@ -105,6 +109,8 @@ pub struct Document {
     scroll_version: u64,
     pub(crate) semantics_version: u64,
     font_revision: u64,
+    web_scope: u32,
+    web_fonts: HashMap<String, u64>,
 }
 
 impl Document {
@@ -130,6 +136,7 @@ impl Document {
         }
         let mut result = Self {
             id,
+            presentation: id.generation,
             viewport,
             closed: false,
             next_id: 2,
@@ -141,6 +148,7 @@ impl Document {
             sequence: 0,
             layout: BlockLayout::default(),
             mount: MountState::default(),
+            frames: Default::default(),
             render_dirty: false,
             text: NativeTextPort::default(),
             images: Images::default(),
@@ -148,6 +156,8 @@ impl Document {
             scroll_version: 0,
             semantics_version: 0,
             font_revision: 0,
+            web_scope: 0,
+            web_fonts: Default::default(),
         };
         result.install_node(DOCUMENT_NODE, NodeKind::Document, None);
         Ok(result)
@@ -171,7 +181,9 @@ impl Document {
         new.text = self.text.next_document();
         new.images = self.images.next_document();
         new.native_scroll = self.native_scroll;
-        new.font_revision = self.font_revision;
+        if self.web_scope == 0 {
+            new.font_revision = self.font_revision;
+        }
         self.close();
         Ok(new)
     }
@@ -199,6 +211,69 @@ impl Document {
             self.invalidate(self.body().unwrap_or(DOCUMENT_NODE));
         }
         Ok(())
+    }
+    pub fn set_web_font_scope(&mut self, scope: u32) -> PortResult<()> {
+        if scope == 0 || self.web_scope != 0 || self.tree.nodes.len() != 1 {
+            return Err(PortError::Invalid);
+        }
+        self.set_font_revision(u64::from(scope) << 32)?;
+        self.web_scope = scope;
+        Ok(())
+    }
+    pub fn publish_web_font(&mut self, family: &str, revision: u64) -> PortResult<()> {
+        if self.web_scope == 0
+            || revision >> 32 != u64::from(self.web_scope)
+            || revision as u32 == 0
+            || family.is_empty()
+        {
+            return Err(PortError::Invalid);
+        }
+        self.set_font_revision(revision)?;
+        self.web_fonts.insert(family.to_lowercase(), revision);
+        Ok(())
+    }
+    fn mounted_font(&self, node: NodeId) -> Option<TextFont> {
+        let source = &self.tree.nodes[&node];
+        let styled = if matches!(source.kind, NodeKind::Text(_)) {
+            source.parent?
+        } else {
+            node
+        };
+        let css = self.tree.css(styled)?;
+        let size = css.font_size().clamp(0., 16384.);
+        let list = css.native_families();
+        let mut prefix = String::new();
+        if !self.web_fonts.is_empty() && list.len() <= 4096 && !list.contains('\0') {
+            for candidate in crate::style::font_families(&list) {
+                // These generic families are guaranteed by both hosts. A
+                // named family before a downloaded one must be tried on the
+                // actual device, where its availability can be determined.
+                if candidate.generic {
+                    break;
+                }
+                candidate.append_to(&mut prefix);
+                if let Some(&revision) = self.web_fonts.get(&candidate.name.to_lowercase()) {
+                    if prefix.len() > 4096 {
+                        break;
+                    }
+                    return Some(TextFont {
+                        revision,
+                        size,
+                        family: prefix,
+                    });
+                }
+            }
+        }
+        let family = if list.is_empty() || list.len() > 4096 || list.contains('\0') {
+            "serif".to_owned()
+        } else {
+            list
+        };
+        Some(TextFont {
+            revision: self.font_revision & (!0u64 << 32),
+            size,
+            family,
+        })
     }
     pub fn text_layout(&mut self, node: NodeId) -> PortResult<Rc<ParagraphLayout>> {
         if self.frame(node)?.height == 0. {
@@ -281,6 +356,13 @@ impl Document {
     }
     pub fn image_bytes(&self, key: u64) -> PortResult<Rc<[u8]>> {
         self.check()?;
+        if crate::mount::is_frame_id(key) {
+            return self
+                .frames
+                .values()
+                .find_map(|frame| frame.image(key))
+                .ok_or(PortError::Stale);
+        }
         self.images.bytes(key)
     }
     pub fn image_size(&mut self, node: NodeId) -> PortResult<Option<ImageSize>> {
@@ -307,6 +389,22 @@ impl Document {
     pub fn applied_node(&self, view: NodeId) -> PortResult<Option<NodeId>> {
         self.check()?;
         Ok(self.mount.applied_node(view))
+    }
+    /// Restoring the native hierarchy does not replace the JavaScript realm.
+    /// Only the active presentation may supply native input and plan replies.
+    pub fn presentation_id(&self) -> DocumentId {
+        DocumentId {
+            generation: self.presentation,
+            ..self.id
+        }
+    }
+    pub fn resume_presentation(&mut self, generation: Generation) -> PortResult<()> {
+        self.check()?;
+        if generation <= self.presentation {
+            return Err(PortError::Stale);
+        }
+        self.presentation = generation;
+        Ok(())
     }
     pub fn set_native_scroll(&mut self, enabled: bool) -> PortResult<()> {
         self.check()?;
@@ -802,7 +900,8 @@ impl DocumentPort for Document {
             return Ok(None);
         }
         self.update_layout()?;
-        let batch = self.mount.submit(self.id, self.layout.scene(&self.tree))?;
+        let scene = self.composite_scene()?;
+        let batch = self.mount.submit(self.id, scene)?;
         self.render_dirty = false;
         Ok(batch)
     }
@@ -825,6 +924,7 @@ impl DocumentPort for Document {
         self.listeners = Listeners::default();
         self.layout = BlockLayout::default();
         self.mount = MountState::default();
+        self.frames.clear();
         self.mutations = Vec::new();
         self.render_dirty = false;
     }

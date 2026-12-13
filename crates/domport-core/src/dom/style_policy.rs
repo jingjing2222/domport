@@ -18,13 +18,43 @@ pub struct InlineStyle<'a> {
     pub parser_inserted: bool,
 }
 type Check = dyn Fn(InlineStyle<'_>) -> bool;
+type ReferenceCheck = dyn Fn(&str, &str) -> bool;
 #[derive(Default)]
 pub(super) struct StylePolicy {
     check: Option<Rc<Check>>,
+    reference: Option<Rc<ReferenceCheck>>,
     parsed_owners: HashMap<NodeId, bool>,
     parser_attribute: Option<(NodeId, bool)>,
 }
 impl Document {
+    /// Synchronous CSP check shared by the parser, stylesheet owners and
+    /// resource discovery. The callback must never reenter the document.
+    pub fn set_reference_policy(
+        &mut self,
+        check: impl Fn(&str, &str) -> bool + 'static,
+    ) -> PortResult<()> {
+        self.check()?;
+        if self.tree.style_policy.reference.is_some() || self.tree.nodes.len() != 1 {
+            return Err(PortError::Busy);
+        }
+        self.tree.style_policy.reference = Some(Rc::new(check));
+        Ok(())
+    }
+    pub fn allow_reference(&self, destination: &str, url: &str) -> bool {
+        self.tree
+            .style_policy
+            .reference
+            .as_ref()
+            .is_none_or(|check| check(destination, url))
+    }
+    pub fn duplicate_sheet_attributes(&self, node: NodeId) -> bool {
+        self.tree
+            .style_policy
+            .parsed_owners
+            .get(&node)
+            .copied()
+            .unwrap_or(false)
+    }
     /// Set once, before the parser or a script creates the first node.
     pub fn set_style_policy(
         &mut self,

@@ -7,7 +7,7 @@ use crate::contract::*;
 use cssparser::{ParseError, Parser, Token};
 use domport_core::{
     dom::Document,
-    style::{CssRule, SheetId, StyleSheet, supports},
+    style::{CssRule, SheetId, StyleSheet, font_families, supports},
 };
 use encoding_rs::{Encoding, UTF_8};
 use std::{
@@ -331,7 +331,11 @@ fn urls(value: &str, base: &Url) -> Vec<Url> {
 }
 
 fn family(name: &str) -> String {
-    name.trim().trim_matches(['"', '\'']).to_ascii_lowercase()
+    let mut list = font_families(name);
+    match list.pop() {
+        Some(face) if list.is_empty() && !face.generic => face.name.to_lowercase(),
+        _ => String::new(),
+    }
 }
 
 /// Only referenced fonts and winning image declarations have consumers.
@@ -365,7 +369,12 @@ pub(super) fn used(
             continue;
         }
         if has_text {
-            families.extend(css.get("font-family").split(',').map(family))
+            families.extend(
+                font_families(css.get("font-family"))
+                    .into_iter()
+                    .filter(|f| !f.generic)
+                    .map(|f| f.name.to_lowercase()),
+            )
         }
         for property in [
             "background-image",

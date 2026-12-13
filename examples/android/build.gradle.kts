@@ -7,8 +7,9 @@ val imeProbe = providers.gradleProperty("domportImeProbe").isPresent
 val scrollProbe = providers.gradleProperty("domportScrollProbe").isPresent
 val bridgeProbe = providers.gradleProperty("domportBridgeProbe").isPresent
 val frameworks = providers.gradleProperty("domportFrameworkFixtures").orNull
-val urlProbe = providers.gradleProperty("domportURLProbe").orNull
 val layoutProbe = providers.gradleProperty("domportLayoutProbe").isPresent
+val lifecycleProbe = providers.gradleProperty("domportLifecycleProbe").orNull
+val urlProbe = providers.gradleProperty("domportURLProbe").orNull
 android {
     namespace = "dev.domport.example"
     compileSdk = 36
@@ -17,10 +18,11 @@ android {
         applicationId = when {
             accessibilityProbe -> "dev.domport.accessibilityprobe"
             imeProbe -> "dev.domport.imeprobe"
+            lifecycleProbe != null -> "dev.domport.lifecycleprobe"
             scrollProbe -> "dev.domport.scrollprobe"
             frameworks != null -> "dev.domport.frameworks"
-            urlProbe != null -> "dev.domport.urlprobe"
             layoutProbe -> "dev.domport.layoutprobe"
+            urlProbe != null -> "dev.domport.urlprobe"
             bridgeProbe -> "dev.domport.bridgeprobe"
             else -> "dev.domport.playground"
         }
@@ -37,6 +39,8 @@ android {
         assets.srcDir("../../contracts/fixtures")
         val runtimeSample = file("../../platforms/android/runtime/sample")
         val provisional = project.providers.gradleProperty("domportProvisional").isPresent
+        require(listOf(provisional, lifecycleProbe != null, layoutProbe, scrollProbe, frameworks != null,
+            urlProbe != null, bridgeProbe, imeProbe, accessibilityProbe).count { it } <= 1)
         when {
             accessibilityProbe -> {
                 require(!provisional && !imeProbe && !scrollProbe && !bridgeProbe && !layoutProbe && frameworks == null && urlProbe == null)
@@ -47,6 +51,17 @@ android {
                 require(!provisional && !scrollProbe && !bridgeProbe && !layoutProbe && frameworks == null && urlProbe == null)
                 assets.srcDir("../../tests/ime/assets")
                 java.srcDir("../../tests/ime/android")
+            }
+            lifecycleProbe != null -> {
+                require(!provisional && !layoutProbe && !bridgeProbe && urlProbe == null && project.hasProperty("domportRemoteTestCA"))
+                require(file(lifecycleProbe).resolve("lifecycle.json").isFile)
+                assets.srcDir(lifecycleProbe)
+                java.srcDir("../../tests/lifecycle/android")
+            }
+            layoutProbe -> {
+                require(!provisional && !bridgeProbe && urlProbe == null)
+                assets.srcDir("../../tests/layout/assets")
+                java.srcDir("../../tests/layout/android")
             }
             scrollProbe -> {
                 require(!provisional && !bridgeProbe && !layoutProbe && urlProbe == null && frameworks == null)
@@ -64,11 +79,6 @@ android {
                 assets.srcDir(urlProbe)
                 java.srcDir("../../tests/url/hosts/android")
             }
-            layoutProbe -> {
-                require(!provisional && !bridgeProbe)
-                assets.srcDir("../../tests/layout/assets")
-                java.srcDir("../../tests/layout/android")
-            }
             bridgeProbe -> {
                 require(!provisional)
                 assets.srcDir("../web/assets/extensions")
@@ -83,6 +93,9 @@ android {
     }
     if (layoutProbe) sourceSets.named("debug") {
         manifest.srcFile("../../tests/layout/android/AndroidManifest.xml")
+    }
+    if (lifecycleProbe != null) sourceSets.named("debug") {
+        manifest.srcFile("../../tests/lifecycle/android/AndroidManifest.xml")
     }
 }
 kotlin { jvmToolchain(17) }

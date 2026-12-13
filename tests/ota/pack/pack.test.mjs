@@ -4,7 +4,7 @@ import { readFile, rename, link, symlink, unlink, writeFile } from 'node:fs/prom
 import { join } from 'node:path'
 import { generateKeyPairSync } from 'node:crypto'
 import { fileURL, publicKeyBytes, verifyPackage } from '../../../packages/ota/index.js'
-import { digest, seal, unseal } from '../../../packages/ota/format.js'
+import { digest, limits, seal, unseal } from '../../../packages/ota/format.js'
 import { withBuild } from './fixture.mjs'
 
 test('one byte-identical package and URL mapping on both targets from unmodified build output', ()=>
@@ -178,4 +178,120 @@ test('JSON modules and web manifests keep their destination even when the same U
     assert.deepEqual(manifest.files.find(f=>f.path==='icon.svg').queries,['','?size=22'])
     await ctx.put('json.js','import("./tile.svg", {"with": {"type": "json"}})')
     await assert.rejects(ctx.build(),/MIME mismatch for json/)
+  }))
+
+test('deferred workers use the final document base without rebasing the script or its imports', ()=>
+  withBuild(async ctx=>{
+    await ctx.put('index.html','<script src="blocking.js"></script>'+
+      '<script type="module" src="js/main.js?entry=1"></script>'+
+      '<script defer src="deferred.js"></script>'+
+      '<script type="module">new Worker("inline-worker.js")</script>'+
+      '<base href="sub/"><base href="ignored/">')
+    await ctx.put('blocking.js','new Worker("blocking-worker.js")')
+    await ctx.put('js/main.js','import "./child.js";new Worker("worker.js?v=2");'+
+      'new Worker(new URL("./relative.js",import.meta.url))')
+    await ctx.put('js/child.js','new Worker("transitive.js")')
+    await ctx.put('deferred.js','new SharedWorker("shared.js")')
+    for (const name of ['blocking-worker.js','js/relative.js','sub/shared.js',
+      'sub/transitive.js','sub/inline-worker.js','sub/worker.js']) await ctx.put(name,'self.close()')
+    const first=await ctx.build()
+    const {manifest}=verifyPackage(first.bytes,ctx)
+    assert.deepEqual(manifest.firstScreen,['blocking-worker.js','blocking.js','deferred.js','index.html',
+      'js/child.js','js/main.js','js/relative.js','sub/inline-worker.js','sub/shared.js',
+      'sub/transitive.js','sub/worker.js'])
+    assert.deepEqual(manifest.files.find(f=>f.path==='js/main.js').queries,['','?entry=1'])
+    assert.deepEqual(manifest.files.find(f=>f.path==='sub/worker.js').queries,['','?v=2'])
+    await ctx.put('worker.js','importScripts("wrong-base.js")')
+    await ctx.put('sub/worker.js','importScripts("local.js")')
+    await assert.rejects(ctx.build(),/missing required resource sub\/local.js/)
+    await ctx.put('sub/local.js','self.close()')
+    const {bytes}=await ctx.build()
+    const {value,payload}=unseal('DPK1',bytes,ctx.publicKey,true)
+    value.firstScreen=value.firstScreen.filter(key=>key!=='sub/worker.js')
+    assert.throws(()=>verifyPackage(Buffer.concat([seal('DPK1',value,ctx.privateKey),bytes.subarray(payload)]),ctx),
+      /omitted first-screen dependency/)
+  }))
+
+const inlineFrame = html=>'<iframe src="unused.html" srcdoc="'+
+  html.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;')+
+  '"></iframe>'
+
+test('nested srcdoc inherits a base, isolates import maps and checks its query mappings on verification', ()=>
+  withBuild(async ctx=>{
+    const sibling=path=>inlineFrame('<script type="importmap">{"imports":{"local":"./'+path+'"}}</script>'+
+      '<script type="module" src="shared.js"></script>')
+    await ctx.put('index.html','<base href="sub/">'+inlineFrame('')+
+      inlineFrame('<base href="child/">'+inlineFrame('<img src="inside.svg?rev=2&amp;d=3">'))+
+      sibling('one.js')+sibling('two.js')+'<img src="outside.svg">')
+    await ctx.put('sub/shared.js','import "local"')
+    await ctx.put('sub/one.js','export default 1')
+    await ctx.put('sub/two.js','export default 2')
+    await ctx.put('sub/outside.svg','<svg></svg>')
+    await assert.rejects(ctx.build(),/missing required resource sub\/child\/inside.svg/)
+    await ctx.put('sub/child/inside.svg','<svg></svg>')
+    const {bytes}=await ctx.build()
+    const {manifest}=verifyPackage(bytes,ctx)
+    assert.deepEqual(manifest.firstScreen,['index.html','sub/child/inside.svg','sub/one.js',
+      'sub/outside.svg','sub/shared.js','sub/two.js'])
+    const image=manifest.files.find(f=>f.path==='sub/child/inside.svg')
+    assert.deepEqual(image.queries,['','?rev=2&d=3'])
+    const {value,payload}=unseal('DPK1',bytes,ctx.publicKey,true)
+    value.files.find(f=>f.path===image.path).queries=['']
+    assert.throws(()=>verifyPackage(Buffer.concat([seal('DPK1',value,ctx.privateKey),bytes.subarray(payload)]),ctx),
+      /unsigned dependency query/)
+  }))
+
+test('a present srcdoc suppresses src even when empty and cannot hide missing or disallowed resources', ()=>
+  withBuild(async ctx=>{
+    await ctx.put('index.html','<iframe srcdoc="&lt;img src=\'missing.svg?rev=2\'&gt;"></iframe>')
+    await assert.rejects(ctx.build(),/missing required resource missing.svg/)
+    await ctx.put('index.html',inlineFrame(''))
+    assert.deepEqual((await ctx.build()).manifest.firstScreen,['index.html'])
+    await ctx.put('index.html','<iframe src="unused.html"></iframe>')
+    await assert.rejects(ctx.build(),/missing required resource unused.html/)
+    await ctx.put('index.html',inlineFrame(inlineFrame('<img src="https://other.example/escape.svg">')))
+    await assert.rejects(ctx.build(),/outside approved mount/)
+    await ctx.put('index.html',inlineFrame('<script src="tile.svg"></script>'))
+    await assert.rejects(ctx.build(),/MIME mismatch/)
+  }))
+
+test('a module preceding base locates a worker available only under the final base', ()=>
+  withBuild(async ctx=>{
+    await ctx.put('index.html','<script type="module" src="js/main.js"></script><base href="sub/">')
+    await ctx.put('js/main.js','new Worker("worker.js")')
+    await ctx.put('sub/worker.js','self.close()')
+    const expected=['index.html','js/main.js','sub/worker.js']
+    assert.deepEqual((await ctx.build()).manifest.firstScreen,expected)
+  }))
+
+// Both candidates exist. A missing-file error cannot stand in for an
+// assertion about which of the two URLs a deferred module actually uses.
+test('when both workers exist only the final base supplies the deferred worker', ()=>
+  withBuild(async ctx=>{
+    await ctx.put('index.html','<script type="module" src="js/main.js"></script><base href="sub/">')
+    await ctx.put('js/main.js','new Worker("worker.js")')
+    await ctx.put('sub/worker.js','self.close()')
+    await ctx.put('worker.js','self.postMessage("root")')
+    const expected=['index.html','js/main.js','sub/worker.js']
+    assert.deepEqual((await ctx.build()).manifest.firstScreen,expected)
+    await ctx.put('index.html','<link rel="modulepreload" href="js/main.js">'+
+      '<script type="module" src="js/main.js"></script><base href="sub/">')
+    assert.deepEqual((await ctx.build()).manifest.firstScreen,expected)
+    await ctx.put('index.html','<script defer>new Worker("worker.js")</script><base href="sub/">')
+    assert.deepEqual((await ctx.build()).manifest.firstScreen,['index.html','worker.js'])
+  }))
+
+test('inline frames share the package context budget and reset the worker base for each child', ()=>
+  withBuild(async ctx=>{
+    const frame=base=>inlineFrame('<script type="module" src="child.js"></script><base href="'+base+'/">')
+    await ctx.put('index.html','<base href="sub/">'+frame('one')+frame('two'))
+    await ctx.put('sub/child.js','new Worker("worker.js")')
+    await ctx.put('sub/one/worker.js','self.close()')
+    await assert.rejects(ctx.build(),/missing required resource sub\/two\/worker.js/)
+    await ctx.put('sub/two/worker.js','self.close()')
+    const {bytes}=await ctx.build()
+    assert.deepEqual(verifyPackage(bytes,ctx).manifest.firstScreen,
+      ['index.html','sub/child.js','sub/one/worker.js','sub/two/worker.js'])
+    await ctx.put('index.html','<iframe srcdoc></iframe>'.repeat(limits.files*4))
+    await assert.rejects(ctx.build(),/excessive document contexts/)
   }))

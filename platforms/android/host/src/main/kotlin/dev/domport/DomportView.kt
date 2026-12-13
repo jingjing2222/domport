@@ -187,6 +187,12 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private var tree: MountTree? = null
     private val views = mutableMapOf<Long, View>()
     private val params = mutableMapOf<Long, FrameParams>()
+    private data class Parked(
+        val tree: MountTree, val views: Map<Long, View>, val params: Map<Long, FrameParams>,
+        val roots: List<View>, val created: Long, val color: Int,
+        val viewports: Map<Long, NativeViewport>,
+    )
+    private var parked: Parked? = null
     private var runtime: DomportRuntime? = null
     private var extensions: DomportExtensions? = null
     private var disposed = false
@@ -246,16 +252,34 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         viewport?.let(port::resize)
     }
     fun nativeView(id: Long): View? { mainThread(); return views[id] }
-    fun commitGeneration(surface: Long, next: Long) {
+    fun commitGeneration(surface: Long, next: Long) = commitGeneration(surface, next, 0, 0)
+    internal fun commitGeneration(surface: Long, next: Long, park: Long, restore: Long) {
         mainThread()
         check(!disposed)
         require(tree == null || (surfaceId == surface && next > generation))
-        val nextTree = MountTree(surface, next)
+        require(park == 0L || park == generation)
+        val incoming = if (restore == 0L) null else requireNotNull(parked).also {
+            require(it.tree.surface == surface && it.tree.generation == restore)
+        }
+        val nextTree = incoming?.tree?.restored(next) ?: MountTree(surface, next)
+        parked = if (park == 0L) null else Parked(
+            requireNotNull(tree), views.filterKeys { it != 1L }, params.toMap(),
+            List(childCount) { getChildAt(it) }, creationCount,
+            (background as? android.graphics.drawable.ColorDrawable)?.color ?: Color.TRANSPARENT,
+            scroll?.park().orEmpty(),
+        )
         clearViews()
         views[1] = this
         tree = nextTree
-        installClick(this, 1L)
-        creationCount = 0
+        if (incoming != null) {
+            views.putAll(incoming.views)
+            params.putAll(incoming.params)
+            setBackgroundColor(incoming.color)
+            incoming.roots.forEach { addView(it) }
+            scroll?.restore(incoming.viewports)
+        }
+        for ((id, view) in views) installClick(view, id)
+        creationCount = incoming?.created ?: 0
         presented = false
     }
     private fun clearViews() {
@@ -350,6 +374,14 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         }
         props.rgba?.let { view.setBackgroundColor(Integer.rotateRight(it, 8)) }
         if (view !is DomportEditText) props.text?.let { (view as TextView).text = it }
+        props.font?.let { font ->
+            val label = view as TextView
+            label.typeface = font.face ?: DomportText.systemTypeface(font.family)
+            // Match the document shaper at fractional display densities.
+            label.paint.isSubpixelText = true
+            label.paint.hinting = android.graphics.Paint.HINTING_OFF
+            label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, font.size)
+        }
         props.image?.let { (view as ImageView).setImageBitmap(images[it]) }
         props.transform?.let { applyCssMatrix(view, it, resources.displayMetrics.density) }
         props.clipping?.let { axes ->
@@ -453,6 +485,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         mainThread()
         if (disposed) return
         disposed = true
+        parked = null
         clearViews()
         runtime?.dispose()
         runtime = null

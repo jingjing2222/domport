@@ -135,6 +135,17 @@ import UIKit
     private var lastViewport: HostViewport?
     private var presented = false
     private var touchTarget: (id: UInt64, generation: UInt64, revision: UInt64)?
+    private struct Parked {
+        let generation: UInt64
+        let tree: MountTree
+        let views: [UInt64: UIView]
+        let ids: [ObjectIdentifier: UInt64]
+        let roots: [UIView]
+        let viewports: ScrollCoordinator.Parked?
+        let created: Int
+        let background: UIColor?
+    }
+    private var parked: Parked?
 
     public init(surfaceId: UInt64, runtime: (any DomportRuntime)? = nil,
                 extensions: (any DomportExtensionPort)? = nil) {
@@ -177,11 +188,37 @@ import UIKit
     /// Call only after a replacement has committed. Pending navigation keeps
     /// the old tree interactive.
     public func commit(generation next: UInt64) throws {
+        try commit(generation: next, park: 0, restore: 0)
+    }
+    func commit(generation next: UInt64, park: UInt64, restore: UInt64) throws {
         guard !isDisposed else { throw MountError.disposed }
-        guard next > generation else { throw MountError.stale }
+        guard next > generation, park == 0 || park == generation,
+              restore == 0 || restore == parked?.generation else { throw MountError.stale }
+        let incoming = restore == 0 ? nil : parked
+        parked = nil
+        if park != 0 {
+            endEditing(true)
+            let viewports = scroll?.park()
+            let roots = subviews.filter { ids[ObjectIdentifier($0)] != nil || $0 === viewports?.root }
+            parked = Parked(generation: generation, tree: tree, views: views, ids: ids, roots: roots,
+                            viewports: viewports, created: creationCount, background: backgroundColor)
+            for root in roots { root.removeFromSuperview() }
+            // Keep each subtree intact while detaching it from the live hit-test root.
+            views = [:]
+            ids = [:]
+        }
         let previous = generation
         generation = next
         clearDocument()
+        if let incoming {
+            tree = incoming.tree
+            views = incoming.views
+            ids = incoming.ids
+            creationCount = incoming.created
+            backgroundColor = incoming.background
+            for root in incoming.roots { addSubview(root) }
+            if let saved = incoming.viewports { scroll?.restore(saved) }
+        }
         if previous != 0 { extensions?.close(generation: previous) }
     }
 
@@ -202,6 +239,7 @@ import UIKit
     public func dispose() {
         guard !isDisposed else { return }
         isDisposed = true
+        parked = nil
         if generation != 0 { extensions?.close(generation: generation) }
         runtime?.dispose()
         runtime = nil
@@ -306,6 +344,15 @@ import UIKit
     }
 
     private func configure(_ view: UIView, _ patch: ViewProperties, _ images: [UInt64: DomportImage]) {
+        if let font = patch.font {
+            let face = font.face as UIFont
+            switch view {
+            case let label as UILabel: label.font = face
+            case let button as UIButton: button.titleLabel?.font = face
+            case let editor as UITextField: editor.font = face
+            default: break
+            }
+        }
         if let key = patch.image, let image = view as? UIImageView {
             image.image = images[key].map { UIImage(cgImage: $0.pixels) }
         }

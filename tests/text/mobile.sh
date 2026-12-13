@@ -37,10 +37,10 @@ ios)
         if [[ "$sdk" == iphonesimulator ]]; then target="$target-simulator"; triple="$triple-sim"; fi
         xcrun --sdk "$sdk" clang -target "$target" "${cflags[@]}" -c tests/text/surface.c -o "$work/surface.o"
         xcrun --sdk "$sdk" swiftc -swift-version 6 -warnings-as-errors -target "$target" -sdk "$(xcrun --sdk "$sdk" --show-sdk-path)" \
-          -I "$work" platforms/ios/Text/DomportText.swift tests/text/main.swift "$work/surface.o" "$out/$triple/debug/libdomport.a" -o "$work/$sdk"
+          -I "$work" platforms/ios/Text/{DomportText,DomportWebFonts}.swift tests/text/main.swift "$work/surface.o" "$out/$triple/debug/libdomport.a" -o "$work/$sdk"
         file "$work/$sdk"
     done
-    shasum -a 256 platforms/ios/Text/DomportText.swift
+    shasum -a 256 platforms/ios/Text/{DomportText,DomportWebFonts}.swift
     xcrun simctl bootstatus "$DOMPORT_SIMULATOR"
     xcrun simctl list devices booted | awk -v id="$DOMPORT_SIMULATOR" '/^-- / { runtime=$0 } index($0,id) { print runtime,$0 }'
     runner=(xcrun simctl spawn "$DOMPORT_SIMULATOR" "$work/iphonesimulator")
@@ -63,8 +63,10 @@ android)
     mkdir "$work/classes"
     jar="$ANDROID_HOME/platforms/android-36/android.jar"
     source=platforms/android/text/src/main/kotlin/dev/domport/DomportText.java
-    shasum -a 256 "$source" platforms/android/text/src/main/cpp/domport_text_android.h
-    javac --release 17 -classpath "$jar" -d "$work/classes" "$source" tests/text/TextProbe.java
+    font=platforms/android/text/src/main/kotlin/dev/domport/DomportWebFonts.java
+    families=platforms/android/text/src/main/kotlin/dev/domport/CssFamilies.java
+    shasum -a 256 "$source" "$font" platforms/android/text/src/main/cpp/domport_text_android.h
+    javac --release 17 -classpath "$jar" -d "$work/classes" "$source" "$font" "$families" tests/text/TextProbe.java
     tools="$ANDROID_HOME/build-tools/36.0.0"
     mkdir -p "$work/package/lib/$abi"
     "$tools/d8" --lib "$jar" --min-api 24 --output "$work/package" "$work/classes/dev/domport/"*.class
@@ -92,4 +94,5 @@ MANIFEST
 *) echo 'expected either ios or android' >&2; exit 2 ;;
 esac
 "${runner[@]}" surface
+"${runner[@]}" "font-$(openssl base64 -A -in tests/lifecycle/fonts/square.ttf)"
 "$work/verify" "${runner[@]}"

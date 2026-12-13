@@ -135,6 +135,7 @@ pub(super) struct Exchange {
     opts: Options,
     url: Url,
     referrer_source: Url,
+    initiator: Option<Box<super::FrameInitiator>>,
     cache_epoch: Option<u64>,
     redirects: u8,
     tainted: bool,
@@ -215,22 +216,40 @@ impl Exchange {
     pub fn id(&self) -> RequestId {
         self.r.request.id
     }
-    pub fn new(c: &Client, mut r: Resource, mut opts: Options) -> PortResult<Self> {
+    pub fn new(
+        c: &Client,
+        mut r: Resource,
+        mut opts: Options,
+        initiator: Option<Box<super::FrameInitiator>>,
+    ) -> PortResult<Self> {
         let url = normalize(&mut r, &opts)?;
         let slot = c.policy.budget().reserve(Metric::PendingRequests, 1)?;
         let body = c
             .policy
             .budget()
             .reserve(Metric::ResponseBytes, r.request.body.len() as u64)?;
-        if opts.referrer_policy.is_empty() {
-            opts.referrer_policy = referrer_policy(&c.headers).unwrap_or_default().into()
-        }
+        let referrer_source = if let Some(child) = &initiator {
+            if r.mode != "navigate" || r.destination != "iframe" || opts.cache != "no-store" {
+                return Err(PortError::Invalid);
+            }
+            // The element's referrerpolicy applied to the initial load.
+            // Subsequent child navigations use the active document's policy.
+            opts.referrer_policy = referrer_policy(&child.headers).unwrap_or_default().into();
+            opts.form = child.form;
+            child.source.clone()
+        } else {
+            if opts.referrer_policy.is_empty() {
+                opts.referrer_policy = referrer_policy(&c.headers).unwrap_or_default().into()
+            }
+            c.document_url()?
+        };
         let mut item = Self {
             variant: None,
             r,
             opts,
             url,
-            referrer_source: c.document_url()?,
+            referrer_source,
+            initiator,
             cache_epoch: None,
             redirects: 0,
             tainted: false,
@@ -259,11 +278,13 @@ impl Exchange {
         }
         Ok(item)
     }
-    fn origin<'a>(&self, c: &'a Client) -> &'a str {
+    fn origin<'a>(&'a self, c: &'a Client) -> &'a str {
         if self.tainted {
             "null"
         } else {
-            &c.policy.principal().origin
+            self.initiator
+                .as_ref()
+                .map_or(&c.policy.principal().origin, |child| &child.origin)
         }
     }
     fn exposes_web(&self) -> bool {
@@ -279,9 +300,16 @@ impl Exchange {
         self.ready.push_back(ResponsePart::Failed(reason))
     }
     fn begin(&mut self, c: &Client) -> Result<(), String> {
-        let principal = &c.policy.principal().origin;
+        let (principal, policies) = self
+            .initiator
+            .as_ref()
+            .map_or((&c.policy.principal().origin, &c.headers), |child| {
+                (&child.origin, &child.headers)
+            });
         let remote = *principal != self.url.origin().ascii_serialization();
-        if (c.source.scheme() == "https" || c.ancestors.iter().any(|a| a.scheme() == "https"))
+        if (self.referrer_source.scheme() == "https"
+            || c.source.scheme() == "https"
+            || c.ancestors.iter().any(|a| a.scheme() == "https"))
             && self.url.scheme() != "https"
             && !self.top()
         {
@@ -297,7 +325,7 @@ impl Exchange {
             let mut form = self.r.clone();
             form.destination = "form".into();
             external(
-                &c.headers,
+                policies,
                 principal,
                 &self.url,
                 &form,
@@ -305,9 +333,11 @@ impl Exchange {
                 self.redirects != 0,
             )?;
         }
+        // The owner still decides which frames it can embed, including
+        // redirect targets. Response frame-ancestors also uses this owner.
         external(
             &c.headers,
-            principal,
+            &c.policy.principal().origin,
             &self.url,
             &self.r,
             &self.opts,
@@ -318,8 +348,14 @@ impl Exchange {
         if self.opaque && !self.r.integrity.is_empty() {
             return Err("integrity requires a readable response".into());
         }
-        self.cross_site |= !c.same_site(&self.url);
-        self.cookies = c.areas.is_some()
+        // The owner and its ancestors are the entire chain above the
+        // initiating child. Include the child on every hop.
+        let identified = c.areas.is_some() && principal != "null";
+        self.cross_site |= !c.same_site(&self.url)
+            || self.initiator.as_ref().is_some_and(|child| {
+                child.origin == "null" || !super::cookies::same_site(&child.source, &self.url)
+            });
+        self.cookies = identified
             && (self.r.credentials == "include"
                 || (self.r.credentials == "same-origin" && !remote && !self.cors && !self.opaque));
         let req = &self.r.request;
@@ -336,9 +372,16 @@ impl Exchange {
             }
         }
         if self.cors || !matches!(req.method.as_str(), "GET" | "HEAD") {
-            h.push(("origin".into(), self.origin(c).into()));
+            let redact = self.initiator.is_some()
+                && match self.opts.referrer_policy.as_str() {
+                    "no-referrer" => true,
+                    "same-origin" => remote,
+                    _ => false,
+                };
+            let origin = if redact { "null" } else { self.origin(c) };
+            h.push(("origin".into(), origin.into()));
         }
-        if c.areas.is_some()
+        if identified
             && let Some(v) = referrer(&self.referrer_source, &self.url, &self.opts.referrer_policy)
         {
             h.push(("referer".into(), v))
@@ -469,7 +512,7 @@ impl Exchange {
         }
         if self.url.origin() != next.origin() {
             req.headers.retain(|(k, _)| k != "authorization");
-            self.tainted |= self.url.origin().ascii_serialization() != c.policy.principal().origin;
+            self.tainted |= self.url.origin().ascii_serialization() != self.origin(c);
         }
         if let Some(value) = referrer_policy(h) {
             self.opts.referrer_policy = value.into()

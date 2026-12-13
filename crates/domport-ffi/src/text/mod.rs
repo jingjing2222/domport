@@ -8,7 +8,8 @@ use domport_core::{
     contract::{PortError, PortResult},
     text::NativeTextBackend,
 };
-use std::ffi::c_void;
+use domport_runtime::{lifecycle::AssetHandlers, resources::Asset};
+use std::{ffi::c_void, rc::Rc};
 
 #[derive(Default)]
 struct Sink {
@@ -87,6 +88,47 @@ pub unsafe extern "C" fn dp_set_text_backend(handle: DpHandle, backend: DpTextBa
 const _: unsafe extern "C" fn(DpHandle, DpTextBackend) -> DpStatus =
     crate::abi::dp_set_text_backend;
 const _: unsafe extern "C" fn(DpHandle, DpTextBackend) -> DpStatus = dp_set_text_backend;
+
+/// # Safety
+/// Both callbacks and the host context must remain live until dp_close
+/// returns. Input pointers are synchronous borrows, per domport_text.h.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dp_set_web_fonts(handle: DpHandle, backend: DpWebFonts) -> DpStatus {
+    guard(|| {
+        with_surface(handle, |surface| {
+            let install = backend.install.ok_or(PortError::Invalid)?;
+            let release = backend.release.ok_or(PortError::Invalid)?;
+            let slice = |data: &[u8]| DpBytes {
+                data: data.as_ptr(),
+                len: data.len(),
+            };
+            surface.set_asset_backend(AssetHandlers {
+                install: Rc::new(move |_, scope, asset, data| {
+                    let Asset::Font(face) = asset else {
+                        return Err(PortError::Unsupported);
+                    };
+                    // SAFETY: the registered callbacks cannot outlive the surface.
+                    // UTF-8 and SFNT buffers are borrowed for this call only.
+                    let result = unsafe {
+                        install(
+                            backend.context,
+                            scope,
+                            slice(face.family.as_bytes()),
+                            slice(data),
+                        )
+                    };
+                    if result == DP_OK as DpStatus {
+                        Ok(())
+                    } else {
+                        Err(PortError::Invalid)
+                    }
+                }),
+                release: Rc::new(move |scope| unsafe { release(backend.context, scope) }),
+            })
+        })
+    })
+}
+const _: unsafe extern "C" fn(DpHandle, DpWebFonts) -> DpStatus = crate::abi::dp_set_web_fonts;
 
 #[cfg(test)]
 #[path = "../../../../tests/text/ffi.rs"]
