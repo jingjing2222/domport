@@ -87,7 +87,7 @@ private class URLSession(val activity: Activity, val host: DomportView, val cont
 
     private fun waitForRequest(order: Int, deadline: Long) {
         if (failed || phase != "waiting") return
-        if (File(activity.filesDir, "slow-$order").isFile) {
+        if (File(activity.filesDir, "slow-" + config.getString("nonce") + "-$order").isFile) {
             event("in-flight", "order" to order)
             if (order == 1) host.cancel() else start("/folder/home")
         } else {

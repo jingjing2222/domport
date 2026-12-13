@@ -72,9 +72,7 @@ pub extern "C" fn dp_scroll(handle: DpHandle, event: DpScrollSample) -> DpStatus
             if event.finished > 1 {
                 return Err(PortError::Invalid);
             }
-            surface
-                .vm()?
-                .native_scroll(tap(event.position), event.sequence, event.finished == 1)
+            surface.native_scroll(tap(event.position), event.sequence, event.finished == 1)
         })
     })
 }
@@ -93,7 +91,7 @@ pub unsafe extern "C" fn dp_input_plan(
             if surface.generation() != Some(generation) {
                 return Err(PortError::Stale);
             }
-            let buffer = surface.vm()?.input_plan(buffers::retain)?;
+            let buffer = surface.input_plan(buffers::retain)?;
             let status = if buffer.is_some() { DP_OK } else { DP_EMPTY };
             unsafe { write_out(out, buffer.unwrap_or_default())? }
             Ok(status as DpStatus)
