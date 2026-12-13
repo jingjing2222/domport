@@ -2915,6 +2915,107 @@ fn frame_header<'a>(s: &'a Server, path: &str, name: &str) -> Option<&'a str> {
 }
 
 #[test]
+fn srcdoc_inherits_resolution_without_changing_its_clients_origin() -> PortResult<()> {
+    let mut server = Server::new();
+    let base = server.url("/assets/").replace("127.0.0.1", "localhost");
+    let mut f = Fixture::new(&server.url("/index"))?;
+    f.page.realm.client.set_cookie("owner=yes; Path=/")?;
+    f.feed(&format!(r#"<!doctype html><base href="{base}"><body>
+        <iframe srcdoc="&lt;button&gt;inline&lt;/button&gt;&lt;img src='picture.png'&gt;"></iframe>"#),true)?;
+    f.drain()?;
+    assert_eq!(
+        f.page.children.len(),
+        1,
+        "a cross-origin base must not discard srcdoc"
+    );
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(!s.requests.is_empty())
+    })?;
+    assert_eq!(server.requests[0].0, "/assets/picture.png");
+    assert_eq!(frame_header(&server, "/assets/picture.png", "cookie"), None);
+    assert_eq!(
+        frame_header(&server, "/assets/picture.png", "referer"),
+        Some(server.url("/").as_str())
+    );
+    server.send(
+        "/assets/picture.png",
+        200,
+        "Content-Type: image/png\r\n",
+        PIXEL,
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.complete())
+    })?;
+    let child = &f.page.children.values().next().unwrap().page;
+    let vm = child.vm()?;
+    assert_eq!(child.policy().principal().origin, server.origin);
+    assert_eq!(vm.eval::<String>("origin")?, server.origin);
+    assert_eq!(vm.eval::<String>("document.cookie")?, "owner=yes");
+    assert_eq!(vm.eval::<String>("document.URL")?, "about:srcdoc");
+    assert_eq!(vm.eval::<String>("document.baseURI")?, base);
+    assert_eq!(
+        vm.eval::<String>("new Request('resource').url")?,
+        format!("{base}resource")
+    );
+    assert_eq!(child.graph.borrow().base().as_str(), base);
+    vm.execute("location.hash='inline'")?;
+    assert_eq!(vm.eval::<String>("document.URL")?, "about:srcdoc#inline");
+    assert_eq!(vm.eval::<String>("location.href")?, "about:srcdoc#inline");
+    assert_eq!(vm.eval::<String>("document.baseURI")?, base);
+    vm.execute("history.replaceState({n:7},'');location.hash='';history.back()")?;
+    assert_eq!(
+        vm.eval::<String>("document.documentURI")?,
+        "about:srcdoc#inline"
+    );
+    assert_eq!(vm.eval::<i32>("history.state.n")?, 7);
+    assert!(child.realm.client.take_navigation()?.is_none());
+    view(&f.commit()?, "inline");
+    Ok(())
+}
+
+#[test]
+fn srcdoc_uses_its_inherited_base_after_a_local_base_is_removed() -> PortResult<()> {
+    let mut server = Server::new();
+    let base = server.url("/directory/").replace("127.0.0.1", "localhost");
+    let mut f = Fixture::new(&server.url("/owner"))?;
+    f.feed(&format!(r#"<!doctype html><base href="{base}"><body>
+        <iframe sandbox="allow-scripts" srcdoc="&lt;base href='sub/'&gt;&lt;body&gt;hello"></iframe>"#), true)?;
+    f.drain()?;
+    let child = &f.page.children.values().next().unwrap().page;
+    let vm = child.vm()?;
+    assert_eq!(vm.eval::<String>("origin")?, "null");
+    assert_eq!(
+        vm.eval::<String>("document.baseURI")?,
+        format!("{base}sub/")
+    );
+    assert_eq!(child.graph.borrow().base().as_str(), format!("{base}sub/"));
+    vm.execute("document.querySelector('base').remove();const im=document.createElement('img');im.src='after.png';document.body.appendChild(im)")?;
+    assert_eq!(vm.eval::<String>("document.baseURI")?, base);
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(!s.requests.is_empty())
+    })?;
+    assert_eq!(server.requests[0].0, "/directory/after.png");
+    assert_eq!(
+        frame_header(&server, "/directory/after.png", "referer"),
+        None
+    );
+    assert_eq!(
+        frame_header(&server, "/directory/after.png", "cookie"),
+        None
+    );
+    server.send(
+        "/directory/after.png",
+        200,
+        "Content-Type: image/png\r\n",
+        PIXEL,
+    );
+    Ok(())
+}
+
+#[test]
 fn child_initiated_form_uses_child_site_but_parent_frame_policy() -> PortResult<()> {
     let (mut f, mut server, child) = submit_child_form(true, "", "")?;
     assert_eq!(
@@ -2955,6 +3056,11 @@ fn child_initiated_form_uses_child_site_but_parent_frame_policy() -> PortResult<
         f.drain()?;
         Ok::<_, PortError>(f.page.graph.borrow().pending().load == 0)
     })?;
+    let current = f.page.children.values().next().unwrap().page.vm()?;
+    assert_eq!(
+        current.eval::<String>("document.body.textContent.trim()")?,
+        "posted"
+    );
     view(&f.commit()?, "posted");
     assert!(f.page.take_navigation()?.is_none());
     Ok(())

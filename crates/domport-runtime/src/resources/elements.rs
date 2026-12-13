@@ -537,7 +537,8 @@ impl Resources {
         source: Discovery,
         env: Environment,
     ) -> PortResult<()> {
-        let mut base = self.url.clone();
+        let fallback = self.inherited_base.as_ref().unwrap_or(&self.url);
+        let mut base = fallback.clone();
         let mut found_base = false;
         let mut head = None;
         let mut plans = Vec::new();
@@ -553,7 +554,7 @@ impl Resources {
                 && let Some(href) = node.attributes.get("href")
             {
                 found_base = true;
-                if let Ok(url) = self.url.join(href)
+                if let Ok(url) = fallback.join(href)
                     && network_url(url.as_str()).is_ok()
                     && doc.allow_reference("base", url.as_str())
                 {

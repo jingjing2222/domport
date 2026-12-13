@@ -160,7 +160,14 @@ impl Page {
             let policy = graph.prepare_child(node, ticket, id, previous)?;
             (url, mime, headers, info, policy)
         };
-        let url = info.base.to_string();
+        let srcdoc = response_url == "about:srcdoc";
+        let url = if srcdoc {
+            let mut owner = self.realm.client.document_url()?;
+            owner.set_fragment(None);
+            owner.to_string()
+        } else {
+            info.base.to_string()
+        };
         if !matches!(mime.as_str(), "text/html" | "text/plain") {
             let origin = &policy.principal().origin;
             if !matches!(
@@ -203,7 +210,7 @@ impl Page {
         }
         // Local responses inherit the embedding document's policies. Their
         // opaque principal and storage restrictions remain independent.
-        if response_url == "about:srcdoc" || response_url.starts_with("data:") {
+        if srcdoc || response_url.starts_with("data:") {
             headers.extend(
                 self.realm
                     .headers
@@ -215,7 +222,7 @@ impl Page {
                     .cloned(),
             );
         }
-        let client = self.realm.client.fork_frame(
+        let mut client = self.realm.client.fork_frame(
             policy.clone(),
             &url,
             headers.clone(),
@@ -226,6 +233,9 @@ impl Page {
                 .frame
                 .as_deref(),
         )?;
+        if srcdoc {
+            client.srcdoc_base = Some(info.base);
+        }
         if let Some(old) = self.children.get(&node) {
             old.install_history(ticket, id, &client, &url)?;
         }
