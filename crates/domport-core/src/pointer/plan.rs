@@ -50,7 +50,7 @@ impl Plan {
     pub fn prepare(doc: &mut Document, sequence: u64) -> PortResult<Self> {
         let mut plan = Self::default();
         let id = doc.presentation_id();
-        plan.bytes.extend(*b"DPS1");
+        plan.bytes.extend(*b"DPS2");
         plan.bytes.extend(0u32.to_le_bytes());
         for value in [id.surface, id.generation, doc.applied_revision(), sequence] {
             plan.bytes.extend(value.to_le_bytes());
@@ -73,14 +73,14 @@ impl Plan {
                     // inherited rule without disabling its entire subtree.
                     let style = doc.computed_style(parent)?;
                     if skips_hit(style) {
-                        plan.row(view, 0, SKIP_HIT, AUTO, [0.; 6], [0.; 8])?;
+                        plan.row(view, 0, SKIP_HIT, AUTO, [0.; 6], [0.; 10])?;
                     }
                 } else {
                     plan.push(doc, node, view, node == body)?;
                 }
             }
         }
-        let count = u32::try_from((plan.bytes.len() - 40) / 80).map_err(|_| PortError::Quota)?;
+        let count = u32::try_from((plan.bytes.len() - 40) / 88).map_err(|_| PortError::Quota)?;
         plan.bytes[4..8].copy_from_slice(&count.to_le_bytes());
         Ok(plan)
     }
@@ -127,7 +127,8 @@ impl Plan {
         }
 
         let mut owner = 0;
-        let mut constraints = [0f32; 8];
+        let mut constraints = [0f32; 10];
+        constraints[8..].copy_from_slice(&doc.client_origin(node)?);
         if fixed
             && let Some(parent) = doc.layout_parent(node)?
             && let Some(id) = doc.applied_view(parent)?
@@ -146,12 +147,15 @@ impl Plan {
             let block = doc.frame(parent)?;
             let frame = doc.frame(node)?;
             let metrics = doc.scroll_metrics(scroller)?;
+            let client_origin = doc.client_origin(scroller)?;
             for axis in 0..2 {
                 let (at, size, origin, start, length) = if axis == 0 {
                     (frame.x, frame.width, container.x, block.x, block.width)
                 } else {
                     (frame.y, frame.height, container.y, block.y, block.height)
                 };
+                let origin = origin + client_origin[axis];
+                let start = if parent == scroller { origin } else { start };
                 let length = if parent == scroller {
                     metrics[axis + 4]
                 } else {
@@ -184,7 +188,7 @@ impl Plan {
         flags: u32,
         action: u32,
         metrics: [f32; 6],
-        constraints: [f32; 8],
+        constraints: [f32; 10],
     ) -> PortResult<()> {
         self.bytes.extend(view.to_le_bytes());
         self.bytes.extend(owner.to_le_bytes());
