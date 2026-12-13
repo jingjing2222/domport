@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { mkdirSync,writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { channel } from 'node:diagnostics_channel'
 import { matrix } from '../../harness/evidence.mjs'
 import { labels } from './verify.mjs'
 
+const incoming = channel('http.server.request.start')
 const number = value => Number.isFinite(value) ? value : null
 const rect = view => view ? {
   attached:view.attached===true, visible:view.visible===true,
@@ -58,10 +60,35 @@ export function journal({out,sha},site,device,scripting) {
   const write = (row,flag='a') => writeFileSync(path,JSON.stringify(row)+'\n',{flag,mode:0o600})
   write({event:'started',sha,scripting},'wx')
   let phase = 'start'
+  // Keep a request's original visit even when the socket closes later.
+  // Observe the fixture listener only. A finished write does not certify
+  // client receipt, DOM publication or a successful permission check.
+  const requests = []
+  const visits = new Map()
+  function started({request,response}) {
+    if (request.socket?.localPort!==site.port) return
+    if (!visits.has(phase)) return
+    visits.set(phase,visits.get(phase)+1)
+    const path = request.url?.split('?',1)[0] ?? ''
+    const channel = /^\/(?:blog\/|wp\/)?wp-json\/field-notes\/v1\/notebook\/?$/.test(path) ? 'rest' :
+      /^\/(?:blog\/|wp\/)?wp-admin\/admin-ajax\.php$/.test(path) ? 'ajax' : null
+    if (!channel) return
+    const row = {event:'permission-request',mode:phase,channel,
+      ns:process.hrtime.bigint().toString(),closedNs:null,status:null,finished:false}
+    requests.push(row)
+    response.once('close',()=>{
+      row.closedNs = process.hrtime.bigint().toString()
+      if (response.headersSent) row.status = number(response.statusCode)
+      row.finished = response.writableFinished===true
+    })
+  }
+  const observe = scripting && Number.isInteger(site.port) && site.port>0
+  if (observe) incoming.subscribe(started)
   return {
     visit(mode) {
       assert(['live','replay'].includes(mode))
       phase = mode
+      if (observe) visits.set(mode,0)
       write({event:'opening',mode})
       return (label,reply,pending)=>{
         const {width,height,page,eventCount,events}=reply
@@ -107,6 +134,11 @@ export function journal({out,sha},site,device,scripting) {
         {flag:'wx',mode:0o600})
       write({event:'verifying'})
     },
-    finish(passed) { write({event:passed?'verified':'failed',phase}) }
+    finish(passed) {
+      if (observe) incoming.unsubscribe(started)
+      for (const [mode,count] of visits) write({event:'gateway-requests',mode,count})
+      for (const row of requests) write(row)
+      write({event:passed?'verified':'failed',phase})
+    }
   }
 }
