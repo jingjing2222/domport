@@ -104,7 +104,7 @@ pub(crate) fn editor_metrics(
     }
     let p = Paragraph {
         text: "0".into(),
-        family: css.get("font-family").into(),
+        family: css.native_families(),
         size: css.font_size(),
         width: 1_000_000.,
         locale: locale.into(),

@@ -154,6 +154,49 @@ struct DomportTypography: Equatable, Sendable {
 public enum DomportText {
     public enum Failure: Error { case malformed, oversized, unavailable }
 
+    struct Family {
+        let name: String
+        let quoted: Bool
+        var generic: Bool {
+            !quoted && ["system-ui", "sans-serif", "serif", "monospace"].contains(name.lowercased())
+        }
+    }
+
+    // CSS escapes have already been normalized by the document engine.
+    // A comma in a quoted family is part of the name.
+    static func families(_ list: String) -> [Family] {
+        var names = [Family]()
+        var token = ""
+        var quote: Character?
+        var quoted = false
+        var escaped = false
+        func emit() {
+            let name = token.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty { names.append(Family(name: name, quoted: quoted)) }
+            token = ""
+            quoted = false
+        }
+        for ch in list {
+            if escaped { token.append(ch); escaped = false }
+            else if ch == "\\" { escaped = true }
+            else if let end = quote {
+                if ch == end { quote = nil } else { token.append(ch) }
+            } else if ch == "\"" || ch == "'" { quote = ch; quoted = true }
+            else if ch == "," { emit() }
+            else { token.append(ch) }
+        }
+        guard quote == nil, !escaped else { return [] }
+        emit()
+        return names
+    }
+
+    static func registeredFont(family: String, size: CGFloat, scope: UInt32,
+                               typography: DomportTypography? = nil) throws -> CTFont? {
+        guard let last = families(family).last, !last.generic,
+              DomportWebFonts.font(scope: scope, family: last.name, size: size) != nil else { return nil }
+        return try resolvedFont(family: family, size: size, locale: "", scope: scope, typography: typography)
+    }
+
     static func resolvedFont(family: String, size: CGFloat, locale: String, scope: UInt32,
                              typography: DomportTypography? = nil) throws -> CTFont {
         let face = try baseFont(family: family, size: size, locale: locale, scope: scope, css: typography != nil)
@@ -164,10 +207,10 @@ public enum DomportText {
         // DPM carries no language. An explicitly empty language adds a
         // descriptor that UILabel cannot round-trip for system font axes.
         let language: CFString? = locale.isEmpty ? nil : locale as CFString
-        for candidate in family.split(separator: ",") {
-            let name = candidate.trimmingCharacters(in: CharacterSet(charactersIn: " \"'\t"))
-            if let web = DomportWebFonts.font(scope: scope, family: name, size: size) { return web }
-            if css {
+        for candidate in families(family) {
+            let name = candidate.name
+            if !candidate.generic, let web = DomportWebFonts.font(scope: scope, family: name, size: size) { return web }
+            if css && !candidate.quoted {
                 switch name.lowercased() {
                 case "sans-serif": return CTFontCreateWithName("Helvetica" as CFString, size, nil)
                 case "-webkit-standard", "times": return CTFontCreateWithName("TimesNewRomanPSMT" as CFString, size, nil)
@@ -176,7 +219,7 @@ public enum DomportText {
                 default: break
                 }
             }
-            switch name.lowercased() {
+            switch candidate.generic ? name.lowercased() : "" {
             case "system-ui", "sans-serif":
                 if let font = CTFontCreateUIFontForLanguage(.system, size, language) { return font }
             case "serif": return CTFontCreateWithName("Times New Roman" as CFString, size, nil)

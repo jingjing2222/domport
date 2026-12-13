@@ -26,6 +26,11 @@ import java.util.Locale;
 
 /** Called by the document thread. Never touches a View, Window or Looper. */
 public final class DomportText {
+    static Typeface registeredTypeface(String family, int scope) {
+        String registered = CssFamilies.registeredName(family);
+        if (registered == null || DomportWebFonts.face(scope, registered) == null) return null;
+        return Paragraph.typeface(family, scope);
+    }
     static Typeface systemTypeface(String family) {
         return Paragraph.typeface(family, 0);
     }

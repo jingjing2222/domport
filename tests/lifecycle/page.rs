@@ -1058,7 +1058,11 @@ fn late_font_falls_back_to_valid_source_and_registry_survives_only_cached_lifeti
         r#"<!doctype html><style>
        @font-face{font-family:Square;src:url(a.woff2),url(b.woff2)}
        p{font-family:Square,serif;font-size:19px}
-       </style><body><p>IIII</p><span>unchanged</span>"#,
+       </style><body><p>IIII</p><span>unchanged</span>
+       <p style="font-family:sans-serif,Square">generic first</p>
+       <p style="font-family:system-ui,Square">UI first</p>
+       <p style="font-family:Local,Square,serif">installed first</p>
+       <p style="font-family:'A, B', Square">comma first</p>"#,
         true,
     )?;
     server.until(|s| {
@@ -1116,6 +1120,23 @@ fn late_font_falls_back_to_valid_source_and_registry_survives_only_cached_lifeti
             .iter()
             .all(|op| matches!(op,MountOp::Update{id,..} if *id!=installed))
     );
+    let update = |label| {
+        let target = view(&first, label);
+        late.ops.iter().find_map(|op| match op {
+            MountOp::Update { id, patch } if *id == target => patch.font.as_ref(),
+            _ => None,
+        })
+    };
+    assert!(
+        update("generic first").is_none(),
+        "a definite generic cannot be replaced by a later web font"
+    );
+    assert!(update("UI first").is_none());
+    let local = update("installed first").expect("platform-dependent family order");
+    assert_eq!(local.revision, before.revision + 1);
+    assert_eq!(local.family.to_lowercase(), "local,square");
+    let comma = update("comma first").expect("preserved quoted family");
+    assert_eq!(comma.family.to_lowercase(), r#""a, b",square"#);
     let changed = late
         .ops
         .iter_mut()

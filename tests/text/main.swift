@@ -16,6 +16,14 @@ if arg == "surface" {
     precondition(DomportWebFonts.install(scope: 41, family: "Alias", data: data))
     let font = DomportWebFonts.font(scope: 41, family: "alias", size: 19)!
     precondition(DomportWebFonts.font(scope: 42, family: "Alias", size: 19) == nil)
+    precondition(DomportWebFonts.install(scope: 41, family: "A, B", data: data))
+    let fallback = try DomportText.registeredFont(family: "NotInstalledXYZ, Alias", size: 19, scope: 41)!
+    let named = try DomportText.registeredFont(family: "Missing, \"A, B\"", size: 19, scope: 41)!
+    let earlier = try DomportText.registeredFont(family: "Courier, Alias", size: 19, scope: 41)!
+    let missing = try DomportText.registeredFont(family: "NotInstalledXYZ, Alias", size: 19, scope: 42)
+    precondition(CTFontCopyPostScriptName(fallback) as String == CTFontCopyPostScriptName(font) as String)
+    precondition(CTFontCopyPostScriptName(named) as String == CTFontCopyPostScriptName(font) as String)
+    precondition(CTFontCopyFamilyName(earlier) as String == "Courier" && missing == nil)
     let value = NSAttributedString(string: "IIII", attributes: [
         NSAttributedString.Key(kCTFontAttributeName as String): font
     ])

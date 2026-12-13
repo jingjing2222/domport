@@ -190,7 +190,7 @@ impl Content {
             style: css.font_style(),
             paragraph: Paragraph {
                 text: data.into(),
-                family: css.get("font-family").into(),
+                family: css.native_families(),
                 size,
                 width: 0.,
                 locale: locale.into(),

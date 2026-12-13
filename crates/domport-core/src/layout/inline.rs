@@ -82,7 +82,7 @@ impl Lines {
                 {
                     let text = Paragraph {
                         text: " ".into(),
-                        family: style.get("font-family").into(),
+                        family: style.native_families(),
                         size: style.font_size(),
                         width: 1_000_000.,
                         locale: tree

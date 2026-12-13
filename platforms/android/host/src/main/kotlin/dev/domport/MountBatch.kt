@@ -113,7 +113,7 @@ internal object Dpm1 {
             require('\u0000' !in family)
             // Keep a strong reference while queued for the UI. A navigation
             // may retire the document's registry before this batch arrives.
-            val face = if (revision.toInt() != 0) requireNotNull(DomportWebFonts.face(scope, family)) else null
+            val face = if (revision.toInt() != 0) requireNotNull(DomportText.registeredTypeface(family, scope)) else null
             val weight = if (styled) short.toInt().also { require(it in 1..1000) } else 400
             val italic = styled && byte().also { require(it <= 1) } == 1
             ViewFont(revision, size, family, face, weight, italic, styled)

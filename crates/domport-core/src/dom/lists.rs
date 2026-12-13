@@ -120,7 +120,7 @@ impl Document {
                     let p = Paragraph {
                         text: text.clone(),
                         size,
-                        family: css.get("font-family").into(),
+                        family: css.native_families(),
                         locale: String::new(),
                         width: (size * 32.).clamp(1., 65536.),
                         rtl,

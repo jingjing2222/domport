@@ -305,29 +305,39 @@ impl Document {
     }
     fn mounted_font(&self, css: &ComputedStyle) -> TextFont {
         let size = css.font_size().clamp(0., 16384.);
-        let list = css.get("font-family");
-        for name in list.split(',').map(|v| v.trim().trim_matches(['\'', '"'])) {
-            if let Some(&revision) = self.web_fonts.get(&name.to_lowercase())
-                && name.len() <= 4096
-                && !name.contains('\0')
-            {
-                return TextFont {
-                    revision,
-                    size,
-                    family: name.into(),
-                    style: css.font_style(),
-                };
+        let list = css.native_families();
+        let mut prefix = String::new();
+        if !self.web_fonts.is_empty() && list.len() <= 4096 && !list.contains('\0') {
+            for candidate in crate::style::font_families(&list) {
+                // These generic families are guaranteed by both hosts. A
+                // named family before a downloaded one must be tried on the
+                // actual device, where its availability can be determined.
+                if candidate.generic {
+                    break;
+                }
+                candidate.append_to(&mut prefix);
+                if let Some(&revision) = self.web_fonts.get(&candidate.name.to_lowercase()) {
+                    if prefix.len() > 4096 {
+                        break;
+                    }
+                    return TextFont {
+                        revision,
+                        size,
+                        family: prefix,
+                        style: css.font_style(),
+                    };
+                }
             }
         }
         let family = if list.is_empty() || list.len() > 4096 || list.contains('\0') {
-            "serif"
+            "serif".to_owned()
         } else {
             list
         };
         TextFont {
             revision: self.font_revision & (!0u64 << 32),
             size,
-            family: family.into(),
+            family,
             style: css.font_style(),
         }
     }

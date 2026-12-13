@@ -30,4 +30,13 @@ class CssFamiliesTest {
         assertEquals("regional", pick("sans-serif, Local"))
         assertEquals("android-ui", pick("missing"))
     }
+
+    @Test
+    fun mountedPrefixesPreserveInstalledCandidatesAndTheScopedName() {
+        assertEquals("Local", CssFamilies.registeredName("Available, Local"))
+        assertEquals("A, B", CssFamilies.registeredName("Missing, \"A, B\""))
+        assertEquals("sans-serif", CssFamilies.registeredName("'sans-serif'"))
+        assertEquals(null, CssFamilies.registeredName("sans-serif"))
+        assertEquals(null, CssFamilies.registeredName(""))
+    }
 }
