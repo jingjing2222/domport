@@ -43,6 +43,7 @@ for (const test of ['mobile_fixture_uses_inverse_coordinates_and_reports_native_
   'cancelable_touch_and_radio_activation_defer_focus_and_restore_the_previous_group',
   'bordered_scroll_uses_the_padding_edges_for_hits_and_sticky_geometry',
   'input_plan_tracks_transformed_fixed_boxes_and_per_axis_clips',
+  'viewport_intersects_html_and_body_actions_without_restricting_inner_scrollers',
   'touch_action_intersects_parent_and_target_constraints']) assert(host.includes(test + ' ... ok'), test)
 
 function verify(trace) {

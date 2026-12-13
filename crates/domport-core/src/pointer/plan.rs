@@ -94,8 +94,16 @@ impl Plan {
     ) -> PortResult<()> {
         let clip = doc.clip_axes(node)?;
         let fixed = doc.is_viewport_fixed(node)?;
+        // The viewport is mounted at the body. Its unmounted document
+        // element still participates in the gesture's ancestor intersection.
+        // Nested scrollers stop the walk before it reaches this row.
+        let viewport_action = if root && let Some(html) = doc.document_element()? {
+            touch_action(doc.computed_style(html)?.get("touch-action"))
+        } else {
+            AUTO
+        };
         let style = doc.computed_style(node)?;
-        let action = touch_action(style.get("touch-action"));
+        let action = touch_action(style.get("touch-action")) & viewport_action;
         let mut flags = 0;
         for (axis, (overflow, behavior)) in [
             ("overflow-x", "overscroll-behavior-x"),
