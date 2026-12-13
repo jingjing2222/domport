@@ -141,7 +141,7 @@
   }
   // Schedule immediately, at the mutation's place among Promise reaction jobs.
   // Parser input has separate checkpoints, including nested document.write.
-  for (const name of ['insert','remove','setText','setAttribute','setAttributeNS','setStyle','setProperty','parse']) {
+  for (const name of ['insert','remove','setText','setAttribute','setAttributeNS','setStyle','setCssText','setProperty','parse']) {
     const native = port[name]
     if (native) port[name] = (...args) => {
       // The base DocumentPort can supply just the tree operations. Keep
