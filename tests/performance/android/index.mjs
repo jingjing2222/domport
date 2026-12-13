@@ -9,7 +9,7 @@ import { target } from '../../conformance/target.mjs'
 import { canonical } from '../web/visual.mjs'
 import { verifyScope } from '../scenes/scope.mjs'
 import { build, digest } from './build.mjs'
-import { withDevice, device } from './control.mjs'
+import { withDevice, device, SceneNotStarted } from './control.mjs'
 
 const root=fileURLToPath(new URL('../../../',import.meta.url))
 const name='android-samples.jsonl'
@@ -128,7 +128,7 @@ export async function runAndroid(opts) {
   const templates=Object.fromEntries(schedule.trials.map(({key})=>[key,digest(canonical(views[key].view))]))
   assert.deepEqual(schedule.templates,templates,'Android reference view changed before packaging')
   const path=join(out,name)
-  let count=0
+  let count=0,failed=false
   const identity=await launch(opts,async (execute,{binary,archive})=>{
     writeFileSync(path,line({protocol:1,sha,binary,archive,platform:'android',physical:schedule.physical,
       stage:schedule.stage,cell:schedule.cell,viewport,templates,
@@ -171,11 +171,16 @@ export async function runAndroid(opts) {
         })
         assert(row)
       } catch(error) {
+        if(error instanceof SceneNotStarted) {
+          if(failed)throw new Error('Android scene failed before the interruption')
+          throw error
+        }
         // Never replace a failed launch, input, or display with a retry.
         // Keep a redacted reason and any already delivered OS measurements.
         row={...row,sha,trial,status:'FAIL',reason:'Incomplete Android capture ('+
           (error.code==='DOMPORT_UNAVAILABLE'?'device unavailable':'transport or identity error')+')'}
       }
+      if(row.status!=='PASS')failed=true
       appendFileSync(path,line({row,controls}),{flush:true})
       count++
       await onTrial(row)

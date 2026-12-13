@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { viewportOf, controlGesture, validateSchedule, verifyAndroid } from './index.mjs'
 import { readSceneMemory } from '../../bench-startup/android/control.mjs'
-import { device, focused, processSample } from './control.mjs'
+import { device, focused, processSample, onLauncher, SceneNotStarted } from './control.mjs'
 import { digest, privateSDK } from './build.mjs'
 
 const observed={bounds:[1080,2424],insets:[0,85,0,185],content:[1078,2152],remainder:[2,2],scale:2.625}
@@ -140,6 +140,37 @@ test('exact focused display and fresh test package guard physical input',()=>{
   assert.throws(()=>focused(sample(),'dev.domport.performance'))
   assert.throws(()=>device({platform:'android',physical:false,stage:'candidate'}))
   assert.throws(()=>device({platform:'ios',physical:false,stage:'integration'}))
+})
+
+test('an occupied handset stops a scene before installation or launch without exposing the active app',async()=>{
+  const home='dev.launcher/.Home'
+  const display=(name,n=0)=>'Display: mDisplayId='+n+'\n mCurrentFocus=Window{1 u0 '+name+'}\n'
+  const landing=display('dev.launcher/dev.launcher.Home')
+  const other=display('another.package/.PrivateActivity')
+  let current=landing, target=home, installs=0, launches=0
+  const io={command:op=>op==='cmd'?target:current}
+  const launch=()=>{launches++}
+  const install=async()=>{
+    installs++
+    current=other
+    await onLauncher(io,launch,0)
+  }
+  const blocked=error=>error instanceof SceneNotStarted && error.code==='DOMPORT_UNAVAILABLE' &&
+    error.message==='Home screen unavailable before Android scene'
+  await assert.rejects(onLauncher(io,install,0),blocked)
+  assert.equal(installs,1)
+  assert.equal(launches,0)
+  for(current of [other,'',landing+landing,display(home,1)]) {
+    await assert.rejects(onLauncher(io,install,0),blocked)
+    assert.equal(installs,1)
+  }
+  current=landing
+  target=''
+  await assert.rejects(onLauncher(io,launch,0),blocked)
+  assert.equal(launches,0)
+  target=home
+  await onLauncher(io,launch,0)
+  assert.equal(launches,1)
 })
 
 test('renderer joins require the same attributable processes on both sides of PSS',()=>{

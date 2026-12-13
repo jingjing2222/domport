@@ -133,6 +133,23 @@ async function receive({port,io,nonce,sha,position,count,handle}) {
   throw new Unavailable('Android scene did not announce readiness')
 }
 
+// A busy handset is not a failed render. The outer archive records the
+// interruption and the completed prefix, with no replacement launches.
+export class SceneNotStarted extends Unavailable {
+  constructor(){super('Home screen unavailable before Android scene')}
+}
+
+export async function onLauncher(io,begin,waitMs=4000) {
+  const home=io.command('cmd','package','resolve-activity','--brief','-a',
+    'android.intent.action.MAIN','-c','android.intent.category.HOME')
+  const deadline=performance.now()+waitMs
+  while(!launcherFocused(io.command('dumpsys','window','displays'),home)){
+    if(performance.now()>=deadline)throw new SceneNotStarted()
+    await delay(200)
+  }
+  return begin()
+}
+
 export async function withDevice({physical,sha,serial,appId,nonce,artifact,count},run) {
   applicationId(appId)
   assert.match(appId,/^dev\.domport\.performance\.r[a-f0-9]{16,64}$/)
@@ -142,23 +159,16 @@ export async function withDevice({physical,sha,serial,appId,nonce,artifact,count
   const connect=async session=>{
     port=io.adb('forward','--no-rebind','tcp:0',endpoint)
     assert.match(port,/^\d+$/)
-    const home=physical && io.command('cmd','package','resolve-activity','--brief','-a',
-      'android.intent.action.MAIN','-c','android.intent.category.HOME')
     await run(async(position,handle)=>{
       if(position>0)io.reset()
-      if(physical){
-        const deadline=performance.now()+4000
-        while(!launcherFocused(io.command('dumpsys','window','displays'),home)){
-          if(performance.now()>=deadline)throw new Unavailable('Home screen unavailable before scene '+position)
-          await delay(200)
-        }
-      }
-      await session.launch()
+      if(physical)await onLauncher(io,()=>session.launch())
+      else await session.launch()
       await receive({port,io,nonce,sha,position,count,handle})
     })
   }
   try {
-    if(physical)await withPhysicalApp({platform:'android',appId,sha,artifact,activity:component},connect)
+    if(physical)await onLauncher(io,()=>
+      withPhysicalApp({platform:'android',appId,sha,artifact,activity:component},connect))
     else await rehearsal(io,appId,artifact,connect)
   } finally {
     io.close()
