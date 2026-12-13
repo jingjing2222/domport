@@ -18,7 +18,7 @@ pub fn check(surface: &mut Surface) -> PortResult<()> {
     assert!(ready.url.ends_with("/app/frame-owner.html"), "{ready:?}");
     assert_ne!(ready.generation, initial.id().generation);
     assert_eq!(surface.policy()?.principal().app.as_ref(), Some(&app));
-    assert_eq!(surface.app_lease(), Some(lease));
+    assert_eq!(surface.app_lease(), Some(lease.clone()));
     let vm = surface.vm()?;
     assert!(vm.eval::<bool>(
         "typeof __dp_domport_haptics_v1_m1==='function' && frames.length===1 && \
@@ -69,5 +69,29 @@ pub fn check(surface: &mut Surface) -> PortResult<()> {
         vm.eval::<String>("received.join(',')")?,
         "pinned-frame,safe-reply"
     );
+    // A newly authored inline document has a base URL but no authenticated
+    // package response. Request a real signed path relative to that base.
+    // Only the ordinary server copy may execute in this unprivileged realm.
+    vm.execute(
+        r#"globalThis.inlineNotice=null;
+           const dynamic=document.createElement('iframe');
+           addEventListener('message', e=>{
+             if (e.source===dynamic.contentWindow) inlineNotice=e.data;
+           });
+           dynamic.srcdoc='<body><p>Web</p><script src="inline-source.js"></script>';
+           document.body.appendChild(dynamic)"#,
+    )?;
+    super::wait_js(surface, "inlineNotice!==null")?;
+    assert_eq!(
+        vm.eval::<String>("inlineNotice")?,
+        "web:about:srcdoc:/app/frame-owner.html:undefined"
+    );
+    assert_eq!(
+        vm.eval::<String>("received.join(',')")?,
+        "pinned-frame,safe-reply,web:about:srcdoc:/app/frame-owner.html:undefined"
+    );
+    assert_eq!(surface.policy()?.principal().app.as_ref(), Some(&app));
+    assert_eq!(surface.app_lease(), Some(lease));
+    eprintln!("PASS dynamic inline frame uses its inherited base without a package lease");
     Ok(())
 }
