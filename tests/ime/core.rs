@@ -144,3 +144,108 @@ fn canceled_edit_and_malformed_ranges_cannot_consume_a_newer_edit() -> PortResul
     assert!(matches!(model.prepare(&doc, event), Err(PortError::Stale)));
     Ok(())
 }
+
+#[test]
+fn fieldset_editability_follows_the_first_legend_after_reordering() -> PortResult<()> {
+    let (mut doc, mut editors, mut event) = setup()?;
+    let group = doc.create_element("fieldset")?;
+    let ordinary = doc.create_element("div")?;
+    let first = doc.create_element("legend")?;
+    let second = doc.create_element("legend")?;
+    let inner = doc.create_element("fieldset")?;
+    let id = event.source.view_id;
+    doc.append_child(doc.body()?, group)?;
+    doc.append_child(group, ordinary)?;
+    doc.append_child(group, first)?;
+    doc.append_child(group, second)?;
+    doc.append_child(first, inner)?;
+    doc.append_child(inner, id)?;
+    doc.set_attribute(group, "disabled", Some(""))?;
+    let sync = |doc: &mut Document, editors: &mut Editors| -> PortResult<()> {
+        if let Some(batch) = doc.flush()? {
+            doc.ack(3, batch.revision, true)?;
+        }
+        editors.plan(doc, Ok)?;
+        Ok(())
+    };
+    sync(&mut doc, &mut editors)?;
+    assert!(!doc.matches(id, ":disabled")?);
+    editors.focus(&doc, id, true)?;
+    editors.plan(&doc, Ok)?;
+    assert_eq!(editors.active, Some(id));
+    event.source.revision = doc.applied_revision();
+    event.based_on = editors.controls[&id].command;
+    let step = editors.prepare(&doc, event.clone())?;
+    editors.finish(&step, true)?;
+    editors.write(&doc, id, "render during composition")?;
+    editors.plan(&doc, Ok)?;
+    doc.insert_before(group, second, Some(first))?;
+    if let Some(batch) = doc.flush()? {
+        doc.ack(3, batch.revision, true)?;
+    }
+    assert!(doc.matches(id, ":disabled")?);
+    let plan = editors.plan(&doc, Ok)?;
+    assert!(
+        plan.is_some(),
+        "disabling an ancestor must update the native editor"
+    );
+    let bytes = plan.unwrap();
+    let flags = u32::from_le_bytes(bytes[56..60].try_into().unwrap());
+    assert_eq!(flags & 5, 4, "disabled and unfocused");
+    assert_eq!(editors.active, None);
+    assert_eq!(editors.controls[&id].state.marked, None);
+    assert_eq!(editors.value(&doc, id)?, "각");
+    event.source.revision = doc.applied_revision();
+    event.sequence += 1;
+    event.text.value = "가가".into();
+    event.text.selection = 2..2;
+    event.text.marked = Some(1..2);
+    assert!(matches!(
+        editors.prepare(&doc, event.clone()),
+        Err(PortError::Denied)
+    ));
+    doc.set_attribute(inner, "disabled", Some(""))?;
+    doc.insert_before(group, first, Some(second))?;
+    sync(&mut doc, &mut editors)?;
+    assert!(editors.controls[&id].config.disabled);
+    doc.set_attribute(inner, "disabled", None)?;
+    sync(&mut doc, &mut editors)?;
+    assert!(!editors.controls[&id].config.disabled);
+    event.source.revision = doc.applied_revision();
+    assert!(matches!(
+        editors.prepare(&doc, event.clone()),
+        Err(PortError::Stale)
+    ));
+    event.based_on = editors.controls[&id].command;
+    let valid = editors.prepare(&doc, event)?;
+    editors.finish(&valid, true)?;
+    assert_eq!(editors.value(&doc, id)?, "가가");
+    Ok(())
+}
+
+#[test]
+fn fieldset_rejected_focus_cannot_blur_an_existing_editor() -> PortResult<()> {
+    let (mut doc, mut editors, event) = setup()?;
+    let active = event.source.view_id;
+    let group = doc.create_element("fieldset")?;
+    let other = doc.create_element("textarea")?;
+    doc.append_child(doc.body()?, group)?;
+    doc.append_child(group, other)?;
+    doc.set_attribute(group, "disabled", Some(""))?;
+    editors.focus(&doc, active, true)?;
+    let step = editors.prepare(&doc, event)?;
+    editors.finish(&step, true)?;
+    editors.focus(&doc, other, true)?;
+    assert_eq!(editors.active, Some(active));
+    assert!(editors.controls[&active].focused);
+    assert_eq!(editors.controls[&active].state.marked, Some(0..1));
+    assert!(!editors.controls[&other].focused);
+    doc.set_attribute(group, "disabled", None)?;
+    doc.set_attribute(other, "readonly", Some(""))?;
+    editors.focus(&doc, other, true)?;
+    assert_eq!(editors.active, Some(other));
+    assert!(!editors.controls[&active].focused);
+    assert_eq!(editors.controls[&active].state.marked, None);
+    assert!(editors.controls[&other].focused);
+    Ok(())
+}
