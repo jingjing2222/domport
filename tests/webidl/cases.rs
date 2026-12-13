@@ -755,3 +755,101 @@ fn xml_detached_document_range_and_shadow_boundaries() -> PortResult<()> {
       check(clicks === 1, 'composed boundary')
     "#)
 }
+
+#[test]
+fn handler_replacement_keeps_its_original_listener_position() -> PortResult<()> {
+    let vm = page()?;
+    vm.execute(
+        r#"
+      const el = document.createElement('button')
+      el.onclick = () => trace.push('old')
+      el.addEventListener('click', () => trace.push('listener'))
+      el.onclick = () => {trace.push('new'); return false}
+      check(!el.dispatchEvent(new Event('click',{cancelable:true})), 'return false')
+      el.onclick = null
+      el.onclick = () => trace.push('after')
+      el.dispatchEvent(new Event('click'))
+    "#,
+    )?;
+    expect(&vm, "new|listener|listener|after")
+}
+
+#[test]
+fn detached_wrappers_release_captured_listeners_but_reachable_trees_keep_identity() -> PortResult<()>
+{
+    let vm = page()?;
+    assert_eq!(vm.eval::<String>("typeof WeakRef")?, "function");
+    vm.execute(
+        r#"
+      const references = []
+      const controller = new AbortController()
+      function discard(inserted, cycle) {
+        const el = document.createElement('button')
+        if (inserted) document.body.appendChild(el)
+        const payload = { data: 'content' }
+        const callback = cycle ? () => [el,payload] : () => payload
+        if (cycle) el.addEventListener('click', callback, {signal: controller.signal})
+        else el.onclick = callback
+        references.push(new WeakRef(el), new WeakRef(callback), new WeakRef(payload))
+        if (inserted) el.remove()
+      }
+      for (let i = 0; i < 16; ++i) discard(i % 2, i & 2)
+      function kept(root, label) {
+        const el = root.appendChild(document.createElement('button'))
+        el.saved = label
+        el.addEventListener('click', () => trace.push(label))
+      }
+      kept(document.body, 'mounted')
+      const retained = document.createElement('aside')
+      kept(retained, 'retained')
+      let descendant
+      {
+        const holder = document.createElement('article')
+        holder.saved = 'visible-through-child'
+        descendant = holder.appendChild(document.createElement('em'))
+      }
+    "#,
+    )?;
+    vm.collect_garbage()?;
+    vm.collect_garbage()?;
+    assert_eq!(
+        vm.eval::<i32>("references.filter(ref => ref.deref() !== undefined).length")?,
+        0
+    );
+    vm.execute(
+        r#"
+      for (const [root,label] of [[document.body,'mounted'],[retained,'retained']]) {
+        check(root.firstChild.saved === label, 'expando ' + label)
+        root.firstChild.dispatchEvent(new Event('click'))
+      }
+      check(descendant.parentNode.saved === 'visible-through-child', 'parent retention')
+      controller.abort()
+    "#,
+    )?;
+    expect(&vm, "mounted|retained")
+}
+
+#[test]
+fn detached_wrappers_retire_the_native_registration_after_collection() -> PortResult<()> {
+    let vm = page()?;
+    vm.execute(
+        r#"
+      (() => {
+        const el = document.body.appendChild(document.createElement('em'))
+        el.id = 'temporary'
+        el.addEventListener('click', () => el.remove())
+      })()
+    "#,
+    )?;
+    vm.collect_garbage()?;
+    let id = vm
+        .with_document(|doc| doc.get_element_by_id("temporary"))?
+        .unwrap();
+    let listeners = || vm.with_document(|doc| Ok(doc.event_path(id, "click")?.listeners.len()));
+    assert_eq!(listeners()?, 1);
+    vm.execute("document.getElementById('temporary').remove()")?;
+    vm.collect_garbage()?;
+    vm.execute("void 0")?;
+    assert_eq!(listeners()?, 0);
+    Ok(())
+}

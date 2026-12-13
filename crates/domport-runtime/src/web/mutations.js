@@ -89,7 +89,11 @@
     }
   }
   function collect() {
-    if (!registered.size || !port.changes) return port.retireChanges?.()
+    if (!port.changes) return
+    if (!registered.size) {
+      dom.relink(port.moved())
+      return port.retireChanges()
+    }
     // Same-origin iframe observers consume a separate, generation-scoped
     // cursor. Node IDs cannot alias a node with the same ID in the parent.
     for (const observer of registered) {
@@ -116,6 +120,8 @@
     const parents = new Map()
     for (const raw of changes) {
       if (raw.type !== 'childList') continue
+      dom.relink(raw.removed)
+      dom.relink(raw.added)
       for (const handle of raw.removed) if (!parents.has(handle)) parents.set(handle, raw.target)
       for (const handle of raw.added) if (!parents.has(handle)) parents.set(handle, 0)
     }
@@ -152,7 +158,20 @@
   // Parser input has separate checkpoints, including nested document.write.
   for (const name of ['insert','remove','setText','setAttribute','setAttributeNS','setStyle','setProperty','parse']) {
     const native = port[name]
-    if (native) port[name] = (...args) => { const result = native(...args); collect(); return result }
+    if (native) port[name] = (...args) => {
+      // The base DocumentPort can supply just the tree operations. Keep
+      // wrappers reachable across those edits without an observer journal.
+      let moved
+      if (!port.changes) {
+        if (name === 'setText') moved = port.children(args[0])
+        else if (name === 'insert' && port.kind(args[1]) === 11) moved = port.children(args[1])
+        else if (name === 'insert' || name === 'remove') moved = [args[1]]
+      }
+      const result = native(...args)
+      if (moved) dom.relink(moved)
+      collect()
+      return result
+    }
   }
   class MutationObserver {
     constructor(callback) {
