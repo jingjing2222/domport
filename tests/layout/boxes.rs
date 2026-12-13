@@ -38,7 +38,7 @@ fn initially_hidden_html_keeps_the_dom_and_allows_an_explicit_author_display() -
     let root = doc.document_element()?.unwrap();
     let target = find(&doc, "target");
     assert!(doc.is_connected(target)?);
-    approx(doc.frame(target)?, [0.; 4]);
+    assert_eq!(doc.frame(target)?, Frame::default());
     assert!(doc.flush()?.is_none());
     doc.set_style(root, "display", "block")?;
     approx(doc.frame(target)?, [0., 0., 70., 18.]);
@@ -51,7 +51,7 @@ fn initially_hidden_html_keeps_the_dom_and_allows_an_explicit_author_display() -
     );
     doc.ack(ID.generation, mount.revision, true)?;
     doc.set_style(root, "display", "")?;
-    approx(doc.frame(target)?, [0.; 4]);
+    assert_eq!(doc.frame(target)?, Frame::default());
     assert!(doc.flush()?.is_some());
     Ok(())
 }

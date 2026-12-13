@@ -329,8 +329,8 @@ impl Scripts {
     fn skip(&self, node: NodeId) {
         self.note(node, Queue::Blocking, Stage::Skipped)
     }
-    fn failed(&self, node: NodeId, queue: Queue, error: Failure, external: bool) {
-        if external {
+    fn failed(&self, node: NodeId, queue: Queue, error: Failure, element_error: bool) {
+        if element_error {
             self.report(Report::Element(node, false))
         } else if let Failure::Policy(PortError::Exception(ref message)) = error {
             self.report(Report::Exception(message.clone()))
@@ -494,6 +494,8 @@ impl Scripts {
     fn run(&self, job: Job, stream: &mut DocumentStream) -> PortResult<()> {
         let vm = self.vm()?;
         let external = job.external();
+        // Inline roots also dispatch error when fetching their dependency graph fails.
+        let module_graph = matches!(&job.input, Input::Module(_));
         let Job {
             node,
             point,
@@ -580,7 +582,7 @@ impl Scripts {
             return Ok(());
         }
         match script {
-            Err(error) => self.failed(node, queue, error, external),
+            Err(error) => self.failed(node, queue, error, external || module_graph),
             Ok((source, base)) => {
                 self.note(node, queue, Stage::Started);
                 let result = Execution::new(vm.clone()).execute(Script {
