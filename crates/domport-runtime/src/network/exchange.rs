@@ -6,8 +6,9 @@ use super::{
 use crate::{
     contract::{Headers, PortError, PortResult, RequestId, Resource, ResponsePart},
     policy::{Realm, Reservation, Resource as Metric, network_url},
+    storage::{Bucket, digest},
 };
-use std::collections::VecDeque;
+use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 use url::Url;
 
 fn name_valid(s: &str) -> bool {
@@ -83,7 +84,53 @@ fn normalize(r: &mut Resource, options: &Options) -> PortResult<Url> {
     Ok(url)
 }
 
+/// The resource graph matches author request fields. Keep the dynamic
+/// network fields here, including HttpOnly cookies scoped to the target,
+/// and expose only a decision to the graph. No cookie bytes enter traces.
+pub(crate) struct Variant {
+    owner: super::Queue,
+    source: Url,
+    hops: RefCell<Vec<Hop>>,
+}
+struct Hop {
+    cache: Option<(Bucket, u64)>,
+    cookies: Option<CookieVariant>,
+}
+struct CookieVariant {
+    jar: super::cookies::Jar,
+    url: Url,
+    same_site: bool,
+    safe_navigation: bool,
+    hash: String,
+}
+
+impl Variant {
+    pub(crate) fn current(&self) -> bool {
+        let hops = self.hops.borrow();
+        self.owner.at(&self.source) && !hops.is_empty() && hops.iter().all(Hop::current)
+    }
+}
+impl Hop {
+    fn current(&self) -> bool {
+        self.cache
+            .as_ref()
+            .is_none_or(|(bucket, epoch)| bucket.http_epoch() == Ok(*epoch))
+            && self.cookies.as_ref().is_none_or(|cookies| {
+                cookies
+                    .jar
+                    .header(
+                        &cookies.url,
+                        false,
+                        cookies.same_site,
+                        cookies.safe_navigation,
+                    )
+                    .is_ok_and(|value| digest(value) == cookies.hash)
+            })
+    }
+}
+
 pub(super) struct Exchange {
+    variant: Option<Rc<Variant>>,
     r: Resource,
     opts: Options,
     url: Url,
@@ -112,6 +159,31 @@ pub(super) struct Exchange {
     _body: Reservation,
 }
 impl Exchange {
+    pub(super) fn variant(&mut self, client: &Client) -> Rc<Variant> {
+        let variant = Rc::new(Variant {
+            owner: client.queue(),
+            source: self.referrer_source.clone(),
+            hops: RefCell::new(vec![self.hop(client)]),
+        });
+        self.variant = Some(variant.clone());
+        variant
+    }
+    fn hop(&self, client: &Client) -> Hop {
+        let cache = client
+            .areas
+            .as_ref()
+            .zip(self.cache_epoch)
+            .map(|(areas, epoch)| (areas.http.clone(), epoch));
+        let cookies = self.cookies.then(|| CookieVariant {
+            jar: super::cookies::Jar::for_url(&client.profile, &client.namespace, &self.url),
+            url: self.url.clone(),
+            same_site: !self.cross_site,
+            safe_navigation: self.top()
+                && matches!(self.r.request.method.as_str(), "GET" | "HEAD" | "OPTIONS"),
+            hash: digest(one(&self.effective, "cookie").unwrap_or_default()),
+        });
+        Hop { cache, cookies }
+    }
     pub fn beacon(mut self) -> bool {
         if self.preflight.is_some() {
             return false;
@@ -154,6 +226,7 @@ impl Exchange {
             opts.referrer_policy = referrer_policy(&c.headers).unwrap_or_default().into()
         }
         let mut item = Self {
+            variant: None,
             r,
             opts,
             url,
@@ -310,13 +383,7 @@ impl Exchange {
         let mode = self.opts.cache.as_str();
         if req.method == "GET"
             && mode != "no-store"
-            && !cache::has(&req.headers, "no-store")
-            && !req.headers.iter().any(|(k, _)| {
-                matches!(
-                    k.as_str(),
-                    "range" | "if-none-match" | "if-modified-since" | "if-match" | "if-range"
-                )
-            })
+            && cache::can_lookup(&req.headers)
             && let Some(areas) = &c.areas
         {
             let key = cache::key(&self.r, &self.url, &self.effective);
@@ -410,7 +477,14 @@ impl Exchange {
         self.replay.clear();
         self.redirects += 1;
         self.url = next;
-        self.begin(c)
+        self.begin(c)?;
+        if let Some(variant) = &self.variant {
+            let mut hops = variant.hops.borrow_mut();
+            if !hops.is_empty() {
+                hops.push(self.hop(c));
+            }
+        }
+        Ok(())
     }
 
     fn head(&mut self, c: &Client, mut status: u16, mut h: Headers) -> Result<(), String> {
@@ -451,6 +525,13 @@ impl Exchange {
                 self.replay.push_back(Event::Bytes(previous.body))
             }
             self.replay.push_back(Event::End)
+        }
+        // Check before redirect and CORS filtering. No later hop can
+        // reinstate reuse forbidden by an earlier response.
+        if let Some(variant) = &self.variant
+            && !cache::allows_reuse(&h)
+        {
+            variant.hops.borrow_mut().clear();
         }
         if self.cors && !cors(&h, self.origin(c), self.r.credentials == "include") {
             return Err("CORS".into());
