@@ -66,6 +66,24 @@ final class RuntimePlaygroundController: UIViewController, DomportTrustedExtensi
     }
     private func start(_ path: String) throws { try host.loadURL(URL(string: base + path)!) }
 
+    private func waitForRequest(_ order: Int, deadline: DispatchTime) {
+        guard !failed, phase == "waiting" else { return }
+        let marker = URL.documentsDirectory.appendingPathComponent("slow-\(order)")
+        if FileManager.default.fileExists(atPath: marker.path) {
+            event("in-flight", ["order": order])
+            do {
+                if order == 1 { try host.cancel() }
+                else { try start("/folder/home") }
+            } catch { fail(error) }
+        } else if DispatchTime.now() >= deadline {
+            fail(URLError(.timedOut))
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(25)) { [weak self] in
+                self?.waitForRequest(order, deadline: deadline)
+            }
+        }
+    }
+
     @objc private func action() {
         let old = phase
         phase = "waiting"
@@ -78,13 +96,7 @@ final class RuntimePlaygroundController: UIViewController, DomportTrustedExtensi
             case "shown3": try host.forward()
             case "shown6", "shown8":
                 try start("/slow")
-                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(240)) { [weak self] in
-                    guard let self else { return }
-                    do {
-                        if old == "shown6" { try self.host.cancel() }
-                        else { try self.start("/folder/home") }
-                    } catch { self.fail(error) }
-                }
+                waitForRequest(old == "shown6" ? 1 : 2, deadline: .now() + .seconds(12))
             case "cancelled": try start("/no-content")
             case "empty": try start("/download")
             case "download": try start("/missing")
