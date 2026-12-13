@@ -30,8 +30,14 @@ import XCTest
         }
         waitFor("Ready")
         capture("first")
+        point(195, 470).tap()
+        point(205, 470).tap()
+        point(80, 470).press(forDuration: 0.03, thenDragTo: point(25, 390),
+                             withVelocity: .fast, thenHoldForDuration: 0)
+        waitFor("Panel")
         drag(103, 54)
-        drag(214, 135)
+        point(195, 214).press(forDuration: 0.03, thenDragTo: point(140, 135),
+                              withVelocity: .fast, thenHoldForDuration: 0)
         waitFor("Nested")
         point(85, 170).tap()
         point(85, 170).tap()

@@ -28,6 +28,8 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
     private val frames = JSONArray()
     private val taps = JSONArray()
     private var initial: View? = null
+    private var panelStarted = false
+    private var initialBorder: JSONArray? = null
     private var count = 0L
     private var last = -1
     private var output = ""
@@ -62,6 +64,11 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
         val container = host.nativeView(2) as? ViewGroup ?: return
         val viewport = container.getChildAt(0) as? ScrollView ?: return
         val sticky = host.nativeView(3) ?: return
+        if (initialBorder == null && phase == "Ready") {
+            val panel = host.nativeView(75) as? ViewGroup
+            val scroll = panel?.getChildAt(0) as? ScrollView
+            if (scroll != null && scroll.scrollY > 0) initialBorder = borderGeometry()
+        }
         if (viewport.scrollY == last) return
         last = viewport.scrollY
         val top = (origin(sticky)[1] - origin(host)[1]) / density
@@ -75,7 +82,9 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
             .put("time", event.monotonicNs.toString()).put("duration", event.durationNs.toString())
             .put("x", event.x).put("y", event.y).put("main", main))
         if (event.phase == "plan" && phase == "Starting") setPhase("Ready")
-        if (event.viewId == 5L && event.phase == "processedEnd" && phase == "Ready") setPhase("Nested")
+        if (event.viewId == 75L && event.phase == "drag") panelStarted = true
+        if (event.viewId == 75L && panelStarted && event.phase == "processedEnd") setPhase("Panel")
+        if (event.viewId == 5L && event.phase == "processedEnd" && phase == "Panel") setPhase("Nested")
         if (event.viewId == 5L && event.phase == "script") setPhase("Script")
         if (event.phase == "processedEnd" || event.phase == "plan") save()
     }
@@ -118,7 +127,7 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
             .put("nativeViewports", nativeViewports())
             .put("revision", host.revision).put("generation", host.generation)
             .put("same", initial != null && host.nativeView(2) === initial)
-            .put("borderGeometry", borderGeometry())
+            .put("borderGeometry", initialBorder ?: borderGeometry())
             .put("originX", x).put("originY", y).put("density", density)
         val file = File(activity.filesDir, "scroll.tmp")
         file.writeText(data.toString())

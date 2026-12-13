@@ -2,6 +2,31 @@ import Foundation
 import Testing
 @testable import Domport
 
+struct PanConstraintTests {
+    private let start = CGPoint(x: 24, y: 14)
+    private let diagonal = CGPoint(x: 79, y: 94)
+
+    @Test func singleAxisPansPreserveTheOtherOffsetDuringMotionAndReversal() {
+        let panY = PanConstraint(action: 12, flags: 15, anchor: start)
+        #expect(panY.projected(diagonal) == CGPoint(x: 24, y: 94))
+        #expect(panY.projected(.zero) == CGPoint(x: 24, y: 0))
+        let panX = PanConstraint(action: 3, flags: 15, anchor: start)
+        #expect(panX.projected(diagonal) == CGPoint(x: 79, y: 14))
+        #expect(panX.projected(.zero) == CGPoint(x: 0, y: 14))
+    }
+
+    @Test func hiddenAxisRetainsTheLatestScriptOffsetEvenWithAutoTouchAction() {
+        var hiddenX = PanConstraint(action: 31, flags: 11, anchor: start)
+        #expect(hiddenX.projected(diagonal) == CGPoint(x: 24, y: 94))
+        hiddenX.anchor = CGPoint(x: 37, y: 80)
+        #expect(hiddenX.projected(.zero) == CGPoint(x: 37, y: 0))
+        let hiddenY = PanConstraint(action: 31, flags: 7, anchor: start)
+        #expect(hiddenY.projected(diagonal) == CGPoint(x: 79, y: 14))
+        let both = PanConstraint(action: 31, flags: 15, anchor: start)
+        #expect(both.projected(diagonal) == diagonal)
+    }
+}
+
 struct InputPlanTests {
     private func record(_ x: Float, _ y: Float) -> Data {
         var bytes = Data("DPS2".utf8)
