@@ -667,6 +667,56 @@ fn four_glyphs(input: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn used_line_height_follows_the_host_without_changing_computed_style_or_shaping() -> PortResult<()>
+{
+    use crate::text::{LineProfile, NativeTextBackend};
+    for (profile, fractional) in [(LineProfile::WebKit, 25.), (LineProfile::Fractional, 25.65)] {
+        let backend = NativeTextBackend::with_profile(|request| Ok(four_glyphs(request)), profile);
+        let mut doc = Document::new(ID, VP)?;
+        doc.set_text_backend(Some(&backend))?;
+        let body = doc.body()?;
+        let block = doc.create_element("div")?;
+        let text = doc.create_text("abcd")?;
+        doc.append_child(body, block)?;
+        doc.append_child(block, text)?;
+        doc.set_style(block, "font-size", "18px")?;
+        for display in ["grid", "block"] {
+            doc.set_style(body, "display", display)?;
+            doc.set_style(block, "width", "25px")?;
+            for (value, used) in [
+                ("25.65px", fractional),
+                ("26px", 26.),
+                ("0px", 0.),
+                ("1.425", fractional),
+            ] {
+                doc.set_style(block, "line-height", value)?;
+                let layout = doc.text_layout(text)?;
+                assert_eq!(layout.lines.len(), 2);
+                approx(layout.lines[1].frame, [0., used, 20., used]);
+                assert!((layout.lines[1].baseline - (used * 1.5 + 5.)).abs() < 0.01);
+                assert!((doc.frame(block)?.height - used * 2.).abs() < 0.01);
+                assert_eq!(doc.computed_style(block)?.get("line-height"), value);
+                let stats = doc.text_stats();
+                assert_eq!(doc.text_layout(text)?.lines.len(), 2);
+                assert_eq!(doc.text_stats(), stats);
+            }
+            doc.set_style(block, "width", "60px")?;
+            assert!((doc.frame(block)?.height - fractional).abs() < 0.01);
+            for value in ["142.5%", "1.425em"] {
+                doc.set_style(block, "line-height", value)?;
+                let computed = doc.computed_style(block)?.get("line-height").to_owned();
+                let px: f32 = computed.strip_suffix("px").unwrap().parse().unwrap();
+                assert!((px - 25.65).abs() < 0.01);
+                assert!((doc.frame(block)?.height - fractional).abs() < 0.01);
+            }
+            doc.set_style(block, "line-height", "normal")?;
+            assert_eq!(doc.frame(block)?.height, 18.);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn iframe_is_an_atomic_inline_box_with_intrinsic_dimensions_and_css_priority() -> PortResult<()> {
     let backend = crate::text::NativeTextBackend::new(|packet| Ok(four_glyphs(packet)));
     let mut doc = parse(

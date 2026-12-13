@@ -2,7 +2,7 @@
 use crate::{
     contract::{NodeKind, NodeSnapshot, Paragraph, PortError, PortResult, Viewport},
     style::{ComputedStyle, used_length},
-    text::NativeTextPort,
+    text::{LineProfile, NativeTextPort},
 };
 use std::collections::BTreeMap;
 use taffy::prelude::{TaffyAuto, TaffyZero};
@@ -10,6 +10,25 @@ use taffy::{
     geometry::{Line, Point, Rect, Size},
     style::*,
 };
+
+impl LineProfile {
+    /// Resolve only the line box. Normal leading comes from the shaped font.
+    /// WK rounds down after resolving the CSS length, before device scaling.
+    pub(super) fn line_height(self, css: &ComputedStyle) -> Option<f32> {
+        let raw = css.get("line-height");
+        let em = css.font_size();
+        let height = raw
+            .parse::<f32>()
+            .ok()
+            .map(|n| n * em)
+            .or_else(|| used_length(raw, em))
+            .filter(|n| n.is_finite() && *n >= 0.)?;
+        Some(match self {
+            Self::WebKit => height.floor(),
+            Self::Fractional => height,
+        })
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct EditorMetrics {
@@ -115,6 +134,7 @@ pub(crate) fn control_size(
     css: &ComputedStyle,
     measured: Option<EditorMetrics>,
     basis: f32,
+    profile: LineProfile,
 ) -> Option<(Option<f32>, f32)> {
     let NodeKind::Element(tag) = &node.kind else {
         return None;
@@ -124,14 +144,7 @@ pub(crate) fn control_size(
     }
     let count = |key, default| count(node, key, default);
     let em = css.font_size().max(1.);
-    let line = css
-        .get("line-height")
-        .parse::<f32>()
-        .ok()
-        .map(|n| n * em)
-        .or_else(|| used_length(css.get("line-height"), em))
-        .filter(|n| n.is_finite() && *n > 0.)
-        .unwrap_or(1.25 * em);
+    let line = profile.line_height(css).unwrap_or(1.25 * em);
     // Styled controls already specify their own chrome. Applying the host
     // fallback a second time makes a content-box input grow by two paddings.
     let inset: f32 = [
@@ -241,6 +254,7 @@ pub(super) fn resolve(
     css: &ComputedStyle,
     basis: Size<f32>,
     measured: Option<EditorMetrics>,
+    profile: LineProfile,
 ) -> PortResult<Style> {
     let get = |name: &str| css.get(name);
     let dimension = |name: &str, axis: f32| {
@@ -391,7 +405,7 @@ pub(super) fn resolve(
         style.grid_auto_flow = get("grid-auto-flow").parse().unwrap_or(GridAutoFlow::Row);
         style.grid_template_areas = areas(get("grid-template-areas"));
     }
-    if let Some((width, height)) = control_size(node, css, measured, basis.width) {
+    if let Some((width, height)) = control_size(node, css, measured, basis.width, profile) {
         if style.size.width.is_auto()
             && let Some(width) = width
         {

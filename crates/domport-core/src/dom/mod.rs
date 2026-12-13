@@ -332,7 +332,10 @@ impl Document {
         }
     }
     pub fn text_layout(&mut self, node: NodeId) -> PortResult<Rc<ParagraphLayout>> {
-        if self.frame(node)?.height == 0. {
+        // Explicit zero leading can leave a shaped run with positive
+        // advance. An absent or hidden cached box has neither dimension.
+        let frame = self.frame(node)?;
+        if frame.height == 0. && frame.width == 0. {
             return Err(PortError::NotFound);
         }
         self.layout.paragraph(node).ok_or(PortError::NotFound)

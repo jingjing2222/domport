@@ -74,6 +74,7 @@ impl BoxStyle {
         id: NodeId,
         available: f32,
         measured: Option<crate::layout::EditorMetrics>,
+        profile: crate::text::LineProfile,
     ) -> Self {
         let margin = Edges::resolve(tree, id, "margin", available);
         let mut inset = Edges::resolve(tree, id, "padding", available);
@@ -86,7 +87,7 @@ impl BoxStyle {
             .style(id, "box-sizing")
             .eq_ignore_ascii_case("border-box");
         let intrinsic = tree.css(id).and_then(|css| {
-            crate::layout::control_size(&tree.nodes[&id], css, measured, available)
+            crate::layout::control_size(&tree.nodes[&id], css, measured, available, profile)
         });
         let mut width = length(tree.style(id, "width"), available)
             .or_else(|| intrinsic.and_then(|(width, _)| width))

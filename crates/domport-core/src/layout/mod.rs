@@ -16,7 +16,7 @@ use crate::{
 };
 pub(crate) use images::Images;
 pub use images::{ImageBackend, ImageRequest, ImageSize, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS};
-use measure::Content;
+pub(crate) use measure::Content;
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
@@ -158,6 +158,7 @@ impl Engine {
         root: NodeId,
         inputs: &mut Inputs<'_>,
     ) -> PortResult<usize> {
+        let profile = inputs.text.line_profile();
         let viewport = Size {
             width: inputs.viewport.width,
             height: inputs.viewport.height,
@@ -247,7 +248,7 @@ impl Engine {
                             adjustable_editors.insert(id, metrics);
                         }
                     }
-                    style::resolve(node, css, basis, editor)?
+                    style::resolve(node, css, basis, editor, profile)?
                 } else {
                     Style {
                         display: Display::Block,
@@ -275,7 +276,7 @@ impl Engine {
                             continue;
                         }
                         if inputs.text.available() {
-                            content = Content::text(value, css, locale, inputs.revision)
+                            content = Content::text(value, css, locale, inputs.revision, profile)
                         }
                     }
                     NodeKind::Element(tag) if tag == "img" => {
@@ -496,10 +497,17 @@ impl Engine {
                     css,
                     basis,
                     adjustable_editors.get(&id).copied(),
+                    profile,
                 )?;
                 resolved.position = plan[idx].style.position;
                 if lines.member[idx].is_some() {
-                    inline::Lines::prepare(&mut resolved, tree, id, plan[idx].content.is_some());
+                    inline::Lines::prepare(
+                        &mut resolved,
+                        tree,
+                        id,
+                        plan[idx].content.is_some(),
+                        profile,
+                    );
                 }
                 if *self.layout.style(key).map_err(internal)? != resolved {
                     stacker::maybe_grow(stack, stack, || self.layout.set_style(key, resolved))

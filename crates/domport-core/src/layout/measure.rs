@@ -154,7 +154,7 @@ fn intrinsic(size: ImageSize, known: Size<Option<f32>>) -> Size<f32> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Content {
+pub(crate) enum Content {
     Text {
         paragraph: Paragraph,
         style: crate::contract::FontStyle,
@@ -167,7 +167,13 @@ pub(super) enum Content {
     },
 }
 impl Content {
-    pub fn text(data: &str, css: &ComputedStyle, locale: &str, revision: u64) -> Option<Self> {
+    pub fn text(
+        data: &str,
+        css: &ComputedStyle,
+        locale: &str,
+        revision: u64,
+        profile: crate::text::LineProfile,
+    ) -> Option<Self> {
         if data
             .bytes()
             .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 12))
@@ -179,12 +185,7 @@ impl Content {
         if size <= 0. {
             return None;
         }
-        let line = css.get("line-height");
-        let fixed_line = line
-            .strip_suffix("px")
-            .and_then(|px| px.parse::<f32>().ok())
-            .or_else(|| line.parse::<f32>().ok().map(|v| v * size))
-            .filter(|n| n.is_finite() && *n > 0.);
+        let fixed_line = profile.line_height(css);
         Some(Self::Text {
             style: css.font_style(),
             paragraph: Paragraph {

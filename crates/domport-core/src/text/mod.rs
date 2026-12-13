@@ -208,17 +208,37 @@ impl ParagraphLayout {
 }
 
 type Measure = dyn Fn(&[u8]) -> PortResult<Vec<u8>>;
+/// The native host's CSS line box convention. Keep this separate from the
+/// device scale used by shaping and from the CSS value exposed through CSSOM.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum LineProfile {
+    #[default]
+    Fractional,
+    WebKit,
+}
+
 /// Only the surface owns the backend. A document retained past replacement
 /// never extends the lifetime of a foreign callback or its context.
-pub struct NativeTextBackend(Rc<Measure>, bool);
+pub struct NativeTextBackend(Rc<Measure>, Option<LineProfile>);
 impl NativeTextBackend {
     pub fn new(measure: impl Fn(&[u8]) -> PortResult<Vec<u8>> + 'static) -> Self {
-        Self(Rc::new(measure), false)
+        Self(Rc::new(measure), None)
     }
     /// Register a DPT2 reader accepting DPL1 or DPL2 replies. Callback
     /// lifetime remains the same after document replacement.
     pub fn with_typography(measure: impl Fn(&[u8]) -> PortResult<Vec<u8>> + 'static) -> Self {
-        Self(Rc::new(measure), true)
+        let profile = if cfg!(target_os = "ios") {
+            LineProfile::WebKit
+        } else {
+            LineProfile::Fractional
+        };
+        Self::with_profile(measure, profile)
+    }
+    pub(crate) fn with_profile(
+        measure: impl Fn(&[u8]) -> PortResult<Vec<u8>> + 'static,
+        profile: LineProfile,
+    ) -> Self {
+        Self(Rc::new(measure), Some(profile))
     }
     pub fn port(&self) -> NativeTextPort {
         NativeTextPort {
@@ -245,7 +265,7 @@ struct Cached {
 #[derive(Default)]
 pub struct NativeTextPort {
     measure: Option<Weak<Measure>>,
-    typography: bool,
+    typography: Option<LineProfile>,
     cache: VecDeque<Cached>,
     bytes: usize,
     stats: TextStats,
@@ -266,8 +286,15 @@ impl NativeTextPort {
     pub fn available(&self) -> bool {
         self.measure.as_ref().is_some_and(|m| m.strong_count() != 0)
     }
+    pub(crate) fn line_profile(&self) -> LineProfile {
+        if self.available() {
+            self.typography.unwrap_or_default()
+        } else {
+            LineProfile::default()
+        }
+    }
     pub(crate) fn supports_typography(&self) -> bool {
-        self.typography && self.available()
+        self.typography.is_some() && self.available()
     }
     pub fn clear(&mut self) {
         self.cache.clear();
@@ -284,7 +311,7 @@ impl NativeTextPort {
         if !style.valid() {
             return Err(PortError::Invalid);
         }
-        let style = if self.typography {
+        let style = if self.typography.is_some() {
             style
         } else {
             Default::default()
@@ -306,7 +333,7 @@ impl NativeTextPort {
             self.cache.push_front(entry);
             return Ok(result);
         }
-        let request = if self.typography {
+        let request = if self.typography.is_some() {
             wire::Request::styled(paragraph, style)?
         } else {
             wire::Request::new(paragraph)?

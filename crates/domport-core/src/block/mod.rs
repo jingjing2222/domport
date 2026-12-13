@@ -162,28 +162,16 @@ impl BlockLayout {
                         && !data.trim().is_empty()
                     {
                         let parent = node.parent.ok_or(PortError::Hierarchy)?;
-                        let font = tree
-                            .style(parent, "font-size")
-                            .strip_suffix("px")
-                            .and_then(|v| v.parse::<f32>().ok())
-                            .unwrap_or(16.);
-                        let paragraph = Paragraph {
-                            text: data.clone(),
-                            family: tree.style(parent, "font-family").into(),
-                            size: font,
-                            width: available,
-                            locale: locale.as_deref().unwrap_or_default().into(),
-                            rtl: tree.style(parent, "direction") == "rtl",
+                        let css = tree.css(parent).ok_or(PortError::Hierarchy)?;
+                        let layout = match layout::Content::text(
+                            data,
+                            css,
+                            locale.as_deref().unwrap_or_default(),
                             font_revision,
-                        };
-                        let layout = if font > 0. {
-                            let style = tree
-                                .css(parent)
-                                .map(|css| css.font_style())
-                                .unwrap_or_default();
-                            Some(text.layout_styled(&paragraph, style)?)
-                        } else {
-                            None
+                            text.line_profile(),
+                        ) {
+                            Some(mut content) => content.shape(available, text)?,
+                            None => None,
                         };
                         let frame = Frame {
                             x: 0.,
@@ -217,7 +205,7 @@ impl BlockLayout {
                     } else {
                         None
                     };
-                    let style = BoxStyle::resolve(tree, id, available, editor);
+                    let style = BoxStyle::resolve(tree, id, available, editor, text.line_profile());
                     let inner = style.content_width;
                     tasks.push(Task::Finish(id, available, style, locale.clone()));
                     tasks.extend(

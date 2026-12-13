@@ -130,12 +130,24 @@ impl Lines {
             if lines.member[index].is_none() {
                 continue;
             }
-            Self::prepare(&mut p.style, tree, p.id, p.content.is_some());
+            Self::prepare(
+                &mut p.style,
+                tree,
+                p.id,
+                p.content.is_some(),
+                inputs.text.line_profile(),
+            );
         }
         Ok(lines)
     }
 
-    pub fn prepare(style: &mut Style, tree: &Tree, id: NodeId, measured: bool) {
+    pub fn prepare(
+        style: &mut Style,
+        tree: &Tree,
+        id: NodeId,
+        measured: bool,
+        profile: crate::text::LineProfile,
+    ) {
         let vertical_align = tree.style(id, "vertical-align");
         let tag = match &tree.nodes[&id].kind {
             NodeKind::Element(tag) => tag.as_str(),
@@ -165,18 +177,10 @@ impl Lines {
             style.margin.bottom = LengthPercentageAuto::length(0.);
             if style.min_size.height.is_auto()
                 && let Some(parent) = tree.nodes[&id].parent.and_then(|p| tree.css(p))
+                && let Some(h) = profile.line_height(parent)
             {
-                let raw = parent.get("line-height");
-                if let Some(h) = raw
-                    .parse::<f32>()
-                    .ok()
-                    .map(|n| n * parent.font_size())
-                    .or_else(|| crate::style::used_length(raw, parent.font_size()))
-                    .filter(|n| n.is_finite() && *n > 0.)
-                {
-                    style.min_size.height = LengthPercentageAuto::length(h);
-                    style.align_content = AlignContent::CENTER;
-                }
+                style.min_size.height = LengthPercentageAuto::length(h);
+                style.align_content = AlignContent::CENTER;
             }
         }
         // 'flex' on an inline sibling has no effect outside an authored
