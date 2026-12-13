@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict'
+
+// Use the same phase sequence for the native capture, its receipt and the
+// independent archive replay. Android queues a second history traversal.
+export function lifecyclePhases(platform) {
+  assert(['ios', 'android'].includes(platform))
+  const phases = ['Before EOF', 'Interactive', 'Ready', 'Styled first', 'Restored']
+  if (platform === 'android') phases.push('Returned')
+  return phases
+}
+
+export function verifyLifecycle(platform, frames, log) {
+  const phases = lifecyclePhases(platform)
+  assert.deepEqual(frames.map(f => f.phase), phases)
+  const [first, second, ready, css, restored] = frames
+  for (const [i, frame] of frames.entries()) {
+    for (const value of [frame.generation, frame.revision, frame.presentationRevision, frame.created]) {
+      assert(Number.isSafeInteger(value) && value > 0)
+    }
+    assert(typeof frame.presentationNs === 'string' && /^[1-9][0-9]*$/.test(frame.presentationNs))
+    assert(frame.presentationRevision > 0 && frame.presentationRevision <= frame.revision)
+    assert(BigInt(frame.presentationNs) > 0n)
+    if (i === 0) continue
+    const old = frames[i - 1]
+    if (old.generation === frame.generation) {
+      assert.equal(frame.presentationNs, old.presentationNs)
+      assert.equal(frame.presentationRevision, old.presentationRevision)
+    } else assert(BigInt(frame.presentationNs) > BigInt(old.presentationNs))
+  }
+  assert(first.generation > 0 && first.generation === second.generation && first.generation === ready.generation)
+  assert(first.revision > 0 && first.revision < second.revision && second.revision < ready.revision)
+  assert(css.generation > first.generation && css.revision > 0)
+  assert(restored.generation > css.generation && restored.revision > ready.revision)
+  assert(Number.isSafeInteger(restored.completeRequest) && restored.completeRequest > 0)
+  assert.equal(restored.created, ready.created)
+  assert.equal(restored.images, 2)
+  // The button is inside its own overflow box on a tall document. History
+  // traversal must reattach both scroll planes exactly once.
+  for (const frame of frames.filter(f => ['Ready', 'Restored', 'Returned'].includes(f.phase))) {
+    assert.equal(frame.viewports, 2, 'scroll depth at ' + frame.phase + ' was ' + frame.viewports)
+    assert.equal(frame.sameViewports, true, 'replaced a viewport at ' + frame.phase)
+  }
+  assert.equal(platform === 'ios' ? restored.font : restored.advance, platform === 'ios' ? ready.font : ready.advance)
+  assert.equal(first.images, 1)
+  assert.equal(ready.images, 2)
+  if (platform === 'ios') {
+    assert.notEqual(first.font, 'DomportTestSquare')
+    assert.equal(ready.font, 'DomportTestSquare')
+  } else {
+    assert(Math.abs(first.advance - 76) > 1 && Math.abs(first.emAdvance - 76) > 1)
+    const returned = frames[5]
+    assert.equal(returned.generation, restored.generation + 2)
+    assert.equal(returned.queuedGeneration, returned.generation)
+    assert(Number.isSafeInteger(returned.completeRequest) && returned.completeRequest > restored.completeRequest)
+    assert.equal(returned.created, ready.created)
+    assert(returned.revision > restored.revision)
+    assert.equal(returned.images, ready.images)
+    for (const frame of [ready, restored, returned]) {
+      assert(Math.abs(frame.emAdvance - 76) < .1)
+      assert(frame.density > 0 && Math.abs(frame.advance - 76) * frame.density <= 4)
+    }
+  }
+  assert(frames.filter(f => f !== css).every(f => Math.abs(f.width - 208) < 1))
+  assert(Math.abs(css.width - 123) < 1 && Math.abs(css.height - 63) < 1)
+  const at = name => {
+    const entries = log.filter(e => e.name === name)
+    assert.equal(entries.length, 1, name)
+    assert(Number.isFinite(entries[0].ms) && entries[0].ms >= 0)
+    return entries[0].ms
+  }
+  assert(!log.some(e => e.name.startsWith('error')))
+  if (platform === 'android') {
+    assert(at('request /bounce') > at('end /held.css'))
+    assert(at('end /bounce') >= at('request /bounce'))
+  } else assert(!log.some(e => e.name.endsWith(' /bounce')))
+  for (const path of ['early.png', 'hero.png', 'square.woff2', 'delayed.js']) {
+    assert(at('request /' + path) < at('open tail'))
+  }
+  const order = ['request /article', 'end /early.png', 'request /continue', 'open tail', 'end /article',
+    'request /finish', 'open async', 'end /square.woff2', 'end /hero.png', 'end /delayed.js',
+    'request /blocked', 'end /blocked', 'styles blocked', 'end /held.css'].map(at)
+  assert.deepEqual(order, order.slice().sort((a, b) => a - b))
+  assert(at('request /parsed.png') < at('styles blocked'))
+  assert(at('request /held.css') < at('styles blocked'))
+  assert(at('end /article') > at('request /article'))
+  assert(at('end /held.css') - at('styles blocked') >= 1700)
+  return { frames, streamHeldMs: at('end /article') - at('request /article'),
+    stylesheetHeldMs: at('end /held.css') - at('styles blocked'), trace: 'http.json' }
+}
