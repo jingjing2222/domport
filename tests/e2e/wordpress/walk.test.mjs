@@ -203,6 +203,8 @@ test('permission diagnostics distinguish a missing request, a sent reply and an 
   ])
   const requests=rows.filter(row=>row.event==='permission-request')
   assert.deepEqual(requests.map(({event,ns,closedNs,...row})=>{
+    assert.match(ns,/^\d+$/)
+    assert.match(closedNs,/^\d+$/)
     assert(BigInt(ns)>0n && BigInt(closedNs)>=BigInt(ns))
     return row
   }),[
