@@ -71,7 +71,10 @@ export async function readMemory(shell,appId,pid,host,key,primed) {
   assert.match(appId,/^dev\.domport\.startup\.r[a-f0-9]{16,64}$/)
   assert(Number.isSafeInteger(pid)&&pid>0)
   const marker='__DOMPORT_MEMORY_BOUNDARY__'
-  const owner='[ "$(pidof '+appId+')" = "'+pid+'" ] || exit 11'
+  // Admission already proved a unique PID by package name. Check that
+  // exact process on both sides of each measurement without enumerating
+  // every process again. Only argv[0] is read and nothing is echoed.
+  const owner=`IFS= read -r -d '' dp_memory_owner < /proc/${pid}/cmdline && [ "$dp_memory_owner" = "${appId}" ] || exit 11`
   const snapshot=async ids=>{
     const script=[owner]
     for (const id of ids) {
