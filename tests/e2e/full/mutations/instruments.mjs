@@ -19,6 +19,21 @@ const controller='tests/bench-startup/android/control.mjs'
 const measure='tests/bench-startup/verify.mjs'
 const proxy='tests/sites/wordpress/gateway.mjs'
 export const cases=[
+  { id:"checkpoint-root", suite:"remote", path:"tests/e2e/full/remote.mjs",
+    defect:"A shared suite cannot archive execution.json directly beside its own result.",
+    test:"shared suite receipts can",
+    from:"assert(parent===canonical || inside(canonical,parent),'Outside evidence root')",
+    to:"assert(inside(canonical,parent),'Outside evidence root')" },
+  { id:"checkpoint-conflict", suite:"remote", path:"tests/e2e/full/remote.mjs",
+    defect:"New bytes are silently acknowledged even when the file contains the original receipt.",
+    test:"shared suite receipts can",
+    from:"assert.equal(digest(artifact(out,path)),digest(bytes),'Conflicting checkpoint '+path)",
+    to:"assert(artifact(out,path).length > 0,'Empty checkpoint '+path)" },
+  { id:"checkpoint-verify", suite:"remote", path:"tests/e2e/full/remote.mjs",
+    defect:"Rechecking a missing receipt creates one and hides an incomplete run.",
+    test:"shared suite receipts can",
+    from:"assert(!verifyOnly,'Missing checkpoint '+path)",
+    to:"assert(bytes.length,'Empty checkpoint '+path)" },
   { id:"sim-keyboard-driver", suite:"interaction", path:"tests/e2e/full/interaction/verify.mjs",
     defect:"An app that injects marked text is mistaken for one driven by keyboard taps.",
     test:"simulator interaction binds",
