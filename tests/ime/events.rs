@@ -194,6 +194,123 @@ fn compound_jongseong_replacement_keeps_utf16_marks_and_paste_selection() -> Por
     Ok(())
 }
 
+fn range_fixture() -> PortResult<(Vm<Document>, serde_json::Value)> {
+    let (vm, _) = fixture()?;
+    vm.execute(include_str!("assets/selection.js"))?;
+    let expected = serde_json::from_str(include_str!("assets/selection.json")).unwrap();
+    Ok((vm, expected))
+}
+
+#[test]
+fn range_replacement_tracks_utf16_before_control_sanitization() -> PortResult<()> {
+    let (vm, expected) = range_fixture()?;
+    let actual = vm.eval::<String>("JSON.stringify(rangeValues(el,area))")?;
+    let values = serde_json::from_str::<serde_json::Value>(&actual).unwrap();
+    assert_eq!(values.as_array().unwrap().len(), 13);
+    assert_eq!(values, expected["replacement"]);
+    assert!(vm.take_diagnostics().is_empty());
+    Ok(())
+}
+
+#[test]
+fn range_assignment_compares_normalized_values_before_resetting() -> PortResult<()> {
+    let (vm, expected) = range_fixture()?;
+    let actual = vm.eval::<String>("JSON.stringify(rangeAssignments(el,area))")?;
+    let values = serde_json::from_str::<serde_json::Value>(&actual).unwrap();
+    assert_eq!(values.as_array().unwrap().len(), 4);
+    assert_eq!(values, expected["assignment"]);
+    assert!(vm.take_diagnostics().is_empty());
+    Ok(())
+}
+
+#[test]
+fn range_direction_distinguishes_none_forward_and_backward() -> PortResult<()> {
+    let (vm, expected) = range_fixture()?;
+    for name in ["el", "area"] {
+        for direction in ["default", "invalid", "none", "forward", "backward"] {
+            let input = if direction == "default" {
+                "undefined".into()
+            } else {
+                format!("'{direction}'")
+            };
+            let observed = vm.eval::<String>(&format!("rangeDirections({name},{input})"))?;
+            assert_eq!(
+                observed, expected["direction"][direction],
+                "{name} {direction}"
+            );
+        }
+    }
+    assert!(vm.take_diagnostics().is_empty());
+    Ok(())
+}
+
+#[test]
+fn range_queued_native_selection_and_cancel_preserve_the_correct_direction() -> PortResult<()> {
+    let (vm, mut edit) = fixture()?;
+    edit.intent = Intent::Insert;
+    edit.text.value = "가나abc".into();
+    edit.text.selection = 1..4;
+    vm.edit(edit.clone())?;
+    assert_eq!(vm.eval::<String>("el.selectionDirection")?, "forward");
+    vm.execute(r#"
+        const readSelection=()=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection].join('/')
+        el.value='obsolete'
+        el.setSelectionRange(3,6,'none')
+        el.addEventListener('beforeinput',e=>{
+            globalThis.beforeCancel=readSelection()
+            el.setSelectionRange(2,4,'backward')
+            e.preventDefault()
+        },{once:true})
+    "#)?;
+    edit.sequence += 1;
+    edit.text.value = "가Xc".into();
+    edit.text.selection = 2..2;
+    vm.edit(edit.clone())?;
+    assert_eq!(vm.eval::<String>("beforeCancel")?, "가나abc/1/4/forward");
+    assert_eq!(
+        vm.eval::<String>("readSelection()")?,
+        "가나abc/2/4/backward"
+    );
+    assert_eq!(
+        vm.eval::<u32>("events.filter(e=>e[0]==='input').length")?,
+        1
+    );
+    assert_eq!(vm.edit(edit), Err(PortError::Stale));
+    assert_eq!(
+        vm.eval::<String>("readSelection()")?,
+        "가나abc/2/4/backward"
+    );
+    assert!(vm.take_diagnostics().is_empty());
+    Ok(())
+}
+
+#[test]
+fn range_native_direction_changes_without_replacing_text() -> PortResult<()> {
+    let (vm, mut edit) = fixture()?;
+    edit.intent = Intent::Insert;
+    edit.text.value = "abcd".into();
+    edit.text.selection = 4..4;
+    vm.edit(edit.clone())?;
+    edit.intent = Intent::Selection;
+    for (range, backward, direction) in [
+        (1..3, false, "forward"),
+        (1..3, true, "backward"),
+        (2..2, false, "none"),
+    ] {
+        edit.sequence += 1;
+        edit.text.selection = range;
+        edit.text.backward = backward;
+        vm.edit(edit.clone())?;
+        assert_eq!(vm.eval::<String>("el.selectionDirection")?, direction);
+    }
+    assert_eq!(
+        vm.eval::<u32>("events.filter(e=>e[0]==='input').length")?,
+        1
+    );
+    assert!(vm.take_diagnostics().is_empty());
+    Ok(())
+}
+
 #[test]
 fn paste_default_and_multiline_selection_are_revision_safe() -> PortResult<()> {
     let (vm, mut edit) = fixture()?;
