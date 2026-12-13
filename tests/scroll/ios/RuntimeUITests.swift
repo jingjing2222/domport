@@ -35,6 +35,8 @@ import XCTest
         point(80, 470).press(forDuration: 0.03, thenDragTo: point(25, 390),
                              withVelocity: .fast, thenHoldForDuration: 0)
         waitFor("Panel")
+        point(235, 470).press(forDuration: 0.03, thenDragTo: point(291, 470),
+                              withVelocity: .fast, thenHoldForDuration: 0)
         drag(103, 54)
         point(195, 214).press(forDuration: 0.03, thenDragTo: point(140, 135),
                               withVelocity: .fast, thenHoldForDuration: 0)
