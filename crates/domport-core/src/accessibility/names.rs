@@ -67,12 +67,14 @@ impl Names {
     }
 
     pub fn content(&self, doc: &Document, root: NodeId, referenced: bool) -> PortResult<String> {
-        // Explicit aria-labelledby references may use hidden text. Descendant
-        // naming and labels otherwise exclude hidden and inert subtrees.
+        // Only a hidden IDREF root brings its hidden descendants into the
+        // alternative. Referencing a visible root preserves its exclusions.
+        let include_hidden =
+            referenced && (self.hidden.contains(&root) || self.invisible.contains(&root));
         let mut result = String::new();
         let mut stack = vec![root];
         while let Some(id) = stack.pop() {
-            if !referenced && self.hidden.contains(&id) {
+            if !include_hidden && self.hidden.contains(&id) {
                 continue;
             }
             let node = doc.node_ref(id)?;
@@ -84,7 +86,7 @@ impl Names {
             }
             // Visibility can be reset by descendants. Ignore the hidden
             // node's own label and text while continuing into its children.
-            if !referenced && self.invisible.contains(&id) {
+            if !include_hidden && self.invisible.contains(&id) {
                 stack.extend(node.children.iter().rev().copied());
                 continue;
             }

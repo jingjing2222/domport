@@ -253,3 +253,66 @@ fn visible_label_descendants_contribute_without_hidden_siblings() -> PortResult<
     assert_eq!(tree.entries[0].name, "Visible");
     Ok(())
 }
+
+#[test]
+fn explicit_references_follow_hidden_state_of_each_referenced_root() -> PortResult<()> {
+    let mut doc = document()?;
+    let mut tree = Tree::default();
+    let mut editors = Editors::default();
+    let body = doc.body()?;
+    let label = element(
+        &mut doc,
+        body,
+        "h2",
+        &[("id", "f"), ("aria-labelledby", "b")],
+    )?;
+    let a = doc.create_text("A")?;
+    doc.append_child(label, a)?;
+    let excluded = element(&mut doc, label, "span", &[("hidden", "")])?;
+    let x = doc.create_text("X")?;
+    doc.append_child(excluded, x)?;
+    let hidden = element(&mut doc, body, "span", &[("id", "h"), ("hidden", "")])?;
+    let nested = element(&mut doc, hidden, "span", &[("hidden", "")])?;
+    let b = doc.create_text("B")?;
+    doc.append_child(nested, b)?;
+    let duplicate = element(&mut doc, body, "span", &[("id", "h")])?;
+    let ignored = doc.create_text("duplicate")?;
+    doc.append_child(duplicate, ignored)?;
+    let button = element(
+        &mut doc,
+        body,
+        "button",
+        &[
+            ("id", "b"),
+            ("aria-label", "삭제"),
+            ("aria-labelledby", "b f h"),
+            ("aria-describedby", "f h"),
+        ],
+    )?;
+    let content = doc.create_text("×")?;
+    doc.append_child(button, content)?;
+    let mut check = |doc: &mut Document, name: &str, hint: &str| -> PortResult<()> {
+        flush(doc)?;
+        tree.snapshot(doc, &mut editors, Ok)?;
+        let entry = tree.entries.iter().find(|e| e.node == button).unwrap();
+        assert_eq!(entry.name, name);
+        assert_eq!(entry.hint, hint);
+        Ok(())
+    };
+    // A reference to f must not follow its own reference back to b.
+    // h is directly referenced while hidden, so its hidden child contributes.
+    check(&mut doc, "삭제 A B", "A B")?;
+    doc.set_attribute(hidden, "hidden", None)?;
+    check(&mut doc, "삭제 A", "A")?;
+    doc.set_style(label, "display", "none")?;
+    check(&mut doc, "삭제 A X", "A X")?;
+    doc.set_style(label, "display", "block")?;
+    doc.set_attribute(excluded, "hidden", None)?;
+    doc.set_attribute(excluded, "aria-hidden", Some("true"))?;
+    check(&mut doc, "삭제 A", "A")?;
+    doc.set_attribute(button, "aria-labelledby", Some("missing"))?;
+    check(&mut doc, "삭제", "A")?;
+    doc.set_attribute(button, "aria-label", None)?;
+    check(&mut doc, "×", "A")?;
+    Ok(())
+}
