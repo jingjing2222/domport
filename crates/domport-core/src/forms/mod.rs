@@ -117,12 +117,15 @@ fn default_value(doc: &Document, id: NodeId, config: Config) -> PortResult<Strin
 struct Control {
     config: Config,
     state: Snapshot,
+    // Forward and undirected selections have the same native endpoints.
+    // Keep the DOM distinction without changing the editor wire format.
+    directional: bool,
     dirty: bool,
     focused: bool,
     native: u64,
     // Most recent native snapshot before controlled JS effects. The next
     // input may already be queued before those effects reach the UI.
-    native_base: Option<(u64, Snapshot)>,
+    native_base: Option<(u64, Snapshot, bool)>,
     // Earliest command valid for this particular mounted editor.
     mounted: Option<(NodeId, u64)>,
     command: u64,
@@ -226,11 +229,13 @@ impl Editors {
         if !self.ensure(doc, id)? {
             return Err(PortError::Invalid);
         }
-        let state = &self.controls[&id].state;
+        let field = &self.controls[&id];
+        let state = &field.state;
         Ok(vec![
             state.selection.start,
             state.selection.end,
             u32::from(state.backward),
+            u32::from(field.directional),
         ])
     }
 
@@ -257,6 +262,7 @@ impl Editors {
             return Ok(());
         }
         let end = length(&value);
+        field.directional = false;
         field.state = Snapshot {
             value,
             selection: end..end,
@@ -271,17 +277,19 @@ impl Editors {
         id: NodeId,
         start: u32,
         end: u32,
-        backward: bool,
+        direction: &str,
     ) -> PortResult<()> {
         if !self.ensure(doc, id)? {
             return Err(PortError::Invalid);
         }
-        let state = &mut self.controls.get_mut(&id).unwrap().state;
+        let field = self.controls.get_mut(&id).unwrap();
+        let state = &mut field.state;
         if state.marked.is_some() {
             return Ok(());
         }
         let selection = snap(&state.value, start..end);
-        let backward = backward && !selection.is_empty();
+        let backward = direction == "backward" && !selection.is_empty();
+        field.directional = matches!(direction, "backward" | "forward");
         if selection == state.selection && state.backward == backward {
             return Ok(());
         }
@@ -307,7 +315,8 @@ impl Editors {
         }
         field
             .state
-            .replace(range, &sanitize(text, field.config.multiline), mode)?;
+            .replace_control(range, text, field.config.multiline, mode)?;
+        field.directional = false;
         field.dirty = true;
         self.publish(id)
     }
@@ -368,8 +377,8 @@ impl Editors {
         let stale = field
             .native_base
             .as_ref()
-            .filter(|(command, _)| event.based_on < field.command && event.based_on <= *command);
-        let old = stale.map_or(&field.state, |(_, state)| state);
+            .filter(|(command, _, _)| event.based_on < field.command && event.based_on <= *command);
+        let old = stale.map_or(&field.state, |(_, state, _)| state);
         let new = &event.text;
         let changed = old.value != new.value;
         if changed && field.config.read_only {
@@ -408,7 +417,8 @@ impl Editors {
         let previous = old.clone();
         // beforeinput and its data must describe the actual preceding native
         // contents, even when a controlled JS write was in flight.
-        if stale.is_some() {
+        if let Some((_, _, directional)) = stale {
+            field.directional = *directional;
             field.state = previous.clone();
         }
         field.pending_value = None;
@@ -446,6 +456,9 @@ impl Editors {
         }
         if allow {
             field.pending_value = None;
+            if step.changed || step.selection_changed {
+                field.directional = !step.edit.text.selection.is_empty();
+            }
             field.state = step.edit.text.clone();
             field.dirty |= step.changed;
         }
@@ -453,7 +466,7 @@ impl Editors {
         // will already have moved beyond its base and reject this rollback.
         self.publish(step.node)?;
         let field = self.controls.get_mut(&step.node).unwrap();
-        field.native_base = Some((field.command, field.state.clone()));
+        field.native_base = Some((field.command, field.state.clone(), field.directional));
         Ok(())
     }
 

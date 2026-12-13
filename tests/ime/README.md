@@ -7,6 +7,8 @@ node tests/ime/run.mjs --platform ios --stage integration --sha "$(git rev-parse
 node tests/ime/run.mjs --platform android --stage integration --sha "$(git rev-parse HEAD)" --out "$RESULTS/ime-android"
 ```
 
+Install the locked Playwright browsers with `pnpm exec playwright install --only-shell chromium webkit`. The embedded VM, Chromium and WebKit execute the same selection probes. Each lane verifies replacements, CRLF normalization, value reassignment and selection direction against the reviewed expectations in `assets/selection.json`. It saves the engine versions and observations alongside the native trace. The hosted tests also cancel a queued edit while a controlled update is in flight.
+
 Each app compares a plain OS control with a mounted control. UI taps change focus, then real UITextInput or InputConnection calls exercise composing text, selection, deletion, and a paste delivered by NSItemProvider or Android receive-content. The tests use synthetic content without altering the system clipboard. The same script runs inside both hosts. It exercises a controlled redraw during composition, a late update during rapid typing, a denied insertion, and a replacement inside a joined emoji. Native state remains authoritative until the active composition ends. A collapsed UTF-16 caret snaps downstream and nonempty replacements expand to whole graphemes, matching the W03 segmentation policy.
 
 The signed-off hardware check and W13 React rerun are separate. The two automated runs record them as unexecuted.
