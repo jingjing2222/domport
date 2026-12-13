@@ -45,10 +45,20 @@ public final class TextProbe extends Instrumentation {
                 throw new AssertionError("font registration or scope failure");
             Paint text = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
             text.setTextSize(19);
-            text.setTypeface(DomportWebFonts.face(41, "alias"));
+            if (!DomportWebFonts.install(41, "A, B", data)) throw new AssertionError("comma font");
+            Typeface alias = DomportWebFonts.face(41, "alias");
+            if (DomportText.registeredTypeface("Missing, Alias", 41) != alias ||
+                DomportText.registeredTypeface("Alias", 42) != null ||
+                DomportText.registeredTypeface("Missing, \"A, B\"", 41) != DomportWebFonts.face(41, "A, B") ||
+                DomportText.registeredTypeface("Arial, Alias", 41) != Typeface.SANS_SERIF ||
+                DomportText.registeredTypeface("monospace, Alias", 41) != Typeface.MONOSPACE)
+                throw new AssertionError("mounted font order");
+            text.setTypeface(alias);
             if (Math.abs(text.measureText("IIII") - 76) > .1) throw new AssertionError("wrong face");
             DomportWebFonts.release(41);
-            if (DomportWebFonts.face(41, "alias") != null) throw new AssertionError("stale font");
+            if (DomportWebFonts.face(41, "alias") != null ||
+                DomportText.registeredTypeface("Missing, Alias", 41) != null ||
+                Math.abs(text.measureText("IIII") - 76) > .1) throw new AssertionError("stale font");
             return "PASS Android web font 76px, malformed, isolation and release";
         }
         if (input.startsWith("reference-")) {

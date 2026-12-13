@@ -64,8 +64,9 @@ android)
     jar="$ANDROID_HOME/platforms/android-36/android.jar"
     source=platforms/android/text/src/main/kotlin/dev/domport/DomportText.java
     font=platforms/android/text/src/main/kotlin/dev/domport/DomportWebFonts.java
+    families=platforms/android/text/src/main/kotlin/dev/domport/CssFamilies.java
     shasum -a 256 "$source" "$font" platforms/android/text/src/main/cpp/domport_text_android.h
-    javac --release 17 -classpath "$jar" -d "$work/classes" "$source" "$font" tests/text/TextProbe.java
+    javac --release 17 -classpath "$jar" -d "$work/classes" "$source" "$font" "$families" tests/text/TextProbe.java
     tools="$ANDROID_HOME/build-tools/36.0.0"
     mkdir -p "$work/package/lib/$abi"
     "$tools/d8" --lib "$jar" --min-api 24 --output "$work/package" "$work/classes/dev/domport/"*.class
