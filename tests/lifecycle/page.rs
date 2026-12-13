@@ -2915,6 +2915,61 @@ fn frame_header<'a>(s: &'a Server, path: &str, name: &str) -> Option<&'a str> {
 }
 
 #[test]
+fn srcdoc_nested_frames_snapshot_their_containers_base_and_origin() -> PortResult<()> {
+    let mut f = Fixture::new("https://frame.test/path/owner#outer")?;
+    f.feed(r#"<!doctype html><base href="https://assets.test/a/"><body>
+      <iframe srcdoc="&lt;base href='b/'&gt;&lt;body&gt;&lt;iframe srcdoc='nested'&gt;&lt;/iframe&gt;"></iframe>"#, true)?;
+    f.drain()?;
+    let owner = f.page.vm()?;
+    assert_eq!(f.page.children.len(), 1);
+    let child = &f.page.children.values().next().unwrap().page;
+    let middle = child.vm()?;
+    assert_eq!(child.children.len(), 1);
+    let inner = child.children.values().next().unwrap().page.vm()?;
+    for vm in [&middle, &inner] {
+        assert_eq!(vm.eval::<String>("origin")?, "https://frame.test");
+        assert_eq!(vm.eval::<String>("location.href")?, "about:srcdoc");
+        assert_eq!(vm.eval::<String>("location.origin")?, "null");
+        assert_eq!(
+            vm.eval::<String>("document.baseURI")?,
+            "https://assets.test/a/b/"
+        );
+    }
+    owner.execute("document.querySelector('base').setAttribute('href','https://other.test/c/')")?;
+    f.drain()?;
+    assert_eq!(
+        owner.eval::<String>("document.baseURI")?,
+        "https://other.test/c/"
+    );
+    assert_eq!(
+        middle.eval::<String>("document.baseURI")?,
+        "https://assets.test/a/b/"
+    );
+    middle.execute("document.querySelector('base').remove()")?;
+    f.drain()?;
+    assert_eq!(
+        middle.eval::<String>("document.baseURI")?,
+        "https://assets.test/a/"
+    );
+    assert_eq!(
+        inner.eval::<String>("new Request('asset').url")?,
+        "https://assets.test/a/b/asset"
+    );
+    inner.execute("globalThis.hashes=[];addEventListener('hashchange', e=>hashes.push(e.oldURL,e.newURL));location.hash='one'")?;
+    f.drain()?;
+    assert_eq!(
+        inner.eval::<Vec<String>>("hashes")?,
+        ["about:srcdoc", "about:srcdoc#one"]
+    );
+    assert_eq!(
+        inner.eval::<String>("document.baseURI")?,
+        "https://assets.test/a/b/"
+    );
+    assert_eq!(f.page.graph.borrow().pending().load, 0);
+    Ok(())
+}
+
+#[test]
 fn srcdoc_inherits_resolution_without_changing_its_clients_origin() -> PortResult<()> {
     let mut server = Server::new();
     let base = server.url("/assets/").replace("127.0.0.1", "localhost");
