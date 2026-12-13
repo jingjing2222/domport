@@ -175,6 +175,9 @@ class RemoteControl(private val host: DomportView, private val runtime: NativeRu
                         val reply = JSONObject()
                         if (data != null) {
                             val snapshot = JSONObject(data.decodeToString())
+                            // Keep only the version numbers when a UI commit overtakes the read.
+                            reply.put("observedGeneration",snapshot.getLong("generation"))
+                            reply.put("observedRevision",snapshot.getLong("revision"))
                             if (snapshot.getLong("generation") == host.generation &&
                                 snapshot.getLong("revision") == host.revision) {
                                 reply.put("page",snapshot)

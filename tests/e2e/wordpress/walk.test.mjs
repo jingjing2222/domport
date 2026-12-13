@@ -176,6 +176,42 @@ test('a pending REST measurement retains only its private numeric progress after
   assert.equal(rows.at(-1).event,'failed')
 })
 
+test('logout diagnostics distinguish a rejected document from a matching presentation without storing private fields', t=>{
+  const out=mkdtempSync(join(tmpdir(),'domport-session-'))
+  t.after(()=>rmSync(out,{recursive:true,force:true}))
+  const site={key:'classic-blog'}
+  const trace=journal({out,sha:'a'.repeat(40)},site,{kind:'rn',platform:'android'},true)
+  const sample=trace.visit('live')
+  const secret='do-not-store'
+  const pending={generation:6,revision:2,observedGeneration:4,observedRevision:9,
+    elapsedMs:231.25,roundTripMs:70.5,request:secret,url:secret,
+    events:[{type:'present',generation:4},{type:'mount',generation:6,text:secret}]}
+  sample('inspect',pending,'logout')
+  const matched={...pending,observedGeneration:6,observedRevision:2,
+    page:{generation:6,revision:2,complete:true,nodes:{'#reader':{text:secret}}},
+    events:[...pending.events,{type:'present',generation:6,cookie:secret}]}
+  sample('inspect',matched,'logout')
+  for(const label of ['first-login','first-subscriber','second-login','second-subscriber','reload'])
+    sample('inspect',{...pending,observedGeneration:secret,observedRevision:secret,elapsedMs:secret},label)
+  assert.throws(()=>sample('inspect',pending,'step-2'))
+  assert.throws(()=>sample('inspect',pending,secret))
+  trace.finish(false)
+  const raw=readFileSync(join(out,'diagnostics',site.key,'android-rn','scripts.jsonl'),'utf8')
+  assert(!raw.includes(secret))
+  const rows=raw.trim().split('\n').map(line=>JSON.parse(line))
+  const polls=rows.filter(row=>row.event==='inspect').map(row=>row.probe)
+  assert.equal(polls.length,7)
+  assert.deepEqual(polls[0],{pending:'logout',hostGeneration:6,hostRevision:2,observedGeneration:4,
+    observedRevision:9,elapsedMs:231.25,roundTripMs:70.5,mounted:true,presented:false,matched:false})
+  assert.deepEqual(polls[1],{...polls[0],observedGeneration:6,observedRevision:2,presented:true,matched:true})
+  for (const poll of polls.slice(2)) {
+    assert.equal(poll.observedGeneration,null)
+    assert.equal(poll.observedRevision,null)
+    assert.equal(poll.elapsedMs,null)
+  }
+  assert.equal(rows.at(-1).event,'failed')
+})
+
 test('private diagnostics survive a failed pair without saving DOM or account data',async t=>{
   const out = mkdtempSync(join(tmpdir(),'domport-journal-'))
   t.after(()=>rmSync(out,{recursive:true,force:true}))

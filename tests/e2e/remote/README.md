@@ -55,6 +55,13 @@ be visible without scrolling, within the original launch deadline. Only
 the normal proof files count toward acceptance. A journal with a failed
 or interrupted visit is useful for diagnosis.
 
+During login, logout and reload the observer records the host and document
+generation and revision separately. A snapshot that loses a race with a
+new mount supplies only its version numbers. It cannot supply a frame.
+Each sample includes elapsed and round-trip times on the controller clock
+and identifies mount and presentation events for the current generation.
+The journal omits field values, paths, request bodies and response text.
+
 Before checking each pair, the harness writes a private traffic summary
 alongside the journal. Numeric labels connect gateway requests to resource
 events and local cache hits, including the logout and post-expiry pages.

@@ -38,13 +38,16 @@ export async function open(device,site,scripting,record = () => {}) {
   }
 
   async function read(label,selectors,accept = page => page.complete,config = {}) {
-    const deadline = performance.now() + (config.timeout ?? 25000)
+    const started = performance.now()
+    const deadline = started + (config.timeout ?? 25000)
     const fields = {selectors,traces:config.traces ?? false,class:config.class ?? false}
     let last
     do {
+      const sent = performance.now()
       const reply = await command('inspect',{query:fields})
+      const returned = performance.now()
       consume(reply)
-      config.inspect?.(reply)
+      config.inspect?.({...reply, elapsedMs:returned-started, roundTripMs:returned-sent})
       last = reply
       const page = reply.page
       if (page && page.revision > 0 && page.viewCount > 1 && accept(page)) {
