@@ -43,3 +43,32 @@ test('no cancelled, stale or automated capture is promoted', () => {
     assert.throws(() => verify({ ...raw, ...changed, reason: 'complete' }, expected, 'android'), { code: 'ERR_ASSERTION' })
   }
 })
+
+test('automatic Android input requires explicit device opt-in and stays outside release stages', async () => {
+  delete process.env.DOMPORT_PHYSICAL_RUN
+  const out = mkdtempSync(join(tmpdir(), 'interaction-automatic-'))
+  const request = { out, sha: 'd'.repeat(40), platform: 'android', stage: 'w13', mode: 'handset-auto' }
+  try {
+    await assert.rejects(interaction({ ...request, platform: 'ios' }), /limited to W13/)
+    await assert.rejects(interaction({ ...request, stage: 'candidate' }), /limited to W13/)
+    const cell = await interaction(request)
+    assert.equal(cell.status, 'UNEXECUTED')
+    const status = JSON.parse(readFileSync(join(out, cell.evidence)))
+    assert.equal(status.physicalObservation, 'NOT RUN')
+    assert.equal(status.automation, undefined)
+    assert.throws(() => readFileSync(join(out, 'interaction/proof.json')), { code: 'ENOENT' })
+  } finally { rmSync(out, { recursive: true, force: true }) }
+})
+
+test('automatic input rejects every human claim and the wrong device record', () => {
+  for (const mode of ['android-auto', 'handset-auto']) {
+    const expected = plan('b'.repeat(40), mode)
+    const raw = { ...expected, reason: 'automated', rows: [], build: 'unknown', model: 'unknown' }
+    for (const name of ['confirmed', 'perceived', 'execution-complete']) {
+      assert.throws(() => verify({ ...raw, rows: [{ name }] }, expected, 'android'), /operator confirmation/)
+    }
+    assert.throws(() => verify(raw, expected, 'android'), /unknown/)
+    assert.throws(() => verify({ ...raw, reason: 'complete' }, expected, 'android'), /automated/)
+    assert.throws(() => verify(raw, { ...expected, mode: 'physical' }, 'android'), /mode/)
+  }
+})

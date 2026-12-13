@@ -19,7 +19,8 @@ internal class Scrolling(val app: Interaction) : Choreographer.FrameCallback {
     val taps = JSONArray()
     fun start() {
         running = true
-        app.status.text = "Drag green once. Flick orange up, wait, tap orange twice, then tap blue. Finally flick the stripes up."
+        app.status.text = if (app.automatic != null) "Testing nested scroll and hit targets"
+            else "Drag green once. Flick orange up, wait, tap orange twice, then tap blue. Finally flick the stripes up."
         Choreographer.getInstance().postFrameCallback(this)
     }
     fun mounted() {

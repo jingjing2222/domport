@@ -15,7 +15,7 @@ function exec(tool, ...args) {
 }
 
 async function result(read) {
-  const deadline = performance.now() + 60000
+  const deadline = performance.now() + 75000
   while (performance.now() < deadline) {
     let bytes
     try { bytes = read() } catch {}
@@ -26,7 +26,7 @@ async function result(read) {
 }
 
 export async function rehearsal({ platform, plan, artifact, activity }) {
-  assert.equal(plan.mode, 'rehearsal')
+  assert(plan.mode === 'rehearsal' || (platform === 'android' && plan.mode === 'android-auto'))
   const pkg = applicationId(plan.appId)
   if (platform === 'android') {
     const serial = process.env.ANDROID_SERIAL

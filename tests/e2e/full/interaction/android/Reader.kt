@@ -20,6 +20,10 @@ internal class Reader(val app: Interaction) {
                 "com.google.android.marvin.talkback", "com.samsung.android.accessibility.talkback")
         }
     fun start(): Boolean {
+        if (app.automatic != null) {
+            app.status.text = "Testing accessibility actions"
+            return true
+        }
         app.status.text = "With TalkBack, find Your name, enter 7, activate Save reader and then Save again."
         return talkBack()
     }
@@ -36,12 +40,14 @@ internal class Reader(val app: Interaction) {
         val provider = host.accessibilityNodeProvider ?: return
         val rows = JSONArray()
         var button = -1
+        var editor = -1
         var seen = false
         for (id in host.accessibilityTraversal()) {
             val node = provider.createAccessibilityNodeInfo(id) ?: return
             val bounds = Rect().also { node.getBoundsInScreen(it) }
             val label = node.contentDescription?.toString()?.takeIf { it.isNotEmpty() } ?: node.text?.toString().orEmpty()
             if (label == stages[stage]) seen = true
+            if (label == "Your name") editor = id
             if (label == "Save reader" || label == "Save again") button = id
             val state = node.stateDescription?.toString()
             val role = when {
@@ -68,7 +74,8 @@ internal class Reader(val app: Interaction) {
             "same" to (button == original), "hasView" to (host.nativeView(5) != null),
             "focused" to (host.accessibilityFocusedNode ?: 0L), "revision" to host.revision))
         stage++
-        if (stage == 3) {
+        if (app.automatic != null) app.automatic.onReader(stage, editor, button)
+        else if (stage == 3) {
             app.status.text = "Confirm you used TalkBack to find the field, enter 7 and save twice."
             app.button("I used TalkBack") {
                 app.record("confirmed", data("service" to "TalkBack", "enabled" to talkBack()))

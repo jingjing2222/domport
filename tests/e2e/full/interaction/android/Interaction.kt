@@ -27,7 +27,8 @@ internal class Interaction(val activity: Activity, val host: DomportView, val st
     override val title = "Domport interaction"
     val runtime = NativeRuntime(71)
     val input = JSONObject(activity.assets.open("interaction.json").bufferedReader().use { it.readText() })
-    val practice = input.getString("mode") == "rehearsal"
+    val automatic = if (input.getString("mode") in setOf("android-auto", "handset-auto")) Automatic(this) else null
+    val practice = input.getString("mode") == "rehearsal" || automatic != null
     val scripts = input.getJSONObject("scripts")
     val rows = JSONArray()
     val baseline = EditText(activity).apply { setSingleLine(true); hint = "Native reference" }
@@ -45,6 +46,10 @@ internal class Interaction(val activity: Activity, val host: DomportView, val st
     override fun start() {
         check(input.getString("appId") == activity.packageName)
         check(input.getString("sha") == activity.getString(dev.domport.R.string.domport_build_sha))
+        if (automatic != null) {
+            host.keepScreenOn = true
+            host.postDelayed({ stop("automation-timeout") }, 60000)
+        }
         val parent = host.parent as LinearLayout
         val bar = LinearLayout(activity)
         for (item in listOf(action, alternate)) {
@@ -63,7 +68,12 @@ internal class Interaction(val activity: Activity, val host: DomportView, val st
         host.attach(runtime, AndroidExtensions(71, { host.generation }, menu) { null })
         host.onError = { stop("sdk") }
         host.onTap = { if (phase == "scroll") scrolling.taps.put(it.viewId) }
-        host.onScrollObservation = { if (phase == "scroll") scrolling.observe(it) }
+        host.onScrollObservation = {
+            if (phase == "scroll" && host.generation == expectedGeneration) {
+                scrolling.observe(it)
+                automatic?.onScroll(it)
+            }
+        }
         host.onEditorObservation = {
             if (host.generation == expectedGeneration && phase in listOf("plain", "react")) editors.observe(it)
         }
@@ -75,11 +85,15 @@ internal class Interaction(val activity: Activity, val host: DomportView, val st
                 "plain", "react" -> editors.mounted()
                 "scroll" -> scrolling.mounted()
                 "reader" -> reader.mounted()
-                "feedback" -> if (feedback == 2 && !answered) {
+                "feedback" -> if (feedback < 2) automatic?.onFeedback() else if (!answered) {
                     val text = (host.nativeView(2) as? Button)?.text.toString()
                     if (text.contains(" · ")) {
                         answered = true
                         record("haptic-result", data("statuses" to JSONArray(text.split(" · "))))
+                        if (automatic != null) {
+                            host.post { load("reader") }
+                            return@applied
+                        }
                         status.text = "Did you feel a vibration during the selection test?"
                         alternate.visibility = View.VISIBLE
                         alternate.text = "Did not feel"
@@ -109,7 +123,8 @@ internal class Interaction(val activity: Activity, val host: DomportView, val st
             "scroll" -> scrolling.start()
             "reader" -> if (!reader.start()) return stop("reader-unavailable")
             "feedback" -> {
-                status.text = "Tap Check extensions once, then report whether you felt a vibration."
+                status.text = if (automatic != null) "Testing haptic API calls"
+                    else "Tap Check extensions once, then report whether you felt a vibration."
                 runtime.loadTrustedExtensionScript(bytes, scripts.getString("requirements").encodeToByteArray(),
                     TrustedExtensionHost("test.app", "https://example.test", "test-account",
                         listOf(RegisteredExtension(ExtensionOperation.SELECTION, ExtensionAccess.ALLOWED))))
@@ -139,7 +154,7 @@ internal class Interaction(val activity: Activity, val host: DomportView, val st
         action.visibility = View.GONE
         alternate.visibility = View.GONE
         baseline.visibility = View.GONE
-        status.text = if (reason == "complete" || reason == "rehearsal") "Recorded" else "Stopped " + reason
+        status.text = if (reason in setOf("complete", "rehearsal", "automated")) "Recorded" else "Stopped " + reason
         val output = data("sha" to input.getString("sha"), "mode" to input.getString("mode"),
             "appId" to activity.packageName, "nonce" to input.getString("nonce"), "digest" to input.getString("digest"),
             "build" to Build.FINGERPRINT, "model" to Build.MODEL, "reason" to reason, "rows" to rows)

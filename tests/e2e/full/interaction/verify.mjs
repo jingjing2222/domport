@@ -100,7 +100,7 @@ function verifyScroll(rows) {
   assert(end && end.sequence === done?.sequence && Math.abs(end.y - stats.finalPosition) < 1)
 }
 
-function verifyReader(rows, platform) {
+function verifyReader(rows, platform, human) {
   const history = by(rows, 'hierarchy').map(r => r.data)
   assert.deepEqual(history.map(s => s.stage), [0, 1, 2])
   const names = ['Reader list', 'Your name', 'Save reader', 'Unavailable', 'Reminders',
@@ -110,7 +110,8 @@ function verifyReader(rows, platform) {
     if (index) {
       names[2] = 'Save again'
       names[7] = index === 1 ? 'Saved 7' : 'Updated 2 7'
-      assert(state.revision > history[index - 1].revision && state.screenReader)
+      assert(state.revision > history[index - 1].revision)
+      if (human) assert.equal(state.screenReader, true)
       assert.equal(state.focused, 5)
       assert(state.nodes[1].value7)
     }
@@ -124,13 +125,14 @@ function verifyReader(rows, platform) {
       n.frame[2] > 0 && n.frame[3] > 0))
   }
   const actions = by(rows, 'access').map(r => r.data).filter(e => e.operation === 'action')
-  assert(actions.length >= 3 && actions.every(e => e.screenReader))
+  assert(actions.length >= 3)
+  if (human) assert(actions.every(e => e.screenReader))
   assert(actions.some(e => e.node === 4 && e.action === 2))
   assert.equal(actions.filter(e => e.node === 5 && e.action === 1).length, 2)
-  assert.deepEqual(one(by(rows, 'confirmed')), { service: platform === 'ios' ? 'VoiceOver' : 'TalkBack', enabled: true })
+  if (human) assert.deepEqual(one(by(rows, 'confirmed')), { service: platform === 'ios' ? 'VoiceOver' : 'TalkBack', enabled: true })
 }
 
-function verifyHaptics(rows, platform) {
+function verifyHaptics(rows, platform, human) {
   const calls = by(rows, 'haptic')
   assert.equal(calls.length, 2)
   const { statuses } = one(by(rows, 'haptic-result'))
@@ -151,6 +153,7 @@ function verifyHaptics(rows, platform) {
     }
   }
   if (platform === 'ios') assert.notEqual(calls[0].data.request, calls[1].data.request)
+  if (!human) return
   const answer = one(by(rows, 'perceived'))
   assert.equal(typeof answer.felt, 'boolean')
   assert(BigInt(by(rows, 'perceived')[0].ns) > BigInt(calls.at(-1).ns))
@@ -159,9 +162,21 @@ function verifyHaptics(rows, platform) {
 export function verify(raw, plan, platform) {
   for (const key of ['appId', 'sha', 'mode', 'nonce', 'digest']) assert.equal(raw[key], plan[key], key)
   assert.equal(plan.digest, sha256(JSON.stringify(plan.scripts)))
-  assert(['physical','rehearsal'].includes(raw.mode))
-  assert.equal(raw.reason, raw.mode === 'physical' ? 'complete' : 'rehearsal')
+  const automated = raw.mode === 'handset-auto' || raw.mode === 'android-auto'
+  assert(['physical','rehearsal'].includes(raw.mode) || (automated && platform === 'android'))
+  const human = raw.mode === 'physical'
+  assert.equal(raw.reason, human ? 'complete' : (automated ? 'automated' : 'rehearsal'))
   const { rows } = raw
+  if (!human) {
+    assert(!rows.some(row => ['execution-complete', 'confirmed', 'perceived'].includes(row.name)),
+      'Automated captures cannot include operator confirmation')
+  }
+  if (automated) {
+    const pin = runners.android
+    assert.equal(raw.build, raw.mode === 'android-auto' ? pin.avdImages[0].fingerprint : pin.physical.fingerprint)
+    if (raw.mode === 'handset-auto') assert.equal(raw.model, pin.physical.model)
+    assert.deepEqual([...new Set(rows.map(row => row.phase))], order, 'Missing automated interaction phase')
+  }
   assert.equal(rows[0].name, 'execution-start')
   assert.equal(one(by(rows, 'execution-start')).mode, raw.mode)
   for (const [i, row] of rows.entries()) {
@@ -179,12 +194,14 @@ export function verify(raw, plan, platform) {
     assert.equal(by(rows, 'execution-complete').length, 0)
     return
   }
-  const pin = runners[platform].physical
-  if (platform === 'ios') assert(raw.simulated === false && raw.build.includes(pin.build))
-  else assert(raw.model === pin.model && raw.build === pin.fingerprint)
-  assert.equal(rows.at(-1).name, 'execution-complete')
-  assert.equal(one(by(rows, 'execution-complete')).exit, 0)
+  if (human) {
+    const pin = runners[platform].physical
+    if (platform === 'ios') assert(raw.simulated === false && raw.build.includes(pin.build))
+    else assert(raw.model === pin.model && raw.build === pin.fingerprint)
+    assert.equal(rows.at(-1).name, 'execution-complete')
+    assert.equal(one(by(rows, 'execution-complete')).exit, 0)
+  }
   verifyScroll(rows)
-  verifyReader(rows, platform)
-  verifyHaptics(rows, platform)
+  verifyReader(rows, platform, human)
+  verifyHaptics(rows, platform, human)
 }

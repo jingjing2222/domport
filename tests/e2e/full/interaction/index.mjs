@@ -6,6 +6,7 @@ import { isAbsolute, join } from 'node:path'
 import { artifact, fullStages, matrix, validateProof } from '../../../harness/evidence.mjs'
 import { inspectDevice, withPhysicalApp } from '../devices/index.mjs'
 import { Unavailable } from '../devices/identity.mjs'
+import { launcherFocused } from '../../../bench-startup/android/control.mjs'
 import { fixtures, plan, root, sha256 } from './assets.mjs'
 import { build } from './build.mjs'
 import { rehearsal } from './rehearsal.mjs'
@@ -109,12 +110,25 @@ function proof(context, inputs, identity, binary, raw) {
   return { status: 'PASS', sha, evidence: save('proof.json', value).path }
 }
 
+function checkHome() {
+  try {
+    const shell = (...args) => execFileSync('adb', ['-s', process.env.DOMPORT_ANDROID_DEVICE, 'shell', ...args],
+      { timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8' })
+    const home = shell('cmd', 'package', 'resolve-activity', '--brief', '-a', 'android.intent.action.MAIN',
+      '-c', 'android.intent.category.HOME')
+    if (launcherFocused(shell('dumpsys', 'window', 'displays'), home)) return
+  } catch {}
+  throw new Unavailable('Android home screen unavailable for automatic interaction')
+}
+
 // This entry returns exactly one primary matrix cell. Verification of the
 // native capture precedes the generic evidence checks and file hashing.
 export async function interaction(context) {
   const { out, sha, stage, platform, mode = 'physical' } = context
   assert(isAbsolute(out) && matrix.platforms.includes(platform) && fullStages.includes(stage))
-  assert(['physical', 'rehearsal', 'compile'].includes(mode))
+  const automated = mode === 'handset-auto' || mode === 'android-auto'
+  assert(['physical', 'rehearsal', 'compile'].includes(mode) ||
+    (automated && platform === 'android' && stage === 'w13'), 'Automatic Android interaction is limited to W13')
   mkdirSync(out, { recursive: true })
   mkdirSync(join(out, 'interaction'))
   const work = mkdtempSync(join(tmpdir(), 'domport-interaction-'))
@@ -124,15 +138,38 @@ export async function interaction(context) {
     return { status, sha, reason, evidence: file.path }
   }
   try {
-    if (mode === 'physical') {
+    if (mode === 'physical' || mode === 'handset-auto') {
       const available = inspectDevice(platform)
       if (!available.available) return result('UNEXECUTED', available.reason)
       clean(sha)
+      if (mode === 'handset-auto') checkHome()
     }
+    if (mode === 'android-auto') clean(sha)
     const inputs = plan(sha, mode)
     const built = build({ platform, plan: inputs, work, simulator: mode === 'rehearsal', unsigned: mode === 'compile' })
     const { binary } = built
     if (mode === 'compile') return result('UNEXECUTED', 'Build only', { binary })
+    if (automated) {
+      const raw = mode === 'android-auto' ? await rehearsal({ platform, plan: inputs, ...built }) :
+        await withPhysicalApp({ platform, sha, ...built, appId: inputs.appId }, async session => {
+          clean(sha)
+          checkHome()
+          await session.launch()
+          return JSON.parse(await session.read('files/interaction.json', { timeoutMs: 75000 }))
+        })
+      clean(sha)
+      const native = report(out, 'automated.json', raw)
+      try {
+        verify(raw, inputs, platform)
+      } catch {
+        return result('FAIL', 'Automatic Android interaction assertions failed', {
+          binary, automation: { status: 'FAIL', native }
+        })
+      }
+      return result('UNEXECUTED', 'Automation cannot confirm keyboard use, felt feedback or TalkBack use', {
+        binary, automation: { status: 'PASS', native }
+      })
+    }
     if (mode === 'rehearsal') {
       const raw = await rehearsal({ platform, plan: inputs, ...built })
       verify(raw, inputs, platform)

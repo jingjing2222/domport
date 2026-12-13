@@ -53,3 +53,22 @@ complete physical result validated for all eight criteria returns exit 0.
 ```sh
 node --test tests/e2e/full/devices/*.test.mjs tests/e2e/full/interaction/*.test.mjs
 ```
+
+## Android automatic checks
+
+With a clean W13 checkout use `--mode android-auto` on the pinned emulator.
+For the pinned Android handset, select the physical runner as in the hardware
+setup, leave the launcher in front and use `--mode handset-auto`. Both modes
+run only in W13. They never turn on an accessibility service or select an IME.
+
+The app drives its own InputConnection, nested scroll views, transformed
+targets, haptic extension and accessibility node provider. Touch events
+are dispatched within the test app. Two calls may generate brief physical
+feedback. There is no system input injection or operator confirmation.
+The temporary app is removed at the end.
+
+Read `interaction/status.json` and `interaction/automated.json`. A successful
+diagnostic has `automation.status` equal to `PASS`. The primary result remains
+`UNEXECUTED` with exit code 2. An assertion failure exits with code 1. Attribution
+to a real keyboard, perceived haptics and screen reader use needs the full
+operator review above.

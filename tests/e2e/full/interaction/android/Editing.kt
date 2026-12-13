@@ -80,7 +80,7 @@ internal class Editing(val app: Interaction) {
                 (2L..18L).any { host.nativeView(it) === active }, "other" to other?.isFocused))
             host.post {
                 if (app.phase == "plain") app.load("react")
-                else if (app.practice) app.stop("rehearsal")
+                else if (app.practice && app.automatic == null) app.stop("rehearsal")
                 else app.load("scroll")
             }
         }
@@ -88,12 +88,14 @@ internal class Editing(val app: Interaction) {
     private fun prompt(field: EditText) {
         if (app.closed) return
         val target = if (field === reference) "native reference" else app.phase + " blue field"
-        app.status.text = "Tap " + target + ". Type ㄱ ㅏ ㄱ ㅏ on the Korean keyboard, then tap Check."
         locked = false
-        app.button("Check 가가") {
-            if (field.isFocused && field.text.toString() == "가가") begin(field)
-        }
-        if (app.practice) {
+        if (!app.practice) {
+            app.status.text = "Tap " + target + ". Type ㄱ ㅏ ㄱ ㅏ on the Korean keyboard, then tap Check."
+            app.button("Check 가가") {
+                if (field.isFocused && field.text.toString() == "가가") begin(field)
+            }
+        } else {
+            app.status.text = "Testing composition in the " + target
             // The virtual editor may be registered after onApplied. Wait for
             // that registration before sending the one accessibility action.
             fun request(remaining: Int) {
