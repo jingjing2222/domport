@@ -6,10 +6,15 @@ document.addEventListener('readystatechange',()=>mark(document.readyState))
 document.addEventListener('DOMContentLoaded',()=>mark('DCL'))
 addEventListener('load',()=>mark('load'))
 addEventListener('error',e=>mark('error:'+e.target.id),true)
+document.addEventListener('load',e=>{
+  if(e.target.id==='inline-module') mark('forbidden-inline-load')
+  if(e.target.id==='external-module') mark('external-load')
+},true)
 mark(document.readyState)
 </script>
 <script defer src="a.js"></script>
-<script type="module" src="between.mjs"></script>
+<script type="module" id="inline-module">mark('inline-module')</script>
+<script type="module" id="external-module" src="between.mjs"></script>
 <script defer src="b.js"></script>
 <script defer>mark('config')</script>
 <link rel="stylesheet" href="held.css">
@@ -36,7 +41,12 @@ for (const src of ['first.js','last.js','natural.js']) {
   if(src!=='natural.js') el.async=false
   mark('insert:'+src+':'+el.async)
   el.src=src
+  if(src==='natural.js') {
+    el.token='present'
+    el.onload=function(e){mark('detached:'+this.token+':'+this.isConnected+':'+(e.target===this))}
+  }
   host.appendChild(el)
+  if(src==='natural.js') el.remove()
 }
 </script>
 </body></html>
