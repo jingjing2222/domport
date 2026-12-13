@@ -28,6 +28,7 @@ function App({ inputJSON }) {
       <DomportView ref={document} testID="document" style={{ flex: 1 }}
         source={source} reloadKey={String(revision)}
         onFirstMount={event => setStatus('Mounted ' + event.generation)}
+        onFirstContentPresented={event => setStatus('Presented ' + event.generation)}
         onDisposed={() => setStatus('Closed')}
         onError={event => setStatus('Error ' + event.code)}/>
     </View>
