@@ -425,15 +425,22 @@ impl Exchange {
                 .static_asset(&self.url, &self.r)
                 .map_err(|_| "unsigned or missing asset")?
         {
+            let connection =
+                transport::local(lease.clone(), file, c.policy.budget()).map_err(|error| {
+                    match error {
+                        PortError::Quota => "response quota",
+                        _ => "local read",
+                    }
+                })?;
             if self.r.destination == "iframe" {
                 self.frame = Some(Box::new(super::FrameSource {
                     parent: c.policy.id(),
                     url: self.url.clone(),
-                    lease: lease.clone(),
+                    lease,
                 }));
             }
             self.from_cache = true;
-            self.connection = Some(transport::local(lease, file).map_err(|_| "local read")?);
+            self.connection = Some(connection);
             return Ok(());
         }
         self.worker = c

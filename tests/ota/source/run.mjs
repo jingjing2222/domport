@@ -31,7 +31,8 @@ let status='FAIL',evidence='failure.log'
 try {
   run('cargo',['test','--locked','-p','domport-runtime','--test','app-source','--','--nocapture'],'parity.log')
   const log=read('parity.log').toString()
-  for(const match of ['bundled entry and ordered lifecycle','exact lease, dynamic GET and POST',
+  for(const match of ['signed buffer quota before verification and subsequent recovery',
+    'bundled entry and ordered lifecycle','exact lease, dynamic GET and POST',
     'pinned nested document and child without grants','dynamic inline frame uses its inherited base without a package lease',
     'child GET form and its response use the network at a signed URL',
     'ordinary URL DOM and script parity',
