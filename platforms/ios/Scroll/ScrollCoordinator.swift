@@ -55,9 +55,7 @@ import UIKit
 
     override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
         if gesture === panGestureRecognizer {
-            var velocity = panGestureRecognizer.velocity(in: self)
-            if velocity == .zero { velocity = panGestureRecognizer.translation(in: self) }
-            guard let permission = coordinator?.owner(of: velocity), permission.view == node,
+            guard let permission = coordinator?.owner(of: panGestureRecognizer), permission.view == node,
                   super.gestureRecognizerShouldBegin(gesture) else { return false }
             pan = permission.constraint
             return true
@@ -199,25 +197,28 @@ import UIKit
 
     /// Intersect touch-action up to the first scrolling element. At a boundary
     /// allow the nearest ancestor with room to handle the same initial pan.
-    func owner(of velocity: CGPoint) -> (view: UInt64, constraint: PanConstraint)? {
+    func owner(of recognizer: UIPanGestureRecognizer) -> (view: UInt64, constraint: PanConstraint)? {
         guard let host, let plan, let target = gesture.initial else { return nil }
-        let horizontal = abs(velocity.x) > abs(velocity.y)
-        let delta = horizontal ? velocity.x : velocity.y
-        let direction: UInt32 = horizontal ? (delta < 0 ? 1 : 2) : (delta < 0 ? 4 : 8)
-        var action: UInt32 = 31
+        let useTranslation = recognizer.velocity(in: host) == .zero
+        var intent = PanIntent()
         var cursor: UInt64? = target
         var reachedScroller = false
         while let id = cursor {
             defer { cursor = host.inputParent(id) }
             guard let row = plan.rows[id] else { continue }
-            if !reachedScroller { action &= row.action }
-            guard action & direction != 0 else { return nil }
+            guard let element = host.mountedView(id: id) else { return nil }
+            let local = useTranslation ? recognizer.translation(in: element) : recognizer.velocity(in: element)
+            if !reachedScroller && !intent.permit(action: row.action, local: local) { return nil }
             guard row.scrolls, let scroller = scrolls[id] else { continue }
             reachedScroller = true
+            let horizontal = abs(local.x) > abs(local.y)
+            let delta = horizontal ? local.x : local.y
+            guard delta.isFinite, delta != 0 else { return nil }
             let max = horizontal ? row.maxX : row.maxY
             let position = horizontal ? scroller.contentOffset.x : scroller.contentOffset.y
             if row.flags & (horizontal ? 4 : 8) != 0 && (delta < 0 ? position < max : position > 0) {
-                return (id, PanConstraint(action: action, flags: row.flags, anchor: scroller.contentOffset))
+                return (id, PanConstraint(action: intent.axes(horizontal: horizontal),
+                                          flags: row.flags, anchor: scroller.contentOffset))
             }
             if row.flags & (horizontal ? 512 : 1024) != 0 { return nil }
         }
