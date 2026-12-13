@@ -146,7 +146,7 @@ impl Vm<Document> {
                     target,
                     root,
                     finished,
-                    self.event_timestamp_ms(position.monotonic_ns),
+                    owner.event_timestamp_ms(position.monotonic_ns),
                 ),
             )
         })?;
