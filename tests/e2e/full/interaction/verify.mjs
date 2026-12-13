@@ -25,6 +25,24 @@ export function verifyReplacementEvents(events) {
     'A keyboard replacement must not report marked text')
 }
 
+export function verifyAndroidFocus(rows) {
+  const ready = by(rows, 'editor-ready')
+  assert.deepEqual(ready.map(r => [r.phase, r.data.target]),
+    [['plain', 'baseline'], ['plain', 'document'], ['react', 'document']])
+  for (const [i, start] of ready.entries()) {
+    const { data } = start
+    assert.equal(data.focused, true)
+    assert(Number.isSafeInteger(data.waitMs) && data.waitMs >= 0)
+    assert.equal(data.value, 0)
+    assert.deepEqual(data.marked, [-1, -1])
+    assert.deepEqual(data.selection, [0, 0])
+    const typed = rows.filter(row => row.name === 'keyboard' && row.phase === start.phase &&
+      row.data.target === data.target)
+    assert(typed.length > 0 && rows.indexOf(start) < rows.indexOf(typed[0]))
+    if (ready[i + 1]) assert(rows.indexOf(typed.at(-1)) < rows.indexOf(ready[i + 1]))
+  }
+}
+
 function verifyEditors(rows, mode) {
   const softwareKeys = mode === 'simulator-keyboard'
   const baseline = target(by(rows, 'mutation'), 'baseline').map(row => row.data)
@@ -274,6 +292,8 @@ export function verify(raw, plan, platform) {
       assert(Number(row.generation) >= Number(rows[i - 1].generation))
     }
   }
+  if (platform === 'android' && !human) verifyAndroidFocus(rows)
+  else assert.equal(by(rows, 'editor-ready').length, 0)
   verifyEditors(rows, raw.mode)
   if (raw.mode === 'rehearsal' || keyboard) {
     assert(rows.every(row => ['plain', 'react'].includes(row.phase)))

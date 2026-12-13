@@ -7,7 +7,7 @@ import { runners } from '../../../harness/evidence.mjs'
 import { fixtures, plan, source, sha256 } from './assets.mjs'
 import { checkFocus, emulatorSerial, verifyGboard, verifyGboardEvents, verifyGboardSteps } from './gboard.mjs'
 import { interaction } from './index.mjs'
-import { verify, verifyKeyboard, verifyReplacementEvents, verifySimulator } from './verify.mjs'
+import { verify, verifyAndroidFocus, verifyKeyboard, verifyReplacementEvents, verifySimulator } from './verify.mjs'
 
 test('staged fixtures include the unmodified haptic entry and linked React renderer', () => {
   const files = fixtures()
@@ -248,5 +248,24 @@ test('Gboard delivers four trusted DOM edits before ending composition', () => {
     const records = structuredClone(events)
     edit(records)
     assert.throws(() => verifyGboardEvents(records), { code: 'ERR_ASSERTION' })
+  }
+})
+
+test('Android input waits for actual editor focus across a slow React mount', () => {
+  const rows = [['plain','baseline'], ['plain','document'], ['react','document']].flatMap(([phase, target]) => [
+    { phase, name: 'editor-ready', data: { target, focused: true, waitMs: phase === 'react' ? 625 : 0,
+      value: 0, marked: [-1,-1], selection: [0,0] } },
+    { phase, name: 'keyboard', data: { target, value: 1 } }
+  ])
+  verifyAndroidFocus(rows)
+  for (const change of [
+    x => { x[4].data.focused = false }, x => { x[2].data.value = 1 }, x => x.splice(4,1),
+    x => { x[0].data.waitMs = -1 }, x => { x[2].data.marked = [0,1] },
+    x => { x[4].data.selection = [0,1] }, x => x.reverse(), x => x.splice(2,0,x.pop()),
+    x => x.splice(2,0,{...x[4]})
+  ]) {
+    const altered = structuredClone(rows)
+    change(altered)
+    assert.throws(() => verifyAndroidFocus(altered), { code: 'ERR_ASSERTION' })
   }
 })

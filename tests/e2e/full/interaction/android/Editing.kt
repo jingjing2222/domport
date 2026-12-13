@@ -105,8 +105,7 @@ internal class Editing(val app: Interaction) {
             fun request(remaining: Int) {
                 if (app.closed || locked) return
                 if (field === reference && field.requestFocus() || field !== reference && activate(0)) {
-                    if (app.keyboard) awaitKeys(field, 0)
-                    else host.postDelayed({ exercise(field, 0) }, 250)
+                    awaitFocus(field, System.nanoTime())
                 } else if (remaining > 0) {
                     host.postDelayed({ request(remaining - 1) }, 25)
                 } else app.stop("focus")
@@ -122,6 +121,23 @@ internal class Editing(val app: Interaction) {
             try { node.className == "android.widget.EditText" } finally { node.recycle() }
         }
         return editors.size == 2 && provider.performAction(editors[index], AccessibilityNodeInfo.ACTION_CLICK, null)
+    }
+    // ACTION_CLICK acknowledges dispatch. Focus is published by a later
+    // document turn, which can be slower than a fixed startup delay. Never
+    // repeat the action or the first composing edit while waiting for it.
+    private fun awaitFocus(field: EditText, start: Long) {
+        if (app.closed || locked) return
+        val elapsed = (System.nanoTime() - start) / 1_000_000
+        val focused = field.isFocused && field.hasWindowFocus() && field.isAttachedToWindow && field.isEnabled
+        if (!focused) {
+            if (elapsed >= 10000) return app.stop("focus-timeout")
+            host.postDelayed({ awaitFocus(field, start) }, 20)
+            return
+        }
+        app.record("editor-ready", state(field)
+            .put("target", if (field === reference) "baseline" else "document")
+            .put("focused", focused).put("waitMs", elapsed))
+        if (app.keyboard) awaitKeys(field, 0) else exercise(field, 0)
     }
     // Only the external driver taps the four Korean keys. A ready receipt is
     // published after the editor, Gboard and the requested subtype agree.
