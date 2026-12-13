@@ -420,6 +420,78 @@ fn replacement_from_a_timer_after_load_invalidates_old_input_and_ack() -> PortRe
 }
 
 #[test]
+fn iframe_css_content_box_overrides_html_hints_and_moves_the_embedded_origin() -> PortResult<()> {
+    let mut f = Fixture::new(URL)?;
+    f.feed(r#"<!doctype html><body style="margin:0">
+      <iframe width=300 height=200 style="display:block;box-sizing:border-box;width:50%;height:108px;padding:6px 8px;border:2px solid;transform:scale(1.5);transform-origin:0 0"
+       srcdoc="&lt;body style='margin:0'&gt;&lt;button&gt;hit&lt;/button&gt;"></iframe>"#, true)?;
+    let batch = f.commit()?;
+    let child = f.page.children.values().next().unwrap().page.vm()?;
+    assert_eq!(
+        child.eval::<String>("[innerWidth,innerHeight,devicePixelRatio].join(':')")?,
+        "160:92:2"
+    );
+    let embedded = batch
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            MountOp::Create { id, initial, .. }
+                if *id > 1u64 << 33
+                    && initial
+                        .frame
+                        .as_ref()
+                        .is_some_and(|f| f.width == 160. && f.height == 92.) =>
+            {
+                initial.frame.as_ref()
+            }
+            _ => None,
+        })
+        .expect("iframe content viewport");
+    assert_eq!([embedded.x, embedded.y], [10., 8.]);
+    child.execute("const seen=[];addEventListener('resize',()=>seen.push(innerWidth));document.querySelector('button').onclick=e=>seen.push(e.clientX,e.clientY)")?;
+    let mut tap = click(&batch, view(&batch, "hit"));
+    tap.x = 24.;
+    tap.y = 18.;
+    f.page.click(tap)?;
+    assert_eq!(child.eval::<Vec<i32>>("seen.slice()")?, [6, 4]);
+    f.page.resize(Viewport {
+        width: 480.,
+        ..VIEW
+    })?;
+    f.commit()?;
+    assert_eq!(child.eval::<Vec<i32>>("seen.slice()")?, [6, 4, 220]);
+    assert_eq!(child.eval::<i32>("innerWidth")?, 220);
+    assert!(f.render()?.is_none());
+    assert_eq!(child.eval::<i32>("seen.length")?, 3);
+    Ok(())
+}
+
+#[test]
+fn iframe_html_hints_size_the_owner_and_default_only_unspecified_dimensions() -> PortResult<()> {
+    for (hint, width, height) in [
+        ("", 300, 150),
+        ("width=123 height=47", 123, 47),
+        ("width=130 height=64 style='height:91px;border:0'", 130, 91),
+    ] {
+        let mut f = Fixture::new(URL)?;
+        f.feed(
+            &format!(
+                r#"<!doctype html><body style="margin:0"><iframe {hint} srcdoc="hello"></iframe>"#
+            ),
+            true,
+        )?;
+        f.commit()?;
+        let child = f.page.children.values().next().unwrap().page.vm()?;
+        assert_eq!(
+            child.eval::<Vec<i32>>("[innerWidth,innerHeight]")?,
+            [width, height]
+        );
+        assert_eq!(f.page.vm()?.eval::<Vec<i32>>("(()=>{const r=document.querySelector('iframe').getBoundingClientRect();return [r.width,r.height]})()")?,[width,height]);
+    }
+    Ok(())
+}
+
+#[test]
 fn embedded_native_contacts_use_the_child_viewport_and_stop_at_its_boundary() -> PortResult<()> {
     use domport_core::pointer::{Device, Phase, Sample};
     let mut f = Fixture::new(URL)?;
