@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { checkNavigation } from '../remote/surface.mjs'
 import { verifyRecording } from './recordings.mjs'
 import { checkSecrets } from '../../sites/wordpress/verify.mjs'
 
@@ -108,6 +109,7 @@ export function verifyWalk(observation,site,scripting) {
   const {frames,events} = observation
   assert.deepEqual(frames.map(f => f.label),labels[Number(scripting)])
   assert(!events.some(e => e.type === 'error'))
+  events.forEach(checkNavigation)
   for (const f of frames) {
     const p = f.page
     assert.equal(p.address.origin,site.origin)
