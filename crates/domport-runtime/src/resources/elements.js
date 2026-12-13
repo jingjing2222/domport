@@ -1,7 +1,15 @@
 (function installResourceElements(port, dom) {
   'use strict'
   if (!port.imageChanged) return
-  const { id, specialize } = dom
+  const { id, specialize, wrap } = dom
+  // A detached image preloader may be the only owner of its listeners.
+  // The trusted dispatch path owns the target before dropping this edge.
+  const loading = new Map()
+  dom.settleImage = handle => loading.delete(handle)
+  dom.collectImages = () => {
+    const retired = port.takeRetiredImages()
+    if (retired) for (const handle of retired) loading.delete(handle)
+  }
   class HTMLImageElement extends HTMLElement {
     get currentSrc() { return port.currentImage(id(this)) }
     get naturalWidth() { return port.imageDimension(id(this), true) }
@@ -59,7 +67,10 @@
     port[method] = (...args) => {
       const result = write(...args)
       const name = method === 'setAttribute' ? args[1] : (!args[1] ? args[2] : '')
-      if (['src','srcset','sizes'].includes(name) && port.name(args[0]) === 'img') port.imageChanged(args[0])
+      if (['src','srcset','sizes'].includes(name) && port.name(args[0]) === 'img') {
+        const handle = args[0]
+        if (port.imageChanged(handle)) loading.set(handle, wrap(handle))
+      }
       return result
     }
   }

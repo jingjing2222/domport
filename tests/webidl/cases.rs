@@ -179,6 +179,33 @@ pub fn events() -> PortResult<()> {
 #[cfg_attr(test, test)]
 pub fn mutations() -> PortResult<()> {
     let vm = page()?;
+    vm.execute(
+        r#"
+      const cssTrace = (() => {
+        const element = document.createElement('div')
+        const delivered = []
+        const observer = new MutationObserver(records => {
+          for (const record of records) {
+            if (record.type !== 'attributes' || record.target !== element ||
+                record.attributeName !== 'style' || record.oldValue !== null) {
+              throw Error('unexpected cssText mutation')
+            }
+            delivered.push('style')
+          }
+        })
+        observer.observe(element, { attributeFilter: ['style'], attributeOldValue: true })
+        Promise.resolve().then(() => delivered.push('before'))
+        element.style.cssText = 'color: red'
+        Promise.resolve().then(() => delivered.push('after'))
+        return delivered
+      })()
+    "#,
+    )?;
+    assert_eq!(
+        vm.eval::<String>("cssTrace.join('|')")?,
+        "before|style|after"
+    );
+    assert!(vm.take_diagnostics().is_empty());
     vm.execute(r#"
       const p = document.body.appendChild(document.createElement('p'))
       const t = p.appendChild(document.createTextNode('a'))
@@ -715,4 +742,143 @@ pub fn framework() -> PortResult<()> {
         );
         Ok(())
     })
+}
+
+#[test]
+fn handler_replacement_keeps_its_original_listener_position() -> PortResult<()> {
+    let vm = page()?;
+    vm.execute(
+        r#"
+      const el = document.createElement('button')
+      el.onclick = () => trace.push('old')
+      el.addEventListener('click', () => trace.push('listener'))
+      el.onclick = () => {trace.push('new'); return false}
+      check(!el.dispatchEvent(new Event('click',{cancelable:true})), 'return false')
+      el.onclick = null
+      el.onclick = () => trace.push('after')
+      el.dispatchEvent(new Event('click'))
+    "#,
+    )?;
+    expect(&vm, "new|listener|listener|after")
+}
+
+#[test]
+fn detached_wrappers_release_captured_listeners_but_reachable_trees_keep_identity() -> PortResult<()>
+{
+    let vm = page()?;
+    assert_eq!(vm.eval::<String>("typeof WeakRef")?, "function");
+    vm.execute(
+        r#"
+      const references = []
+      const controller = new AbortController()
+      function discard(inserted, cycle) {
+        const el = document.createElement('button')
+        if (inserted) document.body.appendChild(el)
+        const payload = { data: 'content' }
+        const callback = cycle ? () => [el,payload] : () => payload
+        if (cycle) el.addEventListener('click', callback, {signal: controller.signal})
+        else el.onclick = callback
+        references.push(new WeakRef(el), new WeakRef(callback), new WeakRef(payload))
+        if (inserted) el.remove()
+      }
+      for (let i = 0; i < 16; ++i) discard(i % 2, i & 2)
+      function kept(root, label) {
+        const el = root.appendChild(document.createElement('button'))
+        el.saved = label
+        el.addEventListener('click', () => trace.push(label))
+      }
+      kept(document.body, 'mounted')
+      const retained = document.createElement('aside')
+      kept(retained, 'retained')
+      let descendant
+      {
+        const holder = document.createElement('article')
+        holder.saved = 'visible-through-child'
+        descendant = holder.appendChild(document.createElement('em'))
+      }
+    "#,
+    )?;
+    vm.collect_garbage()?;
+    vm.collect_garbage()?;
+    assert_eq!(
+        vm.eval::<i32>("references.filter(ref => ref.deref() !== undefined).length")?,
+        0
+    );
+    vm.execute(
+        r#"
+      for (const [root,label] of [[document.body,'mounted'],[retained,'retained']]) {
+        check(root.firstChild.saved === label, 'expando ' + label)
+        root.firstChild.dispatchEvent(new Event('click'))
+      }
+      check(descendant.parentNode.saved === 'visible-through-child', 'parent retention')
+      controller.abort()
+    "#,
+    )?;
+    expect(&vm, "mounted|retained")
+}
+
+#[test]
+fn detached_wrappers_retire_the_native_registration_after_collection() -> PortResult<()> {
+    let vm = page()?;
+    vm.execute(
+        r#"
+      (() => {
+        const el = document.body.appendChild(document.createElement('em'))
+        el.id = 'temporary'
+        el.addEventListener('click', () => el.remove())
+      })()
+    "#,
+    )?;
+    vm.collect_garbage()?;
+    let id = vm
+        .with_document(|doc| doc.get_element_by_id("temporary"))?
+        .unwrap();
+    let listeners = || vm.with_document(|doc| Ok(doc.event_path(id, "click")?.listeners.len()));
+    assert_eq!(listeners()?, 1);
+    vm.execute("document.getElementById('temporary').remove()")?;
+    vm.collect_garbage()?;
+    vm.execute("void 0")?;
+    assert_eq!(listeners()?, 0);
+    Ok(())
+}
+
+#[test]
+fn removed_wrappers_live_for_the_record_and_retire_after_delivery() -> PortResult<()> {
+    let vm = page()?;
+    vm.execute(
+        r#"
+        const refs = []
+        const delivered = []
+        function observeRemoval(batched) {
+          const host = document.createElement('div')
+          host.appendChild(document.createTextNode('same')).note = batched ? 'batch' : 'direct'
+          refs.push(new WeakRef(host.firstChild))
+          const observer = new MutationObserver(records => {
+            delivered.push(...records)
+            observer.disconnect()
+          })
+          observer.observe(host, {childList:true})
+          if (batched) host.replaceChildren('same')
+          else host.textContent = 'same'
+        }
+        observeRemoval(false)
+        observeRemoval(true)
+    "#,
+    )?;
+    vm.collect_garbage()?;
+    vm.execute(
+        r#"
+        for (const [i, r] of delivered.entries()) {
+          const old = r.removedNodes[0]
+          trace.push(String(old.note), String(old === refs[i].deref()))
+          check(!old.parentNode && old !== r.addedNodes[0], 'removed child identity')
+        }
+        delivered.length = 0
+    "#,
+    )?;
+    expect(&vm, "direct|true|batch|true")?;
+    vm.collect_garbage()?;
+    vm.collect_garbage()?;
+    assert!(vm.eval::<bool>("refs.every(ref => ref.deref() === undefined)")?);
+    Ok(())
 }
