@@ -85,6 +85,17 @@ private class URLSession(val activity: Activity, val host: DomportView, val cont
 
     private fun start(path: String) = host.loadURL(URI(config.getString("baseUrl") + path))
 
+    private fun waitForRequest(order: Int, deadline: Long) {
+        if (failed || phase != "waiting") return
+        if (File(activity.filesDir, "slow-$order").isFile) {
+            event("in-flight", "order" to order)
+            if (order == 1) host.cancel() else start("/folder/home")
+        } else {
+            check(System.nanoTime() < deadline) { "Server did not receive navigation $order" }
+            host.postDelayed({ waitForRequest(order, deadline) }, 25)
+        }
+    }
+
     private fun action() {
         val old = phase
         phase = "waiting"
@@ -96,9 +107,7 @@ private class URLSession(val activity: Activity, val host: DomportView, val cont
             "shown3" -> host.forward()
             "shown6", "shown8" -> {
                 start("/slow")
-                host.postDelayed({
-                    if (old == "shown6") host.cancel() else start("/folder/home")
-                }, 240)
+                waitForRequest(if (old == "shown6") 1 else 2, System.nanoTime() + 12_000_000_000L)
             }
             "cancelled" -> start("/no-content")
             "empty" -> start("/download")
