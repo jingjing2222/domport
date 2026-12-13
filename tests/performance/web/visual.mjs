@@ -36,6 +36,15 @@ export function captureFrame({ marker, control, inventory = false }) {
   // document and the visible projection. The two engines can wrap a label
   // differently and therefore put a later item below different folds.
   const collect = r => inventory ? r[2] > 0 && r[3] > 0 : visible(r)
+  function language(el) {
+    for (let node = el; node; node = node.parentElement) {
+      const lang = node.getAttributeNS('http://www.w3.org/XML/1998/namespace', 'lang') ?? node.getAttribute('lang')
+      if (lang === null) continue
+      // Empty and malformed declarations both stop inheritance.
+      try { return Intl.getCanonicalLocales(lang)[0] ?? 'und' } catch { return 'und' }
+    }
+    return 'und'
+  }
   function visual(el, x = 0, y = 0) {
     const cs = el.ownerDocument.defaultView.getComputedStyle(el)
     const borders = ['Top','Right','Bottom','Left'].map(edge => ({
@@ -44,7 +53,7 @@ export function captureFrame({ marker, control, inventory = false }) {
     }))
     return { tag: el.localName, id: el.id, rect: rect(el.getBoundingClientRect(), x, y),
       color: color(cs.color), background: color(cs.backgroundColor), borders, radius: parseFloat(cs.borderTopLeftRadius) || 0,
-      fontFamily: cs.fontFamily, fontSize: parseFloat(cs.fontSize), fontWeight: Number(cs.fontWeight) || 400,
+      language: language(el), fontFamily: cs.fontFamily, fontSize: parseFloat(cs.fontSize), fontWeight: Number(cs.fontWeight) || 400,
       lineHeight: parseFloat(cs.lineHeight) || null, italic: cs.fontStyle === 'italic', align: cs.textAlign,
       direction: cs.direction, underline: cs.textDecorationLine.includes('underline'), opacity: Number(cs.opacity) }
   }
@@ -86,7 +95,10 @@ export function captureFrame({ marker, control, inventory = false }) {
         const index = Array.from(el.parentElement.children).indexOf(el)
         const label = (index + 1) + '. '
         const marker = el.ownerDocument.defaultView.getComputedStyle(el, '::marker')
-        const canvas = el.ownerDocument.createElement('canvas').getContext('2d')
+        const surface = el.ownerDocument.createElement('canvas')
+        surface.lang = item.language
+        const canvas = surface.getContext('2d')
+        if ('lang' in canvas) canvas.lang = item.language
         canvas.font = marker.font || cs.font
         const width = Math.min(ew, canvas.measureText(label).width)
         items.push({ ...item, kind: 'text', marker: true, owner: false, align: 'right', text: label,
@@ -108,9 +120,9 @@ export function captureFrame({ marker, control, inventory = false }) {
   }
   visit(document.documentElement, 0, 0, 0)
   const projection = inventory ? {
-    content: items.map(({ kind, tag, id, rect, text, source, frameDepth, owner, ownerRoot, marker }) =>
+    content: items.map(({ kind, tag, id, rect, text, language, source, frameDepth, owner, ownerRoot, marker }) =>
       ({ kind, tag, id, rect, frameDepth, owner, ...(ownerRoot ? { ownerRoot } : {}),
-        ...(marker ? { marker } : {}), ...(kind === 'text' ? { text } : kind === 'image' ? { source } : {}) })),
+        ...(marker ? { marker } : {}), ...(kind === 'text' ? { text, language } : kind === 'image' ? { source } : {}) })),
     items: items.filter(row => visible(row.rect)),
   } : { items }
   return { ...projection, marker: read(marker), ...(control ? { tap: read(control) } : {}),

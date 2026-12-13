@@ -50,6 +50,7 @@ function installAssets({assets,schedule,work,nonce,sha}) {
     put(file,bytes)
     return bytes
   }
+  put('observe-fonts.js',readFileSync(join(task,'observe-fonts.js')))
   put('control.json',JSON.stringify({nonce,sha}))
   put('plan.json',JSON.stringify({...schedule,sha}))
   if(schedule.trials.length){

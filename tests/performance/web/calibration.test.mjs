@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { observedFrame, installCalibration, verifyCalibration, verifyCalibratedTrial } from './calibration.mjs'
+import { referenceFontFailures, observedFrame, installCalibration, verifyCalibration, verifyCalibratedTrial } from './calibration.mjs'
 import { canonical, digest } from './visual.mjs'
 
 // Validator-only fixtures. Neither test creates a timing sample.
@@ -58,9 +58,18 @@ test('a measured trial must reuse the original input, device, fonts and WebView 
   const row = {sha,environment,observed:{bounds:[1080,2400]},payloadSHA256,trial}
   const {scale, ...common} = environment
   const provenance = {sha,device,platform:'android',viewport,entries:{
-    [key]:{payloadSHA256, viewSHA256,inputFonts:[],environment:{...common,viewport,bounds:row.observed}}
+    [key]:{payloadSHA256, viewSHA256,inputFonts:[],fontFailures:[],environment:{...common,viewport,bounds:row.observed}}
   }}
   assert.equal(verifyCalibratedTrial({row,provenance,device}),viewSHA256)
+  const failures = ['WebView text observation differs from the document range',
+    'Incomplete WebView glyph raster capture', 'CoreText did not expose an attributable font file',
+    'WebKit font capture incomplete', 'WebKit glyph raster could not be bound to one native font file set']
+  assert.deepEqual(referenceFontFailures({unavailable:['Incomplete idle child PSS', ...failures]}), failures)
+  for (const reasons of [undefined, ...failures.map(f => [f])]) {
+    const invalid = structuredClone(provenance)
+    invalid.entries[key].fontFailures = reasons
+    assert.throws(() => verifyCalibratedTrial({row,provenance:invalid,device}), /Incomplete calibration font evidence/)
+  }
   for (const change of [
     copy => { copy.environment.fonts = [] },
     copy => { copy.environment.webview = '133.2' },
@@ -84,13 +93,13 @@ test('a measured trial must reuse the original input, device, fonts and WebView 
 test('each engine must show every text and image intersecting its own measured viewport', () => {
   const viewport = {width:411,height:845,scale:2.625}
   const style = {color:'#102040ff',background:'#ffffffff'}
-  const link = {owner:false,frameDepth:0,kind:'text',tag:'a',id:'last',text:'More walks',rect:[8,822,96,18]}
+  const link = {owner:false,frameDepth:0,kind:'text',language:'en',tag:'a',id:'last',text:'More walks',rect:[8,822,96,18]}
   const marker = {tag:'button',id:'step',text:'Step 1',selector:'#step',rect:[8,8,72,36],...style}
-  const label = {owner:true,frameDepth:0,kind:'text',tag:'button',id:'step',text:'Step 1',rect:[10,10,60,18]}
+  const label = {owner:true,frameDepth:0,kind:'text',language:'en',tag:'button',id:'step',text:'Step 1',rect:[10,10,60,18]}
   const picture = {owner:false,frameDepth:0,kind:'image',tag:'img',id:'map',sha256:digest('map'),rect:[220,810,240,54]}
   const box = {kind:'box',tag:'button',id:'step',rect:marker.rect,frameDepth:0,owner:true,ownerRoot:true}
-  const generated = {kind:'text',tag:'li',id:'',rect:[3,45,16,17],owner:false,frameDepth:0,marker:true,text:'1. '}
-  const child = {kind:'text',tag:'p',id:'',rect:[3,64,56,17],owner:false,frameDepth:1,text:'Clear skies'}
+  const generated = {kind:'text',language:'en',tag:'li',id:'',rect:[3,45,16,17],owner:false,frameDepth:0,marker:true,text:'1. '}
+  const child = {kind:'text',language:'en',tag:'p',id:'',rect:[3,64,56,17],owner:false,frameDepth:1,text:'Clear skies'}
   const draw = item => ({...item,...style})
   const desktop = { viewport, marker, background:'#ffffffff',
     content:[box,label,generated,child,picture,link],items:[box,label,generated,child,picture,link].map(draw) }
@@ -121,6 +130,9 @@ test('each engine must show every text and image intersecting its own measured v
   changed(copy => { copy.items[0].owner = false })
   changed(copy => { copy.items[2].marker = false })
   changed(copy => { copy.items[3].frameDepth = 2 })
+  changed(copy => { copy.items[1].language = 'ko' })
+  changed(copy => { copy.content[3].language = copy.items[3].language = 'und' })
+  changed(copy => { delete copy.content[2].language })
   changed(copy => { copy.content.splice(2,1); copy.items.splice(2,1) })
   changed(copy => { copy.content.splice(3,1); copy.items.splice(3,1) })
   changed(copy => { copy.content.pop() })

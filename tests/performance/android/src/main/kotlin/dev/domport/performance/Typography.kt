@@ -10,6 +10,7 @@ import android.graphics.Typeface
 import android.graphics.fonts.Font
 import android.graphics.fonts.FontFamily
 import android.graphics.text.TextRunShaper
+import android.os.LocaleList
 import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
@@ -52,6 +53,7 @@ internal class Typography(private val directory: File, private val scale: Float)
     private val readings = mutableSetOf<String>()
     private val snapshots = mutableListOf<() -> Unit>()
     private var missingRaster = false
+    private var rangeMismatch = false
     private val binding = FontBinding()
 
     fun prepare(view: JSONObject) {
@@ -84,9 +86,9 @@ internal class Typography(private val directory: File, private val scale: Float)
     // It must independently reproduce the browser mask and advance.
     private val regional = lazy<Pair<Typeface,Font?>> {
         val ordinary = Typeface.SANS_SERIF to null
-        if (java.util.Locale.getDefault().language != "ko") return@lazy ordinary
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.SANS_SERIF
+            textLocales = LocaleList(java.util.Locale.KOREAN)
             textSize = 40f
         }
         val sample = TextRunShaper.shapeTextRun("한",0,1,0,1,0f,0f,false,paint)
@@ -97,9 +99,12 @@ internal class Typography(private val directory: File, private val scale: Float)
         primary to font
     }
 
+    fun locales(item: JSONObject) = LocaleList(FontStack.language(item.optString("language", "und")))
+
     private fun base(item: JSONObject): Typeface = FontStack.select(
         item.optString("fontFamily", "sans-serif"),faces,Typeface.SANS_SERIF,
-        { regional.value.first },Typeface.SERIF,Typeface.MONOSPACE
+        { if (FontStack.koreanSans(locales(item)[0])) regional.value.first else Typeface.SANS_SERIF },
+        Typeface.SERIF,Typeface.MONOSPACE
     )
 
     fun typeface(item: JSONObject): Typeface {
@@ -126,7 +131,7 @@ internal class Typography(private val directory: File, private val scale: Float)
     private fun shape(text: String, paint: Paint, rtl: Boolean, source: String, observation: String = "") {
         if (text.isBlank()) return
         val face = paint.typeface ?: Typeface.DEFAULT
-        val key = digest(listOf(text,face,face.weight,face.isItalic,paint.textSize,rtl,observation,
+        val key = digest(listOf(text,face,face.weight,face.isItalic,paint.textSize,paint.textLocales.toLanguageTags(),rtl,observation,
             paint.fontVariationSettings,paint.isFakeBoldText,paint.textSkewX).joinToString("/").toByteArray())
         if (!readings.add(key)) return
         val runs = TextRunShaper.shapeTextRun(text,0,text.length,0,text.length,0f,0f,rtl,paint)
@@ -157,7 +162,7 @@ internal class Typography(private val directory: File, private val scale: Float)
             data.putInt(font.ttcIndex).putInt(runs.getGlyphId(i)).putFloat(runs.getGlyphX(i)).putFloat(runs.getGlyphY(i))
         }
         glyphs.put(record("source" to source,"count" to count,"advance" to runs.advance/scale,
-            "fontSize" to paint.textSize/scale,
+            "fontSize" to paint.textSize/scale,"paintLanguage" to paint.textLocales.toLanguageTags(),
             "instances" to JSONArray(instances.values),"weight" to face.weight,"italic" to face.isItalic,
             "variationSettings" to (paint.fontVariationSettings ?: ""),
             "fakeBold" to paint.isFakeBoldText,"skewX" to paint.textSkewX,
@@ -213,6 +218,7 @@ internal class Typography(private val directory: File, private val scale: Float)
         val size = item.getDouble("fontSize").toFloat()
         for (face in faces.distinct()) for (variation in listOf(false,true)) {
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                textLocales = locales(item)
                 typeface = face
                 textSize = size
             }
@@ -244,6 +250,7 @@ internal class Typography(private val directory: File, private val scale: Float)
         for (i in 0 until runs.length()) {
             val item = runs.getJSONObject(i)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                textLocales = locales(item)
                 typeface = this@Typography.typeface(item)
                 setFontVariationSettings(variations(item))
                 textSize = item.getDouble("fontSize").toFloat()*scale
@@ -253,7 +260,22 @@ internal class Typography(private val directory: File, private val scale: Float)
                 digest(item.toString().toByteArray()))
             if (glyphs.length() != length) {
                 val run = glyphs.getJSONObject(length)
-                run.put("browserAdvance",item.getDouble("advance"))
+                val dom = item.getJSONObject("dom")
+                val string = dom.getString("text")
+                dom.remove("text")
+                dom.put("textSHA256",digest(string.toByteArray()))
+                val lang = dom.getString("language")
+                val advance = item.getDouble("advance")
+                val comparable = dom.isNull("exclusion")
+                if (lang!=item.getString("measureLanguage") || lang!=item.getString("canvasLanguage") ||
+                    lang!=run.getString("paintLanguage") || dom.getString("direction")!=item.getString("direction") ||
+                    comparable && (dom.getString("textSHA256")!=run.getString("textSHA256") ||
+                        dom.getInt("fragments")!=1 || abs(dom.getDouble("width")-advance)>1.0/64)) rangeMismatch = true
+                run.put("dom",dom)
+                    .put("measureLanguage",item.getString("measureLanguage"))
+                    .put("canvasLanguage",item.getString("canvasLanguage"))
+                    .put("direction",item.getString("direction")).put("kerning",item.getString("kerning"))
+                    .put("browserAdvance",advance)
                     .put("cssWeight",weight(item)).put("cssItalic",item.optBoolean("italic"))
                     .put("faceAvailable",item.getBoolean("faceAvailable"))
                     .put("raster",attribution(item,run.getJSONArray("fonts")))
@@ -280,6 +302,7 @@ internal class Typography(private val directory: File, private val scale: Float)
         snapshots.forEach { it() }
         snapshots.clear()
         if (missingRaster) unavailable.put("Incomplete WebView glyph raster capture")
+        if (rangeMismatch) unavailable.put("WebView text observation differs from the document range")
         environment.put("faces", decoded).put("glyphs", glyphs).put("fonts", JSONArray(used))
     }
 

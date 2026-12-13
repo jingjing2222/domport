@@ -41,6 +41,7 @@ internal class FontBinding {
             faces.getOrPut(key) { faces.size }
         }.distinct()
         requests.put(record("ids" to JSONArray(indices),"text" to item.getString("text"),
+            "language" to item.getString("language"),"kerning" to item.getString("kerning"),
             "size" to item.getDouble("fontSize"),"weight" to run.getInt("cssWeight"),
             "italic" to run.getBoolean("cssItalic"),"direction" to item.getString("direction"),
             "w" to mask.getInt("width"),"h" to mask.getInt("height"),"y" to mask.getInt("baseline")))
@@ -70,6 +71,9 @@ internal class FontBinding {
                         file.getJSONObject("local").getBoolean("missingRejected")))
             }
             val matched = valid && mask.getBoolean("ink") && run.getBoolean("faceAvailable") &&
+                sample.getString("language")==run.getString("canvasLanguage") &&
+                sample.getString("direction")==run.getString("direction") &&
+                sample.getString("kerning")==run.getString("kerning") &&
                 sample.getString("textSHA256")==run.getString("textSHA256") &&
                 sample.getString("pixelSHA256")==mask.getString("pixelSHA256") &&
                 sample.getInt("weight")==run.getInt("weight") && sample.getBoolean("italic")==run.getBoolean("italic") &&
@@ -256,14 +260,18 @@ async ({input,runs})=>{
       return value
     }catch{return {failure}}
   }))
-  const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true})
   const results=[]
   for(const run of runs){
-    const {ids,text,size,weight,italic,direction,w,h,y}=run
+    const {ids,text,size,weight,italic,direction,language,kerning,w,h,y}=run
+    const canvas=document.createElement('canvas')
+    canvas.lang=language
+    const ctx=canvas.getContext('2d',{willReadFrequently:true})
     const failed=ids.find(i=>loaded[i].failure)
     if(failed!==undefined){results.push({failure:loaded[failed].failure});continue}
     async function draw(changed,system){
       canvas.width=w;canvas.height=h
+      if('lang' in ctx)ctx.lang=language
+      if('fontKerning' in ctx)ctx.fontKerning=kerning
       const families=ids.map(i=>(system&&loaded[i].localNames||loaded[i].faceNames)[Number(i===changed)]).join(',')
       ctx.font=(italic?'italic ':'normal ')+weight+' '+size+'px '+families
       ctx.direction=direction;ctx.textAlign='left';ctx.fillText(text,2,y)
@@ -280,6 +288,7 @@ async ({input,runs})=>{
         resizedSHA256:(await draw(id,system)).pixelSHA256})
     }
     results.push({...normal,files,byteReplay:system?bytes:undefined,
+      language:'lang' in ctx?ctx.lang:canvas.lang,direction:ctx.direction,kerning:ctx.fontKerning||'auto',
       textSHA256:await hash(new TextEncoder().encode(text)),size,weight,italic})
   }
   return results

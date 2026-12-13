@@ -89,6 +89,7 @@ internal class NativeScene(
                 setHorizontallyScrolling(false)
                 setTextSize(TypedValue.COMPLEX_UNIT_DIP,item.getDouble("fontSize").toFloat())
                 setTextColor(css(item.getString("color")))
+                textLocales = typography.locales(item)
                 typeface = typography.typeface(item)
                 setFontVariationSettings(typography.variations(item))
                 paint.isSubpixelText = true
@@ -176,7 +177,7 @@ internal class NativeScene(
             val prior = mounted[i].first
             val next = changes[i]
             if (listOf("kind","id","tag","sha256","radius","borders","fontFamily","fontSize",
-                    "fontWeight","align","italic","direction","color").any { prior.optString(it)!=next.optString(it) })
+                    "fontWeight","align","italic","direction","language","color").any { prior.optString(it)!=next.optString(it) })
                 return false
         }
         for (i in mounted.indices) {

@@ -8,6 +8,23 @@ import java.util.function.Supplier;
 final class FontStack {
     private FontStack() {}
 
+    static Locale language(String tag) {
+        if (tag.isEmpty()) return Locale.ROOT;
+        try {
+            return new Locale.Builder().setLanguageTag(tag).build();
+        } catch (java.util.IllformedLocaleException invalid) {
+            return Locale.ROOT;
+        }
+    }
+
+    // The reference page supplies its own language, even when it is unknown.
+    // A non-Hangul script subtag must not select the regional sans family.
+    static boolean koreanSans(Locale language) {
+        if (!"ko".equals(language.getLanguage())) return false;
+        String script = language.getScript();
+        return script.isEmpty() || "Kore".equals(script) || "Hang".equals(script);
+    }
+
     static <T> T select(String css, Map<String, T> downloaded, T ui, Supplier<T> sans, T serif, T mono) {
         int start = 0;
         char quote = 0;

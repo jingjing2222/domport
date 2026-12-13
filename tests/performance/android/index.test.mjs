@@ -239,6 +239,8 @@ test('offline verification binds global indices, input, image change, bounds and
     web.row.environment.faces=[{sourceSHA256:hash,decodedSHA256:archive}]
     web.row.environment.glyphs=[{source:'webview-css-and-os-shape',fonts:[hash],count:3,
       weight:625,italic:true,cssWeight:625,cssItalic:true,fontSize:16,skewX:0,fakeBold:false,
+      dom:{language:'en',direction:'ltr',fragments:1,width:19,exclusion:null,textSHA256:archive},
+      paintLanguage:'en',measureLanguage:'en',canvasLanguage:'en',direction:'ltr',kerning:'auto',
       glyphSHA256:hash,textSHA256:archive,variationSettings:"'wght' 625, 'ital' 1",
       instances:[{sourceSHA256:hash,decodedSHA256:archive,weight:625,slant:1,ttcIndex:0,
         axes:[{tag:'wght',value:625}]}],browserAdvance:19,advance:19,faceAvailable:true,
@@ -252,6 +254,27 @@ test('offline verification binds global indices, input, image change, bounds and
       Object.assign(web.row.display[phase],{viewport:[411,820],scale:2.625})
     }
     assert.deepEqual(prepare(web,webPlan)(),[web.row])
+    for(const change of [
+      g=>{delete g.dom},g=>{delete g.dom.exclusion},g=>{g.dom.width=19.25},
+      g=>{g.dom.width=19+1/64+0.0001},g=>{g.dom.width=-19},g=>{g.dom.fragments=2},
+      g=>{g.dom.textSHA256=hash},g=>{g.dom.language='ko'},g=>{g.dom.direction='rtl'},
+      g=>{g.paintLanguage='en,ko'},g=>{g.canvasLanguage='ko'},g=>{g.measureLanguage='ko'},
+      g=>{g.direction='rtl'},g=>{g.dom.exclusion='unverified'},g=>{g.dom.exclusion='fragments'},
+      g=>{delete g.kerning},g=>{delete g.dom.language},g=>{delete g.measureLanguage},
+    ]){
+      const changed=structuredClone(web)
+      change(changed.row.environment.glyphs[0])
+      assert.throws(prepare(changed,webPlan))
+    }
+    const diagnostic=structuredClone(web)
+    diagnostic.row.environment.glyphs[0].dom.width=19+1/64
+    assert.deepEqual(prepare(diagnostic,webPlan)(),[diagnostic.row])
+    diagnostic.row.environment.glyphs[0].dom.width=19.25
+    diagnostic.row.unavailable.push('WebView text observation differs from the document range')
+    assert.deepEqual(prepare(diagnostic,webPlan)(),[diagnostic.row])
+    const wrapped=structuredClone(web)
+    Object.assign(wrapped.row.environment.glyphs[0].dom,{width:10,fragments:2,exclusion:'fragments'})
+    assert.deepEqual(prepare(wrapped,webPlan)(),[wrapped.row])
     const unmatched=structuredClone(web)
     const mask=unmatched.row.environment.glyphs[0].raster
     mask.matched=false
@@ -262,7 +285,7 @@ test('offline verification binds global indices, input, image change, bounds and
     const bound=structuredClone(unmatched)
     bound.row.unavailable.pop()
     bound.row.environment.glyphs[0].raster.binding={pixelSHA256:archive,textSHA256:archive,
-      size:16,weight:625,italic:true,advance:19,matched:true,
+      size:16,weight:625,italic:true,advance:19,matched:true,language:'en',direction:'ltr',kerning:'auto',
       files:[{decodedSHA256:archive,ttcIndex:0,sfntSHA256:archive,resizedSHA256:hash,range:'1 1000'}]}
     assert.deepEqual(prepare(bound,webPlan)(),[bound.row])
     const system=structuredClone(bound)
@@ -305,6 +328,7 @@ test('offline verification binds global indices, input, image change, bounds and
     copy.raster.binding.byteReplay=lookup.byteReplay
     assert.throws(prepare(alias,webPlan))
     for(const mutate of [
+      b=>{b.language='ko'},b=>{b.direction='rtl'},b=>{b.kerning='none'},
       b=>{b.pixelSHA256=hash},b=>{b.textSHA256=hash},b=>{b.size=15},b=>{b.weight=600},
       b=>{b.italic=false},b=>{b.advance=21},b=>{b.files[0].decodedSHA256=hash},
       b=>{b.files[0].ttcIndex=1},b=>{b.files=[]},b=>{b.files[0].resizedSHA256=archive},

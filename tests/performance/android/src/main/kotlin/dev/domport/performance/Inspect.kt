@@ -96,38 +96,8 @@ internal fun inspectFonts(document: View, typography: Typography, done: () -> Un
         done()
         return
     }
-    document.evaluateJavascript("""(()=>{
-        const out=[];
-        let budget=8*1024*1024,incomplete=false;
-        const walk=doc=>{
-          const canvas=doc.createElement('canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true});
-          const iter=doc.createTreeWalker(doc.body,NodeFilter.SHOW_TEXT);
-          let node;
-          while(node=iter.nextNode()){
-            const text=node.data.trim().replace(/\s+/g,' '),e=node.parentElement;
-            if(!text||!e)continue;
-            const r=e.getBoundingClientRect(),s=doc.defaultView.getComputedStyle(e);
-            if(!r.width||!r.height||r.right<=0||r.left>=innerWidth||r.bottom<=0||r.top>=innerHeight||
-              s.visibility!=='visible'||s.display==='none'||Number(s.opacity)===0)continue;
-            const font=s.fontStyle+' '+s.fontWeight+' '+s.fontSize+' '+s.fontFamily;
-            ctx.font=font;ctx.direction=s.direction;
-            const fontSize=parseFloat(s.fontSize),advance=ctx.measureText(text).width;
-            const w=Math.ceil(advance+2*fontSize+4),h=Math.ceil(4*fontSize+4),y=Math.ceil(2*fontSize);
-            if(w>4096||h>512||!w||!h||budget<w*h){incomplete=true;continue}
-            budget-=w*h;
-            canvas.width=w;canvas.height=h;
-            ctx.font=font;ctx.direction=s.direction;ctx.textAlign='left';ctx.fillText(text,2,y);
-            out.push({text,fontFamily:s.fontFamily,fontWeight:Number(s.fontWeight)||400,fontSize,
-              italic:/^(italic|oblique)/.test(s.fontStyle),direction:s.direction,advance,
-              faceAvailable:doc.fonts.check(font,text),w,h,y,mask:canvas.toDataURL('image/png').split(',')[1]});
-          }
-          for(const frame of doc.querySelectorAll('iframe')){
-            if(frame.contentDocument?.body)walk(frame.contentDocument);else incomplete=true;
-          }
-        };
-        walk(document);
-        return {out,incomplete};
-    })()""") { raw ->
+    val script = document.context.assets.open("observe-fonts.js").bufferedReader().use { it.readText() }
+    document.evaluateJavascript(script) { raw ->
         typography.browser(if (raw!=null && raw!="null") JSONObject(raw) else null)
         done()
     }

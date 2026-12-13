@@ -158,6 +158,11 @@ function documentContent(frame, viewport) {
     assert.equal(typeof owner,'boolean')
     assert.ok(Number.isSafeInteger(frameDepth) && frameDepth >= 0 && (!owner || frameDepth === 0))
     const source = {kind,tag,id,owner,frameDepth}
+    if (kind === 'text') {
+      assert.equal(typeof run.language, 'string')
+      assert.equal(Intl.getCanonicalLocales(run.language)[0], run.language)
+      source.language = run.language
+    }
     if (Object.hasOwn(run,'marker')) {
       assert.ok(kind === 'text' && !owner && run.marker === true)
       source.marker = true
@@ -177,7 +182,7 @@ function documentContent(frame, viewport) {
       if (owner) label += text
       const previous = document.at(-1)
       if (previous?.kind === 'text' && previous.tag === tag && previous.id === id &&
-          previous.owner === owner && previous.frameDepth === frameDepth && previous.marker === run.marker)
+          previous.language === run.language && previous.owner === owner && previous.frameDepth === frameDepth && previous.marker === run.marker)
         previous.text += text
       else if (text) document.push({...source,text})
     }
@@ -187,9 +192,9 @@ function documentContent(frame, viewport) {
   assert.equal(roots.length,1)
   for (const field of ['tag','id','rect','color','background']) assert.deepEqual(roots[0][field],marker[field])
   for (const item of items) assert.ok(intersects(item.rect, viewport), 'Offscreen item in visible projection')
-  const actual = items.map(({kind,tag,id,rect,text,sha256,owner,frameDepth,ownerRoot,marker}) =>
+  const actual = items.map(({kind,tag,id,rect,text,language,sha256,owner,frameDepth,ownerRoot,marker}) =>
     ({kind,tag,id,rect,owner,frameDepth,...(ownerRoot !== undefined ? {ownerRoot} : {}),
-      ...(marker !== undefined ? {marker} : {}),...(kind === 'text' ? {text} : kind === 'image' ? {sha256} : {})}))
+      ...(marker !== undefined ? {marker} : {}),...(kind === 'text' ? {text,language} : kind === 'image' ? {sha256} : {})}))
   const expected = content.filter(item => intersects(item.rect, viewport))
   assert.deepEqual(actual, expected, 'Visible items differ from document intersections')
   return document
@@ -223,6 +228,12 @@ export function observedFrame(actual, desktop, viewport, fonts) {
   assert.deepEqual(documentContent(frame, viewport), documentContent(desktop, viewport),
     'Complete document content changed')
   return frame
+}
+
+// A valid journal may still lack a reference font. Keep the evidence to
+// finish the remaining cells, but do not admit that reference for any host.
+export function referenceFontFailures(row) {
+  return row.unavailable.filter(reason => /glyph|font|document range/i.test(reason))
 }
 
 export function verifyCalibration({sha,stage,platform,physical,viewport,scenes,recipes,rows,identity,device}) {
@@ -271,7 +282,7 @@ export function verifyCalibration({sha,stage,platform,physical,viewport,scenes,r
     prepared[key] = {...scene,view}
     entries[key] = { key, payloadSHA256:scene.payloadSHA256, desktopSHA256:fingerprint(reference),
       viewSHA256:fingerprint(view), recipeSHA256:fingerprint(recipes[key]), rowSHA256:fingerprint(row),
-      inputFonts:reference.fonts, environment }
+      inputFonts:reference.fonts, fontFailures:referenceFontFailures(row), environment }
   }
   exact(entries,webKeys)
   return { scenes:prepared, provenance:{ protocol:1,sha,stage,platform,physical,viewport,
@@ -286,6 +297,7 @@ export function verifyCalibratedTrial({row,provenance,device}) {
   const entry = provenance.entries[trial.key]
   assert.equal(row.payloadSHA256,entry.payloadSHA256)
   assert.equal(trial.payloadSHA256,entry.payloadSHA256)
+  assert.deepEqual(entry.fontFailures, [], 'Incomplete calibration font evidence')
   const scene = { view:{fonts:entry.inputFonts} }
   const observed = profile(row,provenance.platform,provenance.viewport,scene)
   assert.deepEqual(observed,entry.environment,'Measured device, WebView, viewport or font set changed')

@@ -309,7 +309,7 @@ function corroborate(row,controls,viewport) {
     decoded.set(face.sourceSHA256,face.decodedSHA256)
   }
   const validWeight=value=>Number.isInteger(value)&&value>=1&&value<=1000
-  let unmatched=false
+  let unmatched=false,rangeMismatch=false
   for(const run of row.environment.glyphs){
     assert(Number.isSafeInteger(run.count)&&run.count>0&&run.fonts.length&&run.fonts.every(f=>fonts.has(f)))
     assert.equal(run.source,row.trial.host==='webview'?'webview-css-and-os-shape':'android-text-paint')
@@ -339,6 +339,21 @@ function corroborate(row,controls,viewport) {
       assert.equal(run.faceAvailable,true)
       assert(validWeight(run.cssWeight)&&typeof run.cssItalic==='boolean')
       assert(Number.isFinite(run.browserAdvance)&&Number.isFinite(run.advance))
+      const {dom}=run
+      assert.equal(typeof dom.language,'string')
+      assert.equal(Intl.getCanonicalLocales(dom.language)[0],dom.language)
+      assert(['ltr','rtl'].includes(dom.direction)&&['ltr','rtl'].includes(run.direction))
+      assert(['auto','normal','none'].includes(run.kerning))
+      assert.match(dom.textSHA256,hash)
+      assert(Number.isFinite(dom.width)&&dom.width>0)
+      assert(Number.isSafeInteger(dom.fragments)&&dom.fragments>=1)
+      assert([null,'fragments','vertical','case','spacing','features','whitespace','transform'].includes(dom.exclusion))
+      assert.equal(dom.exclusion==='fragments',dom.fragments!==1)
+      // A one-line measurement can disprove a detached mask even if its
+      // file replay agrees exactly. Keep excluded ranges as diagnostics.
+      rangeMismatch||=dom.language!==run.measureLanguage||dom.language!==run.canvasLanguage||
+        dom.language!==run.paintLanguage||dom.direction!==run.direction||
+        (dom.exclusion===null&&(dom.textSHA256!==run.textSHA256||Math.abs(dom.width-run.browserAdvance)>1/64))
       const mask=run.raster
       assert(mask&&typeof mask.ink==='boolean')
       assert.match(mask.pixelSHA256,hash)
@@ -416,6 +431,7 @@ function corroborate(row,controls,viewport) {
         }else assert.equal(binding.byteReplay,undefined)
         assert.deepEqual(challenged,faces)
         const exact=mask.ink&&run.faceAvailable&&binding.textSHA256===run.textSHA256&&
+          binding.language===run.canvasLanguage&&binding.direction===run.direction&&binding.kerning===run.kerning&&
           binding.pixelSHA256===mask.pixelSHA256&&binding.files.every(f=>f.resizedSHA256!==mask.pixelSHA256)&&
           binding.weight===run.cssWeight&&binding.weight===run.weight&&
           binding.italic===run.cssItalic&&binding.italic===run.italic&&
@@ -431,6 +447,7 @@ function corroborate(row,controls,viewport) {
     assert.match(run.textSHA256,hash)
   }
   assert.deepEqual(row.environment.fonts,[...observedFonts].sort())
+  assert.equal(row.unavailable.includes('WebView text observation differs from the document range'),rangeMismatch)
   assert.equal(row.unavailable.includes('WebView glyph raster could not be bound to one native font file set'),unmatched)
   if(row.trial.scene==='scroll-200ms'){
     const {scroll}=row

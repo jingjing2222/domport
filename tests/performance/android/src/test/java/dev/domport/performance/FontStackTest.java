@@ -10,6 +10,14 @@ public final class FontStackTest {
     }
 
     public static void main(String[] args) {
+        for (String tag : new String[]{"", "und", "en", "ko-Latn", "ko-u", "ko_KR", "en-KR"}) {
+            assert !FontStack.koreanSans(FontStack.language(tag)) : "UI language leaked into " + tag;
+        }
+        for (String tag : new String[]{"ko", "ko-KR", "ko-Hang", "KO-kore", "ko-u-nu-latn"}) {
+            assert FontStack.koreanSans(FontStack.language(tag)) : "Hangul family lost for " + tag;
+        }
+        assert FontStack.language("ko-u").equals(java.util.Locale.ROOT) : "Kept a partial language";
+        assert FontStack.language("en-US").toLanguageTag().equals("en-US") : "Country was discarded";
         assert select("Missing, sans-serif, system-ui").equals("regional") : "Generic sans used the UI font";
         assert select("system-ui, sans-serif").equals("system") : "The UI font changed with locale";
         assert select("Arial, sans-serif").equals("system") : "A named UI face lost priority";
