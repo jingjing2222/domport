@@ -80,6 +80,17 @@ fn scroll_lease_replay_and_programmatic_reply_are_guarded_by_revision() {
             sequence: 1,
             finished: 0,
         };
+        // A malformed flag must not consume the sequence of the next sample.
+        assert_eq!(
+            dp_scroll(
+                handle,
+                DpScrollSample {
+                    finished: 2,
+                    ..sample
+                }
+            ),
+            DP_INVALID
+        );
         assert_eq!(dp_scroll(handle, sample), DP_OK as DpStatus);
         assert_eq!(dp_scroll(handle, sample), DP_STALE);
         assert_eq!(
