@@ -14,8 +14,11 @@ use crate::{
     policy::{DocumentPolicy, Realm, network_url},
     storage::{Areas, Database, scope},
 };
+pub(crate) use bindings::Queue;
+pub(crate) use cache::{allows_reuse, can_share_request};
 use cookies::Jar;
 use exchange::Exchange;
+pub(crate) use exchange::Variant;
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
@@ -108,7 +111,7 @@ impl Profile {
         Ok(Client {
             installed: None,
             frame_lease: None,
-            web,
+            web: Rc::new(web),
             service: service::Manager::default(),
             policy,
             profile: self.clone(),
@@ -142,7 +145,7 @@ pub struct Client {
     // A child can read signed assets, but never receives the parent's
     // Bound, extension session, installed principal, or app storage key.
     frame_lease: Option<crate::versions::Lease>,
-    web: bindings::State,
+    web: Rc<bindings::State>,
     service: service::Manager,
     profile: Profile,
     policy: DocumentPolicy,
@@ -273,7 +276,22 @@ impl Client {
     pub fn start(&self, r: Resource) -> PortResult<RequestId> {
         self.start_with(r, Options::default())
     }
-    pub fn start_with(&self, mut r: Resource, options: Options) -> PortResult<RequestId> {
+    pub fn start_with(&self, r: Resource, options: Options) -> PortResult<RequestId> {
+        self.enqueue_exchange(r, options, |_| ()).map(|(id, ())| id)
+    }
+    pub(crate) fn start_resource(
+        &self,
+        r: Resource,
+        options: Options,
+    ) -> PortResult<(RequestId, Rc<Variant>)> {
+        self.enqueue_exchange(r, options, |exchange| exchange.variant(self))
+    }
+    fn enqueue_exchange<T>(
+        &self,
+        mut r: Resource,
+        options: Options,
+        snapshot: impl FnOnce(&mut Exchange) -> T,
+    ) -> PortResult<(RequestId, T)> {
         self.policy.require_live()?;
         if r.request.document != self.policy.id() {
             return Err(PortError::Stale);
@@ -296,9 +314,10 @@ impl Client {
             return Err(PortError::Busy);
         }
         let id = r.request.id;
-        let exchange = Exchange::new(self, r, options)?;
+        let mut exchange = Exchange::new(self, r, options)?;
+        let context = snapshot(&mut exchange);
         queue.push_back(exchange);
-        Ok(id)
+        Ok((id, context))
     }
     /// Snapshot on the accepted Head, before End removes the exchange. The
     /// original action survives, while body, authorization and method reflect
@@ -339,6 +358,12 @@ impl Client {
     pub fn poll(&self) -> PortResult<Option<(RequestId, ResponsePart)>> {
         self.poll_matching(|id| !self.web.owns(id))
     }
+    pub(crate) fn poll_resource(
+        &self,
+        mut owns: impl FnMut(RequestId) -> bool,
+    ) -> PortResult<Option<Delivery>> {
+        self.poll_delivery(|id| !self.web.owns(id) && owns(id))
+    }
     fn poll_matching(
         &self,
         include: impl FnMut(RequestId) -> bool,
@@ -346,9 +371,6 @@ impl Client {
         Ok(self
             .poll_delivery(include)?
             .map(|item| (item.id, item.part)))
-    }
-    pub(crate) fn poll_resource(&self) -> PortResult<Option<Delivery>> {
-        self.poll_delivery(|id| !self.web.owns(id))
     }
     fn poll_delivery(
         &self,

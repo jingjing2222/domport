@@ -137,6 +137,35 @@ fn directives(headers: &Headers) -> impl Iterator<Item = (&str, Option<&str>)> {
 pub(super) fn has(headers: &Headers, name: &str) -> bool {
     directives(headers).any(|(k, _)| k.eq_ignore_ascii_case(name))
 }
+pub(super) fn can_lookup(headers: &Headers) -> bool {
+    !has(headers, "no-store")
+        && !headers.iter().any(|(name, _)| {
+            [
+                "range",
+                "if-none-match",
+                "if-modified-since",
+                "if-unmodified-since",
+                "if-match",
+                "if-range",
+            ]
+            .iter()
+            .any(|field| name.eq_ignore_ascii_case(field))
+        })
+}
+
+/// A validation request may use HTTP validators, but it cannot consume
+/// already completed bytes from the document's preload table.
+pub(crate) fn can_share_request(headers: &Headers) -> bool {
+    can_lookup(headers) && !has(headers, "no-cache")
+}
+
+/// Shared by the HTTP cache and completed, unconsumed preloads. A later
+/// header line has the same effect as another value in the first line.
+pub(crate) fn allows_reuse(headers: &Headers) -> bool {
+    !has(headers, "no-store")
+        && !values(headers, "vary").any(|line| line.split(',').any(|v| v.trim() == "*"))
+        && values(headers, "content-range").next().is_none()
+}
 fn date(headers: &Headers, name: &str) -> Option<i64> {
     httpdate::parse_http_date(one(headers, name)?)
         .ok()?
@@ -226,10 +255,7 @@ impl Entry {
         );
     }
     pub fn allowed(&self) -> bool {
-        self.status == 200
-            && !has(&self.headers, "no-store")
-            && !values(&self.headers, "vary").any(|line| line.split(',').any(|v| v.trim() == "*"))
-            && !values(&self.headers, "content-range").any(|_| true)
+        self.status == 200 && allows_reuse(&self.headers)
     }
     pub fn load(db: &Bucket, key: &Key) -> Option<Self> {
         let bytes = key.read(db)?;

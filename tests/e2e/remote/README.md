@@ -46,6 +46,22 @@ The Android controller waits for the system keyboard to be hidden and for three 
 
 ## Reading a WordPress recording
 
+Each SDK and React Native walk writes a private JSON Lines journal under
+`diagnostics/<site>/<platform>-<host>/`. The journal retains native geometry
+while the first page settles and records every accepted frame before the
+next action starts. A completed DOM can precede a visible native child.
+The initial check waits for the Ridge link to have a positive size and to
+be visible without scrolling, within the original launch deadline. Only
+the normal proof files count toward acceptance. A journal with a failed
+or interrupted visit is useful for diagnosis.
+
+Before checking each pair, the harness writes a private traffic summary
+alongside the journal. Numeric labels connect gateway requests to resource
+events and local cache hits, including the logout and post-expiry pages.
+An asset number groups paths without a query for diagnosis. The route and
+session checks still require the full original request. The summary omits
+paths, credentials, response bodies and headers.
+
 Each recorded response has a tape-local source number and separate integer
 labels for its exact route, requesting session and validator variant. Labels
 exist only inside one live/replay pair. The raw URL, payload, login cookies,
