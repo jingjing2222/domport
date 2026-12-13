@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { parseNode, parseRust, parseSwift, parseJUnit, select, verdict } from './verdict.mjs'
+import { parseNode, parseRust, parseSwift, parseUIKit, parseJUnit, select, verdict } from './verdict.mjs'
 
 import { only,batches,checkOnly } from './isolate.mjs'
 import { suites } from './catalog.mjs'
+import { suites as uiSuites } from './uikit.mjs'
 
 // These tiny reporter transcripts exercise the classifier. Only run.mjs may
 // issue evidence for a product mutation, using real child processes.
@@ -65,6 +66,28 @@ test('selection covers every verified defect once and separates suites',()=>{
   ])
 })
 
+
+test('UIKit requires device, suite and test verdicts from the same simulator run',()=>{
+  const log=[
+    '◇ Test clip() started.',
+    '✘ Test clip() recorded an issue at MountTests.swift:44:8: Expectation failed: found == 3',
+    '✘ Test clip() failed after 0.1 seconds with 1 issue.',
+    '✘ Test run with 1 test in 1 suite failed after 0.1 seconds with 1 issue.'
+  ].join('\n')
+  const device={deviceId:'test',modelName:'iPhone 17 Pro',platform:'iOS Simulator',
+    architecture:'arm64',osBuildNumber:'23F77',osVersion:'26.5'}
+  const row={nodeType:'Test Case',nodeIdentifier:'PaintOrderTests/clip()',result:'Failed'}
+  const report={devices:[device],testNodes:[{children:[row]}]}
+  assert.deepEqual(parseUIKit(log,report,'test'),{complete:true,rows:[{name:'clip()',ok:false,assertion:true}]})
+  assert.equal(parseUIKit(log,report,'different').complete,false)
+  for (const change of [
+    {devices:[{...device,platform:'iOS'}]}, {devices:[{...device,osBuildNumber:'other'}]},
+    {testNodes:[]}, {testNodes:[row,row]}, {testNodes:[{...row,result:'Passed'}]},
+    {testNodes:[{...row,result:'Skipped'}]}, {testNodes:[{...row,nodeIdentifier:'Wrong/clip()'}]}
+  ]) assert.equal(parseUIKit(log,{...report,...change},'test').complete,false)
+  assert.equal(only(uiSuites.paint,'clip()').command.at(-1),'clip()')
+  assert.throws(()=>only(uiSuites.paint,'clip.*'))
+})
 
 test('Swift requires a named expectation, a completed test and a final total',()=>{
   const sample=[

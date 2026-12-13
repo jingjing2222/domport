@@ -43,6 +43,27 @@ export function parseSwift(log) {
   return parsed(valid?[rows.length-failed,failed]:[],rows)
 }
 
+// The Swift Testing transcript must identify the exact same executed
+// methods as Xcode's result bundle on the pinned iOS simulator.
+export function parseUIKit(log,report,simulator) {
+  const result=parseSwift(log)
+  const cases=[]
+  function visit(node) {
+    if (node.nodeType==='Test Case') cases.push(node)
+    for (const child of node.children??[]) visit(child)
+  }
+  for (const node of report.testNodes) visit(node)
+  const device=report.devices[0]
+  const matches = report.devices.length===1 && device.deviceId===simulator &&
+    device.modelName==='iPhone 17 Pro' && device.platform==='iOS Simulator' &&
+    device.architecture==='arm64' && device.osBuildNumber==='23F77' && device.osVersion==='26.5' &&
+    cases.length===result.rows.length && result.rows.every(row=>{
+      const selected=cases.filter(item=>item.nodeIdentifier==='PaintOrderTests/'+row.name)
+      return selected.length===1 && selected[0].result===(row.ok?'Passed':'Failed')
+    })
+  return matches ? result : parsed([],result.rows)
+}
+
 // Class and method form one identity. Reject partial Gradle reports,
 // infrastructure exceptions, skips, mismatched totals and duplicate rows.
 export function parseJUnit(suites,expected) {
@@ -83,7 +104,7 @@ export function verdict(before,mutant,after,target) {
   const failed = mutant.rows.filter(r=>!r.ok)
   if (mutant.exit===0 && !failed.length) return {status:'SURVIVED',failed:[]}
   const kills = failed.filter(r=>r.name.includes(target) && r.assertion).map(r=>r.name)
-  if (![1,101].includes(mutant.testFailure) || mutant.exit!==mutant.testFailure || !kills.length)
+  if (![1,65,101].includes(mutant.testFailure) || mutant.exit!==mutant.testFailure || !kills.length)
     return {status:'INVALID',reason:'no matching assertion failure',failed:failed.map(r=>r.name)}
   return {status:'KILLED',kills,failed:failed.map(r=>r.name)}
 }

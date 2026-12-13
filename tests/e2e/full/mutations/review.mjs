@@ -8,12 +8,13 @@ import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { parseJUnit, parseNode, parseRust, parseSwift, select, verdict } from './verdict.mjs'
+import { parseJUnit, parseNode, parseRust, parseSwift, parseUIKit, select, verdict } from './verdict.mjs'
 
 import { batches,checkOnly } from './isolate.mjs'
 
-const {values:{out,sha,progress,instruments,isolate}}=parseArgs({options:{out:{type:'string'},sha:{type:'string'},progress:{type:'boolean'},instruments:{type:'boolean'},isolate:{type:'boolean'}}})
-const catalog=instruments?'instruments.mjs':'catalog.mjs'
+const {values:{out,sha,progress,instruments,isolate,uikit}}=parseArgs({options:{out:{type:'string'},sha:{type:'string'},progress:{type:'boolean'},instruments:{type:'boolean'},isolate:{type:'boolean'},uikit:{type:'boolean'}}})
+assert(!(uikit && instruments), 'Select one catalog at a time')
+const catalog=uikit?'uikit.mjs':instruments?'instruments.mjs':'catalog.mjs'
 const {cases,suites}=await import('./'+catalog)
 assert(isAbsolute(out) && /^[a-f0-9]{40}$/.test(sha))
 const root=fileURLToPath(new URL('../../../../',import.meta.url))
@@ -38,10 +39,12 @@ function report(suite,key) {
   const log=read(key+'.log')
   assert.equal(hash(log),record.sha256,key+' transcript digest changed')
   const parser=suite.group==='rust'?parseRust:suite.format==='swift'?parseSwift:parseNode
-  const parsed=suite.format==='junit'?parseJUnit(json(key+'-junit'),suite.classes):parser(log)
+  const parsed=suite.uikit ? parseUIKit(log,json(key+'-xcresult'),record.native.simulator)
+    : suite.format==='junit'?parseJUnit(json(key+'-junit'),suite.classes):parser(log)
+  if (suite.uikit) assert.equal(record.native.digest,hash(JSON.stringify(json(key+'-xcresult'))))
   assert.equal(record.complete,parsed.complete)
   assert.deepEqual(record.rows,parsed.rows.map(({name,ok,assertion})=>({name,ok,assertion})))
-  assert.equal(record.testFailure,suite.group==='rust'?101:1)
+  assert.equal(record.testFailure,suite.group==='rust'?101:suite.uikit?65:1)
   assert(Date.parse(record.finished)>=Date.parse(record.started))
   return record
 }

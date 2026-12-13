@@ -35,3 +35,15 @@ Repeat both commands with `--isolate` and a fresh output directory. The inventor
 ## Check the measuring code
 
 Use a second, empty output directory and add `--instruments` to both the runner and reviewer. This separate catalog mutates only the Android measurement driver, startup and scene verifiers and WordPress replay gateway. It checks whether their existing tests catch renderer changes, a reused process ID, early or late memory samples, unstable display timing, percentile errors, incomplete warmups and replay of an unapproved page. The application score excludes these results. Both catalogs leave the tests and their expected values unchanged.
+
+## UIKit interaction
+
+The UIKit catalog mutates the native hit-test implementation. It creates its own iPhone 17 Pro simulator on the pinned iOS 26.5 runtime and deletes it on exit. The tests run in a clean, detached clone with Xcode. Each mutation has a new result bundle and a method-level transcript. Selection requires agreement between the XCTest result tree and the named Swift Testing expectation failure. The isolated run also requires that the filter execute exactly the intended method. A missing method, a simulator error and a build failure cannot count as detection.
+
+```sh
+sha=$(git rev-parse HEAD)
+node tests/e2e/full/mutations/run.mjs --uikit --isolate --sha "$sha" --out "$PWD/../uikit-$sha"
+node tests/e2e/full/mutations/review.mjs --uikit --isolate --sha "$sha" --out "$PWD/../uikit-$sha"
+```
+
+Omit `--isolate` on both commands and choose a fresh directory for the full-suite comparison.

@@ -17,6 +17,9 @@ export function only(suite,name) {
     if (end>target) assert(name.includes(args[target]))
     args.splice(target,end-target,name)
     args.push('--exact')
+  } else if (suite.uikit) {
+    assert(/^\w+\(\)$/.test(name))
+    args.push(name)
   } else if (suite.format==='swift') {
     assert.equal(args.at(-2),'--filter')
     assert(/^\w+\(\)$/.test(name))

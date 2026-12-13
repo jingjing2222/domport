@@ -8,15 +8,16 @@ import { tmpdir } from 'node:os'
 import { isAbsolute,join,relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { parseRust,parseNode,parseSwift,parseJUnit,verdict,select } from './verdict.mjs'
+import { parseRust,parseNode,parseSwift,parseUIKit,parseJUnit,verdict,select } from './verdict.mjs'
 
 import { batches,checkOnly } from './isolate.mjs'
 
 const root = realpathSync(fileURLToPath(new URL('../../../../',import.meta.url)))
-const {values:{out,group,sha,ids,instruments,isolate}} = parseArgs({options:{
-  out:{type:'string'},sha:{type:'string'},group:{type:'string'},ids:{type:'string'},instruments:{type:'boolean'},isolate:{type:'boolean'}
+const {values:{out,group,sha,ids,instruments,isolate,uikit}} = parseArgs({options:{
+  out:{type:'string'},sha:{type:'string'},group:{type:'string'},ids:{type:'string'},instruments:{type:'boolean'},isolate:{type:'boolean'},uikit:{type:'boolean'}
 }})
-const catalog=instruments?'instruments.mjs':'catalog.mjs'
+assert(!(uikit && instruments), 'Select one catalog at a time')
+const catalog=uikit?'uikit.mjs':instruments?'instruments.mjs':'catalog.mjs'
 const {cases,suites}=await import('./'+catalog)
 const run = (cwd,cmd,...args)=>execFileSync(cmd,args,{cwd,encoding:'utf8',timeout:180000,maxBuffer:16<<20}).trim()
 const git=(dir,...args)=>run(dir,'git',...args)
@@ -72,17 +73,29 @@ const project = join(temp,'project')
 const results=[]
 const keys = [...new Set(active.map(c=>c.suite))]
 
+let simulator
 function execute(suite,key) {
   const [cmd,...args]=suite.command
   const junit='platforms/android/host/build/test-results/testDebugUnitTest'
   if (suite.format==='junit') rmSync(join(project,junit),{recursive:true,force:true})
+  const destination = suite.uikit ? {
+    DOMPORT_MUTATION_SIM: simulator,
+    DOMPORT_MUTATION_DERIVED: join(temp,'derived'),
+    DOMPORT_MUTATION_RESULT: join(out,key+'.xcresult')
+  } : {}
   const started=new Date().toISOString()
   const result=spawnSync(cmd,args,{cwd:project,encoding:'utf8',maxBuffer:64<<20,timeout:900000,
-    env:{...process.env,CARGO_TERM_COLOR:'never',CARGO_INCREMENTAL:'0',RUST_BACKTRACE:'0',NO_COLOR:'1'}})
+    env:{...process.env,...destination,CARGO_TERM_COLOR:'never',CARGO_INCREMENTAL:'0',RUST_BACKTRACE:'0',NO_COLOR:'1'}})
   const log = (result.stdout??'')+'\n'+(result.stderr??'')
   save(key+'.log',log)
-  let parsed
-  if (suite.format==='junit') {
+  let parsed, native
+  if (suite.uikit) {
+    const data=JSON.parse(run(project,'xcrun','xcresulttool','get','test-results','tests',
+      '--path',destination.DOMPORT_MUTATION_RESULT))
+    json(key+'-xcresult.json',data)
+    native={simulator,digest:hash(JSON.stringify(data))}
+    parsed=parseUIKit(log,data,simulator)
+  } else if (suite.format==='junit') {
     // The directory is cleared before every invocation. Never accept stale
     // Gradle XML after a failed compilation or a vanished test process.
     const data=JSON.parse(run(project,'python3','tests/e2e/full/mutations/junit.py',junit))
@@ -90,8 +103,8 @@ function execute(suite,key) {
     parsed=parseJUnit(data,suite.classes)
   } else if (suite.format==='swift') parsed=parseSwift(log)
   else parsed=suite.group==='rust'?parseRust(log):parseNode(log)
-  const report={command:suite.command,started,finished:new Date().toISOString(),log:key+'.log',sha256:hash(log),
-    exit:result.status,error:result.error?.message,signal:result.signal,testFailure:suite.group==='rust'?101:1,...parsed}
+  const report={command:suite.command,native,started,finished:new Date().toISOString(),log:key+'.log',sha256:hash(log),
+    exit:result.status,error:result.error?.message,signal:result.signal,testFailure:suite.group==='rust'?101:suite.uikit?65:1,...parsed}
   json(key+'.json',{...report,rows:parsed.rows.map(({name,ok,assertion})=>({name,ok,assertion}))})
   assert.equal(git(project,'status','--porcelain','--untracked-files=no'),'','Tests changed tracked sources')
   return report
@@ -164,6 +177,12 @@ try {
   // Several Rust integration tests spawn real JS fixture servers. Give
   // filtered and full runs the same locked dependencies before any control.
   run(project,'pnpm','install','--offline','--ignore-scripts','--frozen-lockfile')
+  if (uikit) {
+    simulator=run(project,'xcrun','simctl','create','Domport-Mutations-'+process.pid,
+      'com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro','com.apple.CoreSimulator.SimRuntime.iOS-26-5')
+    assert.match(simulator,/^[a-f0-9-]{36}$/i)
+    save('boot.log',run(project,'xcrun','simctl','bootstatus',simulator,'-b'))
+  }
   for (const key of keys) {
     const discovery=isolate ? execute(suites[key],key+'-inventory') : null
     const mutants=active.filter(c=>c.suite===key)
@@ -180,5 +199,10 @@ try {
   console.log(status,sha,counts,selected.length,'selected tests')
   if (status!=='PASS') process.exitCode=1
 } finally {
-  rmSync(temp,{recursive:true,force:true})
+  try {
+    if (simulator) {
+      spawnSync('xcrun',['simctl','shutdown',simulator],{timeout:60000})
+      run(root,'xcrun','simctl','delete',simulator)
+    }
+  } finally { rmSync(temp,{recursive:true,force:true}) }
 }
