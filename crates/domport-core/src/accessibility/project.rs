@@ -224,7 +224,7 @@ pub(super) fn entries(doc: &mut Document, editors: &mut Editors) -> PortResult<V
     };
     let ids = doc.subtree(body)?.map(|node| node.id).collect::<Vec<_>>();
     let mut names = Names::index(doc, &ids)?;
-    let mut disabled = HashSet::new();
+    let mut aria_disabled = HashSet::new();
     let mut consumed = HashSet::new();
     let mut roles = Vec::new();
     let mut bounds = HashMap::new();
@@ -277,11 +277,13 @@ pub(super) fn entries(doc: &mut Document, editors: &mut Editors) -> PortResult<V
         own.insert(id, frame);
         bounds.insert(id, frame);
         let node = doc.node_ref(id)?;
-        if disabled.contains(&parent)
-            || node.attributes.contains_key("disabled")
-            || attr(node, "aria-disabled") == "true"
+        // ARIA describes the container's semantic state. HTML disabled
+        // fieldsets instead affect form controls, with a first-legend
+        // exception. Links and ordinary descendants remain actionable.
+        if aria_disabled.contains(&parent)
+            || attr(node, "aria-disabled").eq_ignore_ascii_case("true")
         {
-            disabled.insert(id);
+            aria_disabled.insert(id);
         }
         if names.invisible.contains(&id) {
             if consumed.contains(&parent) {
@@ -344,7 +346,9 @@ pub(super) fn entries(doc: &mut Document, editors: &mut Editors) -> PortResult<V
         if name.is_empty() && matches!(role, Role::Text | Role::Image | Role::Group | Role::List) {
             continue;
         }
-        let flags = flags(doc, node, role, disabled.contains(&id))?;
+        let disabled = aria_disabled.contains(&id)
+            || (!tag(node).is_empty() && doc.matches(id, ":disabled")?);
+        let flags = flags(doc, node, role, disabled)?;
         let actions = actions(role, flags);
         entries.push(Entry {
             node: id,

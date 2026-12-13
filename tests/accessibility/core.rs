@@ -368,3 +368,69 @@ fn inline_name_fragments_keep_only_authored_spaces_and_box_boundaries() -> PortR
     check(&mut doc, "파일삭제중 대기")?;
     Ok(())
 }
+
+#[test]
+fn fieldset_first_legend_preserves_only_eligible_accessibility_actions() -> PortResult<()> {
+    let mut doc = document()?;
+    let body = doc.body()?;
+    let group = element(&mut doc, body, "fieldset", &[("disabled", "")])?;
+    // The exception uses the first legend, even with a preceding sibling.
+    let ordinary = element(&mut doc, group, "button", &[("aria-label", "Later")])?;
+    let first = element(&mut doc, group, "legend", &[])?;
+    let wrapper = element(&mut doc, first, "span", &[])?;
+    let toggle = element(&mut doc, wrapper, "button", &[("aria-label", "Enable")])?;
+    let second = element(&mut doc, group, "legend", &[])?;
+    let other = element(&mut doc, second, "button", &[("aria-label", "Second")])?;
+    let link = element(
+        &mut doc,
+        group,
+        "a",
+        &[("href", "#details"), ("aria-label", "Help")],
+    )?;
+    let nested = element(&mut doc, first, "fieldset", &[("disabled", "")])?;
+    let inner = element(&mut doc, nested, "input", &[("aria-label", "Inner")])?;
+    let mut editors = Editors::default();
+    let mut tree = Tree::default();
+    flush(&mut doc)?;
+    editors.plan(&doc, Ok)?;
+    tree.snapshot(&mut doc, &mut editors, Ok)?;
+    let actions_for = |tree: &Tree, id| {
+        let entry = tree
+            .entries
+            .iter()
+            .find(|entry| entry.node == id)
+            .expect("accessible control");
+        (entry.flags & state::DISABLED, entry.actions)
+    };
+    assert_eq!(actions_for(&tree, toggle), (0, action::ACTIVATE));
+    assert_eq!(actions_for(&tree, link), (0, action::ACTIVATE));
+    for id in [ordinary, other, inner] {
+        assert_eq!(actions_for(&tree, id), (state::DISABLED, 0), "{id}");
+    }
+    let old = request(&doc, &tree, toggle);
+    tree.validate(&doc, &editors, old)?;
+    doc.insert_before(group, second, Some(first))?;
+    flush(&mut doc)?;
+    editors.plan(&doc, Ok)?;
+    assert_eq!(tree.validate(&doc, &editors, old), Err(PortError::Stale));
+    tree.snapshot(&mut doc, &mut editors, Ok)?;
+    assert_eq!(actions_for(&tree, toggle), (state::DISABLED, 0));
+    assert_eq!(actions_for(&tree, other), (0, action::ACTIVATE));
+    assert_eq!(
+        tree.validate(&doc, &editors, request(&doc, &tree, toggle)),
+        Err(PortError::Denied)
+    );
+    doc.set_attribute(group, "disabled", None)?;
+    doc.set_attribute(first, "aria-disabled", Some("true"))?;
+    flush(&mut doc)?;
+    tree.snapshot(&mut doc, &mut editors, Ok)?;
+    assert_eq!(actions_for(&tree, toggle), (state::DISABLED, 0));
+    assert_eq!(actions_for(&tree, ordinary), (0, action::ACTIVATE));
+    doc.set_attribute(first, "aria-disabled", None)?;
+    doc.set_attribute(nested, "disabled", None)?;
+    flush(&mut doc)?;
+    tree.snapshot(&mut doc, &mut editors, Ok)?;
+    assert_eq!(actions_for(&tree, inner), (0, action::FOCUS));
+    assert_eq!(actions_for(&tree, toggle), (0, action::ACTIVATE));
+    Ok(())
+}

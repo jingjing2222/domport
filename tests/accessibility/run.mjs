@@ -27,6 +27,7 @@ const host = execFileSync('cargo', ['test', '--locked', '-p', 'domport-core', '-
   '-p', 'domport-ffi', '--lib', 'accessibility::'], { encoding: 'utf8', timeout: 900000 })
 for (const test of ['logical_order_and_actions_survive_view_flattening',
   'explicit_labels_descriptions_dynamic_checks_and_secure_redaction',
+  'fieldset_first_legend_preserves_only_eligible_accessibility_actions',
   'only_current_leased_semantics_accept_actions',
   'assistive_dispatch_uses_logical_targets_focus_adjustments_and_cancelable_defaults']) {
   assert(host.includes(test + ' ... ok'), test)
