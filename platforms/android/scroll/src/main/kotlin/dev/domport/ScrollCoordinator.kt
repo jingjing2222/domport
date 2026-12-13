@@ -39,6 +39,7 @@ internal class ScrollCoordinator(
     private var lastX = 0f
     private var lastY = 0f
     private val dragDistance = DragDistance()
+    private val releaseMotion = ReleaseMotion()
     private var lastTime = 0L
     private var target = 0L
     private var active = 0L
@@ -213,6 +214,7 @@ internal class ScrollCoordinator(
 
     private fun stop(notify: Boolean) {
         dragDistance.reset()
+        releaseMotion.reset()
         host.removeCallbacks(this)
         scroller.forceFinished(true)
         if (notify && active != 0L) publish(active, "end")
@@ -230,15 +232,10 @@ internal class ScrollCoordinator(
         drag(deltaX, deltaY)
         val bound = configuration.scaledMaximumFlingVelocity.toFloat()
         tracker.computeCurrentVelocity(1000)
-        var speed = panSpace.velocity(axis, -tracker.getXVelocity(primary), -tracker.getYVelocity(primary), bound)
-        val gap = event.eventTime - lastTime
-        val delta = panSpace.component(axis, deltaX, deltaY)
-        // VelocityTracker discards older history after a gap. A stationary
-        // hold must not start a fling, but coalesced motion still has speed.
-        if (gap in 1..150 && abs(delta) > configuration.scaledTouchSlop &&
-            abs(speed) < configuration.scaledMinimumFlingVelocity) {
-            speed = (1000f * delta / gap).coerceIn(-bound, bound)
-        }
+        val tracked = panSpace.velocity(axis, -tracker.getXVelocity(primary), -tracker.getYVelocity(primary), bound)
+        val speed = releaseMotion.velocity(tracked, panSpace.component(axis, deltaX, deltaY),
+            event.eventTime - lastTime, configuration.scaledTouchSlop,
+            configuration.scaledMinimumFlingVelocity, bound)
         if (abs(speed) < configuration.scaledMinimumFlingVelocity) return stop(true)
         scroller.fling(view.scrollX, view.scrollY,
             if (axis == 0) speed.roundToInt() else 0, if (axis == 1) speed.roundToInt() else 0,
@@ -451,6 +448,7 @@ internal class ScrollCoordinator(
                     if (intercept) {
                         // The first accepted motion includes the distance
                         // accumulated before the recognizer crossed slop.
+                        releaseMotion.move(panSpace.component(axis, lastX - x, lastY - y), event.eventTime - lastTime)
                         drag(lastX - x, lastY - y)
                         lastX = x
                         lastY = y
@@ -470,6 +468,7 @@ internal class ScrollCoordinator(
                     lastX = startX
                     lastY = startY
                     lastTime = event.eventTime
+                    releaseMotion.reset()
                     velocity?.clear()
                 }
             }
