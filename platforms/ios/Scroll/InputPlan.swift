@@ -1,5 +1,25 @@
 import Foundation
 
+/// Capture the intersected touch-action and overflow permissions at the
+/// beginning of a pan. Reversing along an allowed axis is still possible.
+/// A script may change the anchor independently of direct manipulation.
+struct PanConstraint: Sendable {
+    let horizontal: Bool
+    let vertical: Bool
+    var anchor: CGPoint
+
+    init(action: UInt32, flags: UInt32, anchor: CGPoint) {
+        horizontal = action & 3 != 0 && flags & 4 != 0
+        vertical = action & 12 != 0 && flags & 8 != 0
+        self.anchor = anchor
+    }
+
+    func projected(_ proposed: CGPoint) -> CGPoint {
+        CGPoint(x: horizontal ? proposed.x : anchor.x,
+                y: vertical ? proposed.y : anchor.y)
+    }
+}
+
 /// A document-thread snapshot. Decode and validate it before the main actor
 /// attaches scroll views or applies any programmatic offset.
 struct InputPlan: Sendable {
