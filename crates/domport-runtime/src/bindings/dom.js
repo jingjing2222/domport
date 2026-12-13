@@ -72,10 +72,14 @@
     link(handle, node)
     return node
   }
-  api.relink = handles => {
+  api.relink = (handles, retained) => {
     for (const handle of handles) {
       const node = cached(handle)
-      if (node) link(handle, node)
+      if (!node) continue
+      // A removed node can lose its last strong reference when its old
+      // parent releases it. Keep that same wrapper for pending records.
+      retained?.push(node)
+      link(handle, node)
     }
   }
   function report(error) {
