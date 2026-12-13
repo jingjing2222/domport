@@ -87,3 +87,11 @@ of a recorded immutable variant. Neither is counted as a local cache hit.
 The request counts describe extra or absent requests within the verified
 sequence of sessions. All underlying response and presentation records
 remain available for independent checks.
+
+Android commands bind each response to the launch session, controller instance,
+sequence and operation. The controller records its last stage separately from
+the response. Timeout diagnostics include the operation, stage, sequence and
+poll count. They omit the request, page, credentials and raw device errors.
+Only absence of a response file permits another read. An activation is sent
+once. Run `node --test tests/e2e/remote/android/mailbox.test.mjs` for the
+stale-controller, deadline, transport and redaction checks.
