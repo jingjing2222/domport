@@ -68,10 +68,6 @@ final class RuntimePlaygroundController: UIViewController {
         let first = flex.subviews[0], target = flex.subviews[1], fill = flex.subviews[2]
         if original == nil { original = target }
         guard original === target else { fail("remounted target"); return }
-        target.accessibilityIdentifier = "layout.target"
-        target.isAccessibilityElement = true
-        target.accessibilityTraits = .button
-        target.accessibilityLabel = "Change image"
         let landscape = host.bounds.width > host.bounds.height
         let tapped = target.bounds.width > 70
         let stage = roots[2]
