@@ -54,6 +54,7 @@ function verify(trace) {
   assert.equal(trace.generation, 1)
   const script = JSON.parse(trace.output)
   assert.deepEqual(script.edgeDown, ['child', 'border'])
+  assert.equal(script.turnedDown, 1, 'The pan must begin on the counter-oriented child')
   const turned = trace.events.filter(e => e.view === 80 && e.phase === 'drag')
   assert(turned.length > 0 && script.rotatedMax > 15, 'No local scrolling after horizontal drag on rotated box')
   assert(turned.every(e => Math.abs(e.x) < 1), 'Rotated viewport moved along its local X axis')
