@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { verifyWalk } from '../wordpress/verify.mjs'
+import { verifyHTTP, verifyWalk } from '../wordpress/verify.mjs'
 import { verifyRecording } from '../wordpress/recordings.mjs'
 import { artifact, digest, fullStages, matrix, validateProof } from '../../harness/evidence.mjs'
 
@@ -108,8 +108,11 @@ export function verifyOrigins(settings,observations) {
           const frames=views.filter(v=>v.scripting===scripting)
           at(frames,'home',urls.url)
           const observation={frames,events:logs[index]}
-          verifyWalk(observation,{origin:new URL(urls.url).origin},scripting)
-          return {responses:responses[index],observation}
+          const site={origin:new URL(urls.url).origin,url:urls.url,coreURL:urls.core}
+          const visit={responses:responses[index],observation}
+          verifyHTTP(visit,site,scripting)
+          verifyWalk(observation,site,scripting)
+          return visit
         })
       }
       for (const index of [0,1]) {

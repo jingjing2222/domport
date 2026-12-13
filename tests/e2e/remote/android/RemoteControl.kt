@@ -49,7 +49,19 @@ class RemoteControl(private val host: DomportView, private val runtime: NativeRu
             event("present","clock" to it.monotonicNs.toString(),"views" to host.creationCount)
             oldFrame?.invoke(it)
         }
-        host.onTap = { event("tap","id" to it.viewId); oldTap?.invoke(it) }
+        host.onTap = { tap ->
+            // A tap on link text can originate on a child view. Capture the
+            // actual native path, without its labels or editable contents.
+            val path = JSONArray()
+            var current = host.nativeView(tap.viewId)
+            while (current != null && current !== host) {
+                path.put(System.identityHashCode(current))
+                current = current.parent as? View
+            }
+            check(current === host)
+            event("tap","id" to tap.viewId,"path" to path)
+            oldTap?.invoke(tap)
+        }
         host.onError = { event("error","code" to it.code); oldError?.invoke(it) }
         runtime.onNavigation = {
             event("navigation","kind" to it.kind.wire,"request" to it.request,
