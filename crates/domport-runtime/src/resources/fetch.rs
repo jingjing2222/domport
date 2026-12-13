@@ -535,7 +535,7 @@ impl Fetches {
         let data = self.jobs.get_mut(&job).ok_or(PortError::Stale)?;
         // An iframe navigation can display an HTTP error document. Failed
         // scripts, styles and images still reject and discard their bodies.
-        let frame = data.key.destination == "iframe";
+        let is_frame = data.key.destination == "iframe";
         let failure = match part {
             ResponsePart::Head {
                 status,
@@ -557,7 +557,8 @@ impl Fetches {
                 Err(error) => error.into(),
             },
             ResponsePart::Bytes(bytes) if data.body.is_some() => {
-                if !frame && !matches!(data.body.as_ref().map(|body| body.status), Some(200..=299))
+                if !is_frame
+                    && !matches!(data.body.as_ref().map(|body| body.status), Some(200..=299))
                 {
                     return Ok(());
                 }
@@ -568,7 +569,7 @@ impl Fetches {
             }
             ResponsePart::End => {
                 let result = data.body.take().ok_or(Failure::Decode).and_then(|body| {
-                    if frame || (200..=299).contains(&body.status) {
+                    if is_frame || (200..=299).contains(&body.status) {
                         Ok(Rc::new(body))
                     } else {
                         Err(Failure::Status(body.status))
