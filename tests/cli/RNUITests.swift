@@ -6,7 +6,7 @@ import XCTest
         let app = XCUIApplication()
         app.launch()
         for index in 1...2 {
-            XCTAssertTrue(app.staticTexts["Mounted \(index)"].waitForExistence(timeout: 25), app.debugDescription)
+            XCTAssertTrue(app.staticTexts["Presented \(index)"].waitForExistence(timeout: 25), app.debugDescription)
             #if DP_STANDARD
                 let box = app.buttons["width-300"]
                 XCTAssertTrue(box.waitForExistence(timeout: 8), app.debugDescription)
