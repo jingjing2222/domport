@@ -43,6 +43,7 @@ internal class ScrollCoordinator(
     private var target = 0L
     private var active = 0L
     private var axis = 0
+    private var panSpace = PanSpace.identity
     private var intercept = false
     private val contacts = mutableMapOf<Int, NativePointer>()
 
@@ -206,7 +207,7 @@ internal class ScrollCoordinator(
         val row = plan?.rows?.get(active) ?: return
         val horizontal = axis == 0
         val position = if (horizontal) view.scrollX else view.scrollY
-        val next = dragDistance.advance(position, if (horizontal) dx else dy, row.limit(axis, density))
+        val next = dragDistance.advance(position, panSpace.component(axis, dx, dy), row.limit(axis, density))
         move(if (horizontal) next else view.scrollX, if (horizontal) view.scrollY else next, "drag")
     }
 
@@ -228,10 +229,10 @@ internal class ScrollCoordinator(
         // by a MOVE. Consume it before choosing the native fling velocity.
         drag(deltaX, deltaY)
         val bound = configuration.scaledMaximumFlingVelocity.toFloat()
-        tracker.computeCurrentVelocity(1000, bound)
-        var speed = if (axis == 0) -tracker.getXVelocity(primary) else -tracker.getYVelocity(primary)
+        tracker.computeCurrentVelocity(1000)
+        var speed = panSpace.velocity(axis, -tracker.getXVelocity(primary), -tracker.getYVelocity(primary), bound)
         val gap = event.eventTime - lastTime
-        val delta = if (axis == 0) deltaX else deltaY
+        val delta = panSpace.component(axis, deltaX, deltaY)
         // VelocityTracker discards older history after a gap. A stationary
         // hold must not start a fling, but coalesced motion still has speed.
         if (gap in 1..150 && abs(delta) > configuration.scaledTouchSlop &&
@@ -320,24 +321,47 @@ internal class ScrollCoordinator(
         } finally { local.recycle() }
     }
 
-    private fun owner(delta: Float): Long {
+    private fun spaceOf(candidate: View): PanSpace? {
+        var space = PanSpace.identity
+        var cursor = candidate
+        while (cursor !== host) {
+            val matrix = cursor.matrix
+            if (!matrix.isIdentity) {
+                val m = FloatArray(9)
+                matrix.getValues(m)
+                space = space.under(m[Matrix.MSCALE_X].toDouble(), m[Matrix.MSKEW_X].toDouble(),
+                    m[Matrix.MSKEW_Y].toDouble(), m[Matrix.MSCALE_Y].toDouble()) ?: return null
+            }
+            cursor = cursor.parent as? View ?: return null
+        }
+        return space
+    }
+
+    private fun owner(dx: Float, dy: Float): Long {
         val rows = plan?.rows ?: return 0
-        val direction = (if (delta < 0) 1 else 2) shl (axis * 2)
-        var action = 31
         var constrained = true
         var view = views[target]
         while (view != null) {
             val row = rows[ids[view]]
             if (row != null) {
-                if (constrained) action = action and row.action
-                if (action and direction == 0) return 0
-                val limit = row.limit(axis, density)
+                // A vertical pan in this box can be horizontal in its parent.
+                val space = spaceOf(view) ?: return 0
+                val localAxis = space.dominant(dx, dy)
+                val delta = space.component(localAxis, dx, dy)
+                val direction = (if (delta < 0) 1 else 2) shl (localAxis * 2)
+                if (constrained && row.action and direction == 0) return 0
+                val limit = row.limit(localAxis, density)
                 if (limit > 0) {
                     constrained = false
                     val viewport = scrolls[row.view] ?: return 0
-                    val offset = if (axis == 0) viewport.scrollX else viewport.scrollY
-                    if (row.flags and (4 shl axis) != 0 && if (delta < 0) offset < limit else offset > 0) return row.view
-                    if (row.flags and (512 shl axis) != 0) return 0
+                    val offset = if (localAxis == 0) viewport.scrollX else viewport.scrollY
+                    val hasRoom = if (delta < 0) offset < limit else offset > 0
+                    if (row.flags and (4 shl localAxis) != 0 && hasRoom) {
+                        axis = localAxis
+                        panSpace = space
+                        return row.view
+                    }
+                    if (row.flags and (512 shl localAxis) != 0) return 0
                 }
             }
             view = view.parent as? View
@@ -409,8 +433,7 @@ internal class ScrollCoordinator(
                     val dx = x - startX
                     val dy = y - startY
                     if (!intercept && max(abs(dx), abs(dy)) > configuration.scaledTouchSlop) {
-                        axis = if (abs(dx) > abs(dy)) 0 else 1
-                        active = owner(if (axis == 0) dx else dy)
+                        active = owner(dx, dy)
                         if (active != 0L) {
                             intercept = true
                             cancel(event.eventTime * 1_000_000L)
