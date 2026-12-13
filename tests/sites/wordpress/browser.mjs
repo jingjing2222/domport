@@ -193,10 +193,23 @@ async function login(site, page, account, secrets) {
   await visit(page, '#sign-in')
   // Core's password strength loader appends its script at load. Do not race
   // navigation against this optional dynamic request in one half of a pair.
-  await page.waitForFunction(() => typeof window.zxcvbn === 'function')
+  // WordPress schedules wp_attempt_focus separately from the strength
+  // loader. Filling during that focus change can direct the password input
+  // to the username field, leaving the form invalid and no POST on the wire.
+  await Promise.all([
+    page.waitForFunction(() => typeof window.zxcvbn === 'function'),
+    page.locator('#user_login:focus').waitFor()
+  ])
   await page.locator('#user_login').fill(account.username)
   await page.locator('#user_pass').fill(account.password)
-  await visit(page, '#wp-submit')
+  assert.ok(await page.locator('#loginform').evaluate(form => form.matches(':valid')),
+    'WordPress login form did not accept the fixture inputs')
+  const [submission] = await Promise.all([
+    page.waitForRequest(request => request.isNavigationRequest() && request.frame() === page.mainFrame() &&
+      request.method() === 'POST' && new URL(request.url()).pathname === new URL('wp-login.php', site.coreURL).pathname),
+    visit(page, '#wp-submit')
+  ])
+  assert.match(submission.headers()['content-type'] ?? '', /^application\/x-www-form-urlencoded(?:;|$)/i)
   await text(page, '#reader', 'Subscriber')
   await checkSessionModules(page)
   const cookies = await page.context().cookies()

@@ -51,11 +51,11 @@ impl Document {
         Ok(self.checked(id))
     }
     fn assign_checked(&mut self, id: NodeId, value: bool) {
-        if !value {
-            self.tree.explicit_radios.remove(&id);
-        }
         if self.checked(id) != value {
             self.semantics_version = self.semantics_version.wrapping_add(1);
+        }
+        if !value {
+            self.tree.explicit_radios.remove(&id);
         }
         self.tree.computed.set_state(id, "checked", Some(value));
         self.render_dirty = true;

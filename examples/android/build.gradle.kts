@@ -70,7 +70,8 @@ android {
                 java.srcDir("../../tests/url/hosts/android")
             }
             lifecycleProbe != null -> {
-                require(frameworks == null && !accessibilityProbe && !imeProbe && !scrollProbe && !provisional && !layoutProbe && !bridgeProbe)
+                require(project.hasProperty("domportRemoteTestCA"))
+                require(file(lifecycleProbe).resolve("lifecycle.json").isFile)
                 assets.srcDir(lifecycleProbe)
                 java.srcDir("../../tests/lifecycle/android")
             }
