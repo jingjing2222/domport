@@ -82,7 +82,7 @@ test('the WebView PSS collector requires a renderer bound to the exact host',()=
   assert.throws(()=>webChildren(header,'arbitrary',431))
 })
 
-test('PSS snapshots bind both ends of every batch and reject changed renderers',()=>{
+test('PSS snapshots bind both ends of every batch and reject changed renderers',async()=>{
   const app='dev.domport.startup.r0123456789abcdef'
   const services='ACTIVITY MANAGER SERVICES (dumpsys activity services)\n'
   const renderer=pid=>'  * ServiceRecord{a u0 '+app+'/org.chromium.content.app.SandboxedProcessService0:0}\n'+
@@ -102,16 +102,16 @@ test('PSS snapshots bind both ends of every batch and reject changed renderers',
   }
   const read=(shell,host='webview',key='settled',primed=false)=>readMemory(shell,app,431,host,key,primed)
   const single=[[431],[]], group=[[431],[454,452,452]], stable=[[452,454],[452,454]]
-  assert.deepEqual(read(samples(single),'native'),{self:431*1024,children:[],complete:true})
-  assert.deepEqual(read(samples(group,stable)),{self:431*1024,children:[452*1024,454*1024],complete:true})
-  assert(!read(samples(group,[[452,454],[452,455]])).complete)
-  assert(!read(samples(group,stable),'domport').complete)
-  assert(!read(samples(single)).complete)
-  assert(!read(samples(group,stable),'webview','idle').complete)
-  assert(read(samples(group,stable),'webview','idle',true).complete)
-  assert.throws(()=>read(()=>services))
-  assert.throws(()=>readMemory(()=>assert.fail(),app+'; echo',431,'native','idle',false),/match/)
-  assert.throws(()=>readMemory(()=>assert.fail(),app,'431; echo','native','idle',false),/SafeInteger/)
+  assert.deepEqual(await read(samples(single),'native'),{self:431*1024,children:[],complete:true})
+  assert.deepEqual(await read(samples(group,stable)),{self:431*1024,children:[452*1024,454*1024],complete:true})
+  assert(!(await read(samples(group,[[452,454],[452,455]]))).complete)
+  assert(!(await read(samples(group,stable),'domport')).complete)
+  assert(!(await read(samples(single))).complete)
+  assert(!(await read(samples(group,stable),'webview','idle')).complete)
+  assert((await read(samples(group,stable),'webview','idle',true)).complete)
+  await assert.rejects(()=>read(()=>services))
+  await assert.rejects(()=>readMemory(()=>assert.fail(),app+'; echo',431,'native','idle',false),/match/)
+  await assert.rejects(()=>readMemory(()=>assert.fail(),app,'431; echo','native','idle',false),/SafeInteger/)
 })
 
 test('only the exact benchmark activity on display zero may receive an input',()=>{
