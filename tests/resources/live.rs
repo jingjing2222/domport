@@ -188,3 +188,108 @@ fn real_cors_failure_and_removal_preserve_unrelated_inflight_clients() -> PortRe
     );
     Ok(())
 }
+
+#[test]
+fn identical_document_numbers_do_not_authorize_another_policy() -> PortResult<()> {
+    let server = Server::new();
+    let url = server.url("/story");
+    let mut page = Page::at(&url, "<link rel=stylesheet href=style.css>")?;
+    let separate = Client::new(DocumentPolicy::web(DOC, &url, "tests")?, &url, vec![])?;
+    assert!(separate.check_policy(page.graph.policy()).is_err());
+    let submitted = page.graph.submit_to(&separate, |_| {});
+    assert!(
+        matches!(submitted, Err(PortError::Stale | PortError::Denied)),
+        "a second policy drained the graph's start queue: {submitted:?}"
+    );
+    assert_eq!(separate.pending(), 0);
+    let owner = Client::new(page.graph.policy().clone(), &url, vec![])?;
+    assert!(page.graph.submit_to(&owner, |_| {})?);
+    assert_eq!(owner.pending(), 1);
+    page.graph.close();
+    assert!(page.graph.submit_to(&owner, |_| {})?);
+    assert_eq!(owner.pending(), 0);
+    Ok(())
+}
+
+// The W11 sequence starts from one on every Client. Even a client for the
+// same policy can have a separate response queue and response headers.
+fn two_queues() -> PortResult<(Server, Page, Client, Client, Ticket)> {
+    let mut server = Server::new();
+    let url = server.url("/story");
+    let mut page = Page::at(&url, "<body></body>")?;
+    let owner = Client::new(page.graph.policy().clone(), &url, vec![])?;
+    let other = Client::new(page.graph.policy().clone(), &url, vec![])?;
+    let base = page.graph.base().clone();
+    let ticket = page
+        .graph
+        .script(&base, "ours.js", &Attributes::new(), false, Queue::Blocking)?;
+    let mut first = None;
+    page.graph.submit_to(&owner, |dispatch| {
+        if let Dispatch::Started { id, .. } = dispatch {
+            first = Some(id)
+        }
+    })?;
+    let second = other.start(request(
+        DOC,
+        &base,
+        "other.js",
+        "script",
+        &Attributes::new(),
+        Blockers::default(),
+        false,
+    )?)?;
+    assert_eq!(first, Some(second));
+    server.until(|s| {
+        assert!(owner.poll()?.is_none() && other.poll()?.is_none());
+        Ok::<_, PortError>(s.requested("/ours.js") && s.requested("/other.js"))
+    })?;
+    Ok((server, page, owner, other, ticket))
+}
+
+#[test]
+fn swapped_response_queue_cannot_publish_another_clients_bytes() -> PortResult<()> {
+    let (mut server, mut page, owner, other, ticket) = two_queues()?;
+    let header = "Content-Type: text/javascript\r\n";
+    server.send("/other.js", 200, header, b"other");
+    let mut rejected = false;
+    server.until(|_| {
+        match page.graph.receive_from(&other, |_, _| {}) {
+            Err(PortError::Denied | PortError::Stale) => rejected = true,
+            Err(error) => return Err(error),
+            Ok(_) => {}
+        }
+        Ok(rejected || page.graph.outcome(ticket).is_some())
+    })?;
+    assert!(
+        rejected,
+        "the graph consumed the other client's response for a colliding request ID"
+    );
+    assert!(page.graph.outcome(ticket).is_none());
+    assert_eq!(other.pending(), 1);
+    server.send("/ours.js", 200, header, b"ours");
+    server.until(|_| {
+        page.graph.receive_from(&owner, |_, _| {})?;
+        Ok::<_, PortError>(page.graph.outcome(ticket).is_some())
+    })?;
+    assert_eq!(
+        page.graph.outcome(ticket).unwrap().unwrap().bytes(),
+        b"ours"
+    );
+    assert_eq!(other.pending(), 1);
+    Ok(())
+}
+
+#[test]
+fn swapped_command_queue_cannot_cancel_another_clients_request() -> PortResult<()> {
+    let (_server, mut page, owner, other, ticket) = two_queues()?;
+    page.graph.cancel(ticket);
+    let submitted = page.graph.submit_to(&other, |_| {});
+    assert!(
+        matches!(submitted, Err(PortError::Denied | PortError::Stale)),
+        "a switched client consumed the owner's cancellation: {submitted:?}"
+    );
+    assert_eq!((owner.pending(), other.pending()), (1, 1));
+    assert!(page.graph.submit_to(&owner, |_| {})?);
+    assert_eq!((owner.pending(), other.pending()), (0, 1));
+    Ok(())
+}
