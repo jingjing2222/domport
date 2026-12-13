@@ -91,6 +91,7 @@ import UIKit
         (mountedView(id: id) as? EditorBox)?.input
     }
     func installEditors(_ plan: EditorPlan) throws { try editors?.apply(plan) }
+
     private var allowsDirectHit = true
 
     // A child may override inherited pointer-events or visibility.
