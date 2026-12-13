@@ -64,10 +64,14 @@
   const insert = port.insert
   port.insert = (parent,child,before) => {
     if (!created.size) return insert(parent,child,before)
-    const root = port.kind(child) === 11 ? parent : child
+    // Insertion drains a fragment. Retain its roots, never rescan siblings
+    // whose script types may have changed since they were connected.
+    const roots = port.kind(child) === 11 ? port.children(child) : [child]
     const result = insert(parent,child,before)
+    if (!roots.length) return result
+    const scripts = roots.flatMap(root => port.scriptTree(root))
     prepare(parent)
-    if (created.size) for (const script of port.scriptTree(root)) prepare(script)
+    for (const script of scripts) prepare(script)
     return result
   }
   const setText = port.setText
