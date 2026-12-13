@@ -130,7 +130,12 @@ impl Vm<Document> {
             web::call::<bool>(
                 ctx,
                 "nativeScroll",
-                (target, root, finished, position.monotonic_ns as f64 / 1e6),
+                (
+                    target,
+                    root,
+                    finished,
+                    owner.event_timestamp_ms(position.monotonic_ns),
+                ),
             )
         })?;
         Ok(())
@@ -250,7 +255,7 @@ impl Vm<Document> {
                         sample.width as f64,
                         sample.height as f64,
                         sample.buttons as f64,
-                        hit.monotonic_ns as f64 / 1e6,
+                        self.event_timestamp_ms(hit.monotonic_ns),
                     ],
                 ),
             )

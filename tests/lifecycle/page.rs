@@ -650,6 +650,64 @@ fn embedded_scroll_uses_the_owning_document_and_never_echoes_native_offsets() ->
 }
 
 #[test]
+fn lifecycle_touch_suppression_capture_and_scroll_share_the_document_clock() -> PortResult<()> {
+    use domport_core::pointer::{Device, Phase, Sample};
+    let mut f = Fixture::new(URL)?;
+    f.page.vm()?.enable_native_scroll()?;
+    f.feed(r#"<!doctype html><body style="margin:0"><button>source</button><button>capture</button>
+        <div style="height:1500px"></div><script>
+        const [source, other] = document.querySelectorAll("button")
+        const times=[], clicks=[]
+        source.addEventListener("touchstart",e=>e.preventDefault(),{once:true,passive:false})
+        source.addEventListener("pointerdown",e=>times.push(e.timeStamp))
+        source.addEventListener("touchend",e=>times.push(e.timeStamp))
+        document.addEventListener("scroll",e=>times.push(e.timeStamp))
+        document.addEventListener("click",e=>{times.push(e.timeStamp);clicks.push(e.target.textContent)})
+        </script>"#,true)?;
+    let batch = f.commit()?;
+    let vm = f.page.vm()?;
+    f.page.input_plan(Ok)?.unwrap();
+    let hit = Tap {
+        monotonic_ns: f.time,
+        ..click(&batch, view(&batch, "source"))
+    };
+    let event = |phase| Sample {
+        hit,
+        phase,
+        pointer: 41,
+        device: Device::Touch,
+        pressure: 0.5,
+        width: 1.,
+        height: 1.,
+        buttons: 1,
+    };
+    assert!(!f.page.pointer(event(Phase::Down))?);
+    f.page.pointer(event(Phase::Up))?;
+    assert!(!f.page.click(hit)?);
+    assert_eq!(vm.eval::<i32>("clicks.length")?, 0);
+    vm.execute("source.addEventListener('pointerdown',e=>other.setPointerCapture(e.pointerId),{once:true})")?;
+    f.page.pointer(event(Phase::Down))?;
+    f.page.pointer(event(Phase::Up))?;
+    assert!(f.page.click(hit)?);
+    assert_eq!(vm.eval::<Vec<String>>("clicks.slice()")?, ["capture"]);
+    f.page.native_scroll(
+        Tap {
+            view_id: 1,
+            x: 0.,
+            y: 9.,
+            ..hit
+        },
+        1,
+        false,
+    )?;
+    let times = vm.eval::<Vec<f64>>("times.slice()")?;
+    assert_eq!(times.len(), 6);
+    assert!(times.iter().all(|time| *time == times[0]));
+    assert!(times[0] < hit.monotonic_ns as f64 / 1e6);
+    Ok(())
+}
+
+#[test]
 fn embedded_native_contacts_use_the_child_viewport_and_stop_at_its_boundary() -> PortResult<()> {
     use domport_core::pointer::{Device, Phase, Sample};
     let mut f = Fixture::new(URL)?;
