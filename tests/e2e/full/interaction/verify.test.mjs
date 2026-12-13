@@ -301,8 +301,12 @@ test('Android animation receipts distinguish stationary frames from missing call
     tick(45, 7), tick(60, 8), frame(60, 8)]
   const during = ns => BigInt(ns) > 21n && BigInt(ns) < 50n
   assert.equal(verifyAndroidFrames(rows, during), 3)
+  const redispatched = structuredClone(rows)
+  redispatched.splice(3, 0, { ...tick(20, 0), ns: '28' })
+  assert.equal(verifyAndroidFrames(redispatched, during), 3)
   for (const change of [
-    x => { x[2].data.vsyncNs = '10' }, x => { x[2].data.vsyncNs = '23' },
+    x => { x[2].data.vsyncNs = '9' }, x => { x[2].data.vsyncNs = '23' },
+    x => { x[3].data.vsyncNs = '20' },
     x => { x[3].phase = 'reader' }, x => { x[3].data.y = Infinity },
     x => x.splice(4, 1), x => x.splice(3, 1), x => x.splice(3, 0, frame(20, 0)),
     x => { x[4].data.y = 8 }, x => x.splice(1, 0, {name: 'scroll'}), x => x.splice(0)

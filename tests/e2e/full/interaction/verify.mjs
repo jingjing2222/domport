@@ -112,8 +112,12 @@ export function verifyAndroidFrames(rows, during) {
     assert.equal(row.phase, 'scroll')
     const { vsyncNs, y } = row.data
     assert(decimal(vsyncNs) && BigInt(vsyncNs) <= BigInt(row.ns))
-    assert(!previous || BigInt(vsyncNs) > BigInt(previous.vsyncNs))
+    assert(!previous || BigInt(vsyncNs) >= BigInt(previous.vsyncNs))
     assert(Number.isFinite(y))
+    // Android can redispatch the same vsync after a missed frame. Retain
+    // both callbacks but never credit two presentations for one refresh.
+    const repeated = vsyncNs === previous?.vsyncNs
+    if (repeated) assert.equal(y, previous.y, 'Two positions on the same vsync')
     const frame = rows[i + 1]
     if (previous?.y === y) {
       assert.notEqual(frame?.name, 'frame', 'Repeated stationary frame')
@@ -121,7 +125,7 @@ export function verifyAndroidFrames(rows, during) {
       assert.equal(frame?.name, 'frame', 'Missing changed position')
       assert.equal(frame.data.y, y, 'Frame does not match native scroll position')
     }
-    if (during(row.ns)) callbacks++
+    if (!repeated && during(row.ns)) callbacks++
     previous = row.data
   }
   assert(previous, 'No callbacks from Android Choreographer')
@@ -158,7 +162,7 @@ function verifyScroll(rows, android) {
   const moving = frames.filter(r => during(r.ns))
   const callbacks = android ? verifyAndroidFrames(rows, during) : 'unmeasured'
   assert(moving.length >= 3 && moving.at(-1).data.y - moving[0].data.y > 5,
-    `Busy interval ${busy.duration}ns had ${moving.length} moving frames and ${callbacks} UI callbacks`)
+    `Busy interval ${busy.duration}ns had ${moving.length} moving frames and ${callbacks} distinct UI refreshes`)
   assert(scroll.filter(r => r.view === 2 && r.operation === 'momentum' && during(r.time)).length >= 3)
   assert(scroll.some(r => r.view === 5 && r.operation === 'script' && Math.abs(r.y - 37) < 1))
   const end = scroll.find(r => r.view === 2 && r.operation === 'end')
