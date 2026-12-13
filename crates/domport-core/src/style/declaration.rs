@@ -268,6 +268,7 @@ fn can_overlap(name: &str) -> bool {
         "font",
         "flex",
         "overflow",
+        "overscroll-behavior",
         "place-",
         "align-",
         "justify-",
@@ -347,6 +348,12 @@ pub(super) fn valid(name: &str, value: &str) -> bool {
             "static" | "fixed" | "relative" | "absolute" | "sticky" | "-webkit-sticky"
         ),
         "box-sizing" => matches!(lower.as_str(), "content-box" | "border-box"),
+        "overscroll-behavior" | "overscroll-behavior-x" | "overscroll-behavior-y" => {
+            let limit = if name == "overscroll-behavior" { 2 } else { 1 };
+            let mut parts = lower.split_ascii_whitespace();
+            (1..=limit).contains(&parts.clone().count())
+                && parts.all(|v| matches!(v, "auto" | "none" | "contain"))
+        }
         "overflow" | "overflow-x" | "overflow-y" => lower.split_ascii_whitespace().all(|v| {
             matches!(
                 v,

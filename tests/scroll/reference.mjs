@@ -7,6 +7,7 @@ const asset = name => readFileSync(new URL('assets/' + name, import.meta.url))
 const source = asset('boundaries.js')
 const expected = asset('boundaries.txt').toString().trim()
 const offsetSource = asset('offsets.js')
+const radioSource = asset('radios.js')
 const results = []
 for (const engine of [chromium, webkit]) {
   const browser = await engine.launch({ headless: true })
@@ -24,10 +25,24 @@ for (const engine of [chromium, webkit]) {
     for (const [x, y] of [[30, 39], [8, 9]]) await page.touchscreen.tap(x, y)
     const offsets = await page.evaluate(() => globalThis.offsets)
     assert.deepEqual(offsets, [[true, 5, 7], [true, -6, -3]], engine.name())
-    results.push({ engine: engine.name(), version: browser.version(), trace, offsets })
+    await page.goto('about:blank')
+    await page.setContent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><body></body>')
+    await page.addScriptTag({ content: radioSource.toString() })
+    const selections = []
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await page.touchscreen.tap(18, 19)
+      await page.waitForFunction(n => duringClick.length === n, attempt + 1, { timeout: 5000 })
+      selections.push(await page.evaluate(() => [duringClick.at(-1), choices()]))
+    }
+    assert.deepEqual(selections, [
+      [[true, false, true], [false, true, true]],
+      [[true, false, true], [true, false, true]]
+    ], engine.name())
+    results.push({ engine: engine.name(), version: browser.version(), trace, offsets, selections })
   } finally {
     await browser.close()
   }
 }
 console.log(JSON.stringify({ source: createHash('sha256').update(source).digest('hex'),
-  offsets: createHash('sha256').update(offsetSource).digest('hex'), results }))
+  offsets: createHash('sha256').update(offsetSource).digest('hex'),
+  radios: createHash('sha256').update(radioSource).digest('hex'), results }))

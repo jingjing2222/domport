@@ -40,6 +40,15 @@ internal class InputPlan private constructor(val surface: Long, val generation: 
             if (flags and (1 shl axis) == 0) return 0
             return (max(0f, data[4 + axis] - data[2 + axis]) * density).roundToInt()
         }
+        enum class PanRoute { OUTSIDE, CHAIN, CONTAIN, SCROLL }
+        fun route(axis: Int, delta: Float, offset: Int, density: Float): PanRoute {
+            if (flags and (1 shl axis) == 0) return PanRoute.OUTSIDE
+            val limit = limit(axis, density)
+            val hasRoom = limit > 0 && (if (delta < 0) offset < limit else offset > 0)
+            if (flags and (4 shl axis) != 0 && hasRoom) return PanRoute.SCROLL
+            // The range may be zero even though overflow created a boundary.
+            return if (flags and (512 shl axis) != 0) PanRoute.CONTAIN else PanRoute.CHAIN
+        }
         fun correction(axis: Int, offsetPx: Int, density: Float): Float {
             if (flags and 256 != 0) return offsetPx.toFloat()
             val delta = offsetPx / density
