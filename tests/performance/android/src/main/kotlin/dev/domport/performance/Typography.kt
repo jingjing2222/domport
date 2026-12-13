@@ -192,7 +192,7 @@ internal class Typography(private val directory: File, private val scale: Float)
     }
 
     // WebView does not expose renderer Font objects. Compare its actual
-    // detached-canvas mask at CSS size with independently rasterized paints.
+    // detached-canvas mask at the device's physical size with independently rasterized paints.
     // Hash the backing files of every candidate, including system fallbacks.
     private fun attribution(item: JSONObject, expected: JSONArray): JSONObject {
         val w = item.getInt("w")
@@ -208,14 +208,14 @@ internal class Typography(private val directory: File, private val scale: Float)
         val text = item.getString("text")
         val rtl = item.getString("direction")=="rtl"
         val available = item.getBoolean("faceAvailable")
-        val advance = item.getDouble("advance")
+        val advance = item.getDouble("rasterAdvance")
         val candidates = JSONArray()
         val matches = mutableSetOf<List<String>>()
         val faces = listOf(typeface(item)) + listOf(Typeface.SANS_SERIF,Typeface.SERIF,Typeface.MONOSPACE)
             .map { Typeface.create(it,weight(item),item.optBoolean("italic")) }
         val bitmap = Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        val size = item.getDouble("fontSize").toFloat()
+        val size = item.getDouble("rasterSize").toFloat()
         for (face in faces.distinct()) for (variation in listOf(false,true)) {
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
                 textLocales = locales(item)
@@ -242,18 +242,22 @@ internal class Typography(private val directory: File, private val scale: Float)
         }
         bitmap.recycle()
         val matched = matches.singleOrNull() == (0 until expected.length()).map { expected.getString(it) }
-        return record("width" to w,"height" to h,"baseline" to baseline,"size" to item.getDouble("fontSize"),
+        return record("width" to w,"height" to h,"baseline" to baseline,"size" to item.getDouble("rasterSize"),
+            "scale" to item.getDouble("rasterScale"),"advance" to advance,
             "ink" to ink,"pixelSHA256" to digest(mask),"candidates" to candidates,"matched" to matched)
     }
 
     private fun browserGlyphs(runs: JSONArray) {
         for (i in 0 until runs.length()) {
             val item = runs.getJSONObject(i)
+            require(item.getDouble("rasterScale")==scale.toDouble())
+            require(abs(item.getDouble("rasterSize")-item.getDouble("fontSize")*scale)<=0.0001)
+            require(item.getDouble("advance")==item.getDouble("rasterAdvance")/scale)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
                 textLocales = locales(item)
                 typeface = this@Typography.typeface(item)
                 setFontVariationSettings(variations(item))
-                textSize = item.getDouble("fontSize").toFloat()*scale
+                textSize = item.getDouble("rasterSize").toFloat()
             }
             val length = glyphs.length()
             shape(item.getString("text"),paint,item.getString("direction")=="rtl","webview-css-and-os-shape",

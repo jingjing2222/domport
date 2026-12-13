@@ -335,9 +335,9 @@ test('offline verification binds global indices, input, image change, bounds and
       glyphSHA256:hash,textSHA256:archive,variationSettings:"'wght' 625, 'ital' 1",
       instances:[{sourceSHA256:hash,decodedSHA256:archive,weight:625,slant:1,ttcIndex:0,
         axes:[{tag:'wght',value:625}]}],browserAdvance:19,advance:19,faceAvailable:true,
-      raster:{width:55,height:68,baseline:32,size:16,ink:true,matched:true,pixelSHA256:archive,
-        candidates:[{files:[hash],advance:19,hinting:1,variation:false,linear:true,pixelSHA256:archive},
-          {files:[hash],advance:19,hinting:0,variation:false,linear:false,pixelSHA256:hash}]}}]
+      raster:{width:138,height:172,baseline:84,size:42,scale:2.625,advance:49.875,ink:true,matched:true,pixelSHA256:archive,
+        candidates:[{files:[hash],advance:49.875,hinting:1,variation:false,linear:true,pixelSHA256:archive},
+          {files:[hash],advance:49.875,hinting:0,variation:false,linear:false,pixelSHA256:hash}]}}]
     web.row.memory.settled=web.controls.settled=processSample({self:2048,first:[hash],last:[hash],
       children:[212],host:'webview',key:'settled'})
     web.row.display.control={...web.row.display.before}
@@ -346,6 +346,9 @@ test('offline verification binds global indices, input, image change, bounds and
     }
     assert.deepEqual(prepare(web,webPlan)(),[web.row])
     for(const change of [
+      g=>{delete g.raster.scale},g=>{g.raster.scale=2.8125},g=>{g.fontSize+=0.01},
+      g=>{delete g.raster.advance},g=>{g.raster.advance=19},g=>{g.browserAdvance+=1/1024},
+      g=>{g.raster.width=55},g=>{g.raster.candidates[0].advance=19},
       g=>{delete g.dom},g=>{delete g.dom.exclusion},g=>{g.dom.width=19.25},
       g=>{g.dom.width=19+1/64+0.0001},g=>{g.dom.width=-19},g=>{g.dom.fragments=2},
       g=>{g.dom.textSHA256=hash},g=>{g.dom.language='ko'},g=>{g.dom.direction='rtl'},
@@ -376,7 +379,7 @@ test('offline verification binds global indices, input, image change, bounds and
     const bound=structuredClone(unmatched)
     bound.row.unavailable.pop()
     bound.row.environment.glyphs[0].raster.binding={pixelSHA256:archive,textSHA256:archive,
-      size:16,weight:625,italic:true,advance:19,matched:true,language:'en',direction:'ltr',kerning:'auto',
+      size:42,weight:625,italic:true,advance:49.875,matched:true,language:'en',direction:'ltr',kerning:'auto',
       files:[{decodedSHA256:archive,ttcIndex:0,sfntSHA256:archive,resizedSHA256:hash,range:'1 1000'}]}
     assert.deepEqual(prepare(bound,webPlan)(),[bound.row])
     const system=structuredClone(bound)
@@ -385,7 +388,7 @@ test('offline verification binds global indices, input, image change, bounds and
     glyph.instances[0].decodedSHA256=hash
     glyph.instances[0].systemPostScript='ExampleSans-Regular'
     const lookup=glyph.raster.binding
-    lookup.byteReplay={pixelSHA256:hash,advance:19}
+    lookup.byteReplay={pixelSHA256:hash,advance:49.875}
     lookup.files[0].decodedSHA256=hash
     lookup.files[0].local={name:'ExampleSans-Regular',loaded:true,missingRejected:true,uniqueFaces:1}
     assert.deepEqual(prepare(system,webPlan)(),[system.row])

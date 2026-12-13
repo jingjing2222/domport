@@ -56,7 +56,12 @@
       const canvas = doc.createElement('canvas')
       canvas.lang = lang
       const ctx = canvas.getContext('2d', {willReadFrequently: true})
-      const font = s.fontStyle + ' ' + s.fontWeight + ' ' + s.fontSize + ' ' + s.fontFamily
+      // Detached canvases do not inherit the WebView's layout scale. Measure,
+      // draw and replay one physical font, then report CSS advances to Range.
+      const rasterScale = doc.defaultView.devicePixelRatio
+      const cssSize = parseFloat(s.fontSize), fontSize = cssSize * rasterScale
+      if (!(fontSize > 0 && Number.isFinite(fontSize))) { incomplete = true; continue }
+      const font = s.fontStyle + ' ' + s.fontWeight + ' ' + fontSize + 'px ' + s.fontFamily
       function configure() {
         if ('lang' in ctx) ctx.lang = lang
         ctx.direction = s.direction
@@ -66,7 +71,7 @@
         return 'lang' in ctx ? ctx.lang : canvas.lang
       }
       const measureLanguage = configure()
-      const fontSize = parseFloat(s.fontSize), advance = ctx.measureText(text).width
+      const advance = ctx.measureText(text).width
       const w = Math.ceil(advance + 2 * fontSize + 4), h = Math.ceil(4 * fontSize + 4), y = Math.ceil(2 * fontSize)
       if (w > 4096 || h > 512 || !w || !h || budget < w * h) { incomplete = true; continue }
       budget -= w * h
@@ -75,8 +80,9 @@
       const canvasLanguage = configure()
       ctx.fillText(text, 2, y)
       out.push({text, dom, language: lang, measureLanguage, canvasLanguage, kerning: ctx.fontKerning || 'auto',
-        fontFamily: s.fontFamily, fontWeight: Number(s.fontWeight) || 400, fontSize,
-        italic: /^(italic|oblique)/.test(s.fontStyle), direction: ctx.direction, advance,
+        fontFamily: s.fontFamily, fontWeight: Number(s.fontWeight) || 400,
+        fontSize: cssSize, rasterScale, rasterSize: fontSize, rasterAdvance: advance,
+        italic: /^(italic|oblique)/.test(s.fontStyle), direction: ctx.direction, advance: advance / rasterScale,
         faceAvailable: doc.fonts.check(font, text), w, h, y, mask: canvas.toDataURL('image/png').split(',')[1]})
     }
     for (const frame of doc.querySelectorAll('iframe')) {

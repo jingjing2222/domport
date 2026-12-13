@@ -389,10 +389,14 @@ function corroborate(row,controls,viewport) {
       assert(mask&&typeof mask.ink==='boolean')
       assert.match(mask.pixelSHA256,hash)
       assert(Number.isFinite(mask.size)&&mask.size>0)
+      assert.equal(mask.scale,viewport.scale)
+      assert(Number.isFinite(mask.advance)&&mask.advance>=0)
+      assert.equal(run.browserAdvance,mask.advance/mask.scale)
+      assert(Math.abs(mask.size-run.fontSize*mask.scale)<=0.0001)
       assert(Number.isInteger(mask.width)&&mask.width>=1&&mask.width<=4096)
       assert(Number.isInteger(mask.height)&&mask.height>=1&&mask.height<=512)
       assert(Number.isInteger(mask.baseline)&&mask.baseline>0&&mask.baseline<mask.height)
-      assert.equal(mask.width,Math.ceil(run.browserAdvance+2*mask.size+4))
+      assert.equal(mask.width,Math.ceil(mask.advance+2*mask.size+4))
       assert.equal(mask.height,Math.ceil(4*mask.size+4))
       assert.equal(mask.baseline,Math.ceil(2*mask.size))
       assert(mask.candidates.length>=2&&mask.candidates.length<=32)
@@ -406,7 +410,7 @@ function corroborate(row,controls,viewport) {
         assert.equal(typeof candidate.linear,'boolean')
         modes.add(candidate.hinting)
         if(mask.ink&&run.faceAvailable&&candidate.files.length&&
-          Math.abs(run.browserAdvance-candidate.advance)<=1/64&&candidate.pixelSHA256===mask.pixelSHA256)
+          Math.abs(mask.advance-candidate.advance)<=1/64&&candidate.pixelSHA256===mask.pixelSHA256)
           matches.add(candidate.files.join(','))
       }
       assert.equal(modes.size,2)
@@ -466,8 +470,8 @@ function corroborate(row,controls,viewport) {
           binding.pixelSHA256===mask.pixelSHA256&&binding.files.every(f=>f.resizedSHA256!==mask.pixelSHA256)&&
           binding.weight===run.cssWeight&&binding.weight===run.weight&&
           binding.italic===run.cssItalic&&binding.italic===run.italic&&
-          Math.abs(binding.size-mask.size)<=0.0001&&Math.abs(binding.size-run.fontSize)<=0.0001&&
-          Math.abs(binding.advance-run.browserAdvance)<=1/64
+          Math.abs(binding.size-mask.size)<=0.0001&&Math.abs(binding.size-run.fontSize*mask.scale)<=0.0001&&
+          Math.abs(binding.advance-mask.advance)<=1/64
         assert.equal(binding.matched,exact)
       }
       unmatched||=!(mask.matched||binding?.matched)

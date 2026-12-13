@@ -111,3 +111,60 @@ test('WebView font observation preserves language, direct range geometry and bot
     }
   }
 })
+
+test('WebView measures and draws the same physical font at fractional display scale',async()=>{
+  const browser=await chromium.launch()
+  try {
+    for(const scale of [2.625,2.8125]){
+      const page=await browser.newPage({deviceScaleFactor:scale,viewport:{width:384,height:751}})
+      await page.setContent(`<!doctype html><html lang="en"><body style="font:700 22px system-ui,sans-serif">
+        <p>React DOM</p>
+        <iframe srcdoc="<p lang='en' style='font:400 18.72px sans-serif'>Count 0</p>"></iframe>`)
+      const expected=await page.evaluate(async()=>{
+        const expected=[]
+        for(const doc of [document,document.querySelector('iframe').contentDocument]){
+          await doc.fonts.ready
+          const p=doc.querySelector('p'),s=doc.defaultView.getComputedStyle(p)
+          const c=doc.createElement('canvas')
+          c.lang='en'
+          const ctx=c.getContext('2d',{willReadFrequently:true})
+          const size=parseFloat(s.fontSize)*doc.defaultView.devicePixelRatio
+          const css=[s.fontStyle,s.fontWeight,size+'px',s.fontFamily].join(' ')
+          const apply=()=>{
+            ctx.lang='en'
+            ctx.direction=s.direction
+            ctx.textAlign='left'
+            ctx.font=css
+            ctx.fontKerning=s.fontKerning
+          }
+          apply()
+          const width=ctx.measureText(p.textContent).width
+          c.width=Math.ceil(width+2*size+4)
+          c.height=Math.ceil(4*size+4)
+          apply()
+          ctx.fillText(p.textContent,2,Math.ceil(2*size))
+          const range=doc.createRange()
+          range.selectNodeContents(p)
+          expected.push({size,width,range:range.getBoundingClientRect().width,
+            text:p.textContent,mask:c.toDataURL('image/png').split(',')[1]})
+        }
+        return expected
+      })
+      const {out,incomplete}=await page.evaluate(observe)
+      assert.equal(incomplete,false)
+      assert.equal(out.length,2)
+      for(const [i,r] of out.entries()){
+        const e=expected[i]
+        assert.equal(r.text,e.text)
+        assert.equal(r.dom.width,e.range)
+        assert.equal(r.rasterScale,scale)
+        assert.equal(r.rasterSize,e.size)
+        assert.equal(r.rasterAdvance,e.width)
+        assert.equal(r.fontSize,e.size/scale)
+        assert.equal(r.advance,e.width/scale)
+        assert.equal(r.mask===e.mask,true,'Raster disagrees with an independent physical canvas')
+      }
+      await page.close()
+    }
+  } finally { await browser.close() }
+})

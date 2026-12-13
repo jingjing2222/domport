@@ -42,7 +42,7 @@ internal class FontBinding {
         }.distinct()
         requests.put(record("ids" to JSONArray(indices),"text" to item.getString("text"),
             "language" to item.getString("language"),"kerning" to item.getString("kerning"),
-            "size" to item.getDouble("fontSize"),"weight" to run.getInt("cssWeight"),
+            "size" to mask.getDouble("size"),"weight" to run.getInt("cssWeight"),
             "italic" to run.getBoolean("cssItalic"),"direction" to item.getString("direction"),
             "w" to mask.getInt("width"),"h" to mask.getInt("height"),"y" to mask.getInt("baseline")))
         masks.add(run)
@@ -77,9 +77,9 @@ internal class FontBinding {
                 sample.getString("textSHA256")==run.getString("textSHA256") &&
                 sample.getString("pixelSHA256")==mask.getString("pixelSHA256") &&
                 sample.getInt("weight")==run.getInt("weight") && sample.getBoolean("italic")==run.getBoolean("italic") &&
-                kotlin.math.abs(sample.getDouble("size")-run.getDouble("fontSize"))<=0.0001 &&
+                kotlin.math.abs(sample.getDouble("size")-run.getDouble("fontSize")*mask.getDouble("scale"))<=0.0001 &&
                 kotlin.math.abs(sample.getDouble("size")-mask.getDouble("size"))<=0.0001 &&
-                kotlin.math.abs(sample.getDouble("advance")-run.getDouble("browserAdvance"))<=1.0/64
+                kotlin.math.abs(sample.getDouble("advance")-mask.getDouble("advance"))<=1.0/64
             mask.put("binding",sample.put("matched",matched))
             if (!matched) ok=false
         }
