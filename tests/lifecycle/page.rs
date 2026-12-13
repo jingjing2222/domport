@@ -943,7 +943,9 @@ fn embedded_plan_tracks_hit_rules_and_sticky_owners_even_without_a_visual_diff()
     child.execute("document.getElementById('no').style.pointerEvents='auto'")?;
     f.drain()?;
     assert!(f.render()?.is_none());
-    let next = f.page.input_plan(Ok)?.expect("input-only update");
+    let next = f.page.input_plan(Ok)?;
+    assert!(next.is_some());
+    let next = next.unwrap();
     assert_eq!(flags(&next, button) & SKIP_HIT, 0);
     assert!(f.page.input_plan(Ok)?.is_none());
     f.page
@@ -951,7 +953,9 @@ fn embedded_plan_tracks_hit_rules_and_sticky_owners_even_without_a_visual_diff()
         .execute("document.querySelector('iframe').style.pointerEvents='none'")?;
     f.drain()?;
     assert!(f.render()?.is_none());
-    let blocked = f.page.input_plan(Ok)?.expect("iframe hit-test boundary");
+    let blocked = f.page.input_plan(Ok)?;
+    assert!(blocked.is_some());
+    let blocked = blocked.unwrap();
     assert_eq!(flags(&blocked, button) & SKIP_HIT, SKIP_HIT);
     assert_eq!(flags(&blocked, panel) & SKIP_HIT, SKIP_HIT);
     Ok(())
@@ -985,10 +989,9 @@ fn embedded_scroll_uses_the_owning_document_and_never_echoes_native_offsets() ->
     sample.y = 36.;
     f.page.native_scroll(sample, 2, false)?;
     assert_eq!(child.eval::<i32>("panel.scrollTop")?, 47);
-    let changed = f
-        .page
-        .input_plan(Ok)?
-        .expect("script changed the accepted offset");
+    let changed = f.page.input_plan(Ok)?;
+    assert!(changed.is_some());
+    let changed = changed.unwrap();
     assert_eq!(&changed[32..40], &2u64.to_le_bytes());
     assert_eq!(
         &input_row(&changed, panel).unwrap()[28..32],
