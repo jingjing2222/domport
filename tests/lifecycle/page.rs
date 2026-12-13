@@ -1938,7 +1938,11 @@ fn deferred_script_waits_for_a_later_stylesheet_and_dcl_can_add_a_load_blocker()
     );
     server.until(|_| {
         f.drain()?;
-        Ok::<_, PortError>(f.page.realm.client.pending() == 1)
+        // Count the response itself. An early script may have started another
+        // request in the same pump, leaving the outstanding count unchanged.
+        f.page.vm()?.eval::<bool>(
+            "performance.getEntriesByType('resource').some(e=>e.name.endsWith('/deferred.js'))",
+        )
     })?;
     assert_eq!(f.log()?, ["loading", "interactive"]);
     assert!(f.render()?.is_none());
