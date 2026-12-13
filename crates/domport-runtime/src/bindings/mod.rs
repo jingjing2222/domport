@@ -150,7 +150,7 @@ pub(crate) fn install<'js, D: DocumentPort + 'static>(
             }
         })?,
     )?;
-    let boot: Function = ctx.eval(include_str!("dom.js"))?;
+    let boot: Function = crate::vm::builtin::source!(include_str!("dom.js")).instantiate(ctx)?;
     let dom = boot.call((port.clone(),))?;
     crate::web::install(ctx, state, port, dom, doc)
 }

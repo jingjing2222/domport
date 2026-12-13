@@ -8,7 +8,10 @@ mod workers;
 mod xml;
 pub(crate) use workers::Packet;
 
-use crate::{contract::*, vm::Vm};
+use crate::{
+    contract::*,
+    vm::{Vm, builtin::source},
+};
 use domport_core::dom::Document;
 use rquickjs::{
     Ctx, Exception, Function, JsLifetime, Object, Result as JsResult, Runtime, function::IntoArgs,
@@ -85,32 +88,33 @@ pub(crate) fn install<'js>(
     workers::install(ctx, &port, state.modules.clone(), state.resources.clone())?;
     modules::install(ctx)?;
     port.set("parseXML", Function::new(ctx.clone(), xml::decode)?)?;
-    for source in [
-        include_str!("nodes.js"),
-        include_str!("traversal.js"),
-        include_str!("elements.js"),
-        include_str!("attributes.js"),
-        include_str!("documents.js"),
-        include_str!("range.js"),
-        include_str!("../resources/elements.js"),
-        include_str!("style.js"),
-        include_str!("mutations.js"),
-        include_str!("tasks.js"),
-        include_str!("attached.js"),
-        include_str!("../scripts/elements.js"),
-        include_str!("workers.js"),
-        include_str!("../pointer/input.js"),
-        include_str!("../forms/editing.js"),
-        include_str!("../accessibility/actions.js"),
-        include_str!("../lifecycle/linked.js"),
-        include_str!("../lifecycle/install.js"),
+    for script in [
+        source!(include_str!("nodes.js")),
+        source!(include_str!("traversal.js")),
+        source!(include_str!("elements.js")),
+        source!(include_str!("attributes.js")),
+        source!(include_str!("documents.js")),
+        source!(include_str!("range.js")),
+        source!(include_str!("../resources/elements.js")),
+        source!(include_str!("style.js")),
+        source!(include_str!("mutations.js")),
+        source!(include_str!("tasks.js")),
+        source!(include_str!("attached.js")),
+        source!(include_str!("../scripts/elements.js")),
+        source!(include_str!("workers.js")),
+        source!(include_str!("../pointer/input.js")),
+        source!(include_str!("../forms/editing.js")),
+        source!(include_str!("../accessibility/actions.js")),
+        source!(include_str!("../lifecycle/linked.js")),
+        source!(include_str!("../lifecycle/install.js")),
     ] {
-        let install: Function = ctx.eval(source)?;
+        let install = script.instantiate(ctx)?;
         install.call::<_, ()>((port.clone(), dom.clone()))?;
     }
-    let converters: Function = ctx.eval(include_str!("idl.js"))?;
+    let converters: Function = source!(include_str!("idl.js")).instantiate(ctx)?;
     let bind: Function = converters.call((dom.clone(),))?;
-    let generated: Function = ctx.eval(include_str!("../../../../generated/webidl/bindings.js"))?;
+    let generated: Function =
+        source!(include_str!("../../../../generated/webidl/bindings.js")).instantiate(ctx)?;
     generated.call::<_, ()>((bind,))?;
     dom.get::<_, Function>("finish")?.call::<_, ()>(())?;
     let click = dom.get("click")?;

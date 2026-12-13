@@ -1,5 +1,6 @@
 //! One thread-confined QuickJS runtime, context and wrapper cache per document.
 //! Values held by Rust are dropped before their runtime, including on errors.
+pub(crate) mod builtin;
 use crate::{
     bindings,
     contract::*,
