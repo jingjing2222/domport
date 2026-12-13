@@ -76,15 +76,17 @@ pub(crate) fn install<'js>(
                 if let Prepared::Reentrant { source, url } = prepared {
                     // No document, queue or Ctx userdata borrow survives author code.
                     // This is the same JS stack as appendChild, not a new VM turn.
-                    let result = web::classic(&cx, node, &source, &url).catch(&cx);
-                    owner.observe(
-                        node,
-                        Queue::Blocking,
-                        match result {
-                            Ok(()) => Evaluation::Complete,
-                            Err(error) => Evaluation::Exception(error.to_string()),
-                        },
-                    );
+                    web::classic_with_result(&cx, node, &source, &url, |result| match result {
+                        Ok(()) => {
+                            owner.note(node, Queue::Blocking, Stage::Finished);
+                            Ok(())
+                        }
+                        Err(error) => {
+                            let message = error.to_string();
+                            owner.note(node, Queue::Blocking, Stage::Exception(message.clone()));
+                            web::call::<()>(&cx, "scriptReport", (false, message)).catch(&cx)
+                        }
+                    })?;
                 }
                 Ok::<_, rquickjs::Error>(true)
             },
