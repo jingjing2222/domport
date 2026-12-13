@@ -63,17 +63,30 @@ export function journal({out,sha},site,device,scripting) {
       assert(['live','replay'].includes(mode))
       phase = mode
       write({event:'opening',mode})
-      return (label,{width,height,page,eventCount,events},pending)=>{
+      return (label,reply,pending)=>{
+        const {width,height,page,eventCount,events}=reply
         assert(label==='inspect' || labels[Number(scripting)].includes(label))
         const nodes = page?.nodes
         let probe
-        if (pending!==undefined) {
-          assert(label==='inspect' && scripting && labels[1].includes(pending) && /-(rest|ajax)$/.test(pending))
+        if (pending!==undefined) assert(label==='inspect' && scripting && labels[1].includes(pending))
+        if (pending!==undefined && /-(rest|ajax)$/.test(pending)) {
           const key = pending.endsWith('-rest') ? '#rest' : '#ajax'
           const button = nodes?.[key]
           probe = {pending,control:rect(button?.native),answer:rect(nodes?.[key+'-result']?.native),
             actions:events?.filter(e=>Number.isSafeInteger(button?.id) && (e.type==='tap' || e.type==='activate') &&
               e.generation===page?.generation && e.id===button?.id).length ?? 0}
+        }
+        if (pending!==undefined && !probe) {
+          assert(['first-login','first-subscriber','logout','second-login','second-subscriber','reload'].includes(pending))
+          const id = n => Number.isSafeInteger(n) && n>=0 ? n : null
+          const generation = id(reply.generation)
+          const seen = type => generation!==null && (events?.some(e=>e.type===type && e.generation===generation) ?? false)
+          // A missing page may be a stale snapshot discarded by the native
+          // observer, even when the new document is already mounted.
+          probe = {pending, hostGeneration:generation, hostRevision:id(reply.revision),
+            observedGeneration:id(reply.observedGeneration), observedRevision:id(reply.observedRevision),
+            elapsedMs:number(reply.elapsedMs), roundTripMs:number(reply.roundTripMs),
+            mounted:seen('mount'), presented:seen('present'), matched:!!page}
         }
         write({event:label,mode,probe,ns:process.hrtime.bigint().toString(),
           generation:number(page?.generation),revision:number(page?.revision),

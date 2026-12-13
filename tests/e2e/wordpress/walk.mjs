@@ -65,31 +65,35 @@ async function permissions(host,phase,inspect) {
   }
 }
 
-async function login(host,site,account,phase) {
+function navigation(inspect, label) {
+  return {traces:true, inspect:reply=>inspect?.(reply,label)}
+}
+
+async function login(host,site,account,phase,inspect) {
   const path = new URL('wp-login.php',site.coreURL).pathname
   await host.tap('#sign-in')
   const page = await host.read(phase+'-login',['#user_login','#user_pass','#wp-submit'],p =>
-    p.address.path === path && complete(p,'#wp-submit'),{traces:true})
+    p.address.path === path && complete(p,'#wp-submit'),navigation(inspect,phase+'-login'))
   assert.equal(page.policy.grants,0)
   await host.fill('#user_login',account.username)
   await host.fill('#user_pass',account.password)
   await host.tap('#wp-submit')
   await host.read(phase+'-subscriber',homeNodes,p => complete(p,'#sign-out') &&
-    content(p,'#reader') === 'Subscriber',{traces:true})
+    content(p,'#reader') === 'Subscriber',navigation(inspect,phase+'-subscriber'))
 }
 
 async function sessions(host,site,account,mode,inspect) {
   await permissions(host,'visitor',inspect)
-  await login(host,site,account,'first')
+  await login(host,site,account,'first',inspect)
   await permissions(host,'member',inspect)
   await host.tap('#sign-out')
-  await host.read('logout',homeNodes,p => complete(p,'#sign-in') && content(p,'#reader') === 'Visitor',{traces:true})
+  await host.read('logout',homeNodes,p => complete(p,'#sign-in') && content(p,'#reader') === 'Visitor',navigation(inspect,'logout'))
   await permissions(host,'signed-out',inspect)
-  await login(host,site,account,'second')
+  await login(host,site,account,'second',inspect)
   if (mode === 'live') account.expire()
   await permissions(host,'expired',inspect)
   await host.open(site.url)
-  await host.read('reload',homeNodes,p => complete(p,'#sign-in') && content(p,'#reader') === 'Visitor',{traces:true})
+  await host.read('reload',homeNodes,p => complete(p,'#sign-in') && content(p,'#reader') === 'Visitor',navigation(inspect,'reload'))
   await permissions(host,'after-expiry',inspect)
 }
 
