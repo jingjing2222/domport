@@ -32,13 +32,11 @@ pub(crate) fn install<'js>(
     bind!("editorWrite", |e, d, id: u64, value: String| e
         .write(d, id, &value));
     bind!("editorSelection", |e, d, id: u64| e.selection(d, id));
-    bind!("editorSelect", |e,
-                           d,
-                           id: u64,
-                           start: u32,
-                           end: u32,
-                           backward: bool| e
-        .select(d, id, start, end, backward));
+    bind!(
+        "editorSelect",
+        |e, d, id: u64, start: u32, end: u32, direction: String| e
+            .select(d, id, start, end, &direction)
+    );
     bind!("editorFocus", |e, d, id: u64, focused: bool| e
         .focus(d, id, focused));
     bind!("editorReplace", |e,

@@ -108,11 +108,42 @@ impl Snapshot {
     }
 
     pub fn replace(&mut self, range: Range<u32>, replacement: &str, mode: &str) -> PortResult<()> {
+        self.splice(range, replacement, length(replacement), mode)
+    }
+
+    pub(super) fn replace_control(
+        &mut self,
+        range: Range<u32>,
+        input: &str,
+        multiline: bool,
+        mode: &str,
+    ) -> PortResult<()> {
+        let replacement = super::sanitize(input, multiline);
+        self.splice(range, &replacement, length(input), mode)
+    }
+
+    fn splice(
+        &mut self,
+        range: Range<u32>,
+        replacement: &str,
+        input_units: u32,
+        mode: &str,
+    ) -> PortResult<()> {
         if range.start > range.end {
             return Err(PortError::Invalid);
         }
-        let cut = snap(&self.value, range);
-        let end = cut.start + length(replacement);
+        let max = length(&self.value);
+        let requested = range.start.min(max)..range.end.min(max);
+        let cut = snap(&self.value, requested.clone());
+        // setRangeText counts the argument's UTF-16 units before control
+        // sanitization. When W03 expands an interior grapheme boundary,
+        // use the actual inserted span for the new native-safe range.
+        let units = if requested == cut {
+            input_units
+        } else {
+            length(replacement)
+        };
+        let end = cut.start.checked_add(units).ok_or(PortError::Quota)?;
         let adjust = |position: u32, is_start: bool| {
             if position > cut.end {
                 position - cut.end + end
@@ -139,6 +170,7 @@ impl Snapshot {
         }
         self.value = value;
         self.selection = selection;
+        self.backward = false;
         self.normalize_selection();
         Ok(())
     }

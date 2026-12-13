@@ -54,13 +54,13 @@
     get selectionEnd() { return selection(this)[1] },
     set selectionEnd(value) { this.setSelectionRange(this.selectionStart, value, this.selectionDirection) },
     get selectionDirection() {
-      const [start, end, backward] = selection(this)
-      return backward ? 'backward' : start === end ? 'none' : 'forward'
+      const [, , backward, directional] = selection(this)
+      return backward ? 'backward' : directional ? 'forward' : 'none'
     },
     set selectionDirection(value) { this.setSelectionRange(this.selectionStart, this.selectionEnd, value) },
     setSelectionRange(start, end, direction = 'none') {
       if (arguments.length < 2) throw new TypeError('Two offsets required')
-      port.editorSelect(id(this), start >>> 0, end >>> 0, direction === 'backward')
+      port.editorSelect(id(this), start >>> 0, end >>> 0, String(direction))
     },
     setRangeText(replacement, start, end, mode = 'preserve') {
       if (arguments.length === 1) { start = this.selectionStart; end = this.selectionEnd }
