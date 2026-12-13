@@ -99,7 +99,33 @@ fn url_value(url: &Url) -> Value {
         "hash":url.fragment().filter(|s|!s.is_empty()).map(|v|format!("#{v}")).unwrap_or_default(),
         "search":url.query().filter(|s|!s.is_empty()).map(|v|format!("?{v}")).unwrap_or_default()})
 }
+/// The queue ID survives a move of its owner and never keeps a realm alive.
+pub(crate) struct Queue(Weak<State>);
+
+impl Queue {
+    pub(crate) fn check(&self, client: &Client) -> PortResult<()> {
+        let owner = self.0.upgrade().ok_or(PortError::Stale)?;
+        if !Rc::ptr_eq(&owner, &client.web) {
+            return Err(PortError::Denied);
+        }
+        Ok(())
+    }
+
+    pub(super) fn at(&self, url: &Url) -> bool {
+        self.0.upgrade().is_some_and(|owner| {
+            owner
+                .history
+                .try_borrow()
+                .is_ok_and(|history| history.current() == Some(url))
+        })
+    }
+}
+
 impl Client {
+    pub(crate) fn queue(&self) -> Queue {
+        Queue(Rc::downgrade(&self.web))
+    }
+
     pub(super) fn document_url(&self) -> PortResult<Url> {
         self.policy.require_live()?;
         self.web

@@ -60,20 +60,42 @@ pub(super) fn lock_file(file: &File, operation: libc::c_int) -> Result<()> {
     }
 }
 
+/// Closing one descriptor only releases a flock when it is the last
+/// reference. An unrelated concurrent spawn can still have a duplicate
+/// until exec closes it. End the critical section explicitly in the owner.
+/// A crash still releases the lock through normal kernel cleanup.
+pub(super) struct Exclusive {
+    file: File,
+    owner: u32,
+}
+
+impl Drop for Exclusive {
+    fn drop(&mut self) {
+        if self.owner == std::process::id() {
+            let _ = lock_file(&self.file, libc::LOCK_UN);
+        }
+    }
+}
+
+fn exclusive(path: &Path, options: libc::c_int) -> Result<Exclusive> {
+    let file = open(path, true, false)?;
+    lock_file(&file, libc::LOCK_EX | options)?;
+    Ok(Exclusive {
+        file,
+        owner: std::process::id(),
+    })
+}
+
 impl Store {
     pub(super) fn sync_dir(&self) -> Result<()> {
         File::open(&*self.root)?.sync_all()?;
         Ok(())
     }
-    pub(super) fn writer(&self) -> Result<File> {
-        let lock = open(&self.root.join("install.lock"), true, false)?;
-        lock_file(&lock, libc::LOCK_EX | libc::LOCK_NB)?;
-        Ok(lock)
+    pub(super) fn writer(&self) -> Result<Exclusive> {
+        exclusive(&self.root.join("install.lock"), libc::LOCK_NB)
     }
-    pub(super) fn catalog_lock(&self) -> Result<File> {
-        let lock = open(&self.root.join("catalog.lock"), true, false)?;
-        lock_file(&lock, libc::LOCK_EX)?;
-        Ok(lock)
+    pub(super) fn catalog_lock(&self) -> Result<Exclusive> {
+        exclusive(&self.root.join("catalog.lock"), 0)
     }
     fn authenticator(&self) -> Result<Hmac<Sha256>> {
         let mut mac =
@@ -217,4 +239,22 @@ impl Store {
         let _writer = self.writer()?;
         self.with_state(false, |state| self.collect(state))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_duplicate_descriptor_cannot_extend_a_completed_install() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("install.lock");
+    let writer = exclusive(&path, libc::LOCK_NB).unwrap();
+    // Like an inherited descriptor between fork and exec, this shares
+    // the open file description and therefore the kernel's flock.
+    let inherited = writer.file.try_clone().unwrap();
+    assert!(matches!(exclusive(&path, libc::LOCK_NB), Err(Error::Busy)));
+    drop(writer);
+    let next = exclusive(&path, libc::LOCK_NB).unwrap();
+    drop(inherited);
+    assert!(matches!(exclusive(&path, libc::LOCK_NB), Err(Error::Busy)));
+    drop(next);
+    exclusive(&path, libc::LOCK_NB).unwrap();
 }
