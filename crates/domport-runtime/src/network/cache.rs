@@ -60,6 +60,13 @@ fn directives(headers: &Headers) -> impl Iterator<Item = (&str, Option<&str>)> {
 pub(super) fn has(headers: &Headers, name: &str) -> bool {
     directives(headers).any(|(k, _)| k.eq_ignore_ascii_case(name))
 }
+/// Shared by the HTTP cache and completed, unconsumed preloads. A later
+/// header line has the same effect as another value in the first line.
+pub(crate) fn allows_reuse(headers: &Headers) -> bool {
+    !has(headers, "no-store")
+        && !values(headers, "vary").any(|line| line.split(',').any(|v| v.trim() == "*"))
+        && values(headers, "content-range").next().is_none()
+}
 fn date(headers: &Headers, name: &str) -> Option<i64> {
     httpdate::parse_http_date(one(headers, name)?)
         .ok()?
@@ -149,10 +156,7 @@ impl Entry {
         );
     }
     pub fn allowed(&self) -> bool {
-        self.status == 200
-            && !has(&self.headers, "no-store")
-            && !values(&self.headers, "vary").any(|line| line.split(',').any(|v| v.trim() == "*"))
-            && !values(&self.headers, "content-range").any(|_| true)
+        self.status == 200 && allows_reuse(&self.headers)
     }
     pub fn load(db: &Bucket, key: &str) -> Option<Self> {
         let bytes = db.get(key).ok()??;
