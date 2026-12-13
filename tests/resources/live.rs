@@ -293,3 +293,127 @@ fn swapped_command_queue_cannot_cancel_another_clients_request() -> PortResult<(
     assert_eq!((owner.pending(), other.pending()), (0, 1));
     Ok(())
 }
+
+#[test]
+fn graph_does_not_consume_an_unrelated_exchange_on_its_own_client() -> PortResult<()> {
+    let mut page = Page::new("<body></body>")?;
+    let profile = crate::network::Profile::new(crate::storage::Database::memory()?, "tab")?;
+    // Both requests have a terminal response available on the first poll.
+    profile.offline(true);
+    let client = profile.connect(page.graph.policy().clone(), URL, vec![])?;
+    let base = page.graph.base().clone();
+    let outside = client.start(request(
+        DOC,
+        &base,
+        "other.js",
+        "script",
+        &Attributes::new(),
+        Blockers::default(),
+        false,
+    )?)?;
+    let ours = page
+        .graph
+        .script(&base, "ours.js", &Attributes::new(), false, Queue::Blocking)?;
+    page.graph.submit_to(&client, |_| {})?;
+    assert!(
+        page.graph
+            .receive_from(&client, |id, _| assert_ne!(id, outside))?
+    );
+    assert!(page.graph.outcome(ours).unwrap().is_err());
+    assert!(!page.graph.receive_from(&client, |_, _| {})?);
+    assert!(matches!(client.poll()?, Some((id, ResponsePart::Failed(_))) if id == outside));
+    Ok(())
+}
+
+#[test]
+fn revocation_drains_only_the_bound_clients_cancellations() -> PortResult<()> {
+    let (_server, mut page, owner, other, _) = two_queues()?;
+    page.graph.policy().close();
+    assert!(page.graph.submit_to(&other, |_| {}).is_err());
+    assert!(page.graph.receive_from(&owner, |_, _| {}).is_err());
+    assert!(
+        page.graph
+            .submit_to(&owner, |cmd| assert!(matches!(cmd, Dispatch::Cancelled(_))))?
+    );
+    assert_eq!((owner.pending(), other.pending()), (0, 1));
+    Ok(())
+}
+
+#[test]
+fn replacing_a_dropped_owner_does_not_transfer_its_queue() -> PortResult<()> {
+    let (_server, mut page, owner, other, ticket) = two_queues()?;
+    drop(owner);
+    page.graph.cancel(ticket);
+    assert!(page.graph.submit_to(&other, |_| {}).is_err());
+    assert_eq!(other.pending(), 1);
+    Ok(())
+}
+
+#[test]
+fn preload_eligibility_observes_every_cache_control_and_vary_field() -> PortResult<()> {
+    let mut server = Server::new();
+    let url = server.url("/story");
+    let mut page = Page::at(&url, "<body></body>")?;
+    let base = page.graph.base().clone();
+    let client = Client::new(page.graph.policy().clone(), &url, vec![])?;
+    let attrs = Attributes::new();
+    let mut reused = vec![];
+    for (path, headers) in [
+        (
+            "/allowed.js",
+            "Cache-Control: max-age=60\r\nVary: Accept, Accept-Encoding\r\n",
+        ),
+        ("/direct.js", "Cache-Control: no-store\r\n"),
+        (
+            "/repeated.js",
+            "Cache-Control: max-age=60\r\nCache-Control: private, NO-STORE\r\n",
+        ),
+        ("/vary.js", "Vary: Accept\r\nVary: *\r\n"),
+        ("/combined.js", "Vary: Accept, *\r\n"),
+    ] {
+        let preload = page.graph.preload(&base, path, &attrs, "script")?;
+        server.until(|s| {
+            transmit(&mut page, &client)?;
+            Ok::<_, PortError>(s.requested(path))
+        })?;
+        server.send(
+            path,
+            200,
+            &format!("Content-Type: text/javascript\r\n{headers}"),
+            b"first",
+        );
+        server.until(|_| {
+            transmit(&mut page, &client)?;
+            Ok::<_, PortError>(page.graph.outcome(preload).is_some())
+        })?;
+        assert_eq!(
+            page.graph.outcome(preload).unwrap().unwrap().bytes(),
+            b"first"
+        );
+        let ticket = page
+            .graph
+            .script(&base, path, &attrs, false, Queue::Blocking)?;
+        if let Some(result) = page.graph.outcome(ticket) {
+            assert_eq!(result.unwrap().bytes(), b"first");
+            reused.push(path);
+        } else {
+            server.until(|s| {
+                transmit(&mut page, &client)?;
+                Ok::<_, PortError>(s.requested(path))
+            })?;
+            server.send(path, 200, "Content-Type: text/javascript\r\n", b"fresh");
+            server.until(|_| {
+                transmit(&mut page, &client)?;
+                Ok::<_, PortError>(page.graph.outcome(ticket).is_some())
+            })?;
+            assert_eq!(
+                page.graph.outcome(ticket).unwrap().unwrap().bytes(),
+                b"fresh"
+            );
+        }
+        page.graph.complete(preload, Ok(()));
+        page.graph.complete(ticket, Ok(()));
+    }
+    assert_eq!(reused, ["/allowed.js"]);
+    Ok(())
+}
