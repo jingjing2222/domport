@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { lifecyclePhases, verifyLifecycle } from './verify.mjs'
 import { execFileSync, fork } from 'node:child_process'
 import { once } from 'node:events'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -21,81 +22,18 @@ assert(['ios', 'android'].includes(platform))
 assert.equal(exec('git', ['rev-parse', 'HEAD']).toString().trim(), sha)
 assert.equal(exec('git', ['status', '--porcelain', '--untracked-files=no']).length, 0)
 assert(isAbsolute(out) && !existsSync(out))
+execFileSync(process.execPath, ['--test', 'tests/lifecycle/verify.test.mjs'], { stdio: 'inherit' })
 const work = mkdtempSync(join(tmpdir(), 'domport-lifecycle-'))
 const events = join(work, 'http.jsonl')
 const assets = join(work, 'assets')
-const phases = ['Before EOF', 'Interactive', 'Ready', 'Styled first', 'Restored']
-if (platform === 'android') phases.push('Returned')
+const phases = lifecyclePhases(platform)
 const save = (name, value) => writeFileSync(join(out, name), value)
 const json = (name, value) => save(name, JSON.stringify(value, null, 2) + '\n')
 
 function verify(frames) {
-  assert.deepEqual(frames.map(f => f.phase), phases)
-  const [first, second, ready, css, restored] = frames
-  for (const [i, frame] of frames.entries()) {
-    assert(frame.presentationRevision > 0 && frame.presentationRevision <= frame.revision)
-    assert(BigInt(frame.presentationNs) > 0n)
-    if (i === 0) continue
-    const old = frames[i - 1]
-    if (old.generation === frame.generation) assert.equal(frame.presentationNs, old.presentationNs)
-    else assert(BigInt(frame.presentationNs) > BigInt(old.presentationNs))
-  }
-  assert(first.generation > 0 && first.generation === second.generation && first.generation === ready.generation)
-  assert(first.revision > 0 && first.revision < second.revision && second.revision < ready.revision)
-  assert(css.generation > first.generation && css.revision > 0)
-  assert(restored.generation > css.generation && restored.revision > ready.revision)
-  assert(restored.completeRequest > 0)
-  assert.equal(restored.created, ready.created)
-  assert.equal(restored.images, 2)
-  // The button is inside its own overflow box on a tall document. History
-  // traversal must reattach both scroll planes exactly once.
-  for (const frame of frames.filter(f => ['Ready', 'Restored', 'Returned'].includes(f.phase))) {
-    assert.equal(frame.viewports, 2, 'scroll depth at ' + frame.phase + ' was ' + frame.viewports)
-    assert.equal(frame.sameViewports, true, 'replaced a viewport at ' + frame.phase)
-  }
-  assert.equal(platform === 'ios' ? restored.font : restored.advance, platform === 'ios' ? ready.font : ready.advance)
-  assert.equal(first.images, 1)
-  assert.equal(ready.images, 2)
-  if (platform === 'ios') {
-    assert.notEqual(first.font, 'DomportTestSquare')
-    assert.equal(ready.font, 'DomportTestSquare')
-  } else {
-    assert(Math.abs(first.advance - 76) > 1 && Math.abs(first.emAdvance - 76) > 1)
-    const returned = frames[5]
-    assert.equal(returned.generation, restored.generation + 2)
-    assert.equal(returned.queuedGeneration, returned.generation)
-    assert(returned.completeRequest > restored.completeRequest)
-    assert.equal(returned.created, ready.created)
-    assert(returned.revision > restored.revision)
-    assert.equal(returned.images, ready.images)
-    for (const frame of [ready, restored, returned]) {
-      assert(Math.abs(frame.emAdvance - 76) < .1)
-      assert(frame.density > 0 && Math.abs(frame.advance - 76) * frame.density <= 4)
-    }
-  }
-  assert(frames.slice(0, 3).every(f => Math.abs(f.width - 208) < 1))
-  assert(Math.abs(css.width - 123) < 1 && Math.abs(css.height - 63) < 1)
   const log = readFileSync(events, 'utf8').trim().split('\n').map(line => JSON.parse(line))
   json('http.json', log)
-  const at = name => {
-    const entries = log.filter(e => e.name === name)
-    assert.equal(entries.length, 1, name)
-    return entries[0].ms
-  }
-  assert(!log.some(e => e.name.startsWith('error')))
-  if (platform === 'android') assert(at('request /bounce') > at('end /held.css'))
-  for (const path of ['early.png', 'hero.png', 'square.woff2', 'delayed.js']) {
-    assert(at('request /' + path) < at('open tail'))
-  }
-  const order = ['request /article', 'end /early.png', 'request /continue', 'open tail', 'end /article',
-    'request /finish', 'open async', 'end /square.woff2', 'end /hero.png', 'end /delayed.js',
-    'request /blocked', 'end /blocked', 'styles blocked', 'end /held.css'].map(at)
-  assert.deepEqual(order, order.slice().sort((a, b) => a - b))
-  assert(at('request /parsed.png') < at('styles blocked'))
-  assert(at('request /held.css') < at('styles blocked'))
-  assert(at('end /held.css') - at('styles blocked') >= 1700)
-  return { frames, streamHeldMs: at('end /article') - at('request /article'),
-    stylesheetHeldMs: at('end /held.css') - at('styles blocked'), trace: 'http.json' }
+  return verifyLifecycle(platform, frames, log)
 }
 
 function ios(config) {
