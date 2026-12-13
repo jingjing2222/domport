@@ -1114,7 +1114,7 @@ export const cases = [
     defect:"Treat the mouse as an implicit direct manipulation device.",
     test:"pen_contact_captures_across_hits_without_sending_legacy_touch_events",
     from:"const direct = touchDevice || pointerType === 'pen'",
-    to:"const direct = touchDevice || pointerType !== 'touch'" },
+    to:"const direct = buttons !== 0" },
   { id:"pen-ignore-release", suite:"touch", path:"crates/domport-runtime/src/pointer/input.js",
     defect:"Ignore an explicit release of an implicit stylus capture.",
     test:"pen_contact_captures_across_hits_without_sending_legacy_touch_events",
