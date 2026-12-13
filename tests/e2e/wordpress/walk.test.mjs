@@ -3,6 +3,9 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { createServer, request } from 'node:https'
+import { certificates } from '../../sites/wordpress/gateway.mjs'
+import { once } from 'node:events'
 import { journal } from './diagnostics.mjs'
 import { exercise,permissions } from './walk.mjs'
 import { open } from '../remote/surface.mjs'
@@ -152,6 +155,61 @@ test('a permanently clipped link still fails the initial deadline without scroll
   await assert.rejects(exercise({...args,scripting:false,record:()=>assert.fail('recorded an invisible link')}),
     /Timed out on home .*#recent-walks a=true\/false\/42\/528\/996\/68/)
   assert.deepEqual(args.ops,['open','inspect','inspect','dispose'])
+})
+
+test('permission diagnostics distinguish a missing request, a sent reply and an aborted connection by visit', async t=>{
+  const out=mkdtempSync(join(tmpdir(),'domport-progress-'))
+  t.after(()=>rmSync(out,{recursive:true,force:true}))
+  const secret='private-fragment'
+  const tls=certificates()
+  async function gateway() {
+    const server=createServer(tls,(req,res)=>{
+      if(req.method==='POST') return res.destroy()
+      res.writeHead(403,{'Set-Cookie':secret})
+      res.end(secret)
+    })
+    server.listen(0,'127.0.0.1')
+    await once(server,'listening')
+    t.after(()=>server.close())
+    return server.address().port
+  }
+  const port=await gateway(), unrelated=await gateway()
+  const hit=(dest,path,method='GET')=>new Promise((resolve,reject)=>{
+    const req=request({host:'127.0.0.1',port:dest,ca:tls.ca,agent:false,method,path:path+'?id='+secret,
+      headers:{Cookie:secret,'X-WP-Nonce':secret}}, res=>{
+      res.resume()
+      res.once('end',resolve)
+    })
+    req.on('error',reject)
+    req.end(method==='POST' ? secret : '')
+  })
+  const url='/blog/wp-json/field-notes/v1/notebook'
+  const trace=journal({out,sha:'a'.repeat(40)},{key:'classic-blog',port},
+    {kind:'rn',platform:'android'},true)
+  trace.visit('live')
+  await hit(unrelated,url)
+  await hit(port,'/'+secret)
+  await hit(port,url)
+  trace.visit('replay')
+  await assert.rejects(hit(port,'/wp/wp-admin/admin-ajax.php','POST'),{code:'ECONNRESET'})
+  trace.finish(false)
+  await hit(port,url)
+  const raw=readFileSync(join(out,'diagnostics','classic-blog','android-rn','scripts.jsonl'),'utf8')
+  assert(!raw.includes(secret))
+  const rows=raw.trim().split('\n').map(line=>JSON.parse(line))
+  assert.deepEqual(rows.filter(row=>row.event==='gateway-requests'),[
+    {event:'gateway-requests',mode:'live',count:2},
+    {event:'gateway-requests',mode:'replay',count:1}
+  ])
+  const requests=rows.filter(row=>row.event==='permission-request')
+  assert.deepEqual(requests.map(({event,ns,closedNs,...row})=>{
+    assert(BigInt(ns)>0n && BigInt(closedNs)>=BigInt(ns))
+    return row
+  }),[
+    {mode:'live',channel:'rest',status:403,finished:true},
+    {mode:'replay',channel:'ajax',status:null,finished:false}
+  ])
+  assert.deepEqual(rows.at(-1),{event:'failed',phase:'replay'})
 })
 
 test('a pending REST measurement retains only its private numeric progress after timeout', t=>{
