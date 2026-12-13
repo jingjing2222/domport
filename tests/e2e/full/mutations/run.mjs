@@ -38,12 +38,13 @@ for (const c of active) {
       'tests/conformance/inventory.mjs',
       'tests/e2e/full/receipts.mjs',
       'tests/e2e/full/remote.mjs',
+      'tests/e2e/wordpress/verify.mjs','tests/e2e/wordpress/diagnostics.mjs',
       'tests/performance/ios/instruments.mjs',
       'tests/performance/ios/scenes/verify.mjs',
       'tests/bench-startup/android/control.mjs','tests/bench-startup/verify.mjs',
       'tests/sites/wordpress/gateway.mjs','tests/performance/scenes/verify.mjs',
       'tests/e2e/full/interaction/verify.mjs','tests/e2e/full/interaction/index.mjs',
-      'tests/performance/android/src/main/java/dev/domport/performance/PageRead.java'].includes(c.path))
+      'tests/performance/android/src/main/java/dev/domport/performance/PageRead.java'].includes(c.path), 'Unsupported instrument target '+c.id+' in '+c.path)
   } else {
     assert(/^(?:crates\/[^/]+\/src|packages|examples|platforms)\//.test(c.path))
     assert(!c.path.split('/').some(dir=>['..','.','test','tests','__tests__','androidTest'].includes(dir)))
