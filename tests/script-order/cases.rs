@@ -954,6 +954,72 @@ fn inline_module_with_or_without_dependencies_has_no_element_load() -> PortResul
 }
 
 #[test]
+fn removed_inline_module_keeps_graph_owner_until_error_or_silent_completion() -> PortResult<()> {
+    check_inline_module_owner(
+        r#"<body><script>(() => {
+          let s = document.createElement('script')
+          s.type = 'module'
+          s.text = "import './dependency.mjs'; mark('root')"
+          document.body.appendChild(s)"#,
+        true,
+    )
+}
+
+#[test]
+fn removed_parser_module_keeps_graph_owner_until_dcl() -> PortResult<()> {
+    check_inline_module_owner(
+        r#"<body><script id="owner" type="module">
+          import './dependency.mjs'; mark('root')
+        </script><script>(() => {
+          let s = document.getElementById('owner')"#,
+        false,
+    )
+}
+
+fn check_inline_module_owner(start: &str, dynamic: bool) -> PortResult<()> {
+    for success in [false, true] {
+        let mut p = Page::parse(&format!(
+            r#"{start}
+              s.token = 'original'
+              globalThis.weak = new WeakRef(s)
+              s.onload = s.onerror = function (e) {{
+                mark([e.type, this === e.target, this.token, this.isConnected, this === weak.deref()].join(':'))
+              }}
+              s.remove()
+              s = null
+            }})()</script>"#,
+        ))?;
+        // The pending graph must own the original wrapper across VM turns.
+        for _ in 0..2 {
+            p.vm.execute("void 0")?;
+            p.vm.collect_garbage()?;
+        }
+        let mut expected = vec![];
+        if dynamic {
+            expected.push("DCL");
+        }
+        if success {
+            p.respond("dependency.mjs", "mark('dependency')")?;
+            expected.extend(["dependency", "root"]);
+        } else {
+            p.deliver("dependency.mjs", "dependency.mjs", 404, vec![], "")?;
+            p.drive()?;
+            expected.push("error:true:original:false:true");
+        }
+        if !dynamic {
+            expected.push("DCL");
+        }
+        expected.push("load");
+        assert_eq!(p.events()?, expected);
+        for _ in 0..3 {
+            p.vm.execute("void 0")?;
+            p.vm.collect_garbage()?;
+        }
+        assert!(p.vm.eval::<bool>("weak.deref()===undefined")?);
+    }
+    Ok(())
+}
+#[test]
 fn removed_external_module_keeps_its_wrapper_until_success_or_error() -> PortResult<()> {
     for success in [true, false] {
         let mut p = Page::parse(
