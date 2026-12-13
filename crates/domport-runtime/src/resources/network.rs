@@ -17,19 +17,11 @@ impl Resources {
     // Check the policy before binding, then the immutable queue identity,
     // including when draining cancellation commands after revocation.
     pub(super) fn bind_client(&mut self, client: &Client) -> PortResult<()> {
-        let identity = client.identity();
         if let Some(expected) = &self.connection {
-            if !expected.ptr_eq(&identity) {
-                return Err(if expected.strong_count() == 0 {
-                    PortError::Stale
-                } else {
-                    PortError::Denied
-                });
-            }
-        } else {
-            client.check_policy(self.policy())?;
-            self.connection = Some(identity);
+            return expected.check(client);
         }
+        client.check_policy(self.policy())?;
+        self.connection = Some(client.queue());
         Ok(())
     }
 
@@ -54,7 +46,7 @@ impl Resources {
                     let url = resource.request.url.clone();
                     let destination = resource.destination.clone();
                     let speculative = resource.speculative;
-                    let id = client.start_with(
+                    let started = client.start_resource(
                         *resource,
                         NetworkOptions {
                             nonce: options.nonce,
@@ -65,14 +57,16 @@ impl Resources {
                             ..Default::default()
                         },
                     );
-                    if let Ok(id) = id {
+                    let id = started.map(|(id, variant)| {
+                        self.fetches.bind_variant(job, variant);
                         observe(Dispatch::Started {
                             id,
                             url,
                             destination,
                             speculative,
-                        })
-                    }
+                        });
+                        id
+                    });
                     self.started(job, id)?;
                 }
                 Command::Cancel(id) => {

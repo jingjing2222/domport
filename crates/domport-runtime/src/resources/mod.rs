@@ -160,7 +160,7 @@ enum AssetState {
 }
 
 pub struct Resources {
-    connection: Option<std::rc::Weak<()>>,
+    connection: Option<crate::network::Queue>,
     signals: bindings::Signals,
     url: Url,
     base: Url,

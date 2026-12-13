@@ -148,6 +148,7 @@ struct User {
 }
 struct Job {
     key: Key,
+    variant: Option<crate::network::Variant>,
     request: Option<RequestId>,
     finished_request: Option<RequestId>,
     consumers: usize,
@@ -364,7 +365,18 @@ impl Fetches {
                 .iter()
                 .any(|(name, _)| name.eq_ignore_ascii_case("range"));
         let job = if share {
-            self.matching.get(&key).copied().unwrap_or(ticket)
+            self.matching
+                .get(&key)
+                .copied()
+                .filter(|job| {
+                    self.jobs.get(job).is_some_and(|entry| {
+                        entry
+                            .variant
+                            .as_ref()
+                            .is_none_or(crate::network::Variant::current)
+                    })
+                })
+                .unwrap_or(ticket)
         } else {
             ticket
         };
@@ -404,6 +416,7 @@ impl Fetches {
                 ticket,
                 Job {
                     key,
+                    variant: None,
                     request: None,
                     finished_request: None,
                     consumers: 1,
@@ -436,6 +449,11 @@ impl Fetches {
             return Some(cmd);
         }
         None
+    }
+    pub(super) fn bind_variant(&mut self, job: Ticket, variant: crate::network::Variant) {
+        if let Some(data) = self.jobs.get_mut(&job) {
+            data.variant = Some(variant);
+        }
     }
     pub fn started(&mut self, job: Ticket, id: PortResult<RequestId>) -> PortResult<()> {
         let Some(data) = self.jobs.get_mut(&job) else {

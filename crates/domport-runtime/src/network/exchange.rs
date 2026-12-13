@@ -6,6 +6,7 @@ use super::{
 use crate::{
     contract::{Headers, PortError, PortResult, RequestId, Resource, ResponsePart},
     policy::{Realm, Reservation, Resource as Metric, network_url},
+    storage::{Bucket, digest},
 };
 use std::collections::VecDeque;
 use url::Url;
@@ -83,6 +84,44 @@ fn normalize(r: &mut Resource, options: &Options) -> PortResult<Url> {
     Ok(url)
 }
 
+/// The resource graph matches author request fields. Keep the dynamic
+/// network fields here, including HttpOnly cookies scoped to the target,
+/// and expose only a decision to the graph. No cookie bytes enter traces.
+pub(crate) struct Variant {
+    owner: super::Queue,
+    source: Url,
+    cache: Option<(Bucket, u64)>,
+    cookies: Option<CookieVariant>,
+}
+struct CookieVariant {
+    jar: super::cookies::Jar,
+    url: Url,
+    same_site: bool,
+    safe_navigation: bool,
+    hash: String,
+}
+
+impl Variant {
+    pub(crate) fn current(&self) -> bool {
+        self.owner.at(&self.source)
+            && self
+                .cache
+                .as_ref()
+                .is_none_or(|(bucket, epoch)| bucket.http_epoch() == Ok(*epoch))
+            && self.cookies.as_ref().is_none_or(|cookies| {
+                cookies
+                    .jar
+                    .header(
+                        &cookies.url,
+                        false,
+                        cookies.same_site,
+                        cookies.safe_navigation,
+                    )
+                    .is_ok_and(|value| digest(value) == cookies.hash)
+            })
+    }
+}
+
 pub(super) struct Exchange {
     r: Resource,
     opts: Options,
@@ -112,6 +151,27 @@ pub(super) struct Exchange {
     _body: Reservation,
 }
 impl Exchange {
+    pub(super) fn variant(&self, client: &Client) -> Variant {
+        let cache = client
+            .areas
+            .as_ref()
+            .zip(self.cache_epoch)
+            .map(|(areas, epoch)| (areas.http.clone(), epoch));
+        let cookies = self.cookies.then(|| CookieVariant {
+            jar: super::cookies::Jar::for_url(&client.profile, &client.namespace, &self.url),
+            url: self.url.clone(),
+            same_site: !self.cross_site,
+            safe_navigation: self.top()
+                && matches!(self.r.request.method.as_str(), "GET" | "HEAD" | "OPTIONS"),
+            hash: digest(one(&self.effective, "cookie").unwrap_or_default()),
+        });
+        Variant {
+            owner: client.queue(),
+            source: self.referrer_source.clone(),
+            cache,
+            cookies,
+        }
+    }
     pub fn beacon(mut self) -> bool {
         if self.preflight.is_some() {
             return false;
