@@ -583,3 +583,74 @@ fn redirected_preloads_compare_only_credentials_sent_on_each_hop() -> PortResult
     }
     Ok(())
 }
+
+#[test]
+fn explicit_request_cache_directives_prevent_completed_preload_reuse() -> PortResult<()> {
+    let mut server = Server::new();
+    let url = server.url("/story");
+    let mut page = Page::at(&url, "<body></body>")?;
+    let client = Client::new(page.graph.policy().clone(), &url, vec![])?;
+    let base = page.graph.base().clone();
+    let mut reused = Vec::new();
+    for (path, directive) in [
+        ("/allowed.mjs", "max-age=60"),
+        ("/private.mjs", "NO-STORE"),
+        ("/validate.mjs", "no-cache"),
+    ] {
+        let mut res = request(
+            DOC,
+            &base,
+            path,
+            "module",
+            &Attributes::new(),
+            Blockers::default(),
+            true,
+        )?;
+        res.request.headers = vec![
+            ("Cache-Control".into(), "no-transform".into()),
+            ("cache-control".into(), directive.into()),
+        ];
+        let preload = page.graph.discover_with(res.clone(), Options::default())?;
+        server.until(|s| {
+            transmit(&mut page, &client)?;
+            Ok::<_, PortError>(s.requested(path))
+        })?;
+        let wire = server.requests.last().unwrap().1.to_ascii_lowercase();
+        assert!(wire.contains(&format!(
+            "cache-control: no-transform, {}",
+            directive.to_ascii_lowercase()
+        )));
+        server.send(path, 200, "Content-Type: text/javascript\r\n", b"first");
+        server.until(|_| {
+            transmit(&mut page, &client)?;
+            Ok::<_, PortError>(page.graph.outcome(preload).is_some())
+        })?;
+        assert_eq!(
+            page.graph.outcome(preload).unwrap().unwrap().bytes(),
+            b"first"
+        );
+        res.speculative = false;
+        let use_ticket = page.graph.discover_with(res, Options::default())?;
+        if page.graph.outcome(use_ticket).is_some() {
+            reused.push(path);
+        } else {
+            server.until(|s| {
+                transmit(&mut page, &client)?;
+                Ok::<_, PortError>(s.requested(path))
+            })?;
+            server.send(path, 200, "Content-Type: text/javascript\r\n", b"fresh");
+            server.until(|_| {
+                transmit(&mut page, &client)?;
+                Ok::<_, PortError>(page.graph.outcome(use_ticket).is_some())
+            })?;
+            assert_eq!(
+                page.graph.outcome(use_ticket).unwrap().unwrap().bytes(),
+                b"fresh"
+            );
+        }
+        page.graph.complete(preload, Ok(()));
+        page.graph.complete(use_ticket, Ok(()));
+    }
+    assert_eq!(reused, ["/allowed.mjs"]);
+    Ok(())
+}
