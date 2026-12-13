@@ -80,22 +80,26 @@ for (const engine of [chromium, webkit]) {
       [true, 'false/false/false/click:false:false|input:false:true|change:false:true']
     ], engine.name())
     const captures = {}
-    for (const mode of ['detach', 'replace', 'switch', 'pending', 'during', 'release']) {
+    for (const mode of ['detach', 'replace', 'switch', 'pending', 'during', 'release', 'got-release', 'got-transfer']) {
       await page.goto('about:blank')
       await page.setContent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><body style="margin:0"></body>')
       await page.addScriptTag({ content: captureSource.toString() })
+      const duringGot = mode.startsWith('got-')
+      if (duringGot) await page.evaluate(mode => duringGain(mode), mode.slice(4))
       await page.mouse.move(18, 18)
       await page.mouse.down()
       if (mode !== 'pending') await page.mouse.move(19, 18)
       const initial = await page.evaluate(mode => {
-        changeCapture(mode)
+        if (!mode.startsWith('got-')) changeCapture(mode)
         return capLog.join('|')
       }, mode)
-      assert.equal(initial, mode === 'pending' ? '' : 'got@a+|move@a+', mode)
+      assert.equal(initial, duringGot ? 'got@a+|move@a' : mode === 'pending' ? '' : 'got@a+|move@a+', mode)
       await page.mouse.move(20, 18)
       await page.mouse.up()
       captures[mode] = await page.evaluate(() => capLog.join('|'))
     }
+    assert.equal(captures['got-release'], 'got@a+|move@a|lost@a|move@h|up@h')
+    assert.equal(captures['got-transfer'], 'got@a+|move@a|lost@a|got@b+|move@b+|up@b+|lost@b')
     assert.equal(captures.detach, 'got@a+|move@a+|lost@document|move@h|up@h')
     assert.equal(captures.replace, 'got@a+|move@a+|lost@document|got@b+|move@b+|up@b+|lost@b')
     assert.equal(captures.switch, 'got@a+|move@a+|lost@a|got@b+|move@b+|up@b+|lost@b')
