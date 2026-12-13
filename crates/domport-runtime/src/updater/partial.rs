@@ -101,7 +101,8 @@ fn a_prefetch_hands_off_the_partial_even_while_a_duplicate_is_open() {
     ));
     drop(first);
     let next = acquire();
-    assert!(next.is_ok(), "a completed transfer kept its partial file");
+    // A completed transfer must release the file even before exec.
+    assert!(next.is_ok());
     drop(inherited);
     assert!(matches!(
         acquire(),
