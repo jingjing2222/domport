@@ -1,5 +1,28 @@
 import Foundation
 
+/// Resolve the sign and dominant axis in the coordinate system of the
+/// element declaring touch-action. Recheck every ancestor up to the nearest
+/// scroller. Perpendicular local axes can describe the same finger motion.
+struct PanIntent {
+    private var singleAxis = false
+
+    mutating func permit(action: UInt32, local: CGPoint) -> Bool {
+        guard local.x.isFinite, local.y.isFinite, local != .zero else { return false }
+        let horizontal = abs(local.x) > abs(local.y)
+        let delta = horizontal ? local.x : local.y
+        let direction: UInt32 = horizontal ? (delta < 0 ? 1 : 2) : (delta < 0 ? 4 : 8)
+        guard action & direction != 0 else { return false }
+        if action & 3 == 0 || action & 12 == 0 { singleAxis = true }
+        return true
+    }
+
+    // A one-axis gesture stays locked to the chosen scroller's axis for
+    // reversal and deceleration, regardless of which child restricted it.
+    func axes(horizontal: Bool) -> UInt32 {
+        singleAxis ? (horizontal ? 3 : 12) : 15
+    }
+}
+
 /// Capture the intersected touch-action and overflow permissions at the
 /// beginning of a pan. Reversing along an allowed axis is still possible.
 /// A script may change the anchor independently of direct manipulation.
