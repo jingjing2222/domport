@@ -215,12 +215,13 @@
     const changed = []
     if (activation) {
       if (target.type === 'radio' && target.name && !previous) {
-        const form = target.closest('form')
+        const form = target.form
         for (const other of document.querySelectorAll('input')) {
           if (other !== target && other.type === 'radio' && other.name === target.name &&
-              other.checked && other.closest('form') === form) {
+              other.checked && other.form === form) {
+            // The checked setter clears the group atomically. Remember
+            // selected members for cancellation, including external controls.
             changed.push(other)
-            other.checked = false
           }
         }
       }
