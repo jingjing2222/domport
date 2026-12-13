@@ -181,10 +181,8 @@ fn indeterminate_checkbox_crosses_the_dom_and_wire_and_restores_after_cancellati
         })?;
         vm.editor_plan(Ok)?;
         let bytes = vm.accessibility_plan(Ok)?;
-        assert!(
-            bytes.is_some(),
-            "accessibility state must invalidate the previous snapshot"
-        );
+        // A change in accessibility state must invalidate the old snapshot.
+        assert!(bytes.is_some());
         let bytes = bytes.unwrap();
         assert_eq!(&bytes[..4], b"DPA1");
         assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 1);
@@ -210,10 +208,12 @@ fn indeterminate_checkbox_crosses_the_dom_and_wire_and_restores_after_cancellati
         vm.eval::<String>("readCheck(box.cloneNode())")?,
         "true/true/true/false"
     );
-    vm.execute("box.indeterminate=true")?;
-    assert!(vm.accessibility_plan(Ok)?.is_none());
     vm.execute("box.addEventListener('click',e=>e.preventDefault(),{once:true})")?;
-    vm.accessibility_action(mixed)?;
+    assert!(vm.accessibility_plan(Ok)?.is_none());
+    // A host may use its current action before asking for another plan.
+    // Refreshing after the redundant write would hide a stale sequence.
+    vm.execute("box.indeterminate=true")?;
+    assert_eq!(vm.accessibility_action(mixed), Ok(()));
     assert_eq!(
         vm.eval::<String>("historyOfChecks.join()")?,
         "click=false/false/false/false"

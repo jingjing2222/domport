@@ -33,6 +33,7 @@ try {
   const log=read('parity.log').toString()
   for(const match of ['bundled entry and ordered lifecycle','exact lease, dynamic GET and POST',
     'pinned nested document and child without grants','dynamic inline frame uses its inherited base without a package lease',
+    'child GET form and its response use the network at a signed URL',
     'ordinary URL DOM and script parity',
     'first URL supersedes pending app, older fragment preserves app opening',
     'installed reload retains the selected entry, lease and forward state',
