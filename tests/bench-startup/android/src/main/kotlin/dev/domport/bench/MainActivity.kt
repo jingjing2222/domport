@@ -228,18 +228,26 @@ private class Trial(
             } else {
                 clocks.put("body",time.toString())
                 captures.put("before",body)
-                root.postDelayed({
-                    if (live) {
-                        display.endMeasurement()
-                        clocks.put("settled",now().toString())
-                        observeMemory("settled") {
-                            clocks.put("settledEnd",now().toString())
-                            timersDone=true
-                            gate()
-                        }
-                    }
-                },5000)
+                settle(time)
             }
+            gate()
+        }
+    }
+
+    private fun settle(body: Long) {
+        if (!live) return
+        // Handler deadlines are in whole milliseconds. The callback can
+        // arrive a fraction of a millisecond before the measured interval.
+        val remaining = 5_000_000_000L - (now() - body)
+        if (remaining > 0) {
+            root.postDelayed({ settle(body) }, (remaining + 999_999L) / 1_000_000L)
+            return
+        }
+        display.endMeasurement()
+        clocks.put("settled",now().toString())
+        observeMemory("settled") {
+            clocks.put("settledEnd",now().toString())
+            timersDone=true
             gate()
         }
     }

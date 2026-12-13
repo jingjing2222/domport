@@ -218,6 +218,12 @@ test('display proof requires sampled edge, dispatched input and bounded memory s
     modify(altered)
     assert.throws(()=>check(altered))
   }
+  assert.equal(check(row).onTime,true)
+  row.clock.settled='4999887492' // observed a callback 115508 ns before the five-second mark
+  assert.equal(check(row).onTime,false)
+  row.clock.settled='5000003000'
+  row.clock.settledEnd='5500003000'
+  assert.equal(check(row).onTime,true)
   row.clock.settledEnd='5500003001'
   assert.equal(check(row).onTime,false)
 })
