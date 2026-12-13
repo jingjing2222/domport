@@ -100,6 +100,65 @@ fn benign_shutdown_unreported_death_and_replaced_attempt() {
 }
 
 #[test]
+fn background_between_body_and_initialization_preserves_one_real_presentation() {
+    let fixture = fixture();
+    let store = setup(fixture.path(), "body-before-background");
+    let gate = Recovery::new(store.clone()).unwrap();
+    let doc = document(1);
+    let lease = gate.pin(doc).unwrap();
+    let ticket = gate.ticket(doc).unwrap();
+    gate.signal(doc, &lease, Signal::Mounted(7), false).unwrap();
+    gate.signal(doc, &lease, presented(7), true).unwrap();
+    gate.lifecycle(doc, Signal::Background).unwrap();
+    gate.lifecycle(doc, Signal::Background).unwrap();
+    assert_eq!(gate.confirm_crash(&ticket), Err(PortError::Stale));
+    assert_eq!(store.state().unwrap().stable.unwrap().version, 2);
+
+    // Both native hosts report the first meaningful presentation once.
+    // A delayed initializer cannot wait for another first frame on resume.
+    gate.signal(doc, &lease, Signal::Initialized, false)
+        .unwrap();
+    gate.signal(doc, &lease, Signal::Initialized, false)
+        .unwrap();
+    assert_eq!(store.state().unwrap().stable.unwrap().version, 3);
+    assert!(store.state().unwrap().staged.is_none());
+    let history = gate.history().unwrap();
+    for action in [
+        Action::BodyPresented,
+        Action::Background,
+        Action::Initialized,
+        Action::Promoted,
+    ] {
+        assert_eq!(history.iter().filter(|row| row.action == action).count(), 1);
+    }
+    assert!(store.state().unwrap().quarantine.is_empty());
+}
+
+#[test]
+fn background_after_a_splash_is_not_proof_of_a_body() {
+    let fixture = fixture();
+    let store = setup(fixture.path(), "splash-before-background");
+    let gate = Recovery::new(store.clone()).unwrap();
+    let doc = document(1);
+    let lease = gate.pin(doc).unwrap();
+    gate.signal(doc, &lease, Signal::Mounted(7), false).unwrap();
+    gate.signal(doc, &lease, presented(7), false).unwrap();
+    gate.lifecycle(doc, Signal::Background).unwrap();
+    gate.signal(doc, &lease, Signal::Initialized, false)
+        .unwrap();
+    assert_eq!(store.state().unwrap().stable.unwrap().version, 2);
+    assert!(
+        gate.history()
+            .unwrap()
+            .iter()
+            .all(|entry| entry.action != Action::Promoted)
+    );
+    gate.signal(doc, &lease, Signal::Mounted(8), false).unwrap();
+    gate.signal(doc, &lease, presented(8), true).unwrap();
+    assert_eq!(store.state().unwrap().stable.unwrap().version, 3);
+}
+
+#[test]
 fn background_alone_is_benign_but_later_initialization_failure_is_explicit() {
     let fixture = fixture();
     let dir = fixture.path();
