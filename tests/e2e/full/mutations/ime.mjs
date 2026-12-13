@@ -9,8 +9,8 @@ const test='an expired Android connection cannot disturb the next Korean composi
 export const cases = [
   { id:'retire-closes', suite:'rollover', path:path+'EditorConnection.kt', test,
     defect:"Use the platform close method when handing off a connection, clearing the current composition.",
-    from:"            super.setTarget(RetiredInputConnection)",
-    to:"            super.closeConnection()\n            super.setTarget(RetiredInputConnection)" },
+    from:"            while (batches > 0) {",
+    to:"            if (batches > 0) super.closeConnection()\n            while (batches > 0) {" },
   { id:'retire-reads', suite:'rollover', path:path+'EditorConnection.kt', test,
     defect:"Guard mutating methods but keep forwarding text queries to the live field.",
     from:"            super.setTarget(RetiredInputConnection)",
@@ -37,6 +37,6 @@ export const cases = [
     to:"                super.endBatchEdit()\n                if (batches == 0) super.finishComposingText()\n" },
   { id:'retire-erase', suite:'rollover', path:path+'EditorConnection.kt', test,
     defect:"Clear an active selection while disposing the previous input connection.",
-    from:"            super.setTarget(RetiredInputConnection)",
-    to:"            super.setSelection(0, 0)\n            super.setTarget(RetiredInputConnection)" }
+    from:"                super.endBatchEdit()\n",
+    to:"                super.endBatchEdit()\n                if (batches == 0) super.setSelection(0, 0)\n" }
 ]
