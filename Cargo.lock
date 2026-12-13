@@ -483,6 +483,7 @@ dependencies = [
  "base64 0.22.1",
  "brotli 8.0.4",
  "cookie",
+ "cssparser",
  "domport-core",
  "ed25519-dalek",
  "encoding_rs",

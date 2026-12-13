@@ -23,7 +23,7 @@ public enum RuntimeEvent: Sendable {
 
 /// A single-use adapter for one surface. The document thread starts when the
 /// first real viewport arrives. No synchronous UI-to-document wait is needed.
-@MainActor public final class DomportDocumentRuntime: DomportRuntime {
+@MainActor public final class DomportDocumentRuntime: DomportRuntime, NativeInputPort {
     public var onEvent: ((RuntimeEvent) -> Void)?
     private let presentation = BodyPresentation()
 #if canImport(DomportRemoteCore)
@@ -127,6 +127,13 @@ public enum RuntimeEvent: Sendable {
         }
     }
 
+    func sendPointer(_ pointer: NativePointer) {
+        if !disposed { inbox.send(.pointer(pointer)) }
+    }
+    func sendPosition(_ position: NativePosition) {
+        if !disposed { inbox.send(.scroll(position)) }
+    }
+
     public func click(_ tap: NativeTap) {
         guard !disposed else { return }
         inbox.send(.tap(tap))
@@ -147,6 +154,11 @@ public enum RuntimeEvent: Sendable {
         }
         guard !disposed, let host, !host.isDisposed else { return }
         switch output {
+        case .input(let plan):
+            do { try host.installInput(plan) }
+            catch { reject("input", host: host) }
+        case let .processed(generation, sample):
+            if generation == host.generation { host.onScrollObservation?(sample) }
 #if canImport(DomportRemoteCore)
         case .navigation(let event):
             onNavigation?(event)

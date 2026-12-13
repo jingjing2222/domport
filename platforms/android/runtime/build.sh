@@ -43,6 +43,7 @@ mkdir -p "$out"
     -Wl,-soname,libdomport_android.so -Icontracts/include \
     -Icrates/domport-ffi/src/extensions -Icrates/domport-ffi/src/text \
     -Iplatforms/android/text/src/main/cpp \
+    -Icrates/domport-ffi/src/pointer platforms/android/scroll/src/main/cpp/*.c \
     -Icrates/domport-ffi/src/remote platforms/android/remote/src/main/cpp/*.c \
     -Icrates/domport-ffi/src/images -Iplatforms/android/images/src/main/cpp \
     "${sources[@]}" \

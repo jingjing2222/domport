@@ -3,6 +3,7 @@ import UIKit
 
 @MainActor private final class OverflowBox: UIView {
     var clipAxes: UInt8 = 0
+    var allowsDirectHit = true
 
     func refreshClip() {
         clipsToBounds = clipAxes == 3
@@ -36,7 +37,10 @@ import UIKit
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, isUserInteractionEnabled, alpha > 0.01 else { return nil }
-        if bounds.contains(point) { return super.hitTest(point, with: event) }
+        if bounds.contains(point) {
+            let hit = super.hitTest(point, with: event)
+            return hit === self && !allowsDirectHit ? nil : hit
+        }
         if clipAxes & 1 != 0 && (point.x < bounds.minX || point.x >= bounds.maxX) { return nil }
         if clipAxes & 2 != 0 && (point.y < bounds.minY || point.y >= bounds.maxY) { return nil }
         for child in subviews.reversed() {
@@ -67,6 +71,35 @@ import UIKit
     public var onFirstContentPresented: ((HostEvent) -> Void)?
     public var onError: ((HostFailure) -> Void)?
     public var onTap: ((NativeTap) -> Void)?
+    public var onScrollObservation: ((ScrollObservation) -> Void)?
+    private var scroll: ScrollCoordinator?
+    private var allowsDirectHit = true
+
+    // A child may override inherited pointer-events or visibility.
+    func setDirectHit(_ view: UIView, enabled: Bool) {
+        if let box = view as? OverflowBox { box.allowsDirectHit = enabled }
+        else if view === self { allowsDirectHit = enabled }
+        else { view.isUserInteractionEnabled = enabled }
+    }
+
+    public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self && !allowsDirectHit ? nil : hit
+    }
+
+    func inputId(_ starting: UIView?) -> UInt64? {
+        var current = starting
+        while let view = current {
+            if view === self { return 1 }
+            if let id = ids[ObjectIdentifier(view)] { return id }
+            current = view.superview
+        }
+        return nil
+    }
+    func isMounted(_ view: UIView) -> Bool { ids[ObjectIdentifier(view)] != nil }
+    func inputParent(_ id: UInt64) -> UInt64? { tree.nodes[id]?.parent }
+    func cancelInputTap() { touchTarget = nil }
+    func installInput(_ plan: InputPlan) throws { try scroll?.apply(plan) }
 
     private var runtime: (any DomportRuntime)?
     private var extensions: (any DomportExtensionPort)?
@@ -84,6 +117,7 @@ import UIKit
         self.runtime = runtime
         self.extensions = extensions
         super.init(frame: .zero)
+        if let port = runtime as? any NativeInputPort { scroll = ScrollCoordinator(host: self, port: port) }
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         tap.delegate = self
         tap.cancelsTouchesInView = false
@@ -123,6 +157,7 @@ import UIKit
 
     private func clearDocument() {
         touchTarget = nil
+        scroll?.clear()
         for view in views.values { view.removeFromSuperview() }
         views.removeAll()
         ids.removeAll()
@@ -141,6 +176,8 @@ import UIKit
         extensions = nil
         clearDocument()
         onTap = nil
+        onScrollObservation = nil
+        scroll = nil
         onFirstMount = nil
         onFirstContentPresented = nil
         onError = nil
@@ -164,6 +201,8 @@ import UIKit
         // Validation and topology planning are complete before touching UIKit.
         try tree.accept(batch, surface: surfaceId, generation: generation)
         UIView.performWithoutAnimation {
+            scroll?.beforeMount()
+            defer { scroll?.afterMount() }
             var geometry = Set<UInt64>()
             for operation in batch.operations {
                 switch operation {
@@ -177,7 +216,8 @@ import UIKit
                 case let .insert(id, parent, index), let .move(id, parent, index):
                     let view = views[id]!
                     view.removeFromSuperview()
-                    mountedView(id: parent)!.insertSubview(view, at: index)
+                    let container = scroll?.container(parent) ?? mountedView(id: parent)!
+                    container.insertSubview(view, at: index)
                     geometry.insert(id)
                 case let .update(id, props):
                     configure(mountedView(id: id)!, props, images)
