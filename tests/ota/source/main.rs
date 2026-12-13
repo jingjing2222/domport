@@ -7,6 +7,8 @@ use domport_runtime::{
     network::Profile,
     policy::Realm,
     remote::{Kind, Observation, Settings},
+    resources::Failure,
+    scripts::Stage,
     sources::{Application, StartupGate},
     storage::Database,
     versions::{Lease, Store},
@@ -101,14 +103,34 @@ fn snapshot(surface: &Surface) -> PortResult<Value> {
         r#"JSON.stringify({
         dom:document.documentElement.outerHTML, title:document.getElementById('card').textContent,
         width:document.getElementById('card').offsetWidth, url:location.href,
-        state:document.readyState, order:globalThis.sequence, inline:!!globalThis.inlineRan
+        state:document.readyState, order:globalThis.sequence, inline:!!globalThis.inlineRan,
+        probeInserted:globalThis.probeInserted
     })"#,
     )?;
     let data: Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(data["title"], "verified", "{data}");
     assert_eq!(data["width"], 237);
     assert_eq!(data["state"], "complete");
+    assert_eq!(data["probeInserted"], true);
     assert_eq!(data["inline"], false);
+    let trace = surface.remote_page().unwrap().take_script_trace();
+    let denied: Vec<_> = trace
+        .iter()
+        .filter(|e| matches!(e.stage, Stage::Failed(Failure::Policy(PortError::Denied))))
+        .collect();
+    assert_eq!(denied.len(), 1, "{trace:?}");
+    let events: Vec<_> = trace
+        .iter()
+        .filter(|e| e.node == denied[0].node)
+        .map(|e| &e.stage)
+        .collect();
+    assert_eq!(
+        events,
+        [
+            &Stage::Prepared,
+            &Stage::Failed(Failure::Policy(PortError::Denied))
+        ]
+    );
     assert_eq!(
         data["order"],
         json!([

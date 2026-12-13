@@ -85,7 +85,6 @@ await withBuild(async ctx => {
         '<link rel="stylesheet" href="card.css"><script src="start.js"></script>' +
         '<script defer src="deferred.js"></script><script type="module" src="main.js"></script></head>' +
         '<body><h1 id="card">before</h1><script src="client.js"></script>' +
-        '<script>globalThis.inlineRan=true</script>' +
         '<a id="next" href="next.html">next</a><a id="child" href="frame-owner.html">child</a>' +
         '<a id="external" href="'+outside+'/outside">external</a></body></html>',
       'card.css':'#card {width: 237px; height:40px; background:blue}',
@@ -96,7 +95,17 @@ await withBuild(async ctx => {
       'main.js':"import {label} from './dep.js';sequence.push(label+':'+document.readyState);" +
         "globalThis.moduleGrant=typeof __dp_domport_haptics_v1_m1",
       'dep.js':"sequence.push('dependency');export const label='module'",
-      'client.js':client.outputFiles[0].text,
+      // An intentionally denied parser script would make this entry
+      // ineligible for initialization. Probe the same document's policy
+      // from an allowed script without making this a startup obligation.
+      'client.js':client.outputFiles[0].text + `
+        if(document.getElementById('card')) {
+          const probe=document.createElement('script')
+          probe.id='denied-probe'
+          probe.textContent='globalThis.inlineRan=true'
+          document.head.appendChild(probe)
+          globalThis.probeInserted=document.getElementById('denied-probe')===probe
+        }`,
       'api.json':'{"source":"private static file"}',
       // Bigger than the entire response channel. A stalled document must
       // keep its exact signed input charged, even before polling any bytes.
