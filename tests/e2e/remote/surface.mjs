@@ -44,6 +44,7 @@ export async function open(device,site,scripting,record = () => {}) {
     let last, revealed
     do {
       const sent = performance.now()
+      if (sent >= deadline) break
       const reply = await command('inspect',{query:fields})
       const returned = performance.now()
       consume(reply)
