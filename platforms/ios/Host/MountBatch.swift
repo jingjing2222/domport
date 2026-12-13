@@ -159,7 +159,7 @@ private struct Cursor {
             offset += length
             let face: CTFont
             if UInt32(truncatingIfNeeded: revision) != 0 {
-                guard let resolved = DomportWebFonts.font(scope: scope, family: family, size: max(0.001, size))
+                guard let resolved = try DomportText.registeredFont(family: family, size: max(0.001, size), scope: scope)
                     else { throw MountError.stale }
                 face = resolved
             } else {
