@@ -7,6 +7,27 @@ import { join, resolve } from 'node:path'
 import { command, dispatch } from '../../packages/cli/index.js'
 import { commands, encodeSource } from '../../packages/react-native/request.js'
 import { root } from '../../examples/rn/native.mjs'
+import { prepareSimulator } from '../../examples/rn/ios/run.mjs'
+
+test('RN uses a logged cold boot before app inspection and leaves borrowed simulators running', () => {
+  const events = []
+  const base = {
+    device: 'dedicated', app: 'dev.domport.example', out: '/results',
+    sim(op) { events.push(op); return '' },
+    run(...args) { events.push(args) }
+  }
+  prepareSimulator(base)
+  assert.deepEqual(events.splice(0), [
+    ['/results/rn-boot.log', 'xcrun', ['simctl', 'bootstatus', 'dedicated', '-b']], 'listapps'
+  ])
+  prepareSimulator({ ...base, existing: 'dedicated' })
+  assert.deepEqual(events.splice(0), ['listapps'])
+  assert.throws(() => prepareSimulator({ ...base, run() { throw Error('setup failed') } }), /setup failed/)
+  assert.deepEqual(events, [])
+  for (const existing of [undefined, 'dedicated']) {
+    assert.throws(() => prepareSimulator({ ...base, existing, sim: () => base.app }), /namespace occupied/)
+  }
+})
 
 test('URL, channel and local document inputs stay identical across platforms', () => {
   for (const target of ['ios','android']) {

@@ -520,6 +520,45 @@ fn measurements_advance_within_one_host_turn_and_input_keeps_the_sample_instant(
 }
 
 #[test]
+fn embedded_viewport_clips_both_axes_without_a_native_scroll_plan() -> PortResult<()> {
+    let mut f = Fixture::new(URL)?;
+    f.feed(r#"<!doctype html><body style="margin:0">
+      <iframe style="display:block;width:90px;height:45px;border:0;overflow:visible"
+        srcdoc="&lt;body style='margin:0'&gt;&lt;button style='width:220px;height:120px'&gt;large&lt;/button&gt;"></iframe>
+      <button>neighbor</button>"#,true)?;
+    let batch = f.commit()?;
+    let child = view(&batch, "large");
+    let neighbor = view(&batch, "neighbor");
+    let viewport = batch
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            MountOp::Insert { parent, id, .. } if *id == child => Some(*parent),
+            _ => None,
+        })
+        .expect("embedded content parent");
+    assert_ne!(viewport, 1);
+    let props = |key| {
+        batch
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                MountOp::Create { id, initial, .. } if *id == key => Some(initial),
+                _ => None,
+            })
+            .expect("mounted view")
+    };
+    let rect = props(viewport).frame.as_ref().unwrap();
+    assert_eq!([rect.width, rect.height], [90., 45.]);
+    let overflow = props(child).frame.as_ref().unwrap();
+    assert!(overflow.width > rect.width && overflow.height > rect.height);
+    assert_eq!(props(viewport).clipping, Some(3));
+    assert_eq!(props(neighbor).clipping, None);
+    assert!(f.render()?.is_none());
+    Ok(())
+}
+
+#[test]
 fn iframe_css_content_box_overrides_html_hints_and_moves_the_embedded_origin() -> PortResult<()> {
     let mut f = Fixture::new(URL)?;
     f.feed(r#"<!doctype html><body style="margin:0">

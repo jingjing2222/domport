@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { verifyIOSTaps, verifyLifecycle } from './verify.mjs'
+import { verifyAndroidProgress, verifyIOSTaps, verifyLifecycle } from './verify.mjs'
 
 // Deliberately independent of the phase list and time checks in the verifier.
 // A queued back/forward operation produces a second presentation on Android.
@@ -38,6 +38,24 @@ function reject(change, platform = 'android') {
   change(frames, log)
   assert.throws(() => verifyLifecycle(platform, frames, log), { code: 'ERR_ASSERTION' })
 }
+
+test('requires one focused Android Activity with an append-only sequence before tapping', () => {
+  const { frames } = fixture('android')
+  const one = { session: 'ba3b7030-94a6-4f7e-9bac-f9afb0307021', focused: true, error: null, frames: frames.slice(0, 1) }
+  const two = { ...one, frames: frames.slice(0, 2) }
+  assert.equal(verifyAndroidProgress(null, one, 0), true)
+  assert.equal(verifyAndroidProgress(one, one, 1), false)
+  assert.equal(verifyAndroidProgress(one, { ...two, focused: false }, 1), false)
+  assert.equal(verifyAndroidProgress(one, two, 1), true)
+  for (const override of [
+    { session: 'ba3b7030-94a6-4f7e-9bac-f9afb0307022' }, { focused: 1 }, { error: 'interrupted' },
+    { frames: [] }, { frames: [{ ...frames[0], tapX: 9 }, frames[1]] },
+    { frames: frames.slice(0, 3) }, { frames: [frames[0], frames[2]] }
+  ]) {
+    assert.throws(() => verifyAndroidProgress(one, { ...two, ...override }, 1), { code: 'ERR_ASSERTION' })
+  }
+  assert.throws(() => verifyAndroidProgress(null, { ...one, session: '' }, 0), { code: 'ERR_ASSERTION' })
+})
 
 test('accepts only the complete platform-specific lifecycle', () => {
   for (const platform of ['android', 'ios']) {
