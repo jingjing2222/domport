@@ -1,3 +1,4 @@
+import { verifyScrollStops } from './stops.mjs'
 import { overflowPixels, stickyPixels } from '../pixel.mjs'
 import { androidImage } from '../../harness/evidence.mjs'
 import assert from 'node:assert/strict'
@@ -36,7 +37,7 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
     }
     throw new Error('Timed out waiting for native phase ' + expected)
   }
-  function capture(step) {
+  function capture(step, trace) {
     shell('uiautomator', 'dump', tmp)
     const image = raw('exec-out', 'screencap', '-p')
     assert.equal(image.readUInt32BE(), 0x89504e47)
@@ -45,14 +46,7 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
     save(step + '.xml', tree)
     assert(tree.includes('package="' + pkg + '"'))
     assert(!tree.includes('WebView'))
-    if (step === 'first') {
-      // The nested viewport is visibility:hidden. Its visible descendants
-      // still receive touches. Only the outer viewport is a TalkBack stop.
-      const scrolls = (tree.match(/<node\b[^>]*>/g) ?? []).filter(row => row.includes('class="android.widget.ScrollView"'))
-      assert.equal(scrolls.length, 1)
-      assert(scrolls[0].includes('resource-id="' + pkg + ':id/domport_2"') && scrolls[0].includes('scrollable="true"'))
-      assert(!tree.includes('resource-id="' + pkg + ':id/domport_5"'))
-    }
+    if (step === 'first') verifyScrollStops(tree, pkg, trace)
   }
   assert(isAbsolute(out))
   assert.match(serial ?? '', /^emulator-\d+$/)
@@ -94,8 +88,8 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
     installed = true
     save('launch.log', shell('am', 'start', '-W', '-n', pkg + '/dev.domport.example.MainActivity'))
     const first = await phase('Ready')
-    assert.deepEqual(first.nativeViewports, [2, 5])
-    capture('first')
+    assert.deepEqual(first.nativeViewports, [2, 5, 75, 80])
+    capture('first', first)
     const x = css => String(Math.round(first.originX + css * first.density))
     const y = css => String(Math.round(first.originY + css * first.density))
     const swipe = (from, to, duration) =>
@@ -125,7 +119,7 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
     const sent = JSON.parse(report.match(/^INSTRUMENTATION_RESULT: samples=(\[.*\])$/m)?.[1])
     json('injection.json', sent)
     const result = await phase('Finished')
-    assert.deepEqual(result.nativeViewports, [2, 5])
+    assert.deepEqual(result.nativeViewports, [2, 5, 75, 80])
     const injection = verifyInjection(sent, result.motion, { from: Number(from), to: Number(to), requestedMs })
     const timing = { requestedMs, ...injection, ...gestureTiming(result.motion, result.density) }
     // Retain timing even when the subsequent inertia assertion fails.
