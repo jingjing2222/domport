@@ -87,6 +87,11 @@ export function journal({out,sha},site,device,scripting) {
             observedGeneration:id(reply.observedGeneration), observedRevision:id(reply.observedRevision),
             elapsedMs:number(reply.elapsedMs), roundTripMs:number(reply.roundTripMs),
             mounted:seen('mount'), presented:seen('present'), matched:!!page}
+          const submit = nodes?.['#wp-submit']?.native
+          if (submit && pending.endsWith('-subscriber')) {
+            probe.submit = {...rect(submit),cx:number(submit.cx),cy:number(submit.cy),
+              ready:submit.ready===true,clipped:submit.clipped===true}
+          }
         }
         write({event:label,mode,probe,ns:process.hrtime.bigint().toString(),
           generation:number(page?.generation),revision:number(page?.revision),

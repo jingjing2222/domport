@@ -79,7 +79,7 @@ async function login(host,site,account,phase,inspect) {
   assert.equal(page.policy.grants,0)
   await host.fill('#user_login',account.username)
   await host.fill('#user_pass',account.password)
-  await host.tap('#wp-submit')
+  await host.tap('#wp-submit',reply=>inspect?.(reply,phase+'-subscriber'))
   await host.read(phase+'-subscriber',homeNodes,p => complete(p,'#sign-out') &&
     content(p,'#reader') === 'Subscriber',navigation(inspect,phase+'-subscriber'))
 }

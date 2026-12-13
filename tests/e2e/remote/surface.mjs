@@ -107,15 +107,37 @@ export async function open(device,site,scripting,record = () => {}) {
     throw new Error('Timed out on '+label+' at '+(page?.address.path ?? 'no active document')+' '+
       [page?.ready,page?.revision,found.join(','),states.join(','),...failures,...failedResources,...geometry].join(' '))
   }
-  async function target(selector) {
+  let editedGeneration
+  async function target(selector,inspect) {
     const present = page => !!page.nodes[selector]?.native?.attached
     let page = await read('locate '+selector,[selector],present,{present:false,quiet:true})
     let node = page.nodes[selector]
-    if (!node.native.visible) {
+    if (!node.native.visible || (editedGeneration !== undefined && node.native.clipped)) {
       await command('reveal',{generation:page.generation,node:node.id})
       page = await read('reveal '+selector,[selector],p => present(p) && p.nodes[selector].native.visible,
         {timeout:4500,present:false,quiet:true})
       node = page.nodes[selector]
+    }
+    if (platform === 'android' && editedGeneration !== undefined) {
+      // A hidden keyboard is not sufficient if the control is still moving
+      // or the document worker has not applied the final viewport revision.
+      // Sample before sending a single physical tap. Never replay an input.
+      const generation = editedGeneration, id = node.id
+      let previous
+      page = await read('settle '+selector,[selector],p=>{
+        const v = p.nodes[selector]?.native
+        if (p.generation!==generation || p.nodes[selector]?.id!==id ||
+            !v?.ready || !v.attached || !v.visible || v.w<=0 || v.h<=0) {
+          previous = undefined
+          return false
+        }
+        const sample = [p.revision,v.handle,v.x,v.y,v.w,v.h,v.cx,v.cy]
+        const stable = previous && sample.every((value,i)=>value===previous[i])
+        previous = sample
+        return stable
+      },{present:false,quiet:true,timeout:6000,inspect})
+      node = page.nodes[selector]
+      editedGeneration = undefined
     }
     assert.ok(node.native.w>0 && node.native.h>0)
     if (platform === 'android') {
@@ -124,8 +146,8 @@ export async function open(device,site,scripting,record = () => {}) {
     }
     return {generation:page.generation,node:node.id,...node.native}
   }
-  async function tap(selector) {
-    const item = await target(selector)
+  async function tap(selector,inspect) {
+    const item = await target(selector,inspect)
     if (platform === 'android') await device.tap(item.cx,item.cy)
     else await command('activate',{generation:item.generation,node:item.node})
     return item
@@ -143,6 +165,8 @@ export async function open(device,site,scripting,record = () => {}) {
       const settled = edited.events.at(-1)
       assert.equal(settled.type,'ime-hidden')
       assert(settled.frames>=3 && settled.height>0)
+      assert.equal(settled.generation,item.generation)
+      editedGeneration = item.generation
     }
     return item
   }
