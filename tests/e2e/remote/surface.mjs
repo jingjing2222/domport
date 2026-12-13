@@ -41,7 +41,7 @@ export async function open(device,site,scripting,record = () => {}) {
     const started = performance.now()
     const deadline = started + (config.timeout ?? 25000)
     const fields = {selectors,traces:config.traces ?? false,class:config.class ?? false}
-    let last
+    let last, revealed
     do {
       const sent = performance.now()
       const reply = await command('inspect',{query:fields})
@@ -50,11 +50,30 @@ export async function open(device,site,scripting,record = () => {}) {
       config.inspect?.({...reply, elapsedMs:returned-started, roundTripMs:returned-sent})
       last = reply
       const page = reply.page
+      if (returned >= deadline) break
       if (page && page.revision > 0 && page.viewCount > 1 && accept(page)) {
         const presented = events.some(row => row.type === 'present' && row.generation === page.generation)
         if (config.present !== false && !presented) {
           await delay(50)
           continue
+        }
+        // An action at the viewport edge can create its answer below the
+        // fold. Scroll that specific view once, then require a fresh native
+        // snapshot under the same deadline. Never repeat the action.
+        if (config.reveal) {
+          const node = page.nodes[config.reveal]
+          assert(Number.isSafeInteger(node?.id) && node.id>0)
+          if (revealed && (page.generation !== revealed.generation || node.id !== revealed.node)) {
+            await delay(80)
+            continue
+          }
+          if (node.native?.visible !== true) {
+            if (!revealed) {
+              revealed = {generation:page.generation,node:node.id}
+              await command('reveal',revealed)
+            } else await delay(80)
+            continue
+          }
         }
         const frame = {label,timeNs:reply.timestamp,created:reply.created,host:reply.nativeClass,
           width:reply.width,height:reply.height,eventCount:events.length,page}
