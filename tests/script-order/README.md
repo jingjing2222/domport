@@ -31,3 +31,8 @@ The held-sheet case follows Chromium when a later stylesheet is still loading.
 WebKit can begin the deferred list earlier. For a module that was fetched but
 has a syntax error, the scheduler reports the exception to the window. Like
 Chromium, it also fires load for the external resource.
+
+For an initially empty script with an existing text child, the scheduler
+prepares the parent after the first character data edit. WebKit 27.2 runs
+this code synchronously. Chromium 160 did not run it in the same fixture.
+Later edits cannot start the script again.
