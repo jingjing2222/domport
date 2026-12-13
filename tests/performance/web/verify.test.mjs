@@ -31,4 +31,3 @@ for (const host of ['webview', 'domport']) {
     }
   })
 }
-
