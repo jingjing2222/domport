@@ -236,6 +236,20 @@ test('offline verification binds global indices, input, image change, bounds and
     assert.deepEqual(run(),[sample.row])
     appendFileSync(raw,'\n')
     assert.throws(run)
+    // Device uptime can exceed the exactly representable range of JS
+    // numbers. Even then a real 1 ns interval must not become a duplicate.
+    const late=structuredClone(receipt())
+    const lateClock=late.row.clock
+    const shift=value=>(2n**53n+BigInt(value)).toString()
+    for(const field of ['frames','arrivals']){
+      lateClock.cadence[field]=lateClock.cadence[field].map(shift)
+    }
+    lateClock.settled=shift(lateClock.settled)
+    lateClock.settledEnd=shift(lateClock.settledEnd)
+    assert.deepEqual(prepare(late)(),[late.row])
+    lateClock.periods[0]='0'
+    late.row.counters.vsyncs--
+    assert.throws(prepare(late),/Frame interval disagrees with trace/)
     const web=structuredClone(receipt())
     web.row.trial.host='webview'
     const webPlan={...schedule,trials:[web.row.trial]}
@@ -384,6 +398,8 @@ test('offline verification binds global indices, input, image change, bounds and
       s=>{s.row.windowFrames[0].dropped=1},
       s=>{s.row.windowFrames[0].adjustedNs='5000000021'},
       s=>{s.row.clock.cadence.hz=120},
+      s=>{s.row.clock.cadence.hz=59.94},
+      s=>{s.row.clock.cadence.modeMilliHz[1]=Number.MAX_SAFE_INTEGER+1},
       s=>{s.row.clock.cadence.requestedMode=-1},
       s=>{s.row.clock.cadence.arrivals[0]='2'},
       s=>{s.row.clock.cadence.arrivals[1]='3'},
