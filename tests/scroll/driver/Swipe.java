@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.MotionEvent;
+import android.view.ViewConfiguration;
 import org.json.JSONArray;
 
 /** Separate test process. All samples still pass through Android's input dispatcher. */
@@ -30,10 +31,11 @@ public final class Swipe extends Instrumentation {
             JSONArray sent = new JSONArray();
             long down = SystemClock.uptimeMillis();
             long time = down;
+            long start = down;
             // Pace independently of main-thread delivery. Never backdate a late sample or
             // replay missed moves in a burst. The receiver records its own times and history.
             for (;;) {
-                long elapsed = time - down;
+                long elapsed = time - start;
                 int action = sent.length() == 0 ? MotionEvent.ACTION_DOWN :
                     elapsed >= duration ? MotionEvent.ACTION_UP : MotionEvent.ACTION_MOVE;
                 float y = from + (to - from) * Math.min(1f, (float) elapsed / duration);
@@ -47,7 +49,16 @@ public final class Swipe extends Instrumentation {
                 }
                 sent.put(new JSONArray().put(action).put(time).put(y));
                 if (action == MotionEvent.ACTION_UP) break;
-                long next = Math.min(time + 8, down + duration);
+                // The system synchronizes input windows on DOWN. Arm the
+                // constant-speed segment only after a stationary contact.
+                if (action == MotionEvent.ACTION_DOWN) {
+                    SystemClock.sleep(8L);
+                    start = time = SystemClock.uptimeMillis();
+                    if (start - down >= ViewConfiguration.getLongPressTimeout())
+                        throw new AssertionError("Delayed contact");
+                    continue;
+                }
+                long next = Math.min(time + 8, start + duration);
                 SystemClock.sleep(Math.max(0L, next - SystemClock.uptimeMillis()));
                 time = SystemClock.uptimeMillis();
             }
