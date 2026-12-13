@@ -71,7 +71,7 @@ export const cases = [
   { id:"pack-defer", suite:"pack",
     path:"packages/ota/assets.js",
     defect:"A deferred worker resolves against the script discovery base.",
-    test:"deferred workers",
+    test:"when both workers exist",
     from:"const executionBase=deferred ? finalBase : base",
     to:"const executionBase=base" },
   { id:"pack-srcdoc", suite:"pack",
@@ -83,7 +83,7 @@ export const cases = [
   { id:"pack-context", suite:"pack",
     path:"packages/ota/assets.js",
     defect:"Sibling inline documents reuse the same asset discovery context.",
-    test:"inline frames",
+    test:"nested srcdoc inherits",
     from:"schedule({doc:queue.length,base,imports:emptyMap,srcdoc:a.srcdoc})",
     to:"schedule({doc,base,imports:emptyMap,srcdoc:a.srcdoc})" },
 ]
