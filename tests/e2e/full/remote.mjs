@@ -6,6 +6,7 @@ import { dirname,isAbsolute,join,relative,resolve,sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { artifact,digest,fullStages,matrix,runners,validateProof } from '../../harness/evidence.mjs'
 import { colorCount } from '../../sites/plain/frame.mjs'
+import { verifyLifecycleArchive } from '../../lifecycle/verify.mjs'
 import { verifyHTTP,verifyWalk } from '../wordpress/verify.mjs'
 import { marker,scenarios } from '../../ordering/probes.mjs'
 import { check as checkScriptOrder } from '../../script-order/reference.mjs'
@@ -223,35 +224,8 @@ function collectSuite(settings,id) {
     const data=proofFile(out,record.evidence)
     assert.deepEqual(identity(data),{sha,stage,platform})
     if (id==='S05') {
-      const [early,interactive,ready,styled,back]=data.frames
-      assert.deepEqual(data.frames.map(f=>f.phase),['Before EOF','Interactive','Ready','Styled first','Restored'])
-      assert(early.generation===interactive.generation && ready.generation===early.generation)
-      assert(early.revision<interactive.revision && interactive.revision<ready.revision)
-      assert(early.images===1 && ready.images===2 && back.images===2)
-      assert.equal(back.created,ready.created)
-      assert(styled.generation>ready.generation && back.generation>styled.generation)
-      assert(data.stylesheetHeldMs>=1700 && data.streamHeldMs>0)
-      record.http=attach(data.trace)
-      const requests=proofFile(out,record.http)
-      const time=name=>{
-        const matches=requests.filter(e=>e.name===name)
-        assert.equal(matches.length,1)
-        return matches[0].ms
-      }
-      assert(!requests.some(e=>e.name.startsWith('error')))
-      for(const path of ['early.png','hero.png','square.woff2','delayed.js'])
-        assert(time('request /'+path)<time('open tail'))
-      assert.equal(time('end /held.css')-time('styles blocked'),data.stylesheetHeldMs)
-      assert.equal(time('end /article')-time('request /article'),data.streamHeldMs)
-      assert.equal(back.images,ready.images)
-      assert.equal(back.revision>ready.revision,true)
-      if(platform==='ios') {
-        assert.equal(ready.font,'DomportTestSquare')
-        assert.equal(back.font,ready.font)
-      } else {
-        assert.equal(ready.advance,back.advance)
-        for (const f of [ready,back]) assert(f.density>0 && Math.abs(f.advance-76)*f.density<=4)
-      }
+      record.http=attach('http.json')
+      verifyLifecycleArchive(platform,data,proofFile(out,record.http))
     }
     if (id==='S06') {
       assert.equal(data.role,'desktop-reference')

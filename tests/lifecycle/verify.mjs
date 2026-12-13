@@ -87,3 +87,11 @@ export function verifyLifecycle(platform, frames, log) {
   return { frames, streamHeldMs: at('end /article') - at('request /article'),
     stylesheetHeldMs: at('end /held.css') - at('styles blocked'), trace: 'http.json' }
 }
+
+export function verifyLifecycleArchive(platform, data, requests) {
+  assert.equal(data.platform, platform)
+  const measured = verifyLifecycle(platform, data.frames, requests)
+  assert.equal(data.trace, measured.trace)
+  assert.equal(data.stylesheetHeldMs, measured.stylesheetHeldMs)
+  assert.equal(data.streamHeldMs, measured.streamHeldMs)
+}

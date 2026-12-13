@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { verifyLifecycle } from './verify.mjs'
+import { verifyLifecycle, verifyLifecycleArchive } from './verify.mjs'
 
 // Deliberately independent of the phase list and time checks in the verifier.
 // A queued back/forward operation produces a second presentation on Android.
@@ -84,4 +84,18 @@ test('rejects a missing or premature return request and mistimed load blockers',
   reject((_, log) => { log[13].ms = log[10].ms })
   reject((_, log) => { log.push({ name: 'error timeout', ms: 2200 }) })
   reject((_, log) => { log.push({ name: 'request /bounce', ms: 2200 }) }, 'ios')
+})
+
+test('binds each archive to its device and both measured HTTP delays', () => {
+  for (const platform of ['android', 'ios']) {
+    const { frames, log } = fixture(platform)
+    const data = { platform, ...verifyLifecycle(platform, frames, log) }
+    verifyLifecycleArchive(platform, data, log)
+    for (const replacement of [
+      { platform: 'other' }, { trace: 'another.json' }, { streamHeldMs: 1 }, { stylesheetHeldMs: 1806 }
+    ]) {
+      assert.throws(() => verifyLifecycleArchive(platform, { ...data, ...replacement }, log),
+        { code: 'ERR_ASSERTION' })
+    }
+  }
 })
