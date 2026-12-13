@@ -204,6 +204,7 @@ test('render binds both commands to the same build, destination and method', () 
     ['/build/ui', '/other/ui', false], [deviceId, placeholder, true],
     [renderMeta.sha, 'b'.repeat(40), true], ['DOMPORT_RUNNER=simulator', 'DOMPORT_RUNNER=other', true],
     ['testStandard', 'testVariant', true], ['"xcodebuild"', '"xcodebuild","-destination","unrelated"', true],
+    ['"-derivedDataPath"', '"-destination","unrelated","-derivedDataPath"', true],
     ['"xcodebuild"', '"xcodebuild","-only-testing:other"', true], ['"xcodebuild"', '"other"', true]
   ]) {
     const files = renderArchive()
