@@ -1982,7 +1982,7 @@ export const cases=[
   { id:"wp-prior-realm", suite:"sessions", path:"tests/e2e/wordpress/walk.mjs",
     defect:"Accept the reply of a replaced script realm.",
     test:"a permission result rejects a replaced realm between the tap and the first answer",
-    from:"p.realmGeneration===origin.realm &&",
+    from:" p.realmGeneration===origin.realm &&",
     to:"" },
   { id:"wp-prior-request", suite:"sessions", path:"tests/e2e/wordpress/walk.mjs",
     defect:"A previous document response with a reused generation is attributed to the current request.",
