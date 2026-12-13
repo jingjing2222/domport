@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname,join } from 'node:path'
 import test from 'node:test'
 import { digest,matrix } from '../../harness/evidence.mjs'
-import { remote,verifyEventHistory,verifyFrameLinks,verifyIndependentCapture,verifyOrderPainting,verifyRemotePair,verifyScriptComparison } from './remote.mjs'
+import { remote,store,verifyEventHistory,verifyFrameLinks,verifyIndependentCapture,verifyOrderPainting,verifyRemotePair,verifyScriptComparison } from './remote.mjs'
 
 const sha=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()
 const stage='w13'
@@ -20,6 +20,26 @@ function save(path,object) {
   mkdirSync(dirname(path),{recursive:true})
   writeFileSync(path,JSON.stringify(object)+'\n',{flag:'wx'})
 }
+
+test('shared suite receipts can live directly in their directory without permitting escapes or replacements', t => {
+  const {settings:{out},dir}=fixture(t)
+  const bytes=Buffer.from(JSON.stringify({stage,sha})+'\n')
+  const file='execution.json'
+  const ref={path:file,sha256:digest(bytes)}
+  assert.throws(()=>store(out,file,bytes,true),/Missing checkpoint/)
+  assert(!existsSync(join(out,file)))
+  assert.deepEqual(store(out,file,bytes),ref)
+  assert.deepEqual(store(out,file,bytes,true),ref)
+  assert.throws(()=>store(out,file,Buffer.from('other')),/Conflicting checkpoint/)
+  assert.deepEqual(store(out,file,bytes,true),ref)
+  assert.deepEqual(store(out,'inner/'+file,bytes),{...ref,path:'inner/'+file})
+  assert.throws(()=>store(out,'.',bytes))
+  assert.throws(()=>store(out,'../'+file,bytes))
+  symlinkSync(dir,join(out,'away'),'dir')
+  assert.throws(()=>store(out,'away/new/'+file,bytes),/Outside evidence root/)
+  assert(!existsSync(join(dir,file)))
+  assert(!existsSync(join(dir,'new')))
+})
 
 test('unexecuted stages stay explicit and verification starts no device or browser',async t=>{
   const {settings,dir}=fixture(t)

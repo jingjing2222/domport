@@ -47,11 +47,14 @@ const detail=error=>{
 const missing=({status})=>status!=='PASS'
 const identity=({stage,sha,platform})=>({stage,sha,platform})
 
-function store(out,path,bytes,verifyOnly=false) {
+export function store(out,path,bytes,verifyOnly=false) {
   const target=resolve(out,path)
   confined(out,target)
   if (!verifyOnly) mkdirSync(dirname(target),{recursive:true})
-  assert(inside(out,realpathSync(dirname(target))))
+  // A shared suite writes execution.json beside result.json. Its parent
+  // may equal the canonical suite root. The target must still be below it.
+  const canonical=realpathSync(out),parent=realpathSync(dirname(target))
+  assert(parent===canonical || inside(canonical,parent),'Outside evidence root')
   if (existsSync(target)) {
     assert.equal(digest(artifact(out,path)),digest(bytes),'Conflicting checkpoint '+path)
   } else {
