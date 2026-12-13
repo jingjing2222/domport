@@ -9,6 +9,22 @@ import UIKit
     // Mounted frames remain relative to the border box. Translate their
     // coordinate space exactly once while keeping the scroll offset logical.
     let plane = OverflowBox()
+    var pan: PanConstraint?
+    private var correctingPan = false
+
+    // Directional locking in UIKit is a heuristic. Apply CSS permissions
+    // before reporting a sample, including during inertial scrolling.
+    func constrainPan() -> Bool {
+        guard !correctingPan else { return false }
+        guard let pan else { return true }
+        let target = pan.projected(contentOffset)
+        if target != contentOffset {
+            correctingPan = true
+            contentOffset = target
+            correctingPan = false
+        }
+        return true
+    }
     let node: UInt64
     init(node: UInt64, coordinator: ScrollCoordinator) {
         self.node = node
@@ -41,7 +57,10 @@ import UIKit
         if gesture === panGestureRecognizer {
             var velocity = panGestureRecognizer.velocity(in: self)
             if velocity == .zero { velocity = panGestureRecognizer.translation(in: self) }
-            guard coordinator?.owner(of: velocity) == node else { return false }
+            guard let permission = coordinator?.owner(of: velocity), permission.view == node,
+                  super.gestureRecognizerShouldBegin(gesture) else { return false }
+            pan = permission.constraint
+            return true
         }
         return super.gestureRecognizerShouldBegin(gesture)
     }
@@ -191,6 +210,7 @@ import UIKit
             if next.through >= last[id, default: 0],
                abs(scroller.contentOffset.x - row.offset.x) > 0.01 ||
                 abs(scroller.contentOffset.y - row.offset.y) > 0.01 {
+                scroller.pan?.anchor = row.offset
                 scroller.setContentOffset(row.offset, animated: false)
                 changes.append(scroller)
             }
@@ -203,7 +223,7 @@ import UIKit
 
     /// Intersect touch-action up to the first scrolling element. At a boundary
     /// allow the nearest ancestor with room to handle the same initial pan.
-    func owner(of velocity: CGPoint) -> UInt64? {
+    func owner(of velocity: CGPoint) -> (view: UInt64, constraint: PanConstraint)? {
         guard let host, let plan, let target = gesture.initial else { return nil }
         let horizontal = abs(velocity.x) > abs(velocity.y)
         let delta = horizontal ? velocity.x : velocity.y
@@ -221,7 +241,7 @@ import UIKit
             let max = horizontal ? row.maxX : row.maxY
             let position = horizontal ? scroller.contentOffset.x : scroller.contentOffset.y
             if row.flags & (horizontal ? 4 : 8) != 0 && (delta < 0 ? position < max : position > 0) {
-                return id
+                return (id, PanConstraint(action: action, flags: row.flags, anchor: scroller.contentOffset))
             }
             if row.flags & (horizontal ? 512 : 1024) != 0 { return nil }
         }
@@ -262,15 +282,26 @@ import UIKit
         host?.cancelInputTap()
     }
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard !installing, let scroller = scrollView as? ViewportScroll else { return }
+        guard !installing, let scroller = scrollView as? ViewportScroll, scroller.constrainPan() else { return }
         pin(scroller)
         publish(scroller, phase: scroller.isDecelerating ? "momentum" : "drag")
     }
+    func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
+                                   targetContentOffset: UnsafeMutablePointer<CGPoint>) {
+        guard let pan = (scrollView as? ViewportScroll)?.pan else { return }
+        targetContentOffset.pointee = pan.projected(targetContentOffset.pointee)
+    }
+
+    private func finishPan(_ scroller: ViewportScroll) {
+        scroller.pan = nil
+        publish(scroller, phase: "end")
+    }
+
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        if !decelerate, let scroller = scrollView as? ViewportScroll { publish(scroller, phase: "end") }
+        if !decelerate, let scroller = scrollView as? ViewportScroll { finishPan(scroller) }
     }
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-        if let scroller = scrollView as? ViewportScroll { publish(scroller, phase: "end") }
+        if let scroller = scrollView as? ViewportScroll { finishPan(scroller) }
     }
 }
 #endif
