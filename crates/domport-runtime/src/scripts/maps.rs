@@ -2,7 +2,7 @@
 //! are resolved against the importing module's final URL, not the page's.
 use crate::{contract::*, policy::network_url};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use url::Url;
 
 type Entries = BTreeMap<String, Option<String>>;
@@ -12,6 +12,8 @@ pub(crate) struct ImportMap {
     entries: Entries,
     scopes: BTreeMap<String, Entries>,
     integrity: BTreeMap<String, String>,
+    // Normalized specifier -> final referrer URLs that already resolved it.
+    resolved: BTreeMap<String, BTreeSet<String>>,
 }
 
 fn url_name(base: &Url, specifier: &str) -> Option<Url> {
@@ -40,6 +42,9 @@ fn entries(base: &Url, value: &Value) -> PortResult<Entries> {
         result.entry(key).or_insert(entry);
     }
     Ok(result)
+}
+fn in_scope(scope: &str, referrer: &str) -> bool {
+    referrer == scope || (scope.ends_with('/') && referrer.starts_with(scope))
 }
 fn lookup(entries: &Entries, key: &str) -> PortResult<Option<String>> {
     if let Some(target) = entries.get(key) {
@@ -88,14 +93,39 @@ impl ImportMap {
         }
         Ok(result)
     }
+    pub fn record(&mut self, base: &Url, name: &str) {
+        self.resolved
+            .entry(normalized(base, name))
+            .or_default()
+            .insert(base.as_str().to_owned());
+    }
     pub fn merge(&mut self, next: Self) {
+        // The loader discovers dependencies before QuickJS links them. Later
+        // maps cannot change those resolutions, even via a new prefix or scope.
+        let conflicts = |key: &str, scope: Option<&str>| {
+            self.resolved
+                .range(key.to_owned()..)
+                .take_while(|(name, _)| {
+                    name.as_str() == key || (key.ends_with('/') && name.starts_with(key))
+                })
+                .any(|(_, referrers)| {
+                    scope.is_none_or(|s| referrers.iter().any(|base| in_scope(s, base)))
+                })
+        };
         for (k, v) in next.entries {
-            self.entries.entry(k).or_insert(v);
+            if !conflicts(&k, None) {
+                self.entries.entry(k).or_insert(v);
+            }
         }
         for (scope, entries) in next.scopes {
-            let table = self.scopes.entry(scope).or_default();
             for (k, v) in entries {
-                table.entry(k).or_insert(v);
+                if !conflicts(&k, Some(&scope)) {
+                    self.scopes
+                        .entry(scope.clone())
+                        .or_default()
+                        .entry(k)
+                        .or_insert(v);
+                }
             }
         }
         for (k, v) in next.integrity {
@@ -108,8 +138,7 @@ impl ImportMap {
     pub fn resolve(&self, base: &Url, name: &str) -> PortResult<Option<String>> {
         let key = normalized(base, name);
         for (scope, entries) in self.scopes.iter().rev() {
-            if (base.as_str() == scope
-                || (scope.ends_with('/') && base.as_str().starts_with(scope)))
+            if in_scope(scope, base.as_str())
                 && let Some(target) = lookup(entries, &key)?
             {
                 return Ok(Some(target));
