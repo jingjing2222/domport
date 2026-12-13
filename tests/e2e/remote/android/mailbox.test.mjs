@@ -27,8 +27,13 @@ test('an operation is published once and only an absent reply is pending',async(
   assert.deepEqual(hello,{id:1,kind:'rn',nativeClass:'dev.domport.DomportView'})
   const first=h.requested.session
   h.reply=()=>h.reads<4 ? '' : JSON.stringify({...h.ack(),value:17})
-  const reply=await h.send('inspect',{session:'wrong',id:99,op:'edit',owner:other})
-  assert.equal(reply.value,17)
+  const request=h.send('inspect',{session:'wrong',id:99,op:'edit',owner:other})
+  const sent={...h.requested}
+  // A malformed envelope may itself prevent a reply. Assert the transmitted
+  // identity separately so rejection cannot stand in for the intended check.
+  const reply=await request.catch(()=>null)
+  assert.deepEqual(sent,{session:first,id:2,op:'inspect',owner})
+  assert.equal(reply?.value,17)
   assert.equal(h.requested.id,2)
   assert.equal(h.requested.op,'inspect')
   assert.equal(h.requested.owner,owner)
