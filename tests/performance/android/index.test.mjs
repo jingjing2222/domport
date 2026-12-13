@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { cadenceSummary, describeCell } from './cadence.mjs'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { mkdtempSync, writeFileSync, rmSync, appendFileSync, readFileSync } from 'node:fs'
@@ -218,6 +219,73 @@ function receipt(){
         modes:[4,4,9,9],modeMilliHz:[120000,120000,59940,59940]},entry:'1',body:'10',input:'15',inputDispatch:'16',response:'30',settled:'5000000010',settledEnd:'5000000020'}}
   return {row,controls}
 }
+
+test('Android callback diagnostics distinguish switching from nearby and steady intervals',()=>{
+  const start=9007199254740993n
+  const cases=[
+    // name, callback periods, expected periods, modes, nominal rates,
+    // changes (expected/mode/rate), outliers (at/adjacent/stable), duplicates
+    ['rate change',[16666667,8333333,16666667],[16666667,16666667,16666667],
+      [3,3,4,4],[60000,60000,120000,120000],[0,1,1],[1,0,0],0],
+    ['same rate, new mode',[16666667,18000000,16666667,16666667],[16666667,16666667,16666667,16666667],
+      [3,3,3,4,4],[60000,60000,60000,60000,60000],[0,1,0],[0,1,0],0],
+    ['duplicate and missed callbacks',[0,33333333,50000000,54000000],[16666667,16666667,16666667,16666667],
+      [3,3,3,3,3],[60000,60000,60000,60000,60000],[0,0,0],[0,0,1],1],
+    ['one interval adjacent to two changes',[16666667,18000000,16666667],[16666667,16666667,16666667],
+      [3,3,3,3],[60000,120000,120000,60000],[0,0,2],[0,1,0],0],
+    ['expected period change',[16666667,8333333,16666667],[16666667,8333333,8333333],
+      [3,3,3,3],[60000,60000,60000,60000],[1,0,0],[1,1,0],0],
+    ['inclusive endpoints',[17500000,17500001,47500000],[16666667,16666667,16666667],
+      [3,3,3,3],[60000,60000,60000,60000],[0,0,0],[0,0,1],0]
+  ]
+  for(const [name,periods,expected,modes,modeMilliHz,changes,bad,duplicates] of cases){
+    let t=start
+    const frames=[String(t),...periods.map(p=>String(t+=BigInt(p)))]
+    const report=cadenceSummary({cadence:{hz:60,frames,modes,modeMilliHz},input:String(start+20_000_000n),
+      periods:periods.map(String),expectedPeriods:expected.map(String)})
+    assert.equal(report.intervals,periods.length,name)
+    assert.equal(report.duplicates,duplicates,name)
+    assert.deepEqual(Object.values(report.changes),changes,name)
+    assert.deepEqual(Object.values(report.outside),bad,name)
+    if(name==='one interval adjacent to two changes'){
+      assert.deepEqual(report.transitions,[
+        {interval:0,relativeNs:'-3333333',fromMilliHz:60000,toMilliHz:120000},
+        {interval:2,relativeNs:'31333334',fromMilliHz:120000,toMilliHz:60000}
+      ])
+    }
+  }
+})
+
+test('Android callback diagnostics retain failed trials and authenticate input bytes',()=>{
+  const out=mkdtempSync(join(tmpdir(),'dp-cadence-'))
+  try {
+    const {row,controls}=receipt()
+    const failed={trial:{...trial,index:915,host:'webview'},sha,status:'FAIL',reason:'No frame'}
+    const plan={...schedule,trials:[row.trial,failed.trial]}
+    const header={...plan,binary:hash,archive}
+    delete header.trials
+    const save=(path,...rows)=>{
+      const body=rows.map(r=>JSON.stringify(r)+'\n').join('')
+      writeFileSync(join(out,path),body)
+      return {path,sha256:digest(body)}
+    }
+    const record={binary:hash,archive,count:2,cell:schedule.cell,
+      plan:save('schedule.json',plan),trials:save('trials.jsonl',row,failed),
+      sources:save('android-samples.jsonl',header,{row,controls},{row:failed,controls:{}})}
+    save('record.json',record)
+    const report=describeCell(out)
+    assert.deepEqual(report,{sha,cell:4,diagnostic:true,trials:[
+      {index:914,host:'native',status:'PASS',cadence:cadenceSummary(row.clock)},
+      {index:915,host:'webview',status:'FAIL',cadence:null}
+    ]})
+    for(const name of ['schedule.json','trials.jsonl','android-samples.jsonl']){
+      const path=join(out,name),original=readFileSync(path)
+      appendFileSync(path,' ')
+      assert.throws(()=>describeCell(out),assert.AssertionError)
+      writeFileSync(path,original)
+    }
+  } finally { rmSync(out,{recursive:true,force:true}) }
+})
 
 test('offline verification binds global indices, input, image change, bounds and OS samples',()=>{
   const out=mkdtempSync(join(tmpdir(),'dp-measure-test-'))
