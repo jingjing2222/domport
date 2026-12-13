@@ -31,6 +31,7 @@ for (const test of ['utf16_replacements_share_w03_grapheme_boundaries',
   'editor_input_rejects_unacknowledged_wrong_generation_and_duplicate_packets',
   'korean_recomposition_preserves_value_and_composition_event_order',
   'unmark_supersedes_controlled_writes_from_earlier_composition',
+  'compound_jongseong_replacement_keeps_utf16_marks_and_paste_selection',
   'queued_native_edit_discards_the_late_controlled_render_before_dispatch',
   'paste_default_and_multiline_selection_are_revision_safe']) assert(host.includes(test + ' ... ok'), test)
 

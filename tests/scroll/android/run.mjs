@@ -1,6 +1,7 @@
 import { overflowPixels, stickyPixels } from '../pixel.mjs'
 import { androidImage } from '../../harness/evidence.mjs'
 import assert from 'node:assert/strict'
+import { gestureTiming } from './gesture.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
@@ -102,14 +103,18 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
     shell('input', 'tap', x(120), y(264))
     await phase('Script')
     capture('nested')
-    swipe(396, 245, 105)
+    const requestedMs = 105
+    swipe(396, 245, requestedMs)
     const result = await phase('Finished')
     assert.deepEqual(result.nativeViewports, [2, 5])
+    const timing = { requestedMs, ...gestureTiming(result.motion, result.density) }
+    // Retain timing even when the subsequent inertia assertion fails.
+    json('gesture.json', timing)
     capture('final')
     const colors = stickyPixels(join(out, 'first.png'), join(out, 'final.png'),
       first.originX + 120 * first.density, first.originY + 20 * first.density)
     const overflow = overflowPixels(join(out, 'first.png'), first.originX, first.originY, first.density)
-    json('observations.json', { sha, stage, platform, runner, device, stickyPixels: colors, overflow,
+    json('observations.json', { sha, stage, platform, runner, device, stickyPixels: colors, overflow, timing,
       apkSha256: createHash('sha256').update(readFileSync(apk)).digest('hex'), ...verify(result) })
     json('result.json', { sha, status: 'PASS', evidence: 'observations.json' })
   } catch (error) {

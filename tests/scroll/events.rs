@@ -212,6 +212,42 @@ fn pen_contact_captures_across_hits_without_sending_legacy_touch_events() -> Por
 }
 
 #[test]
+fn capture_requests_inside_got_apply_on_the_next_sample_without_losing_notifications()
+-> PortResult<()> {
+    for device in [Device::Mouse, Device::Pen] {
+        for (mode, suffix) in [
+            ("release", "lost@a|move@h|up@h"),
+            ("transfer", "lost@a|got@b+|move@b+|up@b+|lost@b"),
+        ] {
+            let (vm, mut sample) = fixture(include_str!("assets/capture.js"))?;
+            vm.execute(&format!("duringGain('{mode}')"))?;
+            sample.device = device;
+            vm.pointer(sample)?;
+            sample.phase = Phase::Move;
+            vm.pointer(sample)?;
+            // hasPointerCapture reports the new pending state, even though
+            // the transfer cannot retarget the sample being dispatched.
+            assert_eq!(vm.eval::<String>("capLog.join('|')")?, "got@a+|move@a");
+            assert_eq!(
+                vm.eval::<bool>("b.hasPointerCapture(contactId)")?,
+                mode == "transfer"
+            );
+            vm.pointer(sample)?;
+            sample.phase = Phase::Up;
+            sample.buttons = 0;
+            sample.pressure = 0.;
+            vm.pointer(sample)?;
+            assert_eq!(
+                vm.eval::<String>("capLog.join('|')")?,
+                format!("got@a+|move@a|{suffix}")
+            );
+            assert!(vm.take_diagnostics().is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn capture_retargets_then_cancels_once_without_a_default_click() -> PortResult<()> {
     let (vm, mut sample) = fixture(
         r#"
