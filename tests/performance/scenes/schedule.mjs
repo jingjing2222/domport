@@ -31,6 +31,16 @@ function descriptor(key, scene, viewport) {
     network, payloadSHA256: scene.payloadSHA256 }
 }
 
+// Diagnostics use the first complete host round in every physical cell.
+// Keep the original trial indices, host order and warmup flags.
+export function warmupPlan(plan) {
+  assert(plan.stage === 'integration' && plan.physical && !plan.calibration)
+  const trials = plan.trials.filter(t => t.round === 0)
+  assert.deepEqual(trials.map(t => t.host).sort(), hosts.toSorted())
+  assert(trials.every((trial, i) => trial.warmup && trial === plan.trials[i]))
+  return { ...plan, warmups: 1, samples: 0, warmupsOnly: true, trials }
+}
+
 // Drivers receive one cell at a time. Indexing the whole campaign first keeps
 // trial numbers and host order stable when an earlier launch is unavailable.
 export function schedules(identity, viewport, scenes) {

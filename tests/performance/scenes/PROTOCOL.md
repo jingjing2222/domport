@@ -54,3 +54,9 @@ A failed cell remains in the report. An interrupted run keeps the completed reco
 Before measuring a web input, the runner opens it once in a fresh cold system WebView on the same device. An unmeasured calibration batch covers the ten keys in order. Each script reads the actual marker, visible text, font use, image identities, and measured boxes. The verifier binds these observations to the desktop content, requested resources, device identity, viewport and system WebView version before accepting a device-specific view template.
 
 The capture archive retains the native rows, script digests, peer identity and template hashes for independent review. Each measured cell has a new server identity. It reads those verified templates with the same payload and request schedule. No measured cell contains the calibration scripts. Reusing a peer, substituting a view, or changing the measured environment invalidates the comparison. The calibration observations remain outside both warmup and measured samples.
+
+## Physical warmup diagnostics
+
+Use `--stage integration --physical --warmups-only` with the explicit device selection and a fresh output directory to check deployment and measurement before the long comparison. The driver runs the same calibration, then the first warmup round for all 64 cells. It preserves global indices and all three hosts. The 192 observations have zero measured samples. Missing measurements and functional failures stay in the archive.
+
+The separate `warmups.json` index and `warmup-analysis.json` report cannot satisfy the acceptance reader. A complete diagnostic exits with code 2 and reports BLOCKED because there are no percentile results. A functional failure exits with code 1. For a full campaign use a different directory and run every warmup and measured round from the beginning.

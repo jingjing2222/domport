@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { runners } from '../../harness/evidence.mjs'
-import { keys, schedules } from './schedule.mjs'
+import { keys, schedules, warmupPlan } from './schedule.mjs'
 import { analyzeCell } from './verify.mjs'
 
 const sha = 'a'.repeat(40), digest = 'd'.repeat(64)
@@ -46,6 +46,29 @@ function result(schedule, edit = () => {}) {
   edit(rows)
   return analyzeCell(rows, schedule, fixtures[schedule.trials[0].key], null)
 }
+
+test('physical diagnostics preserve the first three host launches and never issue a performance verdict', () => {
+  const full = schedules({ sha, platform: 'android', stage: 'integration', physical: true }, viewport, fixtures)
+  const selected = full.map(warmupPlan)
+  assert.equal(selected.length, 64)
+  for (const [index, plan] of selected.entries()) {
+    assert.deepEqual(plan.trials, full[index].trials.slice(0, 3))
+    assert.equal(full[index].trials.length, 315)
+    assert.equal(plan.samples, 0)
+    assert.equal(plan.warmups, 1)
+    assert(plan.trials.every(t => t.warmup && t.round === 0))
+    assert.equal(new Set(plan.trials.map(t => t.host)).size, 3)
+  }
+  assert.throws(() => warmupPlan(rehearsal[0]))
+  assert.throws(() => warmupPlan(physical[0]))
+  assert.throws(() => warmupPlan({ ...full[0], trials: full[0].trials.slice(1) }))
+  const report = result(selected[0])
+  assert.equal(report.status, 'BLOCKED')
+  assert.equal(report.warmupsOnly, true)
+  assert.equal(report.recorded, 3)
+  assert(!Object.hasOwn(report, 'summary'))
+  assert.equal(result(selected[0], rows => { rows[1].lostInput++ }).status, 'FAIL')
+})
 
 test('100 matched rounds retain quantization bounds, stage times, memory and physical counters', () => {
   for (const schedule of physical.slice(0,2)) {

@@ -14,7 +14,7 @@ import { prepareWeb, renewWebIdentity, webKeys } from '../web/index.mjs'
 import { canonical } from '../web/visual.mjs'
 import { installCalibration, verifyCalibration, verifyCalibratedTrial } from '../web/calibration.mjs'
 import { prepareLocal, installLocal, localKeys, localInput } from './local.mjs'
-import { checkIdentity, schedules } from './schedule.mjs'
+import { checkIdentity, schedules, warmupPlan } from './schedule.mjs'
 import { analyzeCell } from './verify.mjs'
 
 const drivers = {
@@ -208,12 +208,16 @@ export function auditCell(out, schedule, scene, record, seen, provenance, device
 // Rebuild treatment and re-read original native captures. A computed verdict
 // or a copied list of measurements is never used as the source of a trial.
 export function reviewScenes(out, identity) {
-  const record = JSON.parse(artifact(out, 'record.json'))
+  return replayScenes(out, identity, false)
+}
+
+function replayScenes(out, identity, warmupsOnly) {
+  const record = JSON.parse(artifact(out, warmupsOnly ? 'warmups.json' : 'record.json'))
   const source = inputs(out, identity, record)
   const { viewport, plans, seen } = source
   assert.equal(record.cells.length, plans.length)
   const { scenes, provenance } = replayCalibration(out, source, record)
-  const results = plans.map(plan => {
+  const results = (warmupsOnly ? plans.map(warmupPlan) : plans).map(plan => {
     const name = location(plan.cell)
     const entry = read(out, name + '/record.json', record.cells[plan.cell])
     const dir = join(out, name)
@@ -295,8 +299,17 @@ async function executeCell({ out, plan, scenes, assets, tls, seen, provenance, d
 
 // A commit change invalidates a series. Keep records append-only so an
 // interrupted device session remains inspectable and cannot be topped up.
-export async function runScenes({ out, sha, stage, platform, physical = stage !== 'integration',
-  onProgress = () => {} }) {
+export async function runScenes(options) {
+  return collectScenes(options, false)
+}
+
+export async function runSceneWarmups(options) {
+  assert(options.stage === 'integration' && options.physical === true, 'Use an explicit physical integration run')
+  return collectScenes(options, true)
+}
+
+async function collectScenes({ out, sha, stage, platform, physical = stage !== 'integration',
+  onProgress = () => {} }, warmupsOnly) {
   const identity = { sha, stage, platform, physical }
   checkIdentity(identity)
   assert(isAbsolute(out))
@@ -306,7 +319,7 @@ export async function runScenes({ out, sha, stage, platform, physical = stage !=
     line({ type, ...identity, monotonicNs: String(process.hrtime.bigint()), ...details }),
     { mode: 0o600, flush: true })
   const record = { protocol: 1, ...identity, treatment: protocol, cells: [] }
-  event('prepare')
+  event('prepare', { warmupsOnly })
   let web, local
   try {
     record.device = deviceFor(identity)
@@ -324,7 +337,7 @@ export async function runScenes({ out, sha, stage, platform, physical = stage !=
     record.calibration = ref
     event('calibration-end', { ref, count: webKeys.length })
     save(out, 'inputs.json', record)
-    for (const plan of plans) {
+    for (const plan of warmupsOnly ? plans.map(warmupPlan) : plans) {
       requireBuild(sha)
       assert.deepEqual(deviceFor(identity), record.device)
       const peer = plan.trials[0].source === 'local' ? local : calibratedPeer(web, scenes)
@@ -344,6 +357,19 @@ export async function runScenes({ out, sha, stage, platform, physical = stage !=
       await onProgress(progress)
     }
     requireBuild(sha)
+    if (warmupsOnly) {
+      // These files have a distinct schema and names. No acceptance record
+      // or percentile comparison can be created by this execution path.
+      const index = save(out, 'warmups.json', record)
+      const report = replayScenes(out, identity, true)
+      assert(report.status !== 'PASS')
+      const receipt = { ...identity, warmupsOnly: true, acceptance: false, status: report.status,
+        report: save(out, 'warmup-analysis.json', report), index, trials: report.total,
+        evidence: 'warmup-analysis.json' }
+      save(out, 'warmup-result.json', receipt)
+      event('finished', { status: report.status, trials: report.total, warmupsOnly: true })
+      return receipt
+    }
     const complete = save(out, 'record.json', record)
     const report = reviewScenes(out, identity)
     const receipt = { ...identity, status: report.status, report: save(out, 'analysis.json', report),

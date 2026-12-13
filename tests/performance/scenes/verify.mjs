@@ -258,6 +258,11 @@ export function analyzeCell(rows, schedule, scene, identity) {
     expected: trials.length, recorded: rows.length, warmups, samples, failed, blocked }
   if (failed.length) return { ...basis, status: 'FAIL' }
   assert.equal(rounds.length, samples)
+  if (schedule.warmupsOnly === true) {
+    assert(physical && schedule.stage === 'integration' && samples === 0 && warmups === 1)
+    assert(trials.length === 3 && trials.every(t => t.warmup && t.round === 0))
+    return { ...basis, status: 'BLOCKED', warmupsOnly: true, reason: 'No measured rounds' }
+  }
   const details = diagnostics(rounds)
   if (blocked.length || !physical) return { ...basis, status: 'BLOCKED', details,
     ...(physical ? {} : { rehearsal: true, reason: 'Requires a complete physical series' }) }
