@@ -91,12 +91,26 @@ export function verifyResponse(previous,frame,events) {
   const key = label.endsWith('-rest') ? '#rest' : '#ajax'
   const control = page.nodes[key]
   const answer = page.nodes[key+'-result']
+  const {origin} = frame
+  assert(origin?.empty===true,'Missing empty pre-action output at '+label)
+  for (const value of [origin.revision,origin.node,origin.realm,origin.request]) {
+    assert(Number.isSafeInteger(value) && value>0)
+  }
+  assert.equal(origin.surface,page.surface)
+  assert.equal(origin.generation,page.generation)
+  assert.equal(origin.realm,page.realmGeneration)
+  assert.equal(origin.request,page.request)
+  assert.equal(origin.control,control?.id)
+  assert.equal(origin.node,answer?.id)
+  assert(origin.revision>=previous.page.revision && origin.revision<page.revision)
+  assert(Number.isSafeInteger(origin.eventCount) && origin.eventCount>=start && origin.eventCount<eventCount)
   for (const view of [control?.native,answer?.native]) {
     assert(view?.attached===true && view.visible===true && view.w>0 && view.h>0,
       'Expected a visible button and answer at '+label)
   }
   const actions = events.slice(start,eventCount).filter(e=>e.type==='activate' || e.type==='tap')
   assert.equal(actions.length,1,'Expected one native session action at '+label)
+  assert(events.indexOf(actions[0],start)>=origin.eventCount,'Action predates the empty output')
   assert.equal(actions[0].generation,page.generation)
   assert(Number.isSafeInteger(control.id) && control.id>0)
   assert.equal(actions[0].id,control.id)

@@ -54,16 +54,28 @@ export async function permissions(host,phase,inspect) {
   const expected = phase === 'member' ? 'Subscriber notes' : 'Sign in required'
   for (const channel of ['rest','ajax']) {
     const key = '#'+channel
-    const tapped = await host.tap(key)
     const label = phase+'-'+channel
     const result = key+'-result'
+    let origin
+    // All five sessions load a fresh output for each channel. Observe it
+    // alongside the final native coordinates before dispatching any input.
+    const tapped = await host.tap(key,undefined,{watch:[result],before(p) {
+      const output = p.nodes[result]
+      assert(Number.isSafeInteger(output?.id) && output.id>0)
+      assert(output.text==='', 'Session output already populated before '+label)
+      origin = {surface:p.surface,generation:p.generation,realm:p.realmGeneration,
+        request:p.request,revision:p.revision,node:output.id,control:p.nodes[key].id,
+        empty:output.text==='',eventCount:host.events.length}
+    }})
     await host.read(label,[key,result,'#reader'],p => {
       const view = p.nodes[result]?.native
       const button = p.nodes[key]
       return p.generation===tapped.generation && button?.id===tapped.node &&
+        p.surface===origin.surface && p.realmGeneration===origin.realm &&
+        p.request===origin.request && p.revision>origin.revision &&
         button.native?.attached && button.native.visible && button.native.w>0 && button.native.h>0 &&
         complete(p,result) && content(p,result) === expected && view.w>0 && view.h>0
-    },{reveal:result,inspect:reply=>inspect?.(reply,label)})
+    },{reveal:result,origin,inspect:reply=>inspect?.(reply,label)})
   }
 }
 
