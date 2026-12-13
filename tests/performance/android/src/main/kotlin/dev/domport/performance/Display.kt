@@ -77,7 +77,24 @@ internal class Display(private val activity: Activity, private val root: View, p
     }
 
     fun start(hz: Int) {
-        activity.window.attributes = activity.window.attributes.apply { preferredRefreshRate = hz.toFloat() }
+        // Keep the refresh request local to this activity, as in the startup
+        // benchmark. A touch must not silently switch only the input interval
+        // to the faster mode. The verifier still consumes actual frame clocks.
+        val display = checkNotNull(root.display)
+        val current = display.mode
+        val supported = display.supportedModes.map { mode ->
+            DisplayModes.Mode(mode.modeId, mode.physicalWidth, mode.physicalHeight, mode.refreshRate)
+        }.toTypedArray()
+        val selected = DisplayModes.preferred(current.physicalWidth, current.physicalHeight, hz, supported)
+        activity.window.attributes = activity.window.attributes.apply {
+            preferredDisplayModeId = selected
+            preferredRefreshRate = hz.toFloat()
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 35) {
+            activity.window.setFrameRatePowerSavingsBalanced(false)
+            activity.window.setFrameRateBoostOnTouchEnabled(false)
+            root.setRequestedFrameRate(hz.toFloat())
+        }
         activity.window.addOnFrameMetricsAvailableListener(metric,handler)
         scheduler.postFrameCallback(this)
     }
