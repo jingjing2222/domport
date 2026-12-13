@@ -370,6 +370,76 @@ private func fontAdvance(_ font: CTFont) -> CGFloat {
 }
 
 #if canImport(UIKit)
+/// These checks dispatch through actual UIKit hit testing, including the
+/// mounted view order after a transaction that only moves an existing node.
+@MainActor struct PaintOrderTests {
+    private func scene() throws -> DomportView {
+        let host = DomportView(surfaceId: 7)
+        host.frame = CGRect(x: 0, y: 0, width: 200, height: 180)
+        try host.commit(generation: 1)
+        func box(_ id: UInt64, _ x: Float, _ y: Float, _ w: Float, _ h: Float) -> Data {
+            op(1, id) + Data([1, 1]) + frame(x, y, w, h)
+        }
+        try host.apply(packet([
+            box(2, 10, 20, 80, 48), insert(2, 1, 0),
+            box(3, 0, 0, 130, 72), insert(3, 2, 0),
+            box(4, 0, 0, 130, 72), insert(4, 2, 1),
+            box(5, 0, 0, 130, 72), insert(5, 2, 2)
+        ]))
+        for id: UInt64 in [3, 4] {
+            let child = try #require(host.mountedView(id: id))
+            child.layer.zPosition = 1
+        }
+        return host
+    }
+
+    @Test func movedPinsPrecedeOverlappingFlowContent() throws {
+        let host = try scene()
+        let first = try #require(host.mountedView(id: 3))
+        let second = try #require(host.mountedView(id: 4))
+        let flow = try #require(host.mountedView(id: 5))
+        let point = CGPoint(x: 30, y: 40)
+        #expect(host.hitTest(point, with: nil) === second)
+        try host.apply(packet([insert(4, 2, 0, move: true)], base: 1))
+        #expect(host.hitTest(point, with: nil) === first)
+        first.isHidden = true
+        #expect(host.hitTest(point, with: nil) === second)
+        second.isUserInteractionEnabled = false
+        #expect(host.hitTest(point, with: nil) === flow)
+    }
+
+    @Test func pinRespectsEveryClippedAxisAndAncestorVisibility() throws {
+        let host = try scene()
+        let ancestor = try #require(host.mountedView(id: 2))
+        let pin = try #require(host.mountedView(id: 4))
+        let right = CGPoint(x: 90, y: 42)
+        let bottom = CGPoint(x: 41, y: 68)
+        applyCSSClip(ancestor, 2)
+        #expect(host.hitTest(right, with: nil) === pin)
+        #expect(host.hitTest(bottom, with: nil) === host)
+        applyCSSClip(ancestor, 1)
+        #expect(host.hitTest(right, with: nil) === host)
+        #expect(host.hitTest(bottom, with: nil) === pin)
+        applyCSSClip(ancestor, 3)
+        #expect(host.hitTest(bottom, with: nil) === host)
+        #expect(host.hitTest(right, with: nil) === host)
+        applyCSSClip(ancestor, 0)
+        #expect(host.hitTest(bottom, with: nil) === pin)
+        #expect(host.hitTest(right, with: nil) === pin)
+        ancestor.alpha = 0
+        #expect(host.hitTest(bottom, with: nil) === host)
+    }
+
+    @Test func transformedPinReceivesThePointInItsOwnCoordinates() throws {
+        let host = try scene()
+        let front = try #require(host.mountedView(id: 4))
+        let back = try #require(host.mountedView(id: 3))
+        front.transform = CGAffineTransform(translationX: 35, y: 0)
+        #expect(host.hitTest(CGPoint(x: 38, y: 30), with: nil) === back)
+        #expect(host.hitTest(CGPoint(x: 48, y: 30), with: nil) === front)
+    }
+}
+
 @Test @MainActor func shapedRunsSurviveIndependentTextAndStyleUpdates() throws {
     let host = DomportView(surfaceId: 7)
     try host.commit(generation: 1)
