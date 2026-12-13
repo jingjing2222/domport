@@ -261,9 +261,13 @@ fn a_duplicate_descriptor_cannot_extend_a_completed_install() {
     let inherited = writer.file.try_clone().unwrap();
     assert!(matches!(exclusive(&path, libc::LOCK_NB), Err(Error::Busy)));
     drop(writer);
-    let next = exclusive(&path, libc::LOCK_NB).unwrap();
+    let next = exclusive(&path, libc::LOCK_NB);
+    assert!(
+        next.is_ok(),
+        "an inherited descriptor kept the install lock"
+    );
     drop(inherited);
     assert!(matches!(exclusive(&path, libc::LOCK_NB), Err(Error::Busy)));
     drop(next);
-    exclusive(&path, libc::LOCK_NB).unwrap();
+    assert!(exclusive(&path, libc::LOCK_NB).is_ok());
 }
