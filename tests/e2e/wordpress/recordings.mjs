@@ -3,7 +3,11 @@ import { digest } from '../../harness/evidence.mjs'
 
 // PHP, REST, AJAX, form posts, login, redirects and any response with a
 // cookie remain tied to the complete request and its exact session.
-const publicFile = path => /^\/(?:(?:blog|wp)\/)?wp-(?:content|includes)\/.*\.(?:m?js|css|woff2?|png|svg|jpe?g|html)$/.test(path.split('?')[0])
+function publicFile(path) {
+  const file = path.split('?')[0].replace(/^\/(?:wp|blog)\//,'/')
+  return file === '/wp-content/mu-plugins/field-notes/forecast.html' ||
+    /^\/wp-(?:content|includes)\/.*\.(?:m?js|css|woff2?|png|svg|jpe?g)$/.test(file)
+}
 const immutable = r => r.capture.shareable && r.method === 'GET' && !r.redirect && publicFile(r.path) &&
   !r.cookiePaths.length && !r.session.issued.length && !r.session.ajax && !r.session.rest &&
   (r.status === 200 || (r.status === 304 && r.bytes === 0 && r.capture.conditional))
