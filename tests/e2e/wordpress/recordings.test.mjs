@@ -130,3 +130,51 @@ test('a real conditional module race preserves both captured packets and ordered
     await new Promise(resolve=>service.close(resolve))
   }
 })
+
+test('a delayed static frame can repeat only its own captured public response',async()=>{
+  const tls = certificates()
+  const frame = '/wp-content/mu-plugins/field-notes/forecast.html'
+  const validator = '"fixture-validator"'
+  let visits = 0
+  const service = createServer(tls,(req,res)=>{
+    visits++
+    res.setHeader('Content-Type','text/html')
+    res.setHeader('ETag',validator)
+    if (req.headers['if-none-match']===validator) res.statusCode = 304
+    if (req.url.endsWith('?member')) res.setHeader('Cache-Control','private')
+    res.end('seven days')
+  })
+  service.listen({host:'127.0.0.1',port:0})
+  await once(service,'listening')
+  try {
+    const upstream = {url:'https://127.0.0.1:'+service.address().port,ca:tls.ca}
+    await withGateway(upstream,async({origin,ca,pair})=>{
+      const get = (path,headers={}) => exchange(origin+path,ca,{headers})
+      const conditional = {'if-none-match':validator}
+      const repeat = (path,extra={},sessions=true) => pair(async mode=>{
+        await get(path)
+        await get(path,conditional)
+        if (mode==='replay') {
+          await get(path,extra)
+          await get(path,conditional)
+        }
+        return {frames:[]}
+      },{sessions})
+      const tape = await repeat(frame)
+      assert.equal(visits,2)
+      assert.deepEqual(tape.replay.responses.map(r=>[r.status,r.capture.source,r.reused]),
+        [[200,0,false],[304,1,false],[200,0,true],[304,1,true]])
+      assert.equal(verifyRecording(tape.live,tape.replay,origin).immutable.repeats,2)
+      for (const operation of [
+        ()=>repeat('/wp-content/mu-plugins/field-notes/private.html'),
+        ()=>repeat(frame+'?member'),
+        ()=>repeat(frame,{cookie:'wordpress_logged_in_f=member'}),
+        ()=>repeat(frame,{'if-none-match':'"different"'}),
+        ()=>repeat(frame,{},false)
+      ]) await assert.rejects(operation,/Unrecorded replay/)
+    })
+  } finally {
+    service.closeAllConnections()
+    await new Promise(resolve=>service.close(resolve))
+  }
+})
