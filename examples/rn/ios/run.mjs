@@ -13,6 +13,14 @@ function rubyForProject() {
   throw new Error('Set DOMPORT_RUBY to a Ruby installation with xcodeproj 1.28.1')
 }
 
+// A cold device can spend longer migrating than a metadata query. Treat
+// boot as build setup, preserve its transcript and never issue a second boot
+// or change the state of a caller-provided simulator.
+export function prepareSimulator({ device, existing, app, out, sim, run = logged }) {
+  if (!existing) run(join(out, 'boot.log'), 'xcrun', ['simctl', 'bootstatus', device, '-b'])
+  assert.ok(!sim('listapps').includes(app), 'Application namespace occupied')
+}
+
 export async function ios({ sha, standard, work, out, app, sourceBytes, bundle }) {
   const ruby = rubyForProject()
   const { frameworks, dependencies } = extractFrameworks(work)
@@ -20,7 +28,10 @@ export async function ios({ sha, standard, work, out, app, sourceBytes, bundle }
     [join(work, 'DomportCore.xcframework')])
   logged(join(out, 'project.log'), ruby, ['examples/rn/ios/project.rb',
     work, frameworks, app, standard ? 'standard' : 'document', sha])
-  const xc = (...args) => text('xcrun', ...args)
+  const xc = (...args) => {
+    try { return text('xcrun', ...args) }
+    catch (error) { throw new Error(args.slice(0, 2).join(' ') + ': ' + error.message, { cause: error }) }
+  }
   const existing = process.env.DOMPORT_SIMULATOR
   const device = existing ?? xc('simctl', 'create', 'Domport-RN-' + process.pid,
     'com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro', 'com.apple.CoreSimulator.SimRuntime.iOS-26-5')
@@ -30,8 +41,7 @@ export async function ios({ sha, standard, work, out, app, sourceBytes, bundle }
   const build = join(work, 'build')
   let attempted = false
   try {
-    if (!existing) { sim('boot'); sim('bootstatus') }
-    assert.ok(!sim('listapps').includes(app), 'Application namespace occupied')
+    prepareSimulator({ device, existing, app, out, sim })
     attempted = true
     logged(join(out, 'xcodebuild.log'), 'xcodebuild', ['-project', join(work, 'DomportRN.xcodeproj'),
       '-scheme', 'DomportRN', '-destination', 'platform=iOS Simulator,id=' + device, '-jobs', '2',
