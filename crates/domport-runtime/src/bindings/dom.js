@@ -220,10 +220,13 @@
       if (!state) throw new TypeError('Event expected')
       if (state.dispatching || state.uninitialized) throw new DOMException('Event is already being dispatched', 'InvalidStateError')
       if (ids.has(this)) {
-        const path = port.path(id(this), state.type)
-        const chain = path.map(wrap)
-        if (state.composed) api.extendComposedPath?.(chain)
-        return dispatch(chain, event, false)
+        const path = port.path(id(this), state.type).map(wrap)
+        if (state.composed) api.extendComposedPath?.(path)
+        if (state.type === 'click' && event instanceof MouseEvent && state.button === 0 &&
+            api.activateCheckable && this.localName === 'input') {
+          return api.activateCheckable(this, state.timeStamp, () => dispatch(path, event, false))
+        }
+        return dispatch(path, event, false)
       }
       return dispatch(this === document ? [this, globalThis] : [this], event, false)
     }
