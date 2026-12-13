@@ -331,6 +331,21 @@ impl Surface {
         fixture.snapshot(&active.vm)
     }
 
+    pub fn input_plan<T>(
+        &self,
+        transfer: impl FnOnce(Vec<u8>) -> PortResult<T>,
+    ) -> PortResult<Option<T>> {
+        if let Some(page) = self.remote.borrow_mut().page_mut() {
+            return page.input_plan(transfer);
+        }
+        self.vm()?.input_plan(transfer)
+    }
+    pub fn native_scroll(&self, position: Tap, sequence: u64, finished: bool) -> PortResult<()> {
+        if let Some(page) = self.remote.borrow_mut().page_mut() {
+            return page.native_scroll(position, sequence, finished);
+        }
+        self.vm()?.native_scroll(position, sequence, finished)
+    }
     pub fn pointer(&self, sample: domport_core::pointer::Sample) -> PortResult<bool> {
         if let Some(page) = self.remote.borrow_mut().page_mut() {
             return page.pointer(sample);

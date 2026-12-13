@@ -491,6 +491,164 @@ fn iframe_html_hints_size_the_owner_and_default_only_unspecified_dimensions() ->
     Ok(())
 }
 
+fn input_row(bytes: &[u8], view: NodeId) -> Option<&[u8]> {
+    assert_eq!(&bytes[..4], b"DPS2");
+    let count = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    assert_eq!(bytes.len(), 40 + count * 88);
+    let mut rows = bytes[40..]
+        .chunks_exact(88)
+        .filter(|row| row[..8] == view.to_le_bytes());
+    let row = rows.next();
+    assert!(rows.next().is_none());
+    row
+}
+
+fn embedded_view(
+    f: &Fixture,
+    batch: &MountBatch,
+    child: &Vm<Document>,
+    selector: &str,
+) -> PortResult<NodeId> {
+    let node =
+        child.with_document(|doc| Ok(doc.query_selector_all(doc.document_node(), selector)?[0]))?;
+    f.page.vm()?.with_document(|doc| {
+        for op in &batch.ops {
+            if let MountOp::Create { id, .. } = op
+                && doc.frame_target(click(batch, *id))? == Some((child.identity(), node))
+            {
+                return Ok(*id);
+            }
+        }
+        Err(PortError::NotFound)
+    })
+}
+
+fn scrolling_frame() -> PortResult<(Fixture, MountBatch, Rc<Vm<Document>>)> {
+    let mut f = Fixture::new(URL)?;
+    f.page.vm()?.enable_native_scroll()?;
+    f.feed(
+        r#"<!doctype html><body style="margin:0">
+      <iframe style="display:block;margin-left:24px;width:160px;height:120px;border:0" srcdoc="
+        &lt;body style='margin:0'&gt;
+        &lt;button id=no style='pointer-events:none'&gt;disabled&lt;/button&gt;
+        &lt;div id=p style='overflow:auto;height:50px;width:100px;touch-action:pan-y'&gt;
+          &lt;div id=st style='position:sticky;top:0;height:10px'&gt;top&lt;/div&gt;
+          &lt;div style='height:250px'&gt;body&lt;/div&gt;
+        &lt;/div&gt;"></iframe>"#,
+        true,
+    )?;
+    let batch = f.commit()?;
+    let child = f.page.children.values().next().unwrap().page.vm()?;
+    Ok((f, batch, child))
+}
+
+#[test]
+fn embedded_plan_tracks_hit_rules_and_sticky_owners_even_without_a_visual_diff() -> PortResult<()> {
+    use domport_core::pointer::{
+        PAN_Y,
+        plan::{OVERFLOW_X, SKIP_HIT, STICKY},
+    };
+    let (mut f, batch, child) = scrolling_frame()?;
+    let button = view(&batch, "disabled");
+    let panel = embedded_view(&f, &batch, &child, "#p")?;
+    let sticky = embedded_view(&f, &batch, &child, "#st")?;
+    assert_eq!(
+        f.page.input_plan::<()>(|_| Err(PortError::Quota)),
+        Err(PortError::Quota)
+    );
+    let plan = f.page.input_plan(Ok)?.unwrap();
+    let flags = |bytes: &[u8], id| {
+        input_row(bytes, id).map_or(0, |row| u32::from_le_bytes(row[16..20].try_into().unwrap()))
+    };
+    assert_eq!(flags(&plan, button) & SKIP_HIT, SKIP_HIT);
+    assert_eq!(flags(&plan, panel) & (OVERFLOW_X << 1), OVERFLOW_X << 1);
+    assert_eq!(
+        &input_row(&plan, panel).unwrap()[20..24],
+        &PAN_Y.to_le_bytes()
+    );
+    assert_eq!(flags(&plan, sticky) & STICKY, STICKY);
+    assert_eq!(
+        &input_row(&plan, sticky).unwrap()[8..16],
+        &panel.to_le_bytes()
+    );
+    assert!(f.page.input_plan(Ok)?.is_none());
+    child.execute("document.getElementById('no').style.pointerEvents='auto'")?;
+    f.drain()?;
+    assert!(f.render()?.is_none());
+    let next = f.page.input_plan(Ok)?.expect("input-only update");
+    assert_eq!(flags(&next, button) & SKIP_HIT, 0);
+    assert!(f.page.input_plan(Ok)?.is_none());
+    f.page
+        .vm()?
+        .execute("document.querySelector('iframe').style.pointerEvents='none'")?;
+    f.drain()?;
+    assert!(f.render()?.is_none());
+    let blocked = f.page.input_plan(Ok)?.expect("iframe hit-test boundary");
+    assert_eq!(flags(&blocked, button) & SKIP_HIT, SKIP_HIT);
+    assert_eq!(flags(&blocked, panel) & SKIP_HIT, SKIP_HIT);
+    Ok(())
+}
+
+#[test]
+fn embedded_scroll_uses_the_owning_document_and_never_echoes_native_offsets() -> PortResult<()> {
+    let (mut f, batch, child) = scrolling_frame()?;
+    let panel = embedded_view(&f, &batch, &child, "#p")?;
+    let mut sample = click(&batch, panel);
+    sample.x = 0.;
+    sample.y = 27.;
+    f.page.vm()?.execute(
+        "let outerScrolls=0;document.addEventListener('scroll',()=>outerScrolls++,true)",
+    )?;
+    child.execute("const panel=document.getElementById('p');const events=[];
+      panel.addEventListener('scroll',()=>{events.push(panel.scrollTop);if(panel.scrollTop===36)panel.scrollTop=47});
+      panel.addEventListener('scrollend',()=>events.push(-1))")?;
+    assert_eq!(
+        f.page.native_scroll(sample, 1, false),
+        Err(PortError::Stale)
+    );
+    assert!(f.page.input_plan(Ok)?.is_some());
+    assert_eq!(f.page.native_scroll(sample, 1, false), Ok(()));
+    assert_eq!(child.eval::<Vec<i32>>("events.slice()")?, [27]);
+    assert_eq!(
+        f.page.native_scroll(sample, 1, false),
+        Err(PortError::Stale)
+    );
+    assert!(f.page.input_plan(Ok)?.is_none());
+    sample.y = 36.;
+    f.page.native_scroll(sample, 2, false)?;
+    assert_eq!(child.eval::<i32>("panel.scrollTop")?, 47);
+    let changed = f
+        .page
+        .input_plan(Ok)?
+        .expect("script changed the accepted offset");
+    assert_eq!(&changed[32..40], &2u64.to_le_bytes());
+    assert_eq!(
+        &input_row(&changed, panel).unwrap()[28..32],
+        &47f32.to_le_bytes()
+    );
+    sample.y = 47.;
+    f.page.native_scroll(sample, 3, true)?;
+    assert!(f.page.input_plan(Ok)?.is_none());
+    assert_eq!(child.eval::<Vec<i32>>("events.slice()")?, [27, 36, -1]);
+    assert_eq!(f.page.vm()?.eval::<i32>("outerScrolls")?, 0);
+    f.page
+        .vm()?
+        .execute("document.querySelector('iframe').remove()")?;
+    assert_eq!(
+        f.page.native_scroll(sample, 4, false),
+        Err(PortError::Stale)
+    );
+    f.drain()?;
+    let next = f.commit()?;
+    assert!(input_row(&f.page.input_plan(Ok)?.unwrap(), panel).is_none());
+    sample.revision = next.revision;
+    assert_eq!(
+        f.page.native_scroll(sample, 4, false),
+        Err(PortError::Stale)
+    );
+    Ok(())
+}
+
 #[test]
 fn embedded_native_contacts_use_the_child_viewport_and_stop_at_its_boundary() -> PortResult<()> {
     use domport_core::pointer::{Device, Phase, Sample};
