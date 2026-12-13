@@ -27,6 +27,11 @@ case "$profile" in
   release) args+=(--release) ;;
   *) echo "Expected debug or release" >&2; exit 2 ;;
 esac
+sources=(platforms/android/runtime/src/main/cpp/*.c)
+if [[ "${4:-default}" == "framework-fixtures" ]]; then
+    args+=(--features framework-fixtures)
+    sources+=(-Icrates/domport-ffi/src/frameworks tests/frameworks/android/fixture.c)
+fi
 if [[ "${DOMPORT_REMOTE_TEST_CA:-0}" == "1" ]]; then
     args+=(--features remote-test-ca)
 fi
@@ -38,8 +43,9 @@ mkdir -p "$out"
     -Wl,-soname,libdomport_android.so -Icontracts/include \
     -Icrates/domport-ffi/src/extensions -Icrates/domport-ffi/src/text \
     -Iplatforms/android/text/src/main/cpp \
+    -Icrates/domport-ffi/src/pointer platforms/android/scroll/src/main/cpp/*.c \
     -Icrates/domport-ffi/src/remote platforms/android/remote/src/main/cpp/*.c \
     -Icrates/domport-ffi/src/images -Iplatforms/android/images/src/main/cpp \
-    platforms/android/runtime/src/main/cpp/*.c \
+    "${sources[@]}" \
     "${CARGO_TARGET_DIR:-target}/$target/$profile/libdomport.a" -ldl -llog -lm \
     -o "$out/libdomport_android.so"

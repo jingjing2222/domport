@@ -2,7 +2,9 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+val scrollProbe = providers.gradleProperty("domportScrollProbe").isPresent
 val bridgeProbe = providers.gradleProperty("domportBridgeProbe").isPresent
+val frameworks = providers.gradleProperty("domportFrameworkFixtures").orNull
 val layoutProbe = providers.gradleProperty("domportLayoutProbe").isPresent
 val lifecycleProbe = providers.gradleProperty("domportLifecycleProbe").orNull
 val urlProbe = providers.gradleProperty("domportURLProbe").orNull
@@ -13,6 +15,8 @@ android {
     defaultConfig {
         applicationId = when {
             lifecycleProbe != null -> "dev.domport.lifecycleprobe"
+            scrollProbe -> "dev.domport.scrollprobe"
+            frameworks != null -> "dev.domport.frameworks"
             layoutProbe -> "dev.domport.layoutprobe"
             urlProbe != null -> "dev.domport.urlprobe"
             bridgeProbe -> "dev.domport.bridgeprobe"
@@ -31,6 +35,8 @@ android {
         assets.srcDir("../../contracts/fixtures")
         val runtimeSample = file("../../platforms/android/runtime/sample")
         val provisional = project.providers.gradleProperty("domportProvisional").isPresent
+        require(listOf(provisional, lifecycleProbe != null, layoutProbe, scrollProbe, frameworks != null,
+            urlProbe != null, bridgeProbe).count { it } <= 1)
         when {
             lifecycleProbe != null -> {
                 require(!provisional && !layoutProbe && !bridgeProbe && urlProbe == null && project.hasProperty("domportRemoteTestCA"))
@@ -42,6 +48,16 @@ android {
                 require(!provisional && !bridgeProbe && urlProbe == null)
                 assets.srcDir("../../tests/layout/assets")
                 java.srcDir("../../tests/layout/android")
+            }
+            scrollProbe -> {
+                require(!provisional && !bridgeProbe && !layoutProbe && urlProbe == null && frameworks == null)
+                assets.srcDir("../../tests/scroll/assets")
+                java.srcDir("../../tests/scroll/android")
+            }
+            frameworks != null -> {
+                require(!provisional && !bridgeProbe && !layoutProbe && urlProbe == null && file(frameworks).isDirectory)
+                assets.srcDir(frameworks)
+                java.srcDir("../../tests/frameworks/android/app")
             }
             urlProbe != null -> {
                 require(!provisional && !bridgeProbe && !layoutProbe && project.hasProperty("domportRemoteTestCA"))

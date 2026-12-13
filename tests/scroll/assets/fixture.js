@@ -1,0 +1,89 @@
+// This exact file runs on both mobile document threads. Every content view
+// exists before the first gesture, including strips far below the viewport.
+document.body.style.cssText = 'margin:0;padding:0;width:300px'
+function box(parent, style, name = 'div') {
+  const node = document.createElement(name)
+  node.style.cssText = style
+  parent.append(node)
+  return node
+}
+const outer = box(document.body, 'width:300px;height:410px;overflow:auto;touch-action:pan-y')
+const sticky = box(outer, 'width:300px;height:44px;position:sticky;top:0;background:#203159')
+const locked = box(outer, 'width:300px;height:76px;touch-action:none;background:#a8dbcf')
+const inner = box(outer, 'width:300px;height:120px;overflow:auto;touch-action:pan-y;background:#eaefd8;visibility:hidden;pointer-events:none')
+const nested = box(inner, 'width:260px;height:490px;background:#f4a261;visibility:visible;pointer-events:auto')
+nested.setAttribute('tabindex', '0')
+const card = box(outer, 'width:96px;height:48px;transform-origin:0 0;transform:translate(60px,0) scale(1.5);background:#1555cf')
+card.setAttribute('tabindex', '0')
+const result = box(document.body, 'width:300px;height:44px', 'button')
+for (let i = 0; i < 64; ++i) {
+  box(outer, 'width:300px;height:80px;background:' + (i % 2 === 0 ? '#c8e4e7' : '#e7f1f2'))
+}
+// The card extends beyond its parent's right edge. Its lower edge is
+// clipped, but the horizontal overflow must accept the transformed tap.
+const clip = box(outer, 'width:80px;height:48px;overflow-y:clip;overflow-x:visible')
+outer.insertBefore(clip, card)
+clip.append(card)
+const stats = {
+  down: 0, capture: 0, moved: 0, released: 0, cancelled: 0, touchCancelled: 0,
+  nestedHits: [], nestedFocus: [],
+  innerMax: 0, beforeOuter: null, afterScript: null, clicks: 0, focus: false,
+  blockedMs: 0, stickyError: 0, finalPosition: 0, output: 0
+}
+let captured
+locked.onpointerdown = event => {
+  if (!event.isTrusted || !event.isPrimary || event.pointerType !== 'touch') return
+  stats.down++
+  captured = event.pointerId
+  inner.setPointerCapture(captured)
+}
+inner.ongotpointercapture = event => {
+  if (event.target === inner && event.pointerId === captured) stats.capture++
+}
+inner.onpointermove = event => {
+  if (event.pointerId === captured && inner.hasPointerCapture(captured)) stats.moved++
+}
+inner.onlostpointercapture = event => {
+  if (event.target === inner && event.pointerId === captured) { stats.released++; captured = null }
+}
+outer.onpointercancel = event => { if (event.isTrusted) stats.cancelled++ }
+outer.ontouchcancel = event => { if (event.isTrusted) stats.touchCancelled++ }
+inner.addEventListener('scroll', () => {
+  stats.innerMax = Math.max(stats.innerMax, inner.scrollTop)
+  if (stats.clicks === 1) stats.afterScript = inner.scrollTop
+})
+let latest
+nested.onpointerdown = event => { latest = [event.offsetY, inner.scrollTop] }
+nested.onmousedown = event => { if (!stats.nestedHits.length) event.preventDefault() }
+nested.onclick = event => {
+  if (!event.isTrusted || event.target !== nested) return
+  stats.nestedHits.push(latest)
+  stats.nestedFocus.push(document.activeElement === nested)
+}
+card.onpointerdown = event => {
+  stats.hit = [event.clientX, event.clientY, event.offsetX, event.offsetY]
+}
+card.onclick = event => {
+  if (!event.isTrusted || event.target !== card) return
+  stats.clicks++
+  stats.clickPoint = [event.clientX, event.clientY]
+  stats.focus = document.activeElement === card
+  stats.beforeOuter = outer.scrollTop
+  inner.scrollTop = 37
+}
+outer.addEventListener('scroll', event => {
+  if (event.target !== outer) return
+  // The test drag is shorter than this threshold. Only inertia reaches it.
+  if (outer.scrollTop > 170 && !stats.blockedMs) {
+    const start = Date.now()
+    while (Date.now() - start < 202) { /* intentional long JS turn */ }
+    stats.blockedMs = Date.now() - start
+  }
+  stats.stickyError = Math.max(stats.stickyError, Math.abs(sticky.getBoundingClientRect().top))
+})
+outer.addEventListener('scrollend', event => {
+  if (event.target !== outer) return
+  stats.finalPosition = outer.scrollTop
+  stats.output++
+  result.textContent = JSON.stringify(stats)
+})

@@ -31,6 +31,92 @@ fn approx(frame: Frame, want: [f32; 4]) {
     }
 }
 #[test]
+fn initially_hidden_html_keeps_the_dom_and_allows_an_explicit_author_display() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><html hidden><body><div id=target style="width:70px;height:18px"></div></body></html>"#,
+    )?;
+    let root = doc.document_element()?.unwrap();
+    let target = find(&doc, "target");
+    assert!(doc.is_connected(target)?);
+    approx(doc.frame(target)?, [0.; 4]);
+    assert!(doc.flush()?.is_none());
+    doc.set_style(root, "display", "block")?;
+    approx(doc.frame(target)?, [0., 0., 70., 18.]);
+    let mount = doc.flush()?.unwrap();
+    assert!(
+        mount
+            .ops
+            .iter()
+            .any(|op| matches!(op, MountOp::Create { .. }))
+    );
+    doc.ack(ID.generation, mount.revision, true)?;
+    doc.set_style(root, "display", "")?;
+    approx(doc.frame(target)?, [0.; 4]);
+    assert!(doc.flush()?.is_some());
+    Ok(())
+}
+
+#[test]
+fn hiding_the_document_element_suppresses_all_body_boxes_and_unmounts_applied_views()
+-> PortResult<()> {
+    for (mechanism, display) in [
+        ("hidden", "block"),
+        ("display", "block"),
+        ("hidden", "grid"),
+        ("display", "flex"),
+    ] {
+        let mut doc = parse(&format!(
+            "<!doctype html><body style='display:{display}'><div id=target style='width:70px;height:18px'></div></body>"
+        ))?;
+        let html = doc.document_element()?.unwrap();
+        let body = doc.body()?;
+        let target = find(&doc, "target");
+        let batch = doc.flush()?.unwrap();
+        doc.ack(ID.generation, batch.revision, true)?;
+        let view = doc.applied_view(target)?.unwrap();
+        approx(doc.frame(target)?, [0., 0., 70., 18.]);
+        if mechanism == "hidden" {
+            doc.set_attribute(html, "hidden", Some(""))?;
+        } else {
+            doc.set_style(html, "display", "none")?;
+        }
+        for id in [body, target] {
+            approx(doc.frame(id)?, [0.; 4]);
+            approx(doc.bounding_rect(id)?, [0.; 4]);
+        }
+        assert_eq!(doc.hit_test(5., 5.)?, None);
+        let removal = doc.flush()?.unwrap();
+        assert!(
+            removal
+                .ops
+                .iter()
+                .any(|op| matches!(op,MountOp::Destroy{id} if *id==view))
+        );
+        doc.ack(ID.generation, removal.revision, true)?;
+        assert_eq!(doc.applied_view(target)?, None);
+        doc.set_style(target, "width", "80px")?;
+        assert!(doc.flush()?.is_none());
+        assert_eq!(doc.offset_width(target)?, 0);
+        if mechanism == "hidden" {
+            doc.set_attribute(html, "hidden", None)?;
+        } else {
+            doc.set_style(html, "display", "")?;
+        }
+        approx(doc.frame(target)?, [0., 0., 80., 18.]);
+        let remount = doc.flush()?.unwrap();
+        assert!(
+            remount
+                .ops
+                .iter()
+                .any(|op| matches!(op, MountOp::Create { .. }))
+        );
+        doc.ack(ID.generation, remount.revision, true)?;
+        assert!(doc.applied_view(target)?.is_some());
+    }
+    Ok(())
+}
+
+#[test]
 fn flex_growth_contents_order_and_rotation_update_the_live_scene() -> PortResult<()> {
     let mut doc = parse(
         r#"<!doctype html><style>

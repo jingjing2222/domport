@@ -25,7 +25,10 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             heap_bytes: 128 * 1024 * 1024,
-            stack_bytes: 384 * 1024,
+            // The production React DOM layout effect fixture crosses 480 KiB
+            // with debug QuickJS on arm64. Keep a bounded JS stack and use
+            // larger host document threads for Rust, text and adapter frames.
+            stack_bytes: 768 * 1024,
             turn_timeout: Duration::from_secs(5),
         }
     }
@@ -294,6 +297,30 @@ impl<D: DocumentPort + 'static> Drop for Vm<D> {
 mod tests {
     use super::*;
     use crate::contract::doubles::DocumentDouble;
+
+    #[test]
+    fn ports_without_native_mutation_journals_keep_and_retire_wrappers() -> PortResult<()> {
+        let vm = Vm::new(DocumentDouble::default())?;
+        vm.execute(
+            r#"
+          let seen = 0
+          const survivor = (() => {
+            const child = document.body.appendChild(document.createElement('button'))
+            child.saved = 42
+            child.addEventListener('click', () => { seen += child.saved })
+            return new WeakRef(child)
+          })()
+        "#,
+        )?;
+        vm.collect_garbage()?;
+        assert!(vm.eval::<bool>("survivor.deref() === document.body.firstChild")?);
+        vm.execute("document.body.firstChild.dispatchEvent(new Event('click'))")?;
+        assert_eq!(vm.eval::<i32>("seen")?, 42);
+        vm.execute("document.body.firstChild.remove()")?;
+        vm.collect_garbage()?;
+        assert!(vm.eval::<bool>("survivor.deref() === undefined")?);
+        Ok(())
+    }
 
     #[test]
     fn drop_always_closes_the_document_and_releases_handlers() -> PortResult<()> {

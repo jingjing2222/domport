@@ -6,6 +6,12 @@ rust-version.workspace = true
 publish.workspace = true
 
 
+[features]
+framework-fixtures = ["dep:libc"]
+
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+libc = { version = "0.2", optional = true }
+
 [dependencies]
 domport-core.workspace = true
 rquickjs.workspace = true
@@ -57,6 +63,11 @@ path = "../../tests/webidl/main.rs"
 [[example]]
 name = "webidl-probe"
 path = "../../tests/webidl/probe.rs"
+
+[[example]]
+name = "framework-probe"
+required-features = ["framework-fixtures"]
+path = "../../tests/frameworks/probe.rs"
 
 [[test]]
 name = "isolation"

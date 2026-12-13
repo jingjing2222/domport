@@ -1,0 +1,20 @@
+{
+  "name": "domport-example-native",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": { "bundle": "node bundle.mjs" },
+  "dependencies": {
+    "@domport/react-native": "workspace:*",
+    "react": "19.3.1",
+    "react-native": "0.89.0"
+  },
+  "devDependencies": {
+    "@babel/core": "7.29.19",
+    "@babel/runtime": "7.29.19",
+    "@domport/cli": "workspace:*",
+    "@react-native/babel-preset": "0.89.0",
+    "@react-native/metro-config": "0.89.0",
+    "@types/react": "19.2.0",
+    "metro": "0.88.2"
+  }
+}
