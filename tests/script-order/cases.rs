@@ -856,3 +856,41 @@ fn syntax_error_rejects_dynamic_import_in_the_owning_realm() -> PortResult<()> {
     assert_eq!(p.events()?, ["DCL", "load", "SyntaxError"]);
     Ok(())
 }
+
+#[test]
+fn pending_wrapper_character_data_change_prepares_parent_script_once() -> PortResult<()> {
+    let p = Page::parse(
+        r#"<body><script>
+      for(const key of ['data','nodeValue','appendData','replaceData','textContent']){
+        const script=document.createElement('script')
+        const child=document.createTextNode('')
+        script.appendChild(child)
+        document.body.appendChild(script)
+        const program="mark('"+key+"')"
+        if(key==='appendData') child.appendData(program)
+        else if(key==='replaceData') child.replaceData(0,0,program)
+        else child[key]=program
+        mark('after:'+key)
+        child.data="mark('repeated')"
+      }
+    </script>"#,
+    )?;
+    assert_eq!(
+        p.events()?,
+        [
+            "data",
+            "after:data",
+            "nodeValue",
+            "after:nodeValue",
+            "appendData",
+            "after:appendData",
+            "replaceData",
+            "after:replaceData",
+            "textContent",
+            "after:textContent",
+            "DCL",
+            "load"
+        ]
+    );
+    Ok(())
+}
