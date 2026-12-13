@@ -210,10 +210,12 @@ fn indeterminate_checkbox_crosses_the_dom_and_wire_and_restores_after_cancellati
         vm.eval::<String>("readCheck(box.cloneNode())")?,
         "true/true/true/false"
     );
-    vm.execute("box.indeterminate=true")?;
-    assert!(vm.accessibility_plan(Ok)?.is_none());
     vm.execute("box.addEventListener('click',e=>e.preventDefault(),{once:true})")?;
-    vm.accessibility_action(mixed)?;
+    assert!(vm.accessibility_plan(Ok)?.is_none());
+    // A host may use its current action before asking for another plan.
+    // Refreshing after the redundant write would hide a stale sequence.
+    vm.execute("box.indeterminate=true")?;
+    assert_eq!(vm.accessibility_action(mixed), Ok(()));
     assert_eq!(
         vm.eval::<String>("historyOfChecks.join()")?,
         "click=false/false/false/false"
