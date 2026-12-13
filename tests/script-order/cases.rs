@@ -805,6 +805,65 @@ fn pending_external_keeps_detached_script_identity_and_handlers() -> PortResult<
     Ok(())
 }
 #[test]
+fn inline_module_graph_errors_distinguish_fetch_from_evaluation() -> PortResult<()> {
+    for (name, status, mime, body, event) in [
+        ("missing", 404, "text/javascript", "", "element:root"),
+        (
+            "middle",
+            200,
+            "text/javascript",
+            "import './nested.mjs'",
+            "element:root",
+        ),
+        (
+            "wrong",
+            200,
+            "text/plain",
+            "export const n=1",
+            "element:root",
+        ),
+        (
+            "syntax",
+            200,
+            "text/javascript",
+            "export const = 1",
+            "window",
+        ),
+        (
+            "throw",
+            200,
+            "text/javascript",
+            "throw new Error('dependency')",
+            "window",
+        ),
+    ] {
+        let mut p = Page::parse(&format!(
+            r#"<script>
+              addEventListener('error',e=>{{if(e.target===window)mark('window')}});
+              document.addEventListener('error',e=>mark('element:'+e.target.id),true);
+              document.addEventListener('load',e=>{{if(e.target.id==='root')mark('unexpected-load')}},true);
+            </script><script type=module id=root>import './{name}.mjs';mark('ran')</script>"#
+        ))?;
+        let path = format!("{name}.mjs");
+        p.deliver(
+            &path,
+            &path,
+            status,
+            vec![("content-type".into(), mime.into())],
+            body,
+        )?;
+        p.drive()?;
+        if name == "middle" {
+            p.deliver("nested.mjs", "nested.mjs", 404, vec![], "")?;
+            p.drive()?;
+        }
+        assert_eq!(p.events()?, [event, "DCL", "load"], "dependency {name}");
+        assert!(p.loaded && p.requests.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn external_module_syntax_is_an_exception_not_a_fetch_failure() -> PortResult<()> {
     let mut p = Page::parse(
         r#"<script>
