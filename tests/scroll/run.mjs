@@ -38,6 +38,9 @@ function verify(trace) {
   assert.equal(trace.digest, digest)
   assert.equal(trace.error, '')
   assert.equal(trace.phase, 'Finished')
+  if (platform === 'ios') {
+    assert.deepEqual(trace.pinnedHits, [true, true, true, true], 'Pinned sibling order and ancestor clips')
+  }
   assert(trace.same && trace.creationCount >= 71)
   assert.equal(trace.generation, 1)
   assert.deepEqual(trace.taps, [6, 6, 7])

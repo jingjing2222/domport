@@ -19,6 +19,7 @@ final class RuntimePlaygroundController: UIViewController {
     private var digest = ""
     private var result: String?
     private var failure: String?
+    private var hitChecks: [Bool] = []
     private var phase = "Starting"
 
     override func viewDidLoad() {
@@ -68,11 +69,39 @@ final class RuntimePlaygroundController: UIViewController {
         save()
     }
 
+    // Exercise UIKit's hit testing on the painted hierarchy. Temporarily
+    // overlap two pinned siblings, then exchange their true subview order.
+    // The input plan (and its dictionary order) remains identical.
+    private func pinnedHits() -> [Bool] {
+        guard let lower = host.mountedView(id: 3), let upper = host.mountedView(id: 74),
+              let card = host.mountedView(id: 7), let parent = lower.superview,
+              upper.superview === parent, let index = parent.subviews.firstIndex(of: upper),
+              lower.layer.zPosition == 1, upper.layer.zPosition == 1, card.layer.zPosition == 1
+        else { return [] }
+        let original = upper.center
+        defer {
+            upper.center = original
+            parent.insertSubview(upper, at: index)
+        }
+        let point = CGPoint(x: 120, y: 20)
+        upper.center = lower.center
+        parent.bringSubviewToFront(upper)
+        let front = host.hitTest(point, with: nil) === upper
+        parent.sendSubviewToBack(upper)
+        let back = host.hitTest(point, with: nil) === lower
+        let visible = host.hitTest(CGPoint(x: 120, y: 264), with: nil) === card
+        let clipped = host.hitTest(CGPoint(x: 120, y: 300), with: nil) !== card
+        return [front, back, visible, clipped]
+    }
+
     private func observe(_ event: ScrollObservation) {
         rows.append(["phase": event.phase, "view": event.viewId, "sequence": event.sequence,
                      "time": String(event.monotonicNs), "duration": String(event.durationNs),
                      "x": event.x, "y": event.y, "main": Thread.isMainThread])
-        if event.phase == "plan" && phase == "Starting" { setPhase("Ready") }
+        if event.phase == "plan" && phase == "Starting" {
+            hitChecks = pinnedHits()
+            setPhase("Ready")
+        }
         if event.viewId == 5 && event.phase == "processedEnd" && phase == "Ready" { setPhase("Nested") }
         if event.viewId == 5 && event.phase == "script" { setPhase("Script") }
         if event.phase == "processedEnd" || event.phase == "plan" { save() }
@@ -98,7 +127,7 @@ final class RuntimePlaygroundController: UIViewController {
         let trace: [String: Any] = [
             "sha": Bundle.main.infoDictionary?["DomportBuild"] as? String ?? "",
             "digest": digest, "phase": phase, "events": rows, "frames": frames, "taps": taps,
-            "creationCount": count, "output": result ?? "", "error": failure ?? "",
+            "pinnedHits": hitChecks, "creationCount": count, "output": result ?? "", "error": failure ?? "",
             "revision": host.revision, "generation": host.generation,
             "same": initial != nil && initial === host.mountedView(id: 2)
         ]
