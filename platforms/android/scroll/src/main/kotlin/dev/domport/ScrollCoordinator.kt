@@ -61,6 +61,7 @@ internal class ScrollCoordinator(
         scrolls.clear()
         host.allowsTouches = true
         applyCssClip(host, 0)
+        host.cssClient = null
         plan = null
         pins = emptyMap()
         ids.clear()
@@ -106,6 +107,7 @@ internal class ScrollCoordinator(
                 val view = views[id]
                 if (view is NativeBox) {
                     applyCssClip(view, 0)
+                    view.cssClient = null
                     view.allowsTouches = true
                 } else if (prior?.rows?.get(id)?.skipHit == true) view?.isClickable = true
                 if (id == active) stop(false)
@@ -119,7 +121,10 @@ internal class ScrollCoordinator(
                 if (row.skipHit || prior?.rows?.get(id)?.skipHit == true) view.isClickable = !row.skipHit
                 continue
             }
-            applyCssClip(view, (row.flags ushr 4) and 3)
+            val axes = (row.flags ushr 4) and 3
+            applyCssClip(view, axes)
+            view.cssClient = if (axes == 0 || view === host) null
+                else CssFrame(row.clientLeft, row.clientTop, row.clientWidth, row.clientHeight)
             view.allowsTouches = !row.skipHit
             if (row.limit(0, density) == 0 && row.limit(1, density) == 0) continue
             val viewport = scrolls.getOrPut(id) { NativeViewport(id, view) }
@@ -243,20 +248,29 @@ internal class ScrollCoordinator(
         val insideX = x >= 0 && x < view.width
         val insideY = y >= 0 && y < view.height
         val clip = row?.flags ?: 0
-        if ((!insideX && clip and 16 != 0) || (!insideY && clip and 32 != 0)) return null
-        val viewport = scrolls[id] ?: view
-        val plane = scrolls[id]?.content ?: view
+        val edges = (view as? NativeBox)?.clientEdges
+        val withinX = if (edges == null) insideX else x >= edges.left && x < edges.right
+        val withinY = if (edges == null) insideY else y >= edges.top && y < edges.bottom
+        if ((!withinX && clip and 16 != 0) || (!withinY && clip and 32 != 0)) {
+            return if (insideX && insideY && row?.skipHit != true) id else null
+        }
+        val scroller = scrolls[id]
+        val viewport = scroller ?: view
+        val plane = scroller?.content ?: view
         if (plane is ViewGroup) for (pinned in listOf(true, false)) for (i in plane.childCount - 1 downTo 0) {
             val child = plane.getChildAt(i)
             if ((plan?.rows?.get(ids[child])?.pinned == true) != pinned) continue
-            val point = floatArrayOf(x + viewport.scrollX - child.left, y + viewport.scrollY - child.top)
+            val point = floatArrayOf(x + viewport.scrollX - (scroller?.left ?: 0) - child.left,
+                y + viewport.scrollY - (scroller?.top ?: 0) - child.top)
             if (!child.matrix.isIdentity) {
                 val inverse = Matrix()
                 if (!child.matrix.invert(inverse)) continue
                 inverse.mapPoints(point)
             }
             hit(child, point[0], point[1], down)?.let {
-                if (down && (!insideX || !insideY)) overflowTarget = views[it]
+                if (down && (!insideX || !insideY || (scroller != null && (!withinX || !withinY)))) {
+                    overflowTarget = views[it]
+                }
                 return it
             }
         }

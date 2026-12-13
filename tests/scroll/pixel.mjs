@@ -46,7 +46,10 @@ export function overflowPixels(first, originX, originY, scale) {
   assert.deepEqual(nested, [244, 162, 97], 'The visible child was hidden with its parent')
   assert.deepEqual(card, [21, 85, 207], 'Horizontal overflow was clipped')
   assert.deepEqual(below, [200, 228, 231], 'The transformed card covered the lower strip')
-  return { nested, card, below }
+  const panel = [[85, 470], [94, 470], [6, 470], [16, 456], [16, 485]].map(([x, y]) => sample(x, y))
+  assert.deepEqual(panel[0], [244, 162, 97], 'Inset viewport clipped its last ten pixels')
+  for (const border of panel.slice(1)) assert.deepEqual(border, [41, 94, 115], 'Content covered the border')
+  return { nested, card, below, panel }
 }
 
 export function stickyPixels(first, final, x, y) {

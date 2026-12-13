@@ -86,6 +86,18 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
         save()
     }
 
+    private fun borderGeometry(): JSONArray {
+        val panel = host.nativeView(75) as? ViewGroup ?: return JSONArray()
+        val child = host.nativeView(76) ?: return JSONArray()
+        val viewport = panel.getChildAt(0) as? ScrollView ?: return JSONArray()
+        val (x, y) = origin(panel)
+        val (left, top) = origin(viewport)
+        val (childX, childY) = origin(child)
+        val metrics = listOf(left - x, top - y, viewport.width, viewport.height,
+            childX - x, childY - y, viewport.scrollX, viewport.scrollY)
+        return JSONArray(metrics.map { it / density })
+    }
+
     private fun save() {
         val (x, y) = origin(host)
         val data = JSONObject().put("sha", activity.getString(dev.domport.R.string.domport_build_sha))
@@ -93,6 +105,7 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
             .put("taps", taps).put("creationCount", count).put("output", output).put("error", failure)
             .put("revision", host.revision).put("generation", host.generation)
             .put("same", initial != null && host.nativeView(2) === initial)
+            .put("borderGeometry", borderGeometry())
             .put("originX", x).put("originY", y).put("density", density)
         val file = File(activity.filesDir, "scroll.tmp")
         file.writeText(data.toString())

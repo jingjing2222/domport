@@ -129,6 +129,60 @@ fn touch_action_intersects_parent_and_target_constraints() {
 }
 
 #[test]
+fn bordered_scroll_uses_the_padding_edges_for_hits_and_sticky_geometry() -> PortResult<()> {
+    let (mut doc, _) = mounted()?;
+    doc.set_native_scroll(true)?;
+    let panel = doc.create_element("div")?;
+    let sticky = doc.create_element("div")?;
+    let child = doc.create_element("div")?;
+    doc.append_child(doc.body()?, panel)?;
+    doc.append_child(panel, sticky)?;
+    doc.append_child(panel, child)?;
+    for (property, value) in [
+        ("width", "100px"),
+        ("height", "80px"),
+        ("box-sizing", "border-box"),
+        ("border", "10px solid blue"),
+        ("border-top-width", "6px"),
+        ("border-bottom-width", "12px"),
+        ("overflow", "auto"),
+    ] {
+        doc.set_style(panel, property, value)?;
+    }
+    doc.set_style(sticky, "position", "sticky")?;
+    doc.set_style(sticky, "top", "0px")?;
+    doc.set_style(sticky, "height", "12px")?;
+    doc.set_style(child, "width", "180px")?;
+    doc.set_style(child, "height", "200px")?;
+    if let Some(batch) = doc.flush()? {
+        doc.ack(4, batch.revision, true)?;
+    }
+    let bounds = doc.bounding_rect(panel)?;
+    let [_, _, w, h, _, _] = doc.scroll_metrics(panel)?;
+    assert_eq!([w, h], [80., 62.]);
+    doc.set_scroll(panel, 30., 24.)?;
+    assert_eq!(doc.hit_test(bounds.x + 85., bounds.y + 55.)?, Some(child));
+    for (x, y) in [(9., 40.), (90., 40.), (55., 68.), (55., 5.)] {
+        assert_eq!(doc.hit_test(bounds.x + x, bounds.y + y)?, Some(panel));
+    }
+    assert_eq!(doc.bounding_rect(sticky)?.y, bounds.y + 6.);
+    let input = plan::Plan::prepare(&mut doc, 4)?;
+    let row = |id| {
+        input.bytes[40..]
+            .chunks_exact(88)
+            .find(|row| u64::from_le_bytes(row[..8].try_into().unwrap()) == id)
+            .unwrap()
+    };
+    let field =
+        |id, offset: usize| f32::from_le_bytes(row(id)[offset..offset + 4].try_into().unwrap());
+    assert_eq!(&input.bytes[..4], b"DPS2");
+    assert_eq!([field(panel, 80), field(panel, 84)], [10., 6.]);
+    // The inset of the scroll origin cancels the child's border-box offset.
+    assert_eq!(field(sticky, 68), 0.);
+    Ok(())
+}
+
+#[test]
 fn input_plan_tracks_transformed_fixed_boxes_and_per_axis_clips() -> PortResult<()> {
     let (mut doc, _) = mounted()?;
     doc.set_native_scroll(true)?;
@@ -158,7 +212,7 @@ fn input_plan_tracks_transformed_fixed_boxes_and_per_axis_clips() -> PortResult<
         }
         let input = plan::Plan::prepare(doc, 0)?;
         Ok(input.bytes[40..]
-            .chunks_exact(80)
+            .chunks_exact(88)
             .map(|row| {
                 let id = u64::from_le_bytes(row[..8].try_into().unwrap());
                 let flags = u32::from_le_bytes(row[16..20].try_into().unwrap());
