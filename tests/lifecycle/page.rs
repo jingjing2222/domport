@@ -3262,6 +3262,17 @@ fn child_navigation_form_preserves_post_and_honors_sandbox_and_form_action() -> 
         child.execute("document.querySelector('form').submit()")?;
         f.drain()?;
         assert_eq!(f.page.graph.borrow().pending().load, 0);
+        // The network client also enforces form-action. It can reject a
+        // wrongly queued request before this pump returns, hiding a transient
+        // load blocker. A rejected submit must never allocate a parent job.
+        assert!(
+            !f.page
+                .graph
+                .borrow()
+                .trace()
+                .any(|row| row.url.ends_with("/save")),
+            "blocked form entered the parent frame resource graph"
+        );
         assert!(f.page.take_navigation()?.is_none());
         assert_eq!(
             child.eval::<String>("document.querySelector('input').value")?,
@@ -3278,6 +3289,18 @@ fn child_navigation_form_preserves_post_and_honors_sandbox_and_form_action() -> 
     })?;
     assert!(server.expected_posts.is_empty());
     assert_eq!(server.requests.len(), 2);
+    assert_eq!(
+        f.page
+            .graph
+            .borrow()
+            .trace()
+            .filter(|row| {
+                row.url.ends_with("/save")
+                    && matches!(row.phase, crate::resources::Phase::Requested(_))
+            })
+            .count(),
+        1
+    );
     server.send(
         "/save",
         200,
