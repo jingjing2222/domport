@@ -182,6 +182,11 @@ export function dependencies(index,contents,explicit=[]) {
   const found = new Set(), queries = new Map(), seen = new Set(), queue = []
   const entryURL=fileURL(index,index.entry)
   const emptyMap=new Map()
+  let inlineBytes=0
+  function schedule(entry) {
+    check(queue.length<limits.files*4,'excessive document contexts')
+    queue.push(entry)
+  }
   function enqueue(path,query,kind,doc,base,imports) {
     check(contents.has(path),'missing required resource '+path)
     const mime=mimeFor(path).split(';')[0]
@@ -201,9 +206,8 @@ export function dependencies(index,contents,explicit=[]) {
     const manifest=kind==='manifest' || mime==='application/manifest+json'
     const context=JSON.stringify([path,doc,base,imports===emptyMap,manifest])
     if (!seen.has(context)) {
-      check(seen.size<limits.files*4,'excessive document contexts')
       seen.add(context)
-      queue.push({path,doc,base,imports,manifest})
+      schedule({path,doc,base,imports,manifest})
     }
   }
   enqueue(index.entry,'','document',entryURL,entryURL,emptyMap)
@@ -214,24 +218,29 @@ export function dependencies(index,contents,explicit=[]) {
       if (!found.has(path)) enqueue(path,'',null,entryURL,entryURL,emptyMap)
       continue
     }
-    const {path,doc,base:documentBase,imports:inherited,manifest}=queue[i++]
-    const type = mimeFor(path).split(';')[0]
+    const {path,doc,base:documentBase,imports:inherited,manifest,srcdoc}=queue[i++]
+    const type = srcdoc===undefined ? mimeFor(path).split(';')[0] : 'text/html'
     if (!manifest && !['text/html','text/javascript','text/css','image/svg+xml'].includes(type)) continue
-    const text = utf8.decode(contents.get(path))
-    let base = fileURL(index,path), imports=inherited
+    const text = srcdoc ?? utf8.decode(contents.get(path))
+    let base = srcdoc===undefined ? fileURL(index,path) : documentBase
+    let imports=inherited
     let effectiveBase = documentBase
-    function add(raw,kind,relative=base) {
+    function add(raw,kind,relative=base,executionBase=effectiveBase) {
       if (raw==null) return
       const ref=raw.trim()
       if (!ref || ref.startsWith('#') || /^data:/i.test(ref)) return
       const url = checkedURL(index,ref,relative)
       const key = pathKey(decodeURIComponent(url.pathname.slice(index.mount.length)))
-      enqueue(key,url.search,kind,doc,effectiveBase,imports)
+      enqueue(key,url.search,kind,doc,executionBase,imports)
     }
     const resolve = name=>resolveImport(index,name,base,imports)
-    const worker = (raw,kind)=>add(raw,kind,effectiveBase)
+    // Module imports and import.meta.url retain the script URL. Plain
+    // Worker strings use the calling document's base at execution time.
+    const inspectScript = (source,executionBase)=>script(source,
+      (raw,kind)=>add(raw,kind,base,executionBase),resolve,
+      (raw,kind)=>add(raw,kind,executionBase,executionBase))
     if (type==='text/css') style(text,add)
-    else if (type==='text/javascript') script(text,add,resolve,worker)
+    else if (type==='text/javascript') inspectScript(text,documentBase)
     else if (manifest) {
       const app=JSON.parse(text)
       const image = item=>add(item.src,'image')
@@ -241,14 +250,15 @@ export function dependencies(index,contents,explicit=[]) {
         for (const icon of entry.icons??[]) image(icon)
       }
     } else {
-      let sawBase=false, sawMap=false, sawScript=false
-      // Capture the URL base and module map at discovery time. Later tags
-      // must not retroactively change a parser-blocking request.
-      for (const {tag,attrs:a,text:body} of elements(html(text))) {
-        if (tag==='base' && a.href!==undefined && !sawBase) {
-          base=effectiveBase=checkedURL(index,a.href,base).href
-          sawBase=true
-        }
+      let sawMap=false, sawScript=false
+      const nodes=elements(html(text))
+      const firstBase=nodes.find(node=>node.tag==='base' && node.attrs.href!==undefined)
+      const finalBase=firstBase ? checkedURL(index,firstBase.attrs.href,base).href : base
+      // Discover the resource against the base in effect at its tag. Only
+      // a script scheduled after parsing sees a later base when it runs.
+      for (const node of nodes) {
+        const {tag,attrs:a,text:body}=node
+        if (node===firstBase) base=effectiveBase=finalBase
         if (a.style) style(a.style,add,'declarationList')
         if (tag==='style') style(body,add)
         if (tag==='script') {
@@ -259,18 +269,32 @@ export function dependencies(index,contents,explicit=[]) {
             sawMap=true
           } else if (!scriptType || /^(?:module|(?:text|application)\/(?:java|ecma)script)$/.test(scriptType)) {
             sawScript=true
-            if (a.src || a.href) add(a.src??a.href,'script')
-            else script(body,add,resolve,worker)
+            const external=a.src??a.href
+            const deferred=a.async===undefined &&
+              (scriptType==='module' || (external!==undefined && a.defer!==undefined))
+            const executionBase=deferred ? finalBase : base
+            if (external!==undefined) add(external,'script',base,executionBase)
+            else inspectScript(body,executionBase)
           }
         }
         if (tag==='link') {
           const related=a.rel?.toLowerCase().split(/\s+/).filter(r=>rels.has(r))??[]
           if (related.length) add(a.href,related.includes('stylesheet')?'style':
             related.includes('modulepreload')?'script':related.includes('manifest')?'manifest':
-            related.some(r=>r.endsWith('icon'))?'image':a.as)
+            related.some(r=>r.endsWith('icon'))?'image':a.as,base,
+            related.includes('modulepreload') ? finalBase : base)
         }
         if (tag==='img' || tag==='input' && a.type?.toLowerCase()==='image') add(a.src,'image')
-        if (tag==='iframe') add(a.src,'document')
+        if (tag==='iframe') {
+          if (a.srcdoc===undefined) add(a.src,'document')
+          else {
+            // parse5 has decoded one HTML attribute layer. Each inline
+            // document gets its own base, import map and graph identity.
+            inlineBytes+=Buffer.byteLength(a.srcdoc)
+            check(inlineBytes<=limits.payload,'excessive inline document data')
+            schedule({doc:queue.length,base,imports:emptyMap,srcdoc:a.srcdoc})
+          }
+        }
         if (['video','audio','source','track','embed'].includes(tag)) add(a.src)
         if (tag==='object') add(a.data)
         if (tag==='video') add(a.poster,'image')
