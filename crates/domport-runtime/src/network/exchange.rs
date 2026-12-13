@@ -383,13 +383,7 @@ impl Exchange {
         let mode = self.opts.cache.as_str();
         if req.method == "GET"
             && mode != "no-store"
-            && !cache::has(&req.headers, "no-store")
-            && !req.headers.iter().any(|(k, _)| {
-                matches!(
-                    k.as_str(),
-                    "range" | "if-none-match" | "if-modified-since" | "if-match" | "if-range"
-                )
-            })
+            && cache::can_lookup(&req.headers)
             && let Some(areas) = &c.areas
         {
             let key = cache::key(&self.r, &self.url, &self.effective);
