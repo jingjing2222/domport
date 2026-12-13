@@ -20,6 +20,21 @@ const controller='tests/bench-startup/android/control.mjs'
 const measure='tests/bench-startup/verify.mjs'
 const proxy='tests/sites/wordpress/gateway.mjs'
 export const cases=[
+  { id:"wp-failed-navigation", suite:"sessions", path:"tests/e2e/remote/surface.mjs",
+    defect:"A network failure with no HTTP response allows the previous page to satisfy the pending check.",
+    test:"a failed document navigation cannot reuse",
+    from:"row.kind!==7) return",
+    to:"row.kind!==7 || row.http===0) return" },
+  { id:"wp-cancelled-navigation", suite:"sessions", path:"tests/e2e/remote/surface.mjs",
+    defect:"A cancelled navigation is incorrectly reported as a load failure.",
+    test:"navigation failures retain only numeric",
+    from:"row.kind!==7) return",
+    to:"(row.kind!==7 && row.kind!==8)) return" },
+  { id:"wp-unfiltered-reason", suite:"sessions", path:"tests/e2e/remote/surface.mjs",
+    defect:"A nonnumeric diagnostic field from a failed navigation enters the report.",
+    test:"navigation failures retain only numeric",
+    from:"const id = value=>Number.isSafeInteger(value) && value>=0 ? value : '?'",
+    to:"const id = value=>value ?? '?'" },
   { id:"wp-old-action", suite:"sessions", path:"tests/e2e/wordpress/verify.mjs",
     defect:"A tap from the previous interaction can authorize the current response.",
     test:"session actions need one",

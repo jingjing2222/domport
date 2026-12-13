@@ -38,6 +38,7 @@ for (const c of active) {
       'tests/conformance/inventory.mjs',
       'tests/e2e/full/receipts.mjs',
       'tests/e2e/full/remote.mjs',
+      'tests/e2e/remote/surface.mjs',
       'tests/e2e/wordpress/verify.mjs','tests/e2e/wordpress/diagnostics.mjs',
       'tests/performance/ios/instruments.mjs',
       'tests/performance/ios/scenes/verify.mjs',
