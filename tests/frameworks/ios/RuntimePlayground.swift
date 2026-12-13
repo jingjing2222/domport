@@ -112,7 +112,7 @@ final class RuntimePlaygroundController: UIViewController {
         if report == nil {
             note.autocapitalizationType = .none
             note.autocorrectionType = .no
-            note.addTarget(self, action: #selector(typed(_:)), for: .editingChanged)
+            note.addTarget(self, action: #selector(typed(_:)), for: [.editingDidBegin, .editingChanged])
         }
         let label = report.map { "count\(($0["clicks"] as! [Row]).count)" } ?? "server"
         records.append(["phase": label, "snapshot": snapshot, "revision": host.revision,
@@ -121,10 +121,19 @@ final class RuntimePlaygroundController: UIViewController {
     }
 
     @objc private func typed(_ editor: UITextField) {
-        guard !released, let value = editor.text, value == "preserved" else { return }
+        guard !released else { return }
         guard editor.isFirstResponder else { return fail("Lost editor focus") }
-        released = true
+        let value = editor.text ?? ""
+        let expected = "preserved"
+        // Require the actual focused editor to acknowledge each keystroke
+        // before XCTest issues another one. Do not synthesize or retry text.
+        let index = events.lazy.filter { $0["event"] as? String == "prefix" }.count
+        guard value.count == index, expected.hasPrefix(value) else { return fail("Unexpected edit at \(index)") }
+        events.append(["event": "prefix", "editor": value, "focused": editor.isFirstResponder])
         do {
+            try save("typing\(index)")
+            guard value == expected else { return }
+            released = true
             events.append(["event": "typed", "editor": value, "focused": editor.isFirstResponder])
             try runtime.inspectFramework(generation: host.generation, editor: value)
         } catch { fail("\(error)") }
