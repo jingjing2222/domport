@@ -38,6 +38,7 @@ internal class ScrollCoordinator(
     private var startY = 0f
     private var lastX = 0f
     private var lastY = 0f
+    private val dragDistance = DragDistance()
     private var lastTime = 0L
     private var target = 0L
     private var active = 0L
@@ -182,7 +183,17 @@ internal class ScrollCoordinator(
         publish(active, phase)
     }
 
+    private fun drag(dx: Float, dy: Float) {
+        val view = scrolls[active] ?: return
+        val row = plan?.rows?.get(active) ?: return
+        val horizontal = axis == 0
+        val position = if (horizontal) view.scrollX else view.scrollY
+        val next = dragDistance.advance(position, if (horizontal) dx else dy, row.limit(axis, density))
+        move(if (horizontal) next else view.scrollX, if (horizontal) view.scrollY else next, "drag")
+    }
+
     private fun stop(notify: Boolean) {
+        dragDistance.reset()
         host.removeCallbacks(this)
         scroller.forceFinished(true)
         if (notify && active != 0L) publish(active, "end")
@@ -197,7 +208,7 @@ internal class ScrollCoordinator(
         val deltaY = lastY - event.y
         // A final event can carry displacement that was never represented
         // by a MOVE. Consume it before choosing the native fling velocity.
-        move(view.scrollX + deltaX.roundToInt(), view.scrollY + deltaY.roundToInt(), "drag")
+        drag(deltaX, deltaY)
         val bound = configuration.scaledMaximumFlingVelocity.toFloat()
         tracker.computeCurrentVelocity(1000, bound)
         var speed = if (axis == 0) -tracker.getXVelocity(primary) else -tracker.getYVelocity(primary)
@@ -387,12 +398,14 @@ internal class ScrollCoordinator(
                             finally { cancellation.recycle() }
                         }
                     }
-                    if (intercept) scrolls[active]?.let {
-                        move(it.scrollX + (lastX - x).roundToInt(), it.scrollY + (lastY - y).roundToInt(), "drag")
+                    if (intercept) {
+                        // The first accepted motion includes the distance
+                        // accumulated before the recognizer crossed slop.
+                        drag(lastX - x, lastY - y)
+                        lastX = x
+                        lastY = y
+                        lastTime = event.eventTime
                     }
-                    lastX = x
-                    lastY = y
-                    lastTime = event.eventTime
                 }
                 if (!intercept) for (i in 0 until event.pointerCount) pointer(event, i, 2)
             }
