@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync,rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { cells, plan, hosts } from './plan.mjs'
 import { checkTrace, comparison, frameStats, nearestRank, timing, verifyCell } from './verify.mjs'
 import { focused, launcherFocused, pss, webChildren, readMemory } from './android/control.mjs'
@@ -82,6 +86,36 @@ test('the WebView PSS collector requires a renderer bound to the exact host',()=
   assert.throws(()=>webChildren(header,'arbitrary',431))
 })
 
+test('the PSS channel checks only the admitted process and rejects PID reuse on either side',async()=>{
+  const app='dev.domport.startup.r0123456789abcdef'
+  let script
+  await readMemory(value=>{
+    script=value
+    return 'TOTAL PSS: 15\n__DOMPORT_MEMORY_BOUNDARY__\nACTIVITY MANAGER SERVICES\n'
+  },app,431,'native','settled',false)
+  assert(!script.includes('pidof '),'A full process scan in each sample can exceed the PSS window')
+  assert.equal(script.split('/proc/431/cmdline').length,3)
+  const dir=mkdtempSync(join(tmpdir(),'domport-memory-'))
+  try {
+    // Run the generated checks with a local NUL-terminated process name.
+    const measure=(initial,final)=>{
+      const program=[
+        'printf "%s\\0ignored\\0" "$1" > name',
+        'dumpsys() { if [ "$1" = activity ]; then printf "%s\\0" "$NEXT" > name; fi; }',
+        script.replaceAll('/proc/431/cmdline','name')
+      ].join('\n')
+      return spawnSync('bash',['-c',program,'reader',initial],
+        {cwd:dir,env:{PATH:process.env.PATH,NEXT:final},encoding:'utf8'})
+    }
+    assert.equal(measure(app,app).status,0)
+    const stale=measure(app+'.other',app)
+    assert.equal(stale.status,11)
+    assert.equal(stale.stdout,'')
+    assert.equal(measure(app,app+':renderer').status,11)
+    assert.equal(measure('',app).status,11)
+  } finally {rmSync(dir,{recursive:true,force:true})}
+})
+
 test('PSS snapshots bind both ends of every batch and reject changed renderers',async()=>{
   const app='dev.domport.startup.r0123456789abcdef'
   const services='ACTIVITY MANAGER SERVICES (dumpsys activity services)\n'
@@ -91,8 +125,8 @@ test('PSS snapshots bind both ends of every batch and reject changed renderers',
   const samples=(...reports)=>script=>{
     const commands=script.split('\n')
     assert.equal(commands[0],commands.at(-1))
-    assert(commands[0].includes('pidof '+app))
-    assert(commands[0].includes('= "431"'))
+    assert(commands[0].includes('/proc/431/cmdline'))
+    assert(commands[0].includes('= "'+app+'"'))
     const [ids,children]=reports.shift()
     assert.deepEqual(commands.filter(c=>c.startsWith('dumpsys meminfo ')),
       ids.map(id=>'dumpsys meminfo --local '+id+' || exit 12'))
