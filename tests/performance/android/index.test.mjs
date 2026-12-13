@@ -222,6 +222,11 @@ function receipt(){
 
 test('Android callback diagnostics distinguish switching from nearby and steady intervals',()=>{
   const start=9007199254740993n
+  // A 120 Hz callback can arrive just before half of the previous 60 Hz
+  // period. It represents one callback at the requested rate.
+  const change=cadenceSummary({input:String(start),periods:['8333333'],expectedPeriods:['16666667'],
+    cadence:{hz:120,frames:[String(start),String(start+8333333n)],modes:[3,1],modeMilliHz:[60000,120000]}})
+  assert.deepEqual(change.outside,{transition:0,adjacent:0,stable:0})
   const cases=[
     // name, callback periods, expected periods, modes, nominal rates,
     // changes (expected/mode/rate), outliers (at/adjacent/stable), duplicates
