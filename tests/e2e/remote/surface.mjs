@@ -63,7 +63,8 @@ export async function open(device,site,scripting,record = () => {}) {
         if (config.reveal) {
           const node = page.nodes[config.reveal]
           assert(Number.isSafeInteger(node?.id) && node.id>0)
-          if (revealed && (page.generation !== revealed.generation || node.id !== revealed.node)) {
+          const origin = revealed ?? config.origin
+          if (origin && (page.generation !== origin.generation || node.id !== origin.node)) {
             await delay(80)
             continue
           }
@@ -77,6 +78,7 @@ export async function open(device,site,scripting,record = () => {}) {
         }
         const frame = {label,timeNs:reply.timestamp,created:reply.created,host:reply.nativeClass,
           width:reply.width,height:reply.height,eventCount:events.length,page}
+        if (config.origin) frame.origin = config.origin
         if (!config.quiet) {
           frames.push(frame)
           await record(frame,events)
@@ -108,13 +110,14 @@ export async function open(device,site,scripting,record = () => {}) {
       [page?.ready,page?.revision,found.join(','),states.join(','),...failures,...failedResources,...geometry].join(' '))
   }
   let editedGeneration
-  async function target(selector,inspect) {
+  async function target(selector,inspect,watch=[]) {
+    const selectors = [selector,...watch]
     const present = page => !!page.nodes[selector]?.native?.attached
-    let page = await read('locate '+selector,[selector],present,{present:false,quiet:true})
+    let page = await read('locate '+selector,selectors,present,{present:false,quiet:true})
     let node = page.nodes[selector]
     if (!node.native.visible || (editedGeneration !== undefined && node.native.clipped)) {
       await command('reveal',{generation:page.generation,node:node.id})
-      page = await read('reveal '+selector,[selector],p => present(p) && p.nodes[selector].native.visible,
+      page = await read('reveal '+selector,selectors,p => present(p) && p.nodes[selector].native.visible,
         {timeout:4500,present:false,quiet:true})
       node = page.nodes[selector]
     }
@@ -124,7 +127,7 @@ export async function open(device,site,scripting,record = () => {}) {
       // Sample before sending a single physical tap. Never replay an input.
       const generation = editedGeneration, id = node.id
       let previous
-      page = await read('settle '+selector,[selector],p=>{
+      page = await read('settle '+selector,selectors,p=>{
         const v = p.nodes[selector]?.native
         if (p.generation!==generation || p.nodes[selector]?.id!==id ||
             !v?.ready || !v.attached || !v.visible || v.w<=0 || v.h<=0) {
@@ -146,8 +149,9 @@ export async function open(device,site,scripting,record = () => {}) {
     }
     return {generation:page.generation,node:node.id,...node.native}
   }
-  async function tap(selector,inspect) {
-    const item = await target(selector,inspect)
+  async function tap(selector,inspect,{watch,before}={}) {
+    const item = await target(selector,inspect,watch)
+    before?.(snapshot)
     if (platform === 'android') await device.tap(item.cx,item.cy)
     else await command('activate',{generation:item.generation,node:item.node})
     return item
