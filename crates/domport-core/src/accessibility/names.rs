@@ -32,6 +32,7 @@ pub(super) fn normalize(value: &str) -> String {
 #[derive(Default)]
 pub(super) struct Names {
     pub hidden: HashSet<NodeId>,
+    pub invisible: HashSet<NodeId>,
     by_id: HashMap<String, NodeId>,
     labels: HashMap<NodeId, Vec<NodeId>>,
 }
@@ -79,6 +80,12 @@ impl Names {
                 tag(node),
                 "script" | "style" | "template" | "input" | "textarea"
             ) {
+                continue;
+            }
+            // Visibility can be reset by descendants. Ignore the hidden
+            // node's own label and text while continuing into its children.
+            if !referenced && self.invisible.contains(&id) {
+                stack.extend(node.children.iter().rev().copied());
                 continue;
             }
             let text = match &node.kind {

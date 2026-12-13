@@ -143,24 +143,43 @@ export function checkNative(trace, fixture, observations) {
 
 /** Independently check the hierarchy exposed by the operating system. These
  * records are captured by XCTest / UI Automator outside the host process. */
-export function checkHierarchy(platform, name, phase, tree) {
+export function checkHierarchy(platform, name, phase, tree, nodes) {
   assert.doesNotMatch(tree, /(?:WK|UI)?WebView|android\.webkit/i, 'Embedded web view detected')
-  const count = phase === 'server' ? '0' : phase.slice(-1)
   if (phase === 'closed') {
-    assert.doesNotMatch(tree, /android\.widget\.EditText|identifier: 'note'/)
+    assert.doesNotMatch(tree, /android\.widget\.EditText|:id\/domport_\d+|identifier: 'domport\.node\.\d+'/)
     return
   }
+  const count = phase === 'server' ? '0' : phase.slice(-1)
   const heading = name.startsWith('react-') ? 'React DOM' : 'Vue'
+  const {action, note} = nodes
+  for (const {id} of [action, note]) assert(Number.isSafeInteger(id) && id > 0)
+  assert.notEqual(action.id, note.id)
   if (platform === 'ios') {
     assert(tree.includes("label: '" + heading + "'"))
-    assert(tree.includes("identifier: 'action', label: 'Count " + count + "'"))
     assert(tree.includes("label: 'Step " + count + "'"))
-    assert(tree.includes("identifier: 'note'"))
+    function control(role, id, label) {
+      const key = "identifier: 'domport.node." + id + "'"
+      const matches = tree.split('\n').filter(line => line.includes(key))
+      assert.equal(matches.length, 1, key)
+      assert(matches[0].includes(role + ',') && matches[0].includes("label: '" + label + "'"), matches[0])
+    }
+    control('Button', action.id, 'Count ' + count)
+    control('TextField', note.id, 'Note')
   } else {
     assert.equal(platform, 'android')
     assert(tree.includes('text="' + heading + '"'))
-    assert(tree.includes('text="COUNT ' + count + '"') || tree.includes('text="Count ' + count + '"'))
     assert(tree.includes('text="Step ' + count + '"'))
-    assert(tree.includes('class="android.widget.EditText"'))
+    // Check the UI Automator attributes on the same virtual view. The
+    // provider keeps the accessible name separate from editable text.
+    function control(role, id, label) {
+      const key = 'resource-id="dev.domport.frameworks:id/domport_' + id + '"'
+      const matches = (tree.match(/<node\b[^>]*>/g) ?? []).filter(row => row.includes(key))
+      assert.equal(matches.length, 1, key)
+      const [row] = matches
+      assert(row.includes('class="android.widget.' + role + '"') && row.includes('content-desc="' + label + '"'), row)
+      if (role === 'Button') assert(row.includes('clickable="true"'))
+    }
+    control('Button', action.id, 'Count ' + count)
+    control('EditText', note.id, 'Note')
   }
 }
