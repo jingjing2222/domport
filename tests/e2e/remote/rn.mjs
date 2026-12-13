@@ -28,6 +28,7 @@ function androidHost(project) {
     private lateinit var runtime: NativeRuntime
     private lateinit var remote: RemoteControl
     override fun attached(view: DomportView, layoutCount: () -> Int) {
+        if (::remote.isInitialized) remote.stop()
         remote = RemoteControl(view,runtime,"rn",layoutCount)
         remote.configure(JSONObject(File(view.context.filesDir,"start").readText()))
         remote.listen()

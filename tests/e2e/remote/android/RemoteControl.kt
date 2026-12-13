@@ -2,6 +2,8 @@ package dev.domport.example
 
 import android.content.Context
 import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.WindowInsets
 import android.view.View
@@ -13,6 +15,7 @@ import android.widget.TextView
 import dev.domport.*
 import java.io.File
 import java.net.URI
+import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -28,6 +31,19 @@ class RemoteControl(private val host: DomportView, private val runtime: NativeRu
     private var configured = false
     private var applied = 0
     private var sequence = 0L
+    private var session = ""
+    private var operation = ""
+    private val owner = UUID.randomUUID().toString()
+    private val main = Handler(Looper.getMainLooper())
+
+    private fun envelope(data: JSONObject) = data.put("session",session).put("op",operation)
+        .put("owner",owner).put("id",sequence)
+
+    private fun progress(stage: String) {
+        val tmp = File(dir,"progress.tmp")
+        tmp.writeText(envelope(JSONObject()).put("stage",stage).toString())
+        check(tmp.renameTo(File(dir,"progress")))
+    }
 
     private fun event(type: String, vararg fields: Pair<String,Any>) {
         val row = JSONObject().put("type",type).put("generation",host.generation)
@@ -77,13 +93,22 @@ class RemoteControl(private val host: DomportView, private val runtime: NativeRu
     private fun poll() {
         if (stopped) return
         if (!input.isFile) {
-            host.postDelayed({ poll() },20)
+            main.postDelayed({ poll() },20)
             return
         }
         try {
             val request = JSONObject(input.readText())
             check(input.delete())
+            val prior = sequence
             sequence = request.getLong("id")
+            operation = request.getString("op")
+            if (operation == "hello") {
+                check(session.isEmpty())
+                session = request.getString("session")
+            }
+            check(sequence > prior && request.getString("session") == session)
+            check(operation == "hello" || request.getString("owner") == owner)
+            progress("taken")
             command(request)
         } catch (e: Exception) { failure(e) }
     }
@@ -95,15 +120,17 @@ class RemoteControl(private val host: DomportView, private val runtime: NativeRu
     }
 
     private fun respond(reply: JSONObject = JSONObject()) {
-        reply.put("id",sequence).put("generation",host.generation).put("revision",host.revision)
+        if (stopped && operation != "dispose") return
+        envelope(reply).put("generation",host.generation).put("revision",host.revision)
             .put("kind",kind).put("events",rows).put("created",host.creationCount)
             .put("nativeClass",host.javaClass.name).put("width",host.width).put("height",host.height)
             .put("layoutPasses",layoutCount()).put("batches",applied)
             .put("timestamp",System.nanoTime().toString())
         val tmp = File(dir,"response.tmp")
+        progress("reply")
         tmp.writeText(reply.toString())
         check(tmp.renameTo(output))
-        host.post { poll() }
+        if (!stopped) main.post { poll() }
     }
 
     fun configure(request: JSONObject) {
@@ -140,8 +167,11 @@ class RemoteControl(private val host: DomportView, private val runtime: NativeRu
             "retry" -> host.retry()
             "cancel" -> host.cancel()
             "inspect" -> {
-                runtime.inspectRemote(request.getJSONObject("query").toString().encodeToByteArray()) { data ->
+                progress("queued")
+                runtime.inspectRemote(request.getJSONObject("query").toString().encodeToByteArray(), ::progress) { data ->
+                    if (stopped) return@inspectRemote
                     try {
+                        progress("main")
                         val reply = JSONObject()
                         if (data != null) {
                             val snapshot = JSONObject(data.decodeToString())
