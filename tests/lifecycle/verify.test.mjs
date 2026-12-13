@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { verifyLifecycle } from './verify.mjs'
+import { verifyIOSTaps, verifyLifecycle } from './verify.mjs'
 
 // Deliberately independent of the phase list and time checks in the verifier.
 // A queued back/forward operation produces a second presentation on Android.
@@ -89,4 +89,32 @@ test('rejects a missing or premature return request and mistimed load blockers',
   reject((_, log) => { log[13].ms = log[10].ms })
   reject((_, log) => { log.push({ name: 'error timeout', ms: 2200 }) })
   reject((_, log) => { log.push({ name: 'request /bounce', ms: 2200 }) }, 'ios')
+})
+
+test('pairs all four UIKit hits with document deliveries and presented phases', () => {
+  const { frames } = fixture('ios')
+  const input = frames.slice(0, -1).flatMap(({ phase, generation, revision }, i) => {
+    const tap = { surface: 7, view: 5, generation, revision, ns: String(1100 + i * 500), x: 30, y: 40 }
+    return [{ ...tap, phase, stage: 'recognized', hit: true, inside: true }, { ...tap, stage: 'delivered' }]
+  })
+  verifyIOSTaps(frames, input)
+  function rejectTap(change) {
+    const copy = structuredClone(input)
+    change(copy)
+    assert.throws(() => verifyIOSTaps(frames, copy), { code: 'ERR_ASSERTION' })
+  }
+  rejectTap(rows => rows.pop())
+  rejectTap(rows => rows.push(...input.slice(-2)))
+  rejectTap(rows => { rows[1].stage = 'stale' })
+  rejectTap(rows => { rows[3].view = 6 })
+  rejectTap(rows => { rows[5].ns = '2101' })
+  rejectTap(rows => { rows[0].phase = 'Ready' })
+  rejectTap(rows => { rows[0].stage = 'delivered' })
+  rejectTap(rows => { rows[2].inside = false })
+  rejectTap(rows => { rows[2].hit = false })
+  for (const [key, value] of Object.entries({
+    generation: 2, revision: 2, surface: 8, ns: '1100', view: 1, x: NaN, y: null
+  })) rejectTap(rows => { rows[2][key] = rows[3][key] = value })
+  rejectTap(rows => { rows[0].revision = rows[1].revision = 3 })
+  rejectTap(rows => { rows[0].ns = rows[1].ns = '995' })
 })
