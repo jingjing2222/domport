@@ -39,6 +39,7 @@ impl From<PortError> for Failure {
 }
 
 pub struct Response {
+    pub(crate) frame: Option<Box<crate::network::FrameSource>>,
     pub url: String,
     pub status: u16,
     pub headers: Headers,
@@ -304,6 +305,7 @@ impl Fetches {
             },
         };
         let response = Response {
+            frame: None,
             url,
             status: 200,
             headers: vec![("content-type".into(), mime)],
@@ -502,6 +504,15 @@ impl Fetches {
         id: RequestId,
         part: ResponsePart,
     ) -> PortResult<()> {
+        self.deliver(document, id, part, None)
+    }
+    pub(super) fn deliver(
+        &mut self,
+        document: DocumentId,
+        id: RequestId,
+        part: ResponsePart,
+        frame: Option<Box<crate::network::FrameSource>>,
+    ) -> PortResult<()> {
         self.policy.require_live()?;
         if document != self.policy.id() {
             return Err(PortError::Stale);
@@ -516,6 +527,7 @@ impl Fetches {
             } if data.body.is_none() => match network_url(&final_url) {
                 Ok(url) => {
                     data.body = Some(Response {
+                        frame,
                         url: url.to_string(),
                         status,
                         headers,

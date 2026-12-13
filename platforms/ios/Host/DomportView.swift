@@ -134,6 +134,7 @@ import UIKit
         let views: [UInt64: UIView]
         let ids: [ObjectIdentifier: UInt64]
         let roots: [UIView]
+        let viewports: ScrollCoordinator.Parked?
         let created: Int
         let background: UIColor?
     }
@@ -191,9 +192,10 @@ import UIKit
         if park != 0 {
             for case let editor as EditorBox in views.values { editor.retirePresentation() }
             endEditing(true)
-            let roots = subviews.filter { ids[ObjectIdentifier($0)] != nil }
+            let viewports = scroll?.park()
+            let roots = subviews.filter { ids[ObjectIdentifier($0)] != nil || $0 === viewports?.root }
             parked = Parked(generation: generation, tree: tree, views: views, ids: ids, roots: roots,
-                            created: creationCount, background: backgroundColor)
+                            viewports: viewports, created: creationCount, background: backgroundColor)
             for root in roots { root.removeFromSuperview() }
             // Keep each subtree intact while detaching it from the live hit-test root.
             views = [:]
@@ -209,6 +211,7 @@ import UIKit
             creationCount = incoming.created
             backgroundColor = incoming.background
             for root in incoming.roots { addSubview(root) }
+            if let saved = incoming.viewports { scroll?.restore(saved) }
         }
         if previous != 0 { extensions?.close(generation: previous) }
     }
@@ -247,6 +250,8 @@ import UIKit
         onFirstContentPresented = nil
         onError = nil
     }
+
+    func isMounted(_ view: UIView) -> Bool { ids[ObjectIdentifier(view)] != nil }
 
     public func mountedView(id: UInt64) -> UIView? {
         if isDisposed || generation == 0 { return nil }

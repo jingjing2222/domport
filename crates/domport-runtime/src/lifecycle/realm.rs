@@ -135,6 +135,12 @@ impl ScriptPolicy for Realm {
     fn scripting(&self) -> bool {
         self.scripting
     }
+    fn startup_script(&self, source: Option<&url::Url>) -> bool {
+        self.client
+            .installed
+            .as_ref()
+            .is_some_and(|binding| binding.startup_script(self.policy.id(), source))
+    }
     fn check_inline(&self, script: InlineScript<'_>) -> PortResult<()> {
         if script.document != self.policy.id() || !self.scripting {
             return Err(PortError::Denied);

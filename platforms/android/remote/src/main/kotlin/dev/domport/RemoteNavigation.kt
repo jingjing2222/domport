@@ -11,7 +11,7 @@ data class DomportNavigation(
 ) {
     enum class Kind(val wire: Int) {
         START(1), COMMIT(2), FRAGMENT(3), COMPLETE(4), NO_CONTENT(5),
-        DOWNLOAD(6), FAILED(7), CANCELLED(8)
+        DOWNLOAD(6), FAILED(7), CANCELLED(8), DOWNLOADING(9)
     }
 }
 
@@ -32,6 +32,7 @@ internal class RemoteNavigation(
     private val continuation = Runnable { step() }
     private var activeRequest: Long? = null
     private var configured: Boolean? = null
+    private var fromApp = false
 
     fun configure(directory: String, account: String, testRootPEM: ByteArray?, scripting: Boolean) {
         val payload = JSONObject().apply {
@@ -46,8 +47,11 @@ internal class RemoteNavigation(
     }
 
     fun navigate(request: HostRequest, defaultDirectory: () -> String) {
-        if (configured == null) configure(defaultDirectory(), "default", null, true)
-        if (configured != true) return
+        // Admission can fail. Keep the active app cancellable without
+        // granting any explicit URL the app's private profile.
+        val needsProfile = request is HostRequest.Navigate || !fromApp
+        if (configured == null && needsProfile) configure(defaultDirectory(), "default", null, true)
+        if (configured != true && needsProfile) return
         val op = when (request) {
             is HostRequest.Navigate -> 1
             HostRequest.Back -> 2
@@ -58,16 +62,25 @@ internal class RemoteNavigation(
         }
         val bytes = (request as? HostRequest.Navigate)?.url?.toASCIIString()?.encodeToByteArray()
         val status = RemoteNative.command(handle, op, bytes)
-        if (status == 0) step() else failure(status)
+        if (status == 0) {
+            if (request is HostRequest.Navigate) fromApp = false
+            step()
+        } else failure(status)
+    }
+
+    fun startedApp() {
+        fromApp = true
+        step()
     }
 
     fun pollAfterInput(): Boolean {
-        if (configured != true) return false
+        if (configured != true && !fromApp) return false
         step()
         return true
     }
 
     fun replaced() {
+        fromApp = false
         worker.removeCallbacks(continuation)
         activeRequest = null
     }
@@ -84,14 +97,15 @@ internal class RemoteNavigation(
             if (fields[3] != 0L) {
                 val kind = DomportNavigation.Kind.entries.firstOrNull { it.wire == fields[3].toInt() }
                     ?: run { failure(-9); return }
-                if (kind == DomportNavigation.Kind.START) activeRequest = fields[1]
+                val beginning = kind == DomportNavigation.Kind.START || kind == DomportNavigation.Kind.DOWNLOADING
+                if (beginning) activeRequest = fields[1]
                 // Same-document navigations have their own IDs. They neither
                 // replace nor complete the transport that committed this document.
                 val local = kind == DomportNavigation.Kind.FRAGMENT
                 if (local || activeRequest == null || activeRequest == fields[1]) {
                     receive(DomportNavigation(fields[1], fields[2], kind, fields[4].toInt(),
                         bytes?.decodeToString(throwOnInvalidSequence = true).orEmpty(), fields[7], fields[8]))
-                    if (!local && kind != DomportNavigation.Kind.START && kind != DomportNavigation.Kind.COMMIT) {
+                    if (!local && !beginning && kind != DomportNavigation.Kind.COMMIT) {
                         activeRequest = null
                     }
                 }

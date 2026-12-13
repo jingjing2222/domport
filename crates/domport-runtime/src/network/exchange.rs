@@ -130,6 +130,7 @@ impl Hop {
 }
 
 pub(super) struct Exchange {
+    pub(super) frame: Option<Box<super::FrameSource>>,
     variant: Option<Rc<Variant>>,
     r: Resource,
     opts: Options,
@@ -229,6 +230,7 @@ impl Exchange {
             opts.referrer_policy = referrer_policy(&c.headers).unwrap_or_default().into()
         }
         let mut item = Self {
+            frame: None,
             variant: None,
             r,
             opts,
@@ -373,6 +375,25 @@ impl Exchange {
         }
     }
     fn send(&mut self, c: &Client) -> Result<(), String> {
+        // The selected origin, redirect policy and CSP have already been
+        // checked by begin. A redirect is a network decision, never a new
+        // way to borrow the entry's package authority.
+        if self.redirects == 0
+            && let Some((lease, file)) = c
+                .static_asset(&self.url, &self.r)
+                .map_err(|_| "unsigned or missing asset")?
+        {
+            if self.r.destination == "iframe" {
+                self.frame = Some(Box::new(super::FrameSource {
+                    parent: c.policy.id(),
+                    url: self.url.clone(),
+                    lease: lease.clone(),
+                }));
+            }
+            self.from_cache = true;
+            self.connection = Some(transport::local(lease, file).map_err(|_| "local read")?);
+            return Ok(());
+        }
         self.worker = c
             .intercept(&self.url, &self.r)
             .map_err(|_| "service worker")?;

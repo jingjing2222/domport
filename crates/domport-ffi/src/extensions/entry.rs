@@ -77,10 +77,13 @@ fn with_session<T>(
         if surface.generation() != Some(generation) {
             return Err(PortError::Stale);
         }
-        let session = SESSIONS
-            .try_with(|map| map.borrow().get(&handle).and_then(Weak::upgrade))
-            .map_err(|_| PortError::Closed)?
-            .ok_or(PortError::Stale)?;
+        let session = match surface.app_extensions() {
+            Some(session) => session,
+            None => SESSIONS
+                .try_with(|map| map.borrow().get(&handle).and_then(Weak::upgrade))
+                .map_err(|_| PortError::Closed)?
+                .ok_or(PortError::Stale)?,
+        };
         if session.identity() != surface.vm()?.identity() {
             return Err(PortError::Stale);
         }

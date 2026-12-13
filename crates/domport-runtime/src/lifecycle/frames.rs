@@ -89,10 +89,12 @@ impl Page {
                     .cloned(),
             );
         }
-        let client = self
-            .realm
-            .client
-            .fork(policy.clone(), &url, headers.clone())?;
+        let client = self.realm.client.fork_frame(
+            policy.clone(),
+            &url,
+            headers.clone(),
+            response.frame.as_deref(),
+        )?;
         let endpoint = Endpoint::new(
             policy.clone(),
             Some((node, Rc::downgrade(&self.realm.endpoint))),

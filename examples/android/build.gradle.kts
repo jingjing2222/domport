@@ -10,12 +10,14 @@ val urlProbe = providers.gradleProperty("domportURLProbe").orNull
 val frameworks = providers.gradleProperty("domportFrameworkFixtures").orNull
 val layoutProbe = providers.gradleProperty("domportLayoutProbe").isPresent
 val lifecycleProbe = providers.gradleProperty("domportLifecycleProbe").orNull
+val sourceProbe = providers.gradleProperty("domportSourceProbe").orNull
 android {
     namespace = "dev.domport.example"
     compileSdk = 36
     buildToolsVersion = "36.0.0"
     defaultConfig {
         applicationId = when {
+            sourceProbe != null -> "dev.domport.sourceprobe"
             urlProbe != null -> "dev.domport.urlprobe"
             frameworks != null -> "dev.domport.frameworks"
             accessibilityProbe -> "dev.domport.accessibilityprobe"
@@ -40,8 +42,14 @@ android {
         val runtimeSample = file("../../platforms/android/runtime/sample")
         val provisional = project.providers.gradleProperty("domportProvisional").isPresent
         require(listOf(provisional, lifecycleProbe != null, layoutProbe, scrollProbe, frameworks != null,
-            urlProbe != null, bridgeProbe, imeProbe, accessibilityProbe).count { it } <= 1)
+            urlProbe != null, bridgeProbe, imeProbe, accessibilityProbe, sourceProbe != null).count { it } <= 1)
         when {
+            sourceProbe != null -> {
+                require(!provisional && !layoutProbe && !bridgeProbe && urlProbe == null && lifecycleProbe == null)
+                require(project.hasProperty("domportRemoteTestCA") && file(sourceProbe).resolve("entry.json").isFile)
+                assets.srcDir(sourceProbe)
+                java.srcDir("../../tests/ota/source/hosts/android")
+            }
             urlProbe != null -> {
                 require(frameworks == null && lifecycleProbe == null && !layoutProbe && !accessibilityProbe && !imeProbe && !scrollProbe && !provisional && !bridgeProbe && project.hasProperty("domportRemoteTestCA"))
                 require(file(urlProbe).resolve("navigation.json").isFile)

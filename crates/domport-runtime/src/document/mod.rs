@@ -109,6 +109,51 @@ impl Surface {
             self.remote.get_mut().on_dispose(callback)
         }
     }
+    pub fn register_app(&mut self, app: crate::sources::Application) -> PortResult<()> {
+        self.remote.get_mut().apps.register(app)
+    }
+    pub fn open_app(&mut self, id: &str) -> PortResult<RequestId> {
+        self.remote.get_mut().open_app(id)
+    }
+    pub fn app_extensions(&self) -> Option<Rc<crate::extensions::ExtensionSession>> {
+        self.remote.borrow().installed()?.extensions()
+    }
+    /// Bind provider lookup to the live signed lease and VM. A URL, an
+    /// in-flight app request or a previous registration cannot grant access.
+    pub fn app_extension_owner(&self, generation: Generation) -> PortResult<Option<String>> {
+        if self.generation() != Some(generation) {
+            return Err(PortError::Stale);
+        }
+        let Some(session) = self.app_extensions() else {
+            return Ok(None);
+        };
+        if session.identity() != self.vm()?.identity() {
+            return Err(PortError::Stale);
+        }
+        Ok(Some(self.app_lease().ok_or(PortError::Stale)?.app))
+    }
+    pub fn app_lease(&self) -> Option<ReleaseLease> {
+        self.remote
+            .borrow()
+            .installed()
+            .map(|b| b.package.lease.identity())
+    }
+    pub fn app_signal(
+        &self,
+        generation: Generation,
+        signal: LaunchSignal,
+        meaningful_body: bool,
+    ) -> PortResult<bool> {
+        if self.generation() != Some(generation) {
+            return Err(PortError::Stale);
+        }
+        let remote = self.remote.borrow();
+        let Some(binding) = remote.installed() else {
+            return Ok(false);
+        };
+        binding.signal(signal, meaningful_body)?;
+        Ok(true)
+    }
     pub fn configure_remote(&mut self, settings: Settings) -> PortResult<()> {
         self.remote.get_mut().configure(settings)
     }
@@ -332,6 +377,9 @@ impl Surface {
     }
 
     pub fn click(&self, tap: Tap) -> PortResult<bool> {
+        if self.remote.borrow().installed().is_some_and(|b| b.failed()) {
+            return Err(PortError::Stale);
+        }
         if let Some(page) = self.remote.borrow_mut().page_mut() {
             return page.click(tap);
         }
@@ -346,6 +394,9 @@ impl Surface {
     pub fn flush(&self) -> PortResult<Option<MountBatch>> {
         let Some(active) = &self.current else {
             let mut remote = self.remote.borrow_mut();
+            if remote.installed().is_some_and(|b| b.failed()) {
+                return Ok(None);
+            }
             let now = remote.now;
             return match remote.page_mut() {
                 Some(page) => page.render(now),
@@ -355,9 +406,18 @@ impl Surface {
         active.vm.with_document(DocumentPort::flush)
     }
     pub fn ack(&self, generation: Generation, revision: Revision, applied: bool) -> PortResult<()> {
-        if let Some(page) = self.remote.borrow_mut().page_mut() {
-            return page.ack(generation, revision, applied);
+        let mut remote = self.remote.borrow_mut();
+        if let Some(page) = remote.page_mut() {
+            page.ack(generation, revision, applied)?;
+            if applied
+                && let Some(binding) = remote.installed()
+                && !binding.failed()
+            {
+                binding.signal(LaunchSignal::Mounted(revision), false)?
+            }
+            return Ok(());
         }
+        drop(remote);
         self.vm()?
             .with_document(|doc| doc.ack(generation, revision, applied))
     }

@@ -13,8 +13,12 @@ fn main() {
     println!("cargo:rerun-if-changed={extensions}");
     let text = "src/text/domport_text.h";
     println!("cargo:rerun-if-changed={text}");
+    let recovery = "src/recovery/domport_recovery.h";
+    println!("cargo:rerun-if-changed={recovery}");
     let remote = "src/remote/domport_remote.h";
     println!("cargo:rerun-if-changed={remote}");
+    let sources = "src/sources/domport_sources.h";
+    println!("cargo:rerun-if-changed={sources}");
     let images = "src/images/domport_images.h";
     println!("cargo:rerun-if-changed={images}");
     bindgen::Builder::default()
@@ -24,7 +28,9 @@ fn main() {
         .header(accessibility)
         .header(pointer)
         .header(text)
+        .header(recovery)
         .header(remote)
+        .header(sources)
         .header(images)
         .clang_arg("-I../../contracts/include")
         .allowlist_type("Dp.*")

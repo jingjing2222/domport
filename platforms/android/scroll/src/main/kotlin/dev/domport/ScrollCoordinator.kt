@@ -45,6 +45,19 @@ internal class ScrollCoordinator(
     private var intercept = false
     private val contacts = mutableMapOf<Int, NativePointer>()
 
+    // Wrappers are not mounted DOM nodes. Retain them with their document,
+    // undoing temporary pin transforms before the new input plan runs.
+    fun park(): Map<Long, NativeViewport> {
+        beforeMount()
+        return scrolls.toMap()
+    }
+
+    fun restore(saved: Map<Long, NativeViewport>) {
+        check(scrolls.isEmpty())
+        scrolls.putAll(saved)
+        afterMount()
+    }
+
     fun clear() {
         host.removeCallbacks(this)
         scroller.forceFinished(true)
