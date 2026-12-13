@@ -3,7 +3,7 @@
 //! disposable, budgeted context with no DOM, I/O or evaluation entry point.
 use crate::{contract::*, scheduler::TurnBudget};
 use rquickjs::{
-    CatchResultExt, Context, Ctx, Error, Module, Result as JsResult, Runtime,
+    CatchResultExt, CaughtError, Context, Ctx, Error, Module, Result as JsResult, Runtime,
     loader::{ImportAttributes, Loader, Resolver},
     module::Declared,
 };
@@ -38,7 +38,9 @@ impl Loader for Empty {
         Module::declare(ctx.clone(), name, "")
     }
 }
-pub(super) fn dependencies(source: &str) -> PortResult<Vec<String>> {
+/// None denotes a JS syntax error. The byte fetch succeeded, so register
+/// the original text and let the owning realm report the real exception.
+pub(super) fn dependencies(source: &str) -> PortResult<Option<Vec<String>>> {
     if source.len() > 16 << 20 {
         return Err(PortError::Quota);
     }
@@ -51,13 +53,20 @@ pub(super) fn dependencies(source: &str) -> PortResult<Vec<String>> {
     let requests = Requests::default();
     runtime.set_loader(requests.clone(), Empty);
     let context = Context::full(&runtime).map_err(map_error)?;
-    context.with(|ctx| {
-        Module::declare(ctx.clone(), "entry", source)
-            .catch(&ctx)
-            .map(|_| ())
-            .map_err(|error| PortError::Exception(error.to_string()))
-    })?;
-    Ok(std::mem::take(&mut *requests.0.borrow_mut()))
+    context.with(
+        |ctx| match Module::declare(ctx.clone(), "entry", source).catch(&ctx) {
+            Ok(_) => Ok(Some(std::mem::take(&mut *requests.0.borrow_mut()))),
+            Err(CaughtError::Exception(error))
+                if matches!(
+                    error.as_object().get::<_, String>("name").as_deref(),
+                    Ok("SyntaxError")
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(PortError::Exception(error.to_string())),
+        },
+    )
 }
 
 #[test]
@@ -74,7 +83,8 @@ fn static_requests_come_from_compile_only_and_do_not_execute() {
         throw Error("never evaluate this");
     "#,
     )
+    .unwrap()
     .unwrap();
     assert_eq!(deps, ["leaf", "./second.mjs", "./third.mjs"]);
-    assert!(dependencies("import {broken").is_err());
+    assert!(dependencies("import {broken").unwrap().is_none());
 }

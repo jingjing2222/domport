@@ -25,7 +25,7 @@ fn closing_retained_dynamic_imports_releases_all_quickjs_tokens() -> PortResult<
 
 use crate::{
     resources::{Command, Notice},
-    web::ReadyState,
+    web::{ReadyState, WebTarget},
 };
 const DOC: DocumentId = DocumentId {
     surface: 101,
@@ -269,6 +269,7 @@ fn reference_fixture_combines_parser_dynamic_scripts_404_and_top_level_await() -
             "interactive",
             "A:interactive",
             "A-microtask",
+            "inline-module",
             "module:true",
             "B",
             "resumed",
@@ -288,7 +289,8 @@ fn reference_fixture_combines_parser_dynamic_scripts_404_and_top_level_await() -
             "load",
         ],
     );
-    assert_eq!(events.iter().filter(|s| s.as_str() == "natural").count(), 1);
+    check_order(&events, &["natural", "detached:present:false:true", "load"]);
+    check_order(&events, &["module:true", "external-load", "load"]);
     assert!(!events.iter().any(|s| s.starts_with("forbidden")));
     assert!(p.loaded && p.requests.is_empty());
     Ok(())
@@ -712,3 +714,145 @@ fn disabled_scripting_preserves_noscript_content_without_starting_fetches() -> P
 #[path = "http.rs"]
 mod http;
 use crate::resources::tests::server;
+
+#[test]
+fn later_parser_sheet_holds_the_entire_deferred_list() -> PortResult<()> {
+    let mut p = Page::parse(
+        "<script defer src=a.js></script><script type=module>mark('M')</script><link rel=stylesheet href=held.css>",
+    )?;
+    p.respond("a.js", "mark('A')")?;
+    let early = p.events()?;
+    p.respond("held.css", "body{background:#fff}")?;
+    assert_eq!(p.events()?, ["A", "M", "DCL", "load"]);
+    assert!(
+        early.is_empty(),
+        "Defer ran before later held CSS {early:?}"
+    );
+    Ok(())
+}
+#[test]
+fn pending_external_keeps_detached_script_identity_and_handlers() -> PortResult<()> {
+    let mut p = Page::parse(
+        r#"<body><script>(()=>{const el=document.createElement('script')
+        el.src='late.js'; el.saved='yes'
+        el.onload=function(){mark('loaded:'+this.saved)}
+        document.body.appendChild(el); el.remove()})()</script>"#,
+    )?;
+    p.vm.collect_garbage()?;
+    p.vm.collect_garbage()?;
+    p.vm.execute("void 0")?;
+    p.respond("late.js", "mark('ran:'+document.currentScript.saved)")?;
+    assert_eq!(p.events()?, ["DCL", "ran:yes", "loaded:yes", "load"]);
+    Ok(())
+}
+#[test]
+fn external_module_syntax_is_an_exception_not_a_fetch_failure() -> PortResult<()> {
+    let mut p = Page::parse(
+        r#"<script>
+       addEventListener('error',e=>{if(e.target===window)mark('exception')})
+       document.addEventListener('error',e=>mark('error:'+e.target.id),true)
+       document.addEventListener('load',e=>{if(e.target.id==='broken')mark('module-load')},true)
+       </script><script id=broken type=module src=broken.mjs></script>"#,
+    )?;
+    p.respond("broken.mjs", "export const = 1")?;
+    let events = p.events()?;
+    assert!(
+        events == ["exception", "module-load", "DCL", "load"],
+        "module error {events:?}"
+    );
+    Ok(())
+}
+#[test]
+fn classic_initiated_dynamic_import_inherits_credentials() -> PortResult<()> {
+    let mut p = Page::parse(r#"<script crossorigin=use-credentials src="parent.js"></script>"#)?;
+    p.respond("parent.js", "import('./child.mjs')")?;
+    let received = &p.requests[&Page::url("child.mjs")].1;
+    assert_eq!(received.credentials, "include");
+    Ok(())
+}
+
+#[test]
+fn inline_module_with_or_without_dependencies_has_no_element_load() -> PortResult<()> {
+    let mut p = Page::parse(
+        r#"<script>
+      document.addEventListener('load',e=>{ if(e.target.id)mark(e.target.id) },true)
+    </script><script id=a type=module>mark('a ran')</script>
+    <script id=b type=module>import './child.mjs';mark('b ran')</script>"#,
+    )?;
+    p.respond("child.mjs", "mark('dependency')")?;
+    assert_eq!(p.events()?, ["a ran", "dependency", "b ran", "DCL", "load"]);
+    Ok(())
+}
+
+#[test]
+fn removed_external_module_keeps_its_wrapper_until_success_or_error() -> PortResult<()> {
+    for success in [true, false] {
+        let mut p = Page::parse(
+            r#"<body><script>(() => {
+          let s = document.createElement('script')
+          s.type='module'; s.src='gone.mjs'; s.token='original'
+          globalThis.weak=new WeakRef(s)
+          s.onload = s.onerror = function(e) {
+            mark([e.type,this===e.target,this.token,this.isConnected,this===weak.deref()].join(':'))
+          }
+          document.body.appendChild(s)
+          s.remove()
+          s=null
+        })()</script>"#,
+        )?;
+        for _ in 0..2 {
+            p.vm.execute("void 0")?;
+            p.vm.collect_garbage()?;
+        }
+        if success {
+            p.respond("gone.mjs", "mark('module')")?;
+            assert_eq!(
+                p.events()?,
+                ["DCL", "module", "load:true:original:false:true", "load"]
+            );
+        } else {
+            p.deliver("gone.mjs", "gone.mjs", 404, vec![], "")?;
+            p.drive()?;
+            assert_eq!(
+                p.events()?,
+                ["DCL", "error:true:original:false:true", "load"]
+            );
+        }
+        for _ in 0..3 {
+            p.vm.execute("void 0")?;
+            p.vm.collect_garbage()?;
+        }
+        assert!(p.vm.eval::<bool>("weak.deref()===undefined")?);
+    }
+    Ok(())
+}
+
+#[test]
+fn classic_credentials_stay_with_the_referrer_across_later_callbacks() -> PortResult<()> {
+    let mut p = Page::parse(
+        r#"<script crossorigin=use-credentials>
+          globalThis.withCreds=()=>import('./with.mjs')
+        </script><script>
+          globalThis.withoutCreds=()=>import('./without.mjs')
+        </script>"#,
+    )?;
+    p.vm.execute("withoutCreds(); withCreds()")?;
+    p.drive()?;
+    for (name, mode) in [("without.mjs", "same-origin"), ("with.mjs", "include")] {
+        assert_eq!(p.requests[&Page::url(name)].1.credentials, mode);
+        p.respond(name, "export default 1")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn syntax_error_rejects_dynamic_import_in_the_owning_realm() -> PortResult<()> {
+    let mut p = Page::parse(
+        r#"<script>
+        import('./bad.mjs').catch(error=>mark(error.name))
+    </script>"#,
+    )?;
+    p.respond("bad.mjs", "export const = 1")?;
+    assert_eq!(p.events()?, ["DCL", "load", "SyntaxError"]);
+    Ok(())
+}
