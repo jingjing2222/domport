@@ -522,3 +522,46 @@ test('Android waits for the same post-edit window and control coordinates before
   assert.deepEqual(calls,[[70,310,0]])
   await host.close()
 })
+
+test('one reveal preserves the original target and deadline before a tap',async t=>{
+  let now=0
+  t.mock.method(performance,'now',()=>now)
+  for (const change of ['none','generation','node','revision','late','hidden','detached']) {
+    const calls=[]
+    const device={platform:'android',kind:'rn',start:async()=>({kind:'rn'}),
+      tap:async(x,y)=>calls.push([x,y]),
+      command:async(op,data)=>{
+        if (op==='dispose') return
+        if (op==='reveal') {
+          assert.deepEqual(data,{generation:3,node:8})
+          calls.push(op)
+          if(change==='late') now+=4500
+          return
+        }
+        assert.equal(op,'inspect')
+        const revealed=calls.length>0
+        if (revealed && (change==='hidden'||change==='detached')) now+=3000
+        const visible=revealed && change!=='hidden'
+        const generation=visible&&change==='generation'?4:3
+        const revision=!visible?7:change==='revision'?6:8
+        const id=visible&&change==='node'?9:8
+        const native={attached:!revealed || change!=='detached',visible,x:15,y:visible?220:2500,w:80,h:32,cx:55,cy:236}
+        const page={generation,revision,complete:true,address:{path:'/'},viewCount:2,webViews:0,
+          policy:{realm:'Web',installed:false,grants:0,dispatched:0},
+          nodes:{'#end':{id,native}}}
+        return {events:[],page,generation,revision}
+      }}
+    const host=await open(device,{url:'https://example.test/'},true)
+    try {
+      const action=host.tap('#end')
+      if(change==='none'){
+        await action
+        assert.deepEqual(calls,['reveal',[55,236]])
+      }else{
+        const timeout=['late','hidden','detached'].includes(change)
+        await assert.rejects(action,timeout?/Timed out on reveal/:/Stale reveal/)
+        assert.deepEqual(calls,['reveal'])
+      }
+    } finally { await host.close() }
+  }
+})
