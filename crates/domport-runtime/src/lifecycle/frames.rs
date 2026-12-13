@@ -149,7 +149,7 @@ impl Page {
                 child.provisional = None;
                 return Ok(());
             }
-            if !crate::remote::displayable(&response.headers)
+            if crate::remote::attachment(&response.headers)
                 || !response.mime().eq_ignore_ascii_case("text/html")
             {
                 return Err(PortError::Unsupported);
