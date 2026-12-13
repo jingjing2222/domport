@@ -9,11 +9,53 @@ import DomportTextCore
 public enum DomportText {
     public enum Failure: Error { case malformed, oversized, unavailable }
 
+    struct Family {
+        let name: String
+        let quoted: Bool
+        var generic: Bool {
+            !quoted && ["system-ui", "sans-serif", "serif", "monospace"].contains(name.lowercased())
+        }
+    }
+
+    // CSS escapes have already been normalized by the document engine.
+    // A comma in a quoted family is part of the name.
+    static func families(_ list: String) -> [Family] {
+        var names = [Family]()
+        var token = ""
+        var quote: Character?
+        var quoted = false
+        var escaped = false
+        func emit() {
+            let name = token.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty { names.append(Family(name: name, quoted: quoted)) }
+            token = ""
+            quoted = false
+        }
+        for ch in list {
+            if escaped { token.append(ch); escaped = false }
+            else if ch == "\\" { escaped = true }
+            else if let end = quote {
+                if ch == end { quote = nil } else { token.append(ch) }
+            } else if ch == "\"" || ch == "'" { quote = ch; quoted = true }
+            else if ch == "," { emit() }
+            else { token.append(ch) }
+        }
+        guard quote == nil, !escaped else { return [] }
+        emit()
+        return names
+    }
+
+    static func registeredFont(family: String, size: CGFloat, scope: UInt32) throws -> CTFont? {
+        guard let last = families(family).last, !last.generic,
+              DomportWebFonts.font(scope: scope, family: last.name, size: size) != nil else { return nil }
+        return try resolvedFont(family: family, size: size, locale: "", scope: scope)
+    }
+
     static func resolvedFont(family: String, size: CGFloat, locale: String, scope: UInt32) throws -> CTFont {
-        for candidate in family.split(separator: ",") {
-            let name = candidate.trimmingCharacters(in: CharacterSet(charactersIn: " \"'\t"))
-            if let web = DomportWebFonts.font(scope: scope, family: name, size: size) { return web }
-            switch name.lowercased() {
+        for candidate in families(family) {
+            let name = candidate.name
+            if !candidate.generic, let web = DomportWebFonts.font(scope: scope, family: name, size: size) { return web }
+            switch candidate.generic ? name.lowercased() : "" {
             case "system-ui", "sans-serif":
                 if let font = CTFontCreateUIFontForLanguage(.system, size, locale as CFString) { return font }
             case "serif": return CTFontCreateWithName("Times New Roman" as CFString, size, nil)
