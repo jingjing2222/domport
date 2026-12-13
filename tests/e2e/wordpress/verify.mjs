@@ -72,6 +72,38 @@ export function visibleHomeLink(page) {
   return view?.attached === true && view.visible === true && view.w>0 && view.h>0
 }
 
+// A subscriber page stays on screen just after the server expires its
+// session. Even then the next tap must show the guest response.
+export function verifyResponse(previous,frame,events) {
+  const {label,page,eventCount} = frame
+  const start = previous.eventCount
+  assert(labels[1].includes(label) && /-(rest|ajax)$/.test(label))
+  assert(Number.isSafeInteger(start) && start>=0)
+  assert(Number.isSafeInteger(eventCount) && eventCount>start && eventCount<=events.length)
+  for (const value of [page.surface,page.generation,page.revision,previous.page.revision]) {
+    assert(Number.isSafeInteger(value) && value>0)
+  }
+  assert.equal(page.surface,previous.page.surface)
+  assert.equal(page.generation,previous.page.generation)
+  assert(page.revision>previous.page.revision,'No new session result was mounted')
+  const key = label.endsWith('-rest') ? '#rest' : '#ajax'
+  const control = page.nodes[key]
+  const answer = page.nodes[key+'-result']
+  for (const view of [control?.native,answer?.native]) {
+    assert(view?.attached===true && view.visible===true && view.w>0 && view.h>0,
+      'Expected a visible button and answer at '+label)
+  }
+  const actions = events.slice(start,eventCount).filter(e=>e.type==='activate' || e.type==='tap')
+  assert.equal(actions.length,1,'Expected one native session action at '+label)
+  assert.equal(actions[0].generation,page.generation)
+  assert(Number.isSafeInteger(control.id) && control.id>0)
+  assert.equal(actions[0].id,control.id)
+  const member = label.startsWith('member-')
+  const expired = label.startsWith('expired-')
+  assert.equal(page.nodes['#reader'].text,member || expired ? 'Subscriber' : 'Visitor')
+  assert.equal(answer.text,member ? 'Subscriber notes' : 'Sign in required')
+}
+
 export function verifyWalk(observation,site,scripting) {
   const {frames,events} = observation
   assert.deepEqual(frames.map(f => f.label),labels[Number(scripting)])
@@ -106,6 +138,9 @@ export function verifyWalk(observation,site,scripting) {
   }
   for (const queue of ['Async','Blocking','Deferred']) {
     assert(scripts.some(e => e.queue===queue && e.event==='Finished'),'Missing '+queue)
+  }
+  for (const [index,frame] of frames.entries()) {
+    if (/-(rest|ajax)$/.test(frame.label)) verifyResponse(frames[index-1],frame,events)
   }
   const count = frames.slice(0,4)
   assert.deepEqual(count.map(f=>f.page.nodes['#steps'].text),['0','1','2','3'])

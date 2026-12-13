@@ -63,10 +63,19 @@ export function journal({out,sha},site,device,scripting) {
       assert(['live','replay'].includes(mode))
       phase = mode
       write({event:'opening',mode})
-      return (label,{width,height,page,eventCount,events})=>{
+      return (label,{width,height,page,eventCount,events},pending)=>{
         assert(label==='inspect' || labels[Number(scripting)].includes(label))
         const nodes = page?.nodes
-        write({event:label,mode,ns:process.hrtime.bigint().toString(),
+        let probe
+        if (pending!==undefined) {
+          assert(label==='inspect' && scripting && labels[1].includes(pending) && /-(rest|ajax)$/.test(pending))
+          const key = pending.endsWith('-rest') ? '#rest' : '#ajax'
+          const button = nodes?.[key]
+          probe = {pending,control:rect(button?.native),answer:rect(nodes?.[key+'-result']?.native),
+            actions:events?.filter(e=>Number.isSafeInteger(button?.id) && (e.type==='tap' || e.type==='activate') &&
+              e.generation===page?.generation && e.id===button?.id).length ?? 0}
+        }
+        write({event:label,mode,probe,ns:process.hrtime.bigint().toString(),
           generation:number(page?.generation),revision:number(page?.revision),
           events:number(eventCount ?? events?.length),width:number(width),height:number(height),
           complete:page?.complete===true,views:number(page?.viewCount),

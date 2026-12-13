@@ -50,13 +50,18 @@ async function counter(host) {
   }
 }
 
-async function permissions(host,phase) {
+async function permissions(host,phase,inspect) {
   const expected = phase === 'member' ? 'Subscriber notes' : 'Sign in required'
   for (const channel of ['rest','ajax']) {
     const key = '#'+channel
     await host.tap(key)
-    await host.read(phase+'-'+channel,[key,key+'-result','#reader'],p =>
-      complete(p,key+'-result') && content(p,key+'-result') === expected)
+    const label = phase+'-'+channel
+    const result = key+'-result'
+    await host.read(label,[key,result,'#reader'],p => {
+      const view = p.nodes[result]?.native
+      return complete(p,result) && content(p,result) === expected &&
+        view.visible && view.w>0 && view.h>0
+    },{inspect:reply=>inspect?.(reply,label)})
   }
 }
 
@@ -73,19 +78,19 @@ async function login(host,site,account,phase) {
     content(p,'#reader') === 'Subscriber',{traces:true})
 }
 
-async function sessions(host,site,account,mode) {
-  await permissions(host,'visitor')
+async function sessions(host,site,account,mode,inspect) {
+  await permissions(host,'visitor',inspect)
   await login(host,site,account,'first')
-  await permissions(host,'member')
+  await permissions(host,'member',inspect)
   await host.tap('#sign-out')
   await host.read('logout',homeNodes,p => complete(p,'#sign-in') && content(p,'#reader') === 'Visitor',{traces:true})
-  await permissions(host,'signed-out')
+  await permissions(host,'signed-out',inspect)
   await login(host,site,account,'second')
   if (mode === 'live') account.expire()
-  await permissions(host,'expired')
+  await permissions(host,'expired',inspect)
   await host.open(site.url)
   await host.read('reload',homeNodes,p => complete(p,'#sign-in') && content(p,'#reader') === 'Visitor',{traces:true})
-  await permissions(host,'after-expiry')
+  await permissions(host,'after-expiry',inspect)
 }
 
 export async function exercise({device,site,scripting,account,mode,record,save,inspect}) {
@@ -110,7 +115,7 @@ export async function exercise({device,site,scripting,account,mode,record,save,i
     } else {
       await counter(host)
       await save('updated',await host.screenshot())
-      await sessions(host,site,account,mode)
+      await sessions(host,site,account,mode,inspect)
     }
     return {scripting,kind:device.kind,frames:host.frames,events:host.events}
   } finally { await host.close() }

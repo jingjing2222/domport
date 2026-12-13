@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { journal } from './diagnostics.mjs'
 import { exercise } from './walk.mjs'
+import { verifyResponse } from './verify.mjs'
 
 // A completed document and its presentation event can precede the Android
 // traversal which sizes an already attached child. Never reveal or tap the
@@ -31,6 +32,60 @@ function probe(inspect) {
 }
 
 const sized = {attached:true,visible:true,x:42,y:528,w:996,h:68}
+test('session actions need one fresh tap on the same rendered control before a visible answer', () => {
+  const base = {eventCount:1,page:{generation:4,revision:12,surface:8}}
+  const events = [{type:'tap',id:21,generation:4},{type:'tap',id:21,generation:4}]
+  const frame = {eventCount:2,label:'visitor-rest',page:{generation:4,revision:13,surface:8,nodes:{
+    '#rest':{id:21,native:sized},
+    '#rest-result':{text:'Sign in required',native:sized},
+    '#reader':{text:'Visitor'}
+  }}}
+  verifyResponse(base,frame,events)
+  const change = structuredClone(frame)
+  change.label='expired-rest'
+  change.page.nodes['#reader'].text='Subscriber'
+  verifyResponse(base,change,[events[0],{...events[1],type:'activate'}])
+  change.page.nodes['#rest-result'].text='Subscriber notes'
+  assert.throws(()=>verifyResponse(base,change,events))
+  change.label='member-rest'
+  verifyResponse(base,change,events)
+
+  const action = events[1]
+  for (const altered of [{id:23},{generation:3},{type:'present'}]) {
+    assert.throws(()=>verifyResponse(base,frame,[events[0],{...action,...altered}]))
+  }
+  assert.throws(()=>verifyResponse(base,{...frame,eventCount:1},events))
+  assert.throws(()=>verifyResponse(base,{...frame,eventCount:3},[...events,action]))
+  assert.throws(()=>verifyResponse(base,{...frame,eventCount:8},events))
+  for (const replacement of [{revision:12},{generation:5},{surface:9}]) {
+    assert.throws(()=>verifyResponse(base,{...frame,page:{...frame.page,...replacement}},events))
+  }
+  const missing=structuredClone(frame)
+  delete missing.page.nodes['#rest'].id
+  assert.throws(()=>verifyResponse(base,missing,[events[0],{type:'tap',generation:4}]))
+  for (const damaged of [{w:0},{h:0},{visible:false},{attached:false}]) {
+    const clipped=structuredClone(frame)
+    clipped.page.nodes['#rest-result'].native={...sized,...damaged}
+    assert.throws(()=>verifyResponse(base,clipped,events))
+  }
+})
+
+test('AJAX cannot reuse a successful REST result or a stale role',()=>{
+  const base = {eventCount:0,page:{generation:6,revision:7,surface:8}}
+  const events = [{type:'activate',id:25,generation:6}]
+  const nodes = {
+    '#ajax':{id:25,native:sized},
+    '#rest-result':{text:'Sign in required',native:sized},
+    '#reader':{text:'Visitor'}
+  }
+  const frame = {eventCount:1,label:'after-expiry-ajax',page:{generation:6,revision:8,surface:8,nodes}}
+  assert.throws(()=>verifyResponse(base,frame,events))
+  nodes['#ajax-result']={...nodes['#rest-result']}
+  verifyResponse(base,frame,events)
+  nodes['#reader'].text='Subscriber'
+  assert.throws(()=>verifyResponse(base,frame,events))
+})
+
 for (const scripting of [false,true]) {
   test('home waits for a visible native link before recording, scripting='+scripting,async()=>{
     const samples = [{...sized,visible:false},{...sized,w:0},{...sized,h:0},sized]
@@ -58,6 +113,29 @@ test('a permanently clipped link still fails the initial deadline without scroll
   await assert.rejects(exercise({...args,scripting:false,record:()=>assert.fail('recorded an invisible link')}),
     /Timed out on home .*#recent-walks a=true\/false\/42\/528\/996\/68/)
   assert.deepEqual(args.ops,['open','inspect','inspect','dispose'])
+})
+
+test('a pending REST measurement retains only its private numeric progress after timeout', t=>{
+  const out=mkdtempSync(join(tmpdir(),'domport-session-'))
+  t.after(()=>rmSync(out,{recursive:true,force:true}))
+  const site={key:'classic-root'}
+  const trace=journal({out,sha:'a'.repeat(40)},site,{kind:'rn',platform:'android'},true)
+  const sample=trace.visit('live')
+  const secret='private-response'
+  const failed={...sized,w:0,visible:false,y:secret}
+  const reply={events:[{type:'tap',generation:3,id:21},{type:'tap',generation:4,id:21},
+    {type:'tap',generation:4,id:22},{type:'present',id:21,generation:4}],
+    page:{generation:4,revision:12,nodes:{'#rest':{id:21,native:sized},
+      '#rest-result':{native:failed,text:secret}}}}
+  sample('inspect',reply,'visitor-rest')
+  assert.throws(()=>sample('inspect',reply,secret))
+  trace.finish(false)
+  const raw=readFileSync(join(out,'diagnostics',site.key,'android-rn','scripts.jsonl'),'utf8')
+  const rows=raw.trim().split('\n').map(line=>JSON.parse(line))
+  assert(!raw.includes(secret))
+  assert.deepEqual(rows.at(-2).probe,{pending:'visitor-rest',control:sized,
+    answer:{...failed,y:null},actions:1})
+  assert.equal(rows.at(-1).event,'failed')
 })
 
 test('private diagnostics survive a failed pair without saving DOM or account data',async t=>{

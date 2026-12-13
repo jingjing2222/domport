@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { verifyWalk } from '../wordpress/verify.mjs'
 import { verifyRecording } from '../wordpress/recordings.mjs'
 import { artifact, digest, fullStages, matrix, validateProof } from '../../harness/evidence.mjs'
 
@@ -94,6 +95,9 @@ export function verifyOrigins(settings,observations) {
         assert.equal(input.url,urls.url)
         assert.equal(input.core,urls.core)
         const views=file(proof.hierarchy)
+        const logs=file(proof.log)
+        assert.equal(logs.length,2)
+        assert(views.every(frame=>typeof frame.scripting==='boolean'))
         const responses=file(proof.responses)
         const reports=file(proof.recording)
         assert.equal(responses.length,2)
@@ -103,7 +107,9 @@ export function verifyOrigins(settings,observations) {
         captures[mode]=[false,true].map((scripting,index)=>{
           const frames=views.filter(v=>v.scripting===scripting)
           at(frames,'home',urls.url)
-          return {responses:responses[index],observation:{frames}}
+          const observation={frames,events:logs[index]}
+          verifyWalk(observation,{origin:new URL(urls.url).origin},scripting)
+          return {responses:responses[index],observation}
         })
       }
       for (const index of [0,1]) {
