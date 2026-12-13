@@ -20,6 +20,7 @@ pub use modules::Execution;
 
 pub(crate) struct State {
     pub(crate) metadata: document::Metadata,
+    pub(crate) input: RefCell<crate::pointer::InputState>,
     pub(crate) resource_signals: crate::resources::bindings::Signals,
     pub(crate) script_signals: crate::scripts::Signals,
     modules: modules::Sources,
@@ -42,6 +43,7 @@ impl State {
         })));
         Self {
             metadata: document::Metadata::default(),
+            input: RefCell::default(),
             resource_signals: Default::default(),
             script_signals: Default::default(),
             modules,
@@ -79,6 +81,7 @@ pub(crate) fn install<'js>(
         include_str!("tasks.js"),
         include_str!("../scripts/elements.js"),
         include_str!("workers.js"),
+        include_str!("../pointer/input.js"),
         include_str!("../lifecycle/install.js"),
     ] {
         let install: Function = ctx.eval(source)?;

@@ -6,6 +6,7 @@ pub mod lifecycle;
 pub mod loader;
 pub mod navigation;
 pub mod network;
+pub mod pointer;
 pub mod policy;
 pub mod recovery;
 pub mod remote;

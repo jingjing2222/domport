@@ -78,13 +78,26 @@ export function requirementsPlugin(options, receive) {
         const outputs = Object.values(result.metafile.outputs)
         if (outputs.length !== 1 || result.outputFiles.length !== 1) throw new Error('Expected a single bundled JavaScript entry')
         const inputs = outputs[0].inputs
-        const slots = lexicalSlots(result.outputFiles[0].text)
+        // A classic entry ships its original top-level scope. esbuild may
+        // discard a global function that a later script can still call.
+        let deployed
+        if (options.classic) {
+          const entry = builder.initialOptions.stdin
+          const modules = Object.values(result.metafile.inputs)
+          if (!entry?.sourcefile?.endsWith('.js') || modules.length !== 1 ||
+              modules[0].imports.length || modules[0].format === 'cjs') {
+            throw new Error('Expected a standalone classic script')
+          }
+          deployed = Buffer.from(entry.contents).toString('utf8')
+          new Script(deployed, { filename: entry.sourcefile })
+        } else deployed = result.outputFiles[0].text
+        const slots = lexicalSlots(deployed)
         const required = new Set(options.required ?? [])
         const features = []
         for (const c of catalog.contracts) {
           const name = c.entry === '.' ? 'index' : c.entry.slice(2)
           const source = 'packages/' + c.package.slice('@domport/'.length) + '/' + name + '.js'
-          if (!(inputs[source]?.bytesInOutput > 0)) continue
+          if (options.classic || !(inputs[source]?.bytesInOutput > 0)) continue
           const methods = c.methods.filter(m => slots.delete(m.slot)).map(m => m.id)
           if (!methods.length) throw new Error('Missing generated method slots for ' + c.id)
           features.push({ id: c.id, major: c.major, minMinor: c.minor, methods, required: required.delete(c.id) })
@@ -103,10 +116,14 @@ export function requirementsPlugin(options, receive) {
 export async function bundle(entry, options = {}) {
   if (options.module && options.classic) throw new Error("Choose one script kind")
   const path = resolve(entry)
+  // The parser, grant scanner, digest and caller must see the same bytes.
+  const original = options.classic ? readFileSync(path) : undefined
   let requirements
   const result = await build({
     absWorkingDir: root,
-    entryPoints: [path],
+    ...(original
+      ? { stdin: { contents: original, sourcefile: path, resolveDir: dirname(path) } }
+      : { entryPoints: [path] }),
     nodePaths: [join(here, 'node_modules')],
     bundle: true, format: options.module ? 'esm' : 'iife', platform: 'browser', target: 'es2022',
     minify: options.module === true,
@@ -116,14 +133,6 @@ export async function bundle(entry, options = {}) {
     plugins: [requirementsPlugin(options, manifest => { requirements = manifest })],
   })
   const inputs = Object.keys(Object.values(result.metafile.outputs)[0].inputs)
-  let code = result.outputFiles[0].contents
-  if (options.classic) {
-    const modules = Object.values(result.metafile.inputs)
-    if (modules.length !== 1 || modules[0].imports.length || modules[0].format === 'cjs' || !path.endsWith('.js')) {
-      throw new Error('Expected a standalone classic script')
-    }
-    code = readFileSync(path)
-    new Script(code.toString('utf8'), { filename: path })
-  }
+  const code = original ?? result.outputFiles[0].contents
   return { code, inputs, requirements, manifest: Buffer.from(stableJSON(requirements)), sha256: digest(code) }
 }

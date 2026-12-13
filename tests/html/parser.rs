@@ -412,3 +412,37 @@ fn fragment_preserves_foreign_context_and_stays_detached_until_explicitly_insert
     assert!(d.borrow().is_connected(tag)?);
     Ok(())
 }
+
+#[test]
+fn mathml_fragment_context_uses_the_current_annotation_encoding() -> PortResult<()> {
+    let d = empty();
+    let mut parser = HtmlParser::new(d.clone(), Some("utf-8"))?;
+    parser.feed(
+        ID,
+        b"<math><annotation-xml id=ctx encoding='text/html'></annotation-xml></math>",
+        true,
+    )?;
+    let context = d.borrow().get_element_by_id("ctx")?.unwrap();
+    for (encoding, html) in [
+        (Some("text/html"), true),
+        (Some("Application/XHTML+XML"), true),
+        (Some("text/html;charset=UTF-8"), false),
+        (Some("image/svg+xml"), false),
+        (None, false),
+    ] {
+        d.borrow_mut()
+            .set_attribute(context, "encoding", encoding)?;
+        let fragment = parser.fragment(context, "<custom-element>child</custom-element>")?;
+        let tag = d.borrow().first_child(fragment.root)?.unwrap();
+        assert_eq!(
+            fragment.metadata.namespaces.get(&tag).map(String::as_str),
+            if html {
+                None
+            } else {
+                Some("http://www.w3.org/1998/Math/MathML")
+            },
+            "encoding {encoding:?}"
+        );
+    }
+    Ok(())
+}

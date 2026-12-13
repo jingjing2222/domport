@@ -160,6 +160,7 @@ enum AssetState {
 }
 
 pub struct Resources {
+    connection: Option<crate::network::Queue>,
     signals: bindings::Signals,
     url: Url,
     base: Url,
@@ -191,6 +192,7 @@ impl Resources {
             return Err(PortError::Denied);
         }
         Ok(Self {
+            connection: None,
             signals: bindings::Signals::default(),
             url: url.clone(),
             base: url,
@@ -206,6 +208,18 @@ impl Resources {
             font_revision: 0,
             notices: VecDeque::new(),
         })
+    }
+    /// Use the same W11 client for every exchange. Only this client's
+    /// response policy can authorize sharing parser and import requests.
+    pub fn for_client(
+        policy: DocumentPolicy,
+        url: &str,
+        client: &std::rc::Rc<crate::network::Client>,
+    ) -> PortResult<Self> {
+        let mut graph = Self::new(policy, url)?;
+        graph.bind_client(client)?;
+        graph.fetches.reuse_module_preloads = client.module_preload_matches_import();
+        Ok(graph)
     }
     pub fn document(&self) -> DocumentId {
         self.fetches.policy.id()
