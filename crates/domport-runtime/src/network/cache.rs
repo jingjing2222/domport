@@ -60,6 +60,28 @@ fn directives(headers: &Headers) -> impl Iterator<Item = (&str, Option<&str>)> {
 pub(super) fn has(headers: &Headers, name: &str) -> bool {
     directives(headers).any(|(k, _)| k.eq_ignore_ascii_case(name))
 }
+pub(super) fn can_lookup(headers: &Headers) -> bool {
+    !has(headers, "no-store")
+        && !headers.iter().any(|(name, _)| {
+            [
+                "range",
+                "if-none-match",
+                "if-modified-since",
+                "if-unmodified-since",
+                "if-match",
+                "if-range",
+            ]
+            .iter()
+            .any(|field| name.eq_ignore_ascii_case(field))
+        })
+}
+
+/// A validation request may use HTTP validators, but it cannot consume
+/// already completed bytes from the document's preload table.
+pub(crate) fn can_share_request(headers: &Headers) -> bool {
+    can_lookup(headers) && !has(headers, "no-cache")
+}
+
 /// Shared by the HTTP cache and completed, unconsumed preloads. A later
 /// header line has the same effect as another value in the first line.
 pub(crate) fn allows_reuse(headers: &Headers) -> bool {

@@ -382,11 +382,7 @@ impl Fetches {
         let ticket = self.next.checked_add(1).ok_or(PortError::Quota)?;
         self.next = ticket;
         let share = !matches!(options.cache.as_str(), "reload" | "no-store" | "no-cache")
-            && !res
-                .request
-                .headers
-                .iter()
-                .any(|(name, _)| name.eq_ignore_ascii_case("range"));
+            && crate::network::can_share_request(&res.request.headers);
         let job = if share {
             self.matching_job(&key, res.speculative)
                 .filter(|job| {

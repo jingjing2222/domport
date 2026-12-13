@@ -15,7 +15,7 @@ use crate::{
     storage::{Areas, Database, scope},
 };
 pub(crate) use bindings::Queue;
-pub(crate) use cache::allows_reuse;
+pub(crate) use cache::{allows_reuse, can_share_request};
 use cookies::Jar;
 use exchange::Exchange;
 pub(crate) use exchange::Variant;
