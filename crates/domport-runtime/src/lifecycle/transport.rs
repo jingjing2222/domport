@@ -56,39 +56,48 @@ impl Requests {
         vm: &Vm<Document>,
     ) -> PortResult<bool> {
         let mut finished = Vec::new();
-        let progress = graph.borrow_mut().receive_from(&realm.client, |id, part| {
-            let Some(record) = self.pending.get_mut(&id) else {
-                return;
-            };
-            let mut publish = None;
-            match part {
-                ResponsePart::Head {
-                    headers, final_url, ..
-                } => {
-                    record.head = realm.time_origin.now_ms();
-                    record.local = realm.client.locally_served(id);
-                    let origin = realm.policy.principal().origin.as_str();
-                    record.details = (origin != "null"
-                        && [&record.url, final_url].iter().all(|raw| {
-                            Url::parse(raw)
-                                .is_ok_and(|url| url.origin().ascii_serialization() == origin)
-                        }))
-                        || headers.iter().any(|(k, v)| {
-                            k.eq_ignore_ascii_case("timing-allow-origin")
-                                && v.split(',')
-                                    .any(|v| matches!(v.trim(), "*") || v.trim() == origin)
-                        });
+        let progress = graph
+            .borrow_mut()
+            .receive_timed(&realm.client, |id, part, received| {
+                let Some(record) = self.pending.get_mut(&id) else {
+                    return;
+                };
+                let arrived = realm
+                    .time_origin
+                    .at_ms(received)
+                    .max(record.start)
+                    .max(record.head);
+                let mut publish = None;
+                match part {
+                    ResponsePart::Head {
+                        headers, final_url, ..
+                    } => {
+                        record.head = arrived;
+                        record.local = realm.client.locally_served(id);
+                        let origin = realm.policy.principal().origin.as_str();
+                        record.details = (origin != "null"
+                            && [&record.url, final_url].iter().all(|raw| {
+                                Url::parse(raw)
+                                    .is_ok_and(|url| url.origin().ascii_serialization() == origin)
+                            }))
+                            || headers.iter().any(|(k, v)| {
+                                k.eq_ignore_ascii_case("timing-allow-origin")
+                                    && v.split(',')
+                                        .any(|v| matches!(v.trim(), "*") || v.trim() == origin)
+                            });
+                    }
+                    ResponsePart::Bytes(data) => record.decoded += data.len() as u64,
+                    ResponsePart::End | ResponsePart::Failed(_) => {
+                        publish = self.pending.remove(&id)
+                    }
+                    ResponsePart::Cancelled => {
+                        self.pending.remove(&id);
+                    }
                 }
-                ResponsePart::Bytes(data) => record.decoded += data.len() as u64,
-                ResponsePart::End | ResponsePart::Failed(_) => publish = self.pending.remove(&id),
-                ResponsePart::Cancelled => {
-                    self.pending.remove(&id);
+                if let Some(record) = publish {
+                    finished.push((record, arrived))
                 }
-            }
-            if let Some(record) = publish {
-                finished.push((record, realm.time_origin.now_ms()))
-            }
-        })?;
+            })?;
         for (r, end) in finished {
             vm.turn(|ctx| {
                 web::call::<()>(

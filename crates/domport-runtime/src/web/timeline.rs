@@ -27,7 +27,10 @@ impl Timeline {
             .duration_since(self.start.get())
     }
     pub(crate) fn now_ms(&self) -> f64 {
-        self.elapsed(Instant::now()).as_secs_f64() * 1000.
+        self.at_ms(Instant::now())
+    }
+    pub(crate) fn at_ms(&self, instant: Instant) -> f64 {
+        self.elapsed(instant).as_secs_f64() * 1000.
     }
     pub(crate) fn freeze(&self, now: Instant) {
         self.frozen.set(Some(now));
