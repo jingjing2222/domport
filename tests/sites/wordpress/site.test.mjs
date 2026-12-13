@@ -13,12 +13,43 @@ import { certificates, exchange, safePath, withGateway } from './gateway.mjs'
 import { cases, withAndroidOrigin, withSite } from './site.mjs'
 import { checkSecrets, compare } from './verify.mjs'
 import { scriptFailure } from './browser.mjs'
+import { moduleEntries } from './module-order.mjs'
+
+test('the Navigation import and its standalone tag identify one scoped graph', () => {
+  const origin = 'https://fixture.invalid'
+  const entries = { runtime: origin + '/blog/interactivity/index.min.js?ver=aa',
+    navigation: origin + '/blog/navigation/view.min.js?ver=bb', counter: origin + '/blog/counter.mjs?ver=cc' }
+  const nav = '@wordpress/block-library/navigation/view'
+  const runtime = '@wordpress/interactivity'
+  const render = ({ dependency = entries.navigation, shared = entries.runtime, reverse = false, duplicate = false } = {}) => {
+    const imports = { [nav]: dependency, [runtime]: shared }
+    const counter = '<script type="module" src="' + entries.counter + '" id="field-notes/counter-js-module"></script>'
+    const tag = '<script type="module" src="' + entries.navigation + '" id="' + nav + '-js-module"></script>'
+    return '<script type="importmap">' + JSON.stringify({ imports }) + '</script>' +
+      (reverse ? tag + counter : counter + tag) + (duplicate ? tag : '')
+  }
+  assert.deepEqual(moduleEntries(render(), origin), entries)
+  for (const options of [{ dependency: '' }, { dependency: entries.navigation + '2' }, { duplicate: true },
+    { shared: entries.navigation }, { reverse: true }, { shared: 'https://other.invalid/index.min.js' }]) {
+    assert.throws(() => moduleEntries(render(options), origin), assert.AssertionError)
+  }
+  assert.match(read('plugin/counter.mjs').toString(), /^import '@wordpress\/block-library\/navigation\/view'$/m)
+})
+
+test('a minified module initialization error retains only its allowed path and coordinates', () => {
+  const detail = scriptFailure({ name: 'ReferenceError', message: "Cannot access 'SECRET' before initialization",
+    stack: 'callback@https://SECRET.invalid/blog/wp-includes/js/dist/script-modules/interactivity/index.min.js?ver=SECRET:1:10688\n' },
+  'documents', 'interactive')
+  assert.deepEqual(detail, { type: 'ReferenceError', phase: 'documents', category: 'initialization',
+    source: 'interactivity/index.min.js', line: 1, column: 10688, lifecycle: 'interactive' })
+  assert(!JSON.stringify(detail).includes('SECRET'))
+})
 
 test('browser diagnostics preserve failure classes without printing script inputs or URLs', () => {
   const detail = scriptFailure({ name: 'TypeError', message: 'Load failed?password=SECRET',
     stack: 'handler@https://SECRET.invalid/a/footer.js?nonce=SECRET:10:17\n' }, 'sessions', 'complete')
   assert.deepEqual(detail, { type: 'TypeError', phase: 'sessions', category: 'network', source: 'footer.js',
-    line: 10, lifecycle: 'complete' })
+    line: 10, column: 17, lifecycle: 'complete' })
   const other = scriptFailure({ name: 'SECRET', message: 'SECRET', stack: '/SECRET.js:1:3' }, 'entry', 'navigated')
   assert.equal(other.type, 'Error')
   assert.equal(other.source, 'unknown')

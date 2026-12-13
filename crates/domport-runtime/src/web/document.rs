@@ -100,6 +100,9 @@ pub(super) fn install<'js>(
         .matches(id, &selector));
     bind!("closest", |d, id: u64, selector: String| d
         .closest(id, &selector));
+    bind!("pointerLocal", |d, target: u64, x: f32, y: f32| {
+        Ok(d.pointer_offset(target, x, y)?.to_vec())
+    });
     bind!("viewport", |d| {
         let vp = d.viewport();
         Ok(vec![vp.width, vp.height, vp.scale])
@@ -190,6 +193,22 @@ pub(super) fn install<'js>(
     // not drain it just because a script started or stopped observing.
     let cursor = Rc::new(Cell::new(0));
     let reset = cursor.clone();
+    // When no observer is registered, avoid serializing character data,
+    // previous values or unrelated attributes to update wrapper lifetimes.
+    let moved = cursor.clone();
+    bind!("moved", |d| {
+        let log = d.mutations();
+        let start = log.partition_point(|m| m.sequence <= moved.get());
+        moved.set(d.mutation_version());
+        let mut handles = Vec::new();
+        for m in &log[start..] {
+            if let MutationKind::ChildList { removed, added, .. } = &m.kind {
+                handles.extend_from_slice(removed);
+                handles.extend_from_slice(added);
+            }
+        }
+        Ok(handles)
+    });
     bind!("retireChanges", |d| {
         d.retire_observations();
         Ok(())

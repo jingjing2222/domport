@@ -31,6 +31,135 @@ fn val(doc: &mut Document, id: NodeId, property: &str) -> String {
 }
 
 #[test]
+fn calculated_opacity_resolves_typed_math_and_clamps_after_substitution() -> PortResult<()> {
+    let mut doc = parse("<!doctype html><div id=box style='--alpha:.75'></div>")?;
+    let id = find(&doc, "box");
+    for (expression, expected) in [
+        ("calc(0.5)", "0.5"),
+        ("calc(25% + 37.5%)", "0.625"),
+        ("calc((.25 + .5) / 2)", "0.375"),
+        ("calc(0.5 - 1.5)", "0"),
+        ("calc(90% * 2)", "1"),
+        ("min(.75,.5)", "0.5"),
+        ("max(20%,30%)", "0.3"),
+        ("clamp(.1,.3,.7)", "0.3"),
+        ("calc(var(--alpha) * 0.5)", "0.375"),
+    ] {
+        doc.set_style(id, "opacity", expression)?;
+        assert_eq!(val(&mut doc, id, "opacity"), expected, "{expression}");
+    }
+    doc.set_style(id, "--alpha", ".25")?;
+    assert_eq!(val(&mut doc, id, "opacity"), "0.125");
+    doc.set_style(id, "--alpha", "3px")?;
+    assert_eq!(val(&mut doc, id, "opacity"), "1");
+    Ok(())
+}
+
+#[test]
+fn calculated_opacity_rejects_dimensions_and_mixed_types_before_cascading() -> PortResult<()> {
+    let mut doc = parse("<!doctype html><div id=box></div>")?;
+    let id = find(&doc, "box");
+    for expression in [
+        "calc(2px)",
+        "calc(2px - 2px + 20%)",
+        "calc(25% + 0.25)",
+        "(.5)",
+        "min(20%, .75)",
+        "calc(.5) .3",
+        "calc(.5 + )",
+    ] {
+        let style = format!("opacity:.4; opacity:{expression}");
+        doc.set_attribute(id, "style", Some(&style))?;
+        assert_eq!(val(&mut doc, id, "opacity"), "0.4", "{expression}");
+    }
+    Ok(())
+}
+
+#[test]
+fn nested_layers_use_an_implicit_final_sublayer_and_keep_the_parent_order() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html><style>
+        @layer first, second;
+        @layer first {
+            @layer left, right;
+            @layer left { div {width:11px; height:12px!important; margin-top:13px; padding-left:15px!important} }
+            div {width:21px; height:22px!important}
+        }
+        @layer second { div {left:31px;top:32px!important} }
+        @layer first.right { div {left:41px;top:42px!important; padding-left:45px!important; margin-top:43px} }
+        @layer first.left.reopened { div {margin-top:53px;padding-left:55px!important} }
+        @layer first.left { div {margin-top:63px; padding-left:65px!important} }
+    </style><div id=target></div>"#,
+    )?;
+    let id = find(&doc, "target");
+    assert_eq!(
+        [
+            "width",
+            "height",
+            "left",
+            "top",
+            "margin-top",
+            "padding-left"
+        ]
+        .map(|name| val(&mut doc, id, name)),
+        ["21px", "12px", "31px", "42px", "43px", "55px"]
+    );
+    Ok(())
+}
+
+#[test]
+fn nested_layers_keep_dotted_and_anonymous_siblings_in_order_across_sheets() -> PortResult<()> {
+    let mut doc = parse(
+        r#"<!doctype html>
+        <style>@layer base.nested, overrides;
+            @layer overrides { div {width:50px; height:20px!important} }
+        </style><style id=owner>
+            @layer base {
+               @layer { div {margin-top:1px; margin-left:1px!important} }
+               @layer { div {margin-top:2px; margin-left:2px!important} }
+               div {width:90px; height:40px!important; padding-left:revert-layer}
+               @layer nested { div {padding-left:33px} }
+            }
+        </style><div id=target></div>"#,
+    )?;
+    let id = find(&doc, "target");
+    assert_eq!(
+        [
+            "width",
+            "height",
+            "margin-top",
+            "margin-left",
+            "padding-left"
+        ]
+        .map(|name| val(&mut doc, id, name)),
+        ["50px", "40px", "2px", "1px", "33px"]
+    );
+    let owner = find(&doc, "owner");
+    doc.styles_mut()?
+        .edit_sheet(SheetId::Element(owner), |sheet| {
+            sheet.insert_rule(
+                "@layer base.late { div {width:88px; height:89px!important} }",
+                1,
+            )?;
+            Ok(())
+        })?;
+    assert_eq!(val(&mut doc, id, "width"), "50px");
+    assert_eq!(val(&mut doc, id, "height"), "89px");
+    let mut imported = StyleSheet::at_url(
+        "@import url(early.css) layer(base.nested);",
+        "https://example.test/styles/site.css",
+    )?;
+    imported.set_import(
+        0,
+        StyleSheet::parse("@layer source { div {width:98px; height:99px!important} }"),
+    )?;
+    doc.styles_mut()?.add_sheet(imported);
+    assert_eq!(val(&mut doc, id, "width"), "50px");
+    assert_eq!(val(&mut doc, id, "height"), "99px");
+    Ok(())
+}
+
+#[test]
 fn origins_revert_specificity_layers_and_inline_important() -> PortResult<()> {
     let mut doc = parse(
         r#"<!doctype html><style>

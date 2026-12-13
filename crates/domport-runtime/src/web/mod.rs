@@ -19,7 +19,9 @@ pub use modules::Execution;
 
 pub(crate) struct State {
     pub(crate) metadata: document::Metadata,
+    pub(crate) input: RefCell<crate::pointer::InputState>,
     pub(crate) resource_signals: crate::resources::bindings::Signals,
+    pub(crate) script_signals: crate::scripts::Signals,
     modules: modules::Sources,
     resources: crate::policy::Budget,
     now: Cell<u64>,
@@ -39,7 +41,9 @@ impl State {
         })));
         Self {
             metadata: document::Metadata::default(),
+            input: RefCell::default(),
             resource_signals: Default::default(),
+            script_signals: Default::default(),
             modules,
             resources,
             now: Cell::new(0),
@@ -59,6 +63,7 @@ pub(crate) fn install<'js>(
     doc: Rc<dyn Any>,
 ) -> JsResult<Function<'js>> {
     if let Ok(doc) = doc.downcast::<RefCell<Document>>() {
+        crate::scripts::install(ctx, &port, &state.script_signals, doc.clone())?;
         crate::resources::bindings::install(ctx, &port, &state.resource_signals, doc.clone())?;
         document::install(ctx, &port, doc, &state.metadata)?;
     }
@@ -71,7 +76,9 @@ pub(crate) fn install<'js>(
         include_str!("style.js"),
         include_str!("mutations.js"),
         include_str!("tasks.js"),
+        include_str!("../scripts/elements.js"),
         include_str!("workers.js"),
+        include_str!("../pointer/input.js"),
     ] {
         let install: Function = ctx.eval(source)?;
         install.call::<_, ()>((port.clone(), dom.clone()))?;
@@ -87,7 +94,7 @@ pub(crate) fn install<'js>(
     Ok(click)
 }
 
-fn call<'js, T: rquickjs::FromJs<'js>>(
+pub(crate) fn call<'js, T: rquickjs::FromJs<'js>>(
     ctx: &Ctx<'js>,
     name: &str,
     args: impl IntoArgs<'js>,
@@ -102,13 +109,25 @@ fn call<'js, T: rquickjs::FromJs<'js>>(
 }
 
 pub(crate) fn classic(ctx: &Ctx<'_>, id: NodeId, source: &str, filename: &str) -> JsResult<()> {
+    classic_with_result(ctx, id, source, filename, std::convert::identity)
+}
+
+// Reentrant scripts report errors while the inserted element is still
+// currentScript. Keep both evaluation and the hook inside the same scope.
+pub(crate) fn classic_with_result<'js>(
+    ctx: &Ctx<'js>,
+    id: NodeId,
+    source: &str,
+    filename: &str,
+    finish: impl FnOnce(rquickjs::CaughtResult<'js, ()>) -> rquickjs::CaughtResult<'js, ()>,
+) -> JsResult<()> {
     use rquickjs::{CatchResultExt, ThrowResultExt, context::EvalOptions};
     let previous: NodeId = call(ctx, "currentScript", (id,))?;
     let mut options = EvalOptions::default();
     options.strict = false;
     options.filename = Some(filename.into());
     // A nested document.write must restore the outer script even on failure.
-    let result = ctx.eval_with_options(source, options).catch(ctx);
+    let result = finish(ctx.eval_with_options(source, options).catch(ctx));
     call::<()>(ctx, "currentScript", (previous,))?;
     result.throw(ctx)
 }

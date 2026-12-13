@@ -12,6 +12,7 @@ pub mod extensions;
 #[cfg(feature = "framework-fixtures")]
 pub mod frameworks;
 pub mod images;
+pub mod pointer;
 pub mod remote;
 pub mod sources;
 pub mod surface;

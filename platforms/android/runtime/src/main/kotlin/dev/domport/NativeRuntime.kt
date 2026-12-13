@@ -6,6 +6,7 @@ import android.view.Choreographer
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 private const val OK = 0
 private const val EMPTY = 1
@@ -46,6 +47,11 @@ class NativeRuntime(
     private lateinit var remoteDirectory: java.io.File
     private var widthSequence = 0L
     private var batchEpoch = 0L
+    private var pendingMount = false
+    // The main looper owns the slots. Only the one queued command takes
+    // ownership of a packet, so no UI call waits for the document looper.
+    private var moveSlot: AtomicReference<NativePointer?>? = null
+    private var positionSlot: AtomicReference<NativePosition?>? = null
     private val deferred = ArrayDeque<() -> Unit>()
 
     private fun checkMain() = check(Looper.myLooper() == Looper.getMainLooper())
@@ -175,6 +181,9 @@ class NativeRuntime(
         if (!fromRemote) remote?.replaced()
         active.set(generation)
         framework = false
+        pendingMount = false
+        val inputStatus = ScrollNative.enable(handle, generation)
+        if (inputStatus != OK) { error(inputStatus, "nativeScroll"); return }
         trusted = host != null
         retired.clear()
         widthSequence = 0
@@ -289,6 +298,67 @@ class NativeRuntime(
         } catch (_: RuntimeException) { complete(ExtensionResponse.Failed("domport.native_call")) }
     }
 
+    internal fun pointer(sample: NativePointer) {
+        positionSlot = null
+        val prior = moveSlot
+        val previous = prior?.get()
+        if (sample.phase == 2 && previous != null && previous.pointer == sample.pointer &&
+            previous.hit.generation == sample.hit.generation && previous.hit.revision == sample.hit.revision &&
+            prior.compareAndSet(previous, sample)) return
+        val slot = AtomicReference<NativePointer?>(sample)
+        moveSlot = if (sample.phase == 2) slot else null
+        whenReady {
+            val next = slot.getAndSet(null) ?: return@whenReady
+            val tap = next.hit
+            val status = ScrollNative.pointer(handle, tap.surfaceId, tap.generation, tap.revision, tap.viewId,
+                tap.x, tap.y, tap.monotonicNs, next.pointer, next.phase, next.device, next.buttons,
+                next.pressure, next.width, next.height)
+            if (status == OK) afterTurn() else if (status != STALE) error(status, "pointer")
+        }
+    }
+
+    internal fun position(sample: NativePosition) {
+        moveSlot = null
+        val prior = positionSlot
+        val previous = prior?.get()
+        if (!sample.finished && previous != null && previous.position.viewId == sample.position.viewId &&
+            previous.position.generation == sample.position.generation &&
+            previous.position.revision == sample.position.revision && prior.compareAndSet(previous, sample)) return
+        val slot = AtomicReference<NativePosition?>(sample)
+        positionSlot = if (sample.finished) null else slot
+        whenReady {
+            val next = slot.getAndSet(null) ?: return@whenReady
+            val tap = next.position
+            val start = System.nanoTime()
+            val status = ScrollNative.position(handle, tap.surfaceId, tap.generation, tap.revision, tap.viewId,
+                tap.x, tap.y, tap.monotonicNs, next.sequence, next.finished)
+            val duration = System.nanoTime() - start
+            if (status == STALE) return@whenReady
+            if (status != OK) { error(status, "scroll"); return@whenReady }
+            main.post {
+                if (!stopped.get() && active.get() == tap.generation) {
+                    view.get()?.onScrollObservation?.invoke(ScrollObservation(
+                        if (next.finished) "processedEnd" else "processed", tap.viewId,
+                        next.sequence, start, duration, tap.x, tap.y))
+                }
+            }
+            afterTurn()
+        }
+    }
+
+    private fun inputPlan(generation: Long) {
+        val status = intArrayOf(FAILED)
+        val bytes = ScrollNative.plan(handle, generation, status)
+        if (status[0] == EMPTY) return
+        if (status[0] != OK || bytes == null) { error(status[0], "inputPlan"); return }
+        val plan = InputPlan.decode(bytes)
+        main.post {
+            if (stopped.get() || generation != active.get()) return@post
+            try { view.get()?.installInput(plan) }
+            catch (_: RuntimeException) { error(FAILED, "input", generation) }
+        }
+    }
+
     override fun click(tap: NativeTap) = whenReady {
         val status = SurfaceNative.click(handle, tap.surfaceId, tap.generation, tap.revision,
             tap.viewId, tap.x, tap.y, tap.monotonicNs)
@@ -351,7 +421,7 @@ class NativeRuntime(
         val output = longArrayOf(FAILED.toLong(), 0)
         val bytes = SurfaceNative.flush(handle, output)
         when (val status = output[0].toInt()) {
-            EMPTY -> return false
+            EMPTY -> { if (!pendingMount && generation > 0) inputPlan(generation); return false }
             OK -> check(bytes != null && bytes.isDirect && output[1] != 0L)
             else -> { error(status, "flush"); return true }
         }
@@ -380,6 +450,7 @@ class NativeRuntime(
             released = SurfaceNative.release(token)
             if (released != OK) error(released, "release", generation)
         }
+        pendingMount = true
         val posted = main.post {
             val host = view.get()
             var applied: HostEvent? = null
@@ -410,6 +481,7 @@ class NativeRuntime(
                 }
                 schedule {
                     if (active.get() != generation) return@schedule
+                    pendingMount = false
                     val status = SurfaceNative.ack(handle, generation, mounted?.revision ?: revision, mounted != null)
                     if (status != OK) error(status, "ack", generation)
                     else if (mounted != null) {
@@ -421,6 +493,7 @@ class NativeRuntime(
             }
         }
         if (!posted) {
+            pendingMount = false
             SurfaceNative.ack(handle, generation, base, false)
             error(FAILED, "ui", generation)
         }

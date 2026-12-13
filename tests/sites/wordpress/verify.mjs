@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { withReferenceBrowsers } from '../../harness/services.mjs'
 import { emittedTags, exercise } from './browser.mjs'
 import { withSite } from './site.mjs'
+import { moduleBarrier, moduleEntries } from './module-order.mjs'
 import { sha256 } from './assets.mjs'
 
 export function checkSecrets(value, secrets) {
@@ -54,8 +55,16 @@ export async function verifySite(key, progress = () => {}) {
     for (const match of html.matchAll(/"(?:restNonce|ajaxNonce)":"([^"]+)"/g)) secrets.add(match[1])
     const headers = emittedTags(html)
     await assert.rejects(site.fetch('https://example.invalid/'), /scoped/)
+    const entries = key.startsWith('block-') ? moduleEntries(html, site.origin) : null
     const ids = []
     const engines = await withReferenceBrowsers(async (browser, name) => {
+      const barriers = []
+      if (entries) {
+        for (const held of ['navigation', 'counter']) {
+          progress([key, name, 'hold', held])
+          barriers.push(await moduleBarrier(site, browser, entries, held))
+        }
+      }
       const result = await site.withAccount(async account => {
         assert.ok(!ids.includes(account.id))
         ids.push(account.id)
@@ -71,7 +80,7 @@ export async function verifySite(key, progress = () => {}) {
         })
         compare(pair)
         assert.equal(site.state().receipts, 2, 'Replay reached the live database')
-        return { version: browser.version(), ...pair }
+        return { version: browser.version(), barriers, ...pair }
       })
       assert.equal(site.state().readers, 0, 'Account persisted after use')
       assert.equal(site.reset(), site.manifest.contentHash, 'Seeded data changed after reset')

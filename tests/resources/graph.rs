@@ -7,7 +7,7 @@ use std::rc::Rc;
 #[path = "live.rs"]
 mod live;
 #[path = "server.rs"]
-mod server;
+pub(crate) mod server;
 
 const DOC: DocumentId = DocumentId {
     surface: 101,
@@ -846,5 +846,261 @@ fn opaque_frames_do_not_inherit_credentials_or_reuse_the_parent_key() -> PortRes
             )
             .is_err()
     );
+    Ok(())
+}
+
+fn graph_for_module_imports(csp: &str) -> PortResult<Resources> {
+    let policy = DocumentPolicy::web(DOC, URL, "tests")?;
+    let client = crate::network::Client::new(
+        policy.clone(),
+        URL,
+        vec![("content-security-policy".into(), csp.into())],
+    )?;
+    Resources::for_client(policy, URL, &std::rc::Rc::new(client))
+}
+
+#[test]
+fn module_import_reuse_requires_equivalent_parser_policy_and_matching_request() -> PortResult<()> {
+    let url = Url::parse(URL).unwrap();
+    let attrs = Attributes::new();
+    for (csp, share) in [
+        ("script-src 'self'", true),
+        ("script-src-elem 'self'; script-src 'strict-dynamic'", true),
+        ("script-src 'strict-dynamic'", false),
+        ("DEFAULT-SRC 'STRICT-DYNAMIC'", false),
+        ("script-src 'self', script-src-elem 'strict-dynamic'", false),
+    ] {
+        let mut graph = graph_for_module_imports(csp)?;
+        graph.preload(&url, "dep.js", &attrs, "module")?;
+        let Some(Command::Start { job, options, .. }) = graph.next_command() else {
+            panic!("missing preload")
+        };
+        assert!(options.parser_inserted);
+        graph.started(job, Ok(1))?;
+        graph.module_dependency(&url, "dep.js", &attrs, true, false)?;
+        if share {
+            assert!(graph.next_command().is_none());
+            assert!(
+                graph
+                    .trace()
+                    .any(|t| matches!(t.phase, Phase::Reused { preload: true, .. }))
+            );
+        } else {
+            let Some(Command::Start { options, .. }) = graph.next_command() else {
+                panic!("parser policy mismatch in {csp}")
+            };
+            assert!(!options.parser_inserted);
+        }
+    }
+    let policy = DocumentPolicy::web(DOC, URL, "tests")?;
+    let client = std::rc::Rc::new(crate::network::Client::new(policy.clone(), URL, vec![])?);
+    assert!(Resources::for_client(DocumentPolicy::web(DOC, URL, "tests")?, URL, &client).is_err());
+    let other = crate::network::Client::new(
+        policy.clone(),
+        URL,
+        vec![(
+            "content-security-policy".into(),
+            "script-src 'strict-dynamic'".into(),
+        )],
+    )?;
+    let mut graph = Resources::for_client(policy, URL, &client)?;
+    graph.preload(&url, "dep.js", &attrs, "module")?;
+    assert_eq!(
+        graph.submit_to(&other, |_| panic!()),
+        Err(PortError::Denied)
+    );
+    assert_eq!(
+        graph.receive_from(&other, |_, _| panic!()),
+        Err(PortError::Denied)
+    );
+    drop(client);
+    assert_eq!(graph.submit_to(&other, |_| panic!()), Err(PortError::Stale));
+    assert!(matches!(graph.next_command(), Some(Command::Start { .. })));
+    for (key, value) in [
+        ("crossorigin", "use-credentials"),
+        ("nonce", "new"),
+        ("integrity", "sha256-other"),
+        ("referrerpolicy", "no-referrer"),
+        ("context", ""),
+        ("destination", "script"),
+        ("reverse", ""),
+    ] {
+        let mut graph = graph_for_module_imports("")?;
+        if key == "reverse" {
+            graph.module_dependency(&url, "dep.js", &attrs, true, false)?;
+            graph.preload(&url, "dep.js", &attrs, "module")?;
+        } else {
+            let destination = if key == "destination" {
+                value
+            } else {
+                "module"
+            };
+            graph.preload(&url, "dep.js", &attrs, destination)?;
+            let mut consumer = attrs.clone();
+            if key == "context" {
+                graph.change_context()?;
+            } else if key != "destination" {
+                consumer.insert(key.into(), value.into());
+            }
+            graph.module_dependency(&url, "dep.js", &consumer, true, false)?;
+        }
+        for inserted in [key != "reverse", key == "reverse"] {
+            let Some(Command::Start { options, .. }) = graph.next_command() else {
+                panic!("unexpected reuse for {key}")
+            };
+            assert_eq!(options.parser_inserted, inserted);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn completed_module_preload_must_be_reusable_and_may_only_be_consumed_once() -> PortResult<()> {
+    let url = Url::parse(URL).unwrap();
+    let attrs = Attributes::new();
+    for (header, value, share) in [
+        ("cache-control", "no-cache", true),
+        ("cache-control", "private, no-store", false),
+        ("vary", "*", false),
+    ] {
+        let mut graph = graph_for_module_imports("")?;
+        graph.preload(&url, "dep.js", &attrs, "module")?;
+        let Some(Command::Start { job, .. }) = graph.next_command() else {
+            panic!("missing preload")
+        };
+        graph.started(job, Ok(1))?;
+        graph.receive(
+            DOC,
+            1,
+            ResponsePart::Head {
+                status: 200,
+                final_url: url.join("dep.js").unwrap().to_string(),
+                headers: vec![
+                    ("content-type".into(), "text/javascript".into()),
+                    (header.into(), value.into()),
+                ],
+            },
+        )?;
+        graph.receive(DOC, 1, ResponsePart::Bytes(b"export default 5".to_vec()))?;
+        graph.receive(DOC, 1, ResponsePart::End)?;
+        let ticket = graph.module_dependency(&url, "dep.js", &attrs, true, false)?;
+        if share {
+            assert_eq!(
+                graph.outcome(ticket).unwrap().unwrap().bytes(),
+                b"export default 5"
+            );
+            assert!(graph.next_command().is_none());
+            graph.complete(ticket, Ok(()));
+            graph.module_dependency(&url, "dep.js", &attrs, true, false)?;
+        } else {
+            assert!(graph.outcome(ticket).is_none());
+        }
+        assert!(matches!(graph.next_command(), Some(Command::Start { .. })));
+    }
+    Ok(())
+}
+
+#[test]
+fn pending_wrapper_for_detached_image_survives_gc_and_reentrant_source_change() -> PortResult<()> {
+    let mut p = Page::new("<body>")?;
+    p.vm.execute(
+        r#"
+      globalThis.events=[]
+      ;(() => {
+        const image=new Image()
+        globalThis.weak=new WeakRef(image)
+        image.token='original'
+        image.onload=image.onerror=function(e) {
+          events.push([e.type, this.token, e.target===weak.deref(), this.isConnected].join(':'))
+          if(e.type==='load') this.src='bad.png'
+        }
+        image.src='first.png'
+      })()
+    "#,
+    )?;
+    for (name, success) in [("first.png", true), ("bad.png", false)] {
+        for _ in 0..2 {
+            p.vm.execute("void 0")?;
+            p.vm.collect_garbage()?;
+        }
+        p.update()?;
+        let (ticket, _) = p.expect(name, "image")?;
+        if success {
+            p.png(ticket, name, 4, 5)?;
+        } else {
+            p.reply(ticket, name, 404, "text/plain", b"missing")?;
+        }
+        p.update()?;
+        let Some(Notice::Element { node, result }) = p.graph.next_notice() else {
+            panic!("missing {name}")
+        };
+        assert_eq!(result.is_ok(), success);
+        p.vm.collect_garbage()?;
+        p.vm.dispatch_web_event(
+            crate::web::WebTarget::Node(node),
+            if success { "load" } else { "error" },
+        )?;
+        assert!(p.graph.next_notice().is_none());
+        if success {
+            assert_eq!(
+                p.vm.eval::<Vec<String>>("events")?,
+                ["load:original:true:false"]
+            );
+        }
+    }
+    assert_eq!(
+        p.vm.eval::<Vec<String>>("events")?,
+        ["load:original:true:false", "error:original:true:false"]
+    );
+    for _ in 0..3 {
+        p.vm.execute("void 0")?;
+        p.vm.collect_garbage()?;
+    }
+    assert!(p.vm.eval::<bool>("weak.deref() === undefined")?);
+    Ok(())
+}
+
+#[test]
+fn pending_wrapper_retires_when_there_is_no_image_to_deliver() -> PortResult<()> {
+    for action in [
+        "image.removeAttribute('src')",
+        "image.src=''",
+        "image.srcset=''; image.removeAttribute('src')",
+    ] {
+        let mut p = Page::new("<body>")?;
+        p.vm.execute(&format!("(()=>{{const image=new Image(); globalThis.weak=new WeakRef(image);image.src='never.png';{action}}})()"))?;
+        p.update()?;
+        assert!(p.graph.next_command().is_none());
+        for _ in 0..3 {
+            p.vm.execute("void 0")?;
+            p.vm.collect_garbage()?;
+        }
+        assert!(p.vm.eval::<bool>("weak.deref()===undefined")?);
+    }
+    Ok(())
+}
+
+#[test]
+fn pending_wrapper_cancellation_and_close_retire_outstanding_image_roots() -> PortResult<()> {
+    for close in [true, false] {
+        let mut p = Page::new("<body>")?;
+        p.vm.execute("(()=>{const image=new Image();globalThis.weak=new WeakRef(image);image.src='pending.png'})()")?;
+        p.update()?;
+        p.expect("pending.png", "image")?;
+        p.vm.collect_garbage()?;
+        assert!(p.vm.eval::<bool>("!!weak.deref()")?);
+        if close {
+            p.graph.close();
+        } else {
+            p.vm.execute("weak.deref().removeAttribute('src')")?;
+            p.update()?;
+        }
+        for _ in 0..3 {
+            p.vm.execute("void 0")?;
+            p.vm.collect_garbage()?;
+        }
+        assert!(p.vm.eval::<bool>("weak.deref()===undefined")?);
+        assert!(p.graph.next_notice().is_none());
+    }
     Ok(())
 }

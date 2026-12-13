@@ -40,6 +40,8 @@ The live gateway records original status, header fields, response bytes and fixe
 
 The plugin provides the `#recent-walks` list, `#read-details` fragment, `#find-walk` search, `#send-note` form, `#steps` output and `#take-step` button, `#sign-in` and `#sign-out` links, `#reader` session status and `#rest` and `#ajax` buttons. Both themes render the same two posts. The counter uses the core Interactivity API, import map and the actual server-rendered block state. The button is disabled until its block initialization callback runs. Wait for the enabled state before tapping and check the action log alongside the visible count.
 
+Field Notes registers the WordPress navigation module as a static dependency of its counter. Both stores must be available before the Interactivity runtime hydrates either block. On each block theme deployment the browser also gets two isolated visits. Each visit holds one module until the other response finishes, checks that the counter cannot activate early, then releases the held response and requires exactly one increment. The normal live and replay visits run separately with no artificial delay. Exceptions fail the run. Diagnostics retain only a known script name, location and error category.
+
 The independent `../plain/site.mjs` server has a JS-free multipage site and a held streaming response. Capture an actual visible frame before invoking `stream.release()`. The reference runner checks the marker color in composited screenshots before EOF in both browsers.
 
 ## Hosted development probes

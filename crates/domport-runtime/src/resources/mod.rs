@@ -11,7 +11,7 @@ mod style;
 
 #[cfg(test)]
 #[path = "../../../../tests/resources/graph.rs"]
-mod tests;
+pub(crate) mod tests;
 
 use crate::{
     contract::*,
@@ -209,6 +209,18 @@ impl Resources {
             notices: VecDeque::new(),
         })
     }
+    /// Use the same W11 client for every exchange. Only this client's
+    /// response policy can authorize sharing parser and import requests.
+    pub fn for_client(
+        policy: DocumentPolicy,
+        url: &str,
+        client: &std::rc::Rc<crate::network::Client>,
+    ) -> PortResult<Self> {
+        let mut graph = Self::new(policy, url)?;
+        graph.bind_client(client)?;
+        graph.fetches.reuse_module_preloads = client.module_preload_matches_import();
+        Ok(graph)
+    }
     pub fn document(&self) -> DocumentId {
         self.fetches.policy.id()
     }
@@ -395,6 +407,25 @@ impl Resources {
             true,
         )?;
         self.discover_with(resource, options(attrs))
+    }
+    /// Script-triggered import() can outlive window.load. Static dependencies
+    /// of a script element inherit that element's load-delay obligation.
+    pub(crate) fn module_dependency(
+        &mut self,
+        base: &Url,
+        href: &str,
+        attrs: &Attributes,
+        delay_load: bool,
+        parser_inserted: bool,
+    ) -> PortResult<Ticket> {
+        let flags = Blockers {
+            load: delay_load,
+            ..Default::default()
+        };
+        let resource = request(self.document(), base, href, "module", attrs, flags, false)?;
+        let mut security = options(attrs);
+        security.parser_inserted = parser_inserted;
+        self.discover_with(resource, security)
     }
     pub fn activate_lazy(&mut self, node: NodeId) -> PortResult<()> {
         self.check()?;

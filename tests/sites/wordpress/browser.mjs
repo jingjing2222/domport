@@ -257,17 +257,19 @@ export function scriptFailure(error, phase, lifecycle) {
   const names = ['SyntaxError', 'AbortError', 'TypeError', 'RangeError', 'ReferenceError',
     'NetworkError', 'SecurityError', 'InvalidStateError', 'NotAllowedError']
   const categories = [
+    ['initialization', /before initialization|uninitialized (?:binding|variable)/i],
     ['aborted', /abort|cancel/i], ['policy', /cors|cross.origin|content security|not allowed/i],
     ['module', /import|module|specifier/i], ['network', /fetch|network|load failed/i],
     ['missing', /not defined|can't find variable|undefined|null is not an object/i],
     ['json', /JSON|unexpected token/i], ['worker', /worker/i], ['context', /context|document|frame/i]
   ]
-  const file = /\/(counter\.mjs|(?:header|footer|deferred|async|index\.min|jquery\.min|zxcvbn(?:\.min)?|wp-emoji-loader\.min)\.js)(?:[?#][^\s:]*)?:(\d{1,6}):\d+(?=\s|$)/m
+  const file = /\/(counter\.mjs|interactivity\/index\.min\.js|navigation\/view\.min\.js|(?:header|footer|deferred|async|index\.min|jquery\.min|zxcvbn(?:\.min)?|wp-emoji-loader\.min)\.js)(?:[?#][^\s:]*)?:(\d{1,6}):(\d{1,7})(?=[\s)]|$)/m
     .exec(String(error.stack))
   return { phase, lifecycle,
     type: names.includes(error.name) ? error.name : 'Error',
     category: categories.find(([, pattern]) => pattern.test(String(error.message)))?.[0] ?? 'other',
-    source: file?.[1] ?? 'unknown', line: file ? Number(file[2]) : null }
+    source: file?.[1] ?? 'unknown', line: file ? Number(file[2]) : null,
+    column: file ? Number(file[3]) : null }
 }
 
 export async function exercise(site, browser, account, mode, javaScriptEnabled, secrets) {
