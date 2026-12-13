@@ -88,7 +88,9 @@ export async function android({ sha, stage, standard, work, out, app, sourceByte
       const find = (type, revision) => wait(type, rows => rows.find(event =>
         event.type === type && event.generation === generation && event.revision === revision))
       await find('mount', 1)
-      const status = 'Mounted ' + generation
+      await wait('presented', rows => rows.some(event => event.type === 'presented' &&
+        event.generation === generation && (!standard || event.revision === 1)))
+      const status = 'Presented ' + generation
       let tree
       if (standard || recovery) {
         if (recovery) {
