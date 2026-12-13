@@ -20,7 +20,8 @@ const input = readFileSync(join(assets, 'navigation.json'))
 
 function ios() {
   process.env.DOMPORT_REMOTE_TEST_CA = '1'
-  withSimulator('URL', ({ project, test, sim }) => {
+  withSimulator('URL', ({ project, test, sim, device }) => {
+    writeFileSync(join(assets, 'test-device'), device, { flag: 'wx' })
     const folder = join(project, 'platforms/ios/RuntimeTests/App')
     const app = readFileSync('tests/url/hosts/ios/URLSession.swift', 'utf8')
     writeFileSync(join(folder, 'RuntimePlayground.swift'), app.replace('__INPUT__', input.toString('base64')))
@@ -82,6 +83,7 @@ async function android() {
     wakeEmulator(net)
     assert.match(net('install', '-t', apk), /Success/)
     installed = true
+    writeFileSync(join(assets, 'test-device'), serial, { flag: 'wx' })
     const start = shell('am', 'start', '-W', '-n', pkg + '/dev.domport.example.MainActivity')
     save('launch.log', start)
     assert.match(start, /Status: ok/)
