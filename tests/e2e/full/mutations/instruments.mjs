@@ -19,6 +19,21 @@ const controller='tests/bench-startup/android/control.mjs'
 const measure='tests/bench-startup/verify.mjs'
 const proxy='tests/sites/wordpress/gateway.mjs'
 export const cases=[
+  { id:"busy-install", suite:"scene", path:"tests/performance/android/control.mjs",
+    defect:"An occupied display is checked only after a temporary app has been installed.",
+    test:"an occupied handset stops",
+    from:"return onLauncher(io,()=>install(session=>\n    connect(()=>onLauncher(io,()=>session.launch(),waitMs))),waitMs)",
+    to:"return install(session=>connect(()=>onLauncher(io,()=>session.launch(),waitMs)))" },
+  { id:"busy-launch", suite:"scene", path:"tests/performance/android/control.mjs",
+    defect:"An app opens over another window after installation because home was checked only once.",
+    test:"an occupied handset stops",
+    from:"connect(()=>onLauncher(io,()=>session.launch(),waitMs))",
+    to:"connect(()=>session.launch())" },
+  { id:"empty-home", suite:"scene", path:"tests/performance/android/control.mjs",
+    defect:"An unresolved launcher is treated as permission to start the next scene.",
+    test:"an occupied handset stops",
+    from:"while(!launcherFocused(io.command('dumpsys','window','displays'),home)){",
+    to:"while(home && !launcherFocused(io.command('dumpsys','window','displays'),home)){" },
   { id:"sim-release", suite:"interaction", path:"tests/e2e/full/interaction/index.mjs",
     defect:"A release candidate accepts an automatic iOS rehearsal request.",
     test:"automatic iOS interaction cannot",

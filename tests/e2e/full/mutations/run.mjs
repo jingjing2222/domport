@@ -32,6 +32,7 @@ for (const c of active) {
     assert([
       'tests/performance/android/src/main/java/dev/domport/performance/FontStack.java',
       'tests/performance/android/index.mjs',
+      'tests/performance/android/control.mjs',
       'tests/conformance/inventory.mjs',
       'tests/e2e/full/receipts.mjs',
       'tests/e2e/full/remote.mjs',

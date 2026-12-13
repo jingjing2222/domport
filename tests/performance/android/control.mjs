@@ -139,7 +139,7 @@ export class SceneNotStarted extends Unavailable {
   constructor(){super('Home screen unavailable before Android scene')}
 }
 
-export async function onLauncher(io,begin,waitMs=4000) {
+async function onLauncher(io,begin,waitMs=4000) {
   const home=io.command('cmd','package','resolve-activity','--brief','-a',
     'android.intent.action.MAIN','-c','android.intent.category.HOME')
   const deadline=performance.now()+waitMs
@@ -150,26 +150,30 @@ export async function onLauncher(io,begin,waitMs=4000) {
   return begin()
 }
 
+export function physicalSession(io,install,connect,waitMs) {
+  return onLauncher(io,()=>install(session=>
+    connect(()=>onLauncher(io,()=>session.launch(),waitMs))),waitMs)
+}
+
 export async function withDevice({physical,sha,serial,appId,nonce,artifact,count},run) {
   applicationId(appId)
   assert.match(appId,/^dev\.domport\.performance\.r[a-f0-9]{16,64}$/)
   const endpoint='localabstract:dpperformance.'+sha.slice(0,8)+'.'+appId.split('.').at(-1)
   const io=bridge(serial,appId)
   let port
-  const connect=async session=>{
+  const connect=async launch=>{
     port=io.adb('forward','--no-rebind','tcp:0',endpoint)
     assert.match(port,/^\d+$/)
     await run(async(position,handle)=>{
       if(position>0)io.reset()
-      if(physical)await onLauncher(io,()=>session.launch())
-      else await session.launch()
+      await launch()
       await receive({port,io,nonce,sha,position,count,handle})
     })
   }
   try {
-    if(physical)await onLauncher(io,()=>
-      withPhysicalApp({platform:'android',appId,sha,artifact,activity:component},connect))
-    else await rehearsal(io,appId,artifact,connect)
+    if(physical)await physicalSession(io,begin=>
+      withPhysicalApp({platform:'android',appId,sha,artifact,activity:component},begin),connect)
+    else await rehearsal(io,appId,artifact,session=>connect(()=>session.launch()))
   } finally {
     io.close()
     if(/^\d+$/.test(port??'')&&io.adb('forward','--list').split(/\r?\n/).some(s=>

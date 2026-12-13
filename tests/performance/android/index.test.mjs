@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { viewportOf, controlGesture, validateSchedule, verifyAndroid } from './index.mjs'
 import { readSceneMemory } from '../../bench-startup/android/control.mjs'
-import { device, focused, processSample, onLauncher, SceneNotStarted } from './control.mjs'
+import { device, focused, processSample, physicalSession, SceneNotStarted } from './control.mjs'
 import { digest, privateSDK } from './build.mjs'
 
 const observed={bounds:[1080,2424],insets:[0,85,0,185],content:[1078,2152],remainder:[2,2],scale:2.625}
@@ -149,27 +149,35 @@ test('an occupied handset stops a scene before installation or launch without ex
   const other=display('another.package/.PrivateActivity')
   let current=landing, target=home, installs=0, launches=0
   const io={command:op=>op==='cmd'?target:current}
-  const launch=()=>{launches++}
-  const install=async()=>{
+  const install=async begin=>{
     installs++
-    current=other
-    await onLauncher(io,launch,0)
+    await begin({launch:()=>{launches++}})
   }
   const blocked=error=>error instanceof SceneNotStarted && error.code==='DOMPORT_UNAVAILABLE' &&
     error.message==='Home screen unavailable before Android scene'
-  await assert.rejects(onLauncher(io,install,0),blocked)
+  const run=body=>physicalSession(io,install,body,0)
+  await assert.rejects(run(begin=>{
+    current=other
+    return begin()
+  }),blocked)
   assert.equal(installs,1)
   assert.equal(launches,0)
   for(current of [other,'',landing+landing,display(home,1)]) {
-    await assert.rejects(onLauncher(io,install,0),blocked)
+    await assert.rejects(run(begin=>begin()),blocked)
     assert.equal(installs,1)
   }
   current=landing
   target=''
-  await assert.rejects(onLauncher(io,launch,0),blocked)
+  await assert.rejects(run(begin=>begin()),blocked)
+  assert.equal(installs,1)
   assert.equal(launches,0)
   target=home
-  await onLauncher(io,launch,0)
+  await assert.rejects(run(async begin=>{
+    await begin()
+    current=other
+    await begin()
+  }),blocked)
+  assert.equal(installs,2)
   assert.equal(launches,1)
 })
 
