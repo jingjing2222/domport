@@ -74,6 +74,13 @@ test('a real conditional module race preserves both captured packets and ordered
         assert.deepEqual(copy.session,original.session)
         assert.equal(copy.headersSHA256,original.headersSHA256)
       }
+      // Removing every request by the member for the same immutable module
+      // must fail even though both response bodies were already delivered.
+      const missing = structuredClone(tape.replay)
+      missing.responses.splice(6,2)
+      const moduleRoute = tape.live.responses[0].capture.route
+      assert.throws(()=>verifyRecording(tape.live,missing,origin),
+        new RegExp('Missing immutable session for route '+moduleRoute+'\\b'))
       const invalid = alter => {
         const changed = structuredClone(tape.replay)
         alter(changed.responses)

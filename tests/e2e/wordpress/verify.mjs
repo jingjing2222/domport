@@ -67,6 +67,11 @@ export function verifyHTTP(scope,site,scripting) {
   }
 }
 
+export function visibleHomeLink(page) {
+  const view = page.nodes['#recent-walks a']?.native
+  return view?.attached === true && view.visible === true && view.w>0 && view.h>0
+}
+
 export function verifyWalk(observation,site,scripting) {
   const {frames,events} = observation
   assert.deepEqual(frames.map(f => f.label),labels[Number(scripting)])
@@ -82,7 +87,7 @@ export function verifyWalk(observation,site,scripting) {
   const initial = frames[0].page
   const n = initial.nodes
   assert.match(n['#field-notes'].text,/All walks Ridge path Coast path/)
-  assert(n['#recent-walks a'].native.attached && n['#recent-walks a'].native.visible)
+  assert(visibleHomeLink(initial),'Initial Ridge link is not visible in the native viewport')
   assert.deepEqual(n['#marker'].image,[80,80])
   assert.equal(n['#weather'].frame.text,'Clear skies')
   const {scripts,resources,lifecycle} = initial.traces
