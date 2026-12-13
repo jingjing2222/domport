@@ -521,6 +521,8 @@ fn installed_and_ordinary_sources() {
     let mut expected = vec![
         ("GET", "/outside"),
         ("GET", "/app/inline-source.js"),
+        ("GET", "/app/frame.html?route=child"),
+        ("GET", "/app/frame-confirm.js"),
         ("GET", "/app/api.json"),
         ("POST", "/app/api.json"),
     ];
