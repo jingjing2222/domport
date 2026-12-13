@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { lifecyclePhases, verifyIOSTaps, verifyLifecycle } from './verify.mjs'
+import { lifecyclePhases, verifyAndroidProgress, verifyIOSTaps, verifyLifecycle } from './verify.mjs'
 import { execFileSync, fork } from 'node:child_process'
 import { once } from 'node:events'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -106,24 +106,24 @@ async function android(config) {
     assert.match(text('install', '-t', apk), /Success/)
     installed = true
     save('launch.log', shell('am', 'start', '-W', '-n', pkg + '/dev.domport.example.MainActivity'))
+    let previous
+    function snapshot(index) {
+      const raw = text('exec-out', 'run-as', pkg, 'cat', 'files/lifecycle.json')
+      if (!raw.startsWith('{')) return false
+      const result = JSON.parse(raw)
+      json('frames.json', result)
+      assert.equal(result.sha, sha)
+      const ready = verifyAndroidProgress(previous, result, index)
+      previous = result
+      return ready
+    }
     async function waitFor(index) {
       const deadline = Date.now() + 45_000
-      let result
       while (Date.now() < deadline) {
-        const raw = text('exec-out', 'run-as', pkg, 'cat', 'files/lifecycle.json')
-        if (raw.startsWith('{')) {
-          result = JSON.parse(raw)
-          json('frames.json', result)
-          assert.equal(result.sha, sha)
-          assert.equal(result.error, null)
-          if (result.frames.length > index) {
-            assert.equal(result.frames[index].phase, phases[index])
-            return result.frames
-          }
-        }
+        if (snapshot(index)) return previous.frames
         await delay(180)
       }
-      throw Error('No native snapshot for ' + phases[index] + ' ' + JSON.stringify(result))
+      throw Error('No focused native snapshot for ' + phases[index] + ' ' + JSON.stringify(previous))
     }
     let frames
     for (const i of phases.keys()) {
@@ -132,12 +132,14 @@ async function android(config) {
       const png = adb('exec-out', 'screencap', '-p')
       assert.equal(png.readUInt32BE(), 0x89504e47)
       save('frame-' + i + '.png', png)
+      assert(snapshot(i), 'Lifecycle Activity lost focus during capture')
+      json('frame-' + i + '.json', previous)
       if (i + 1 !== phases.length) {
         const { tapX, tapY } = frames[i]
         shell('input', 'tap', String(tapX), String(tapY))
       }
     }
-    json('observations.json', { ...verify(frames), sha, platform, stage, serial, fingerprint, abi,
+    json('observations.json', { ...verify(frames), session: previous.session, sha, platform, stage, serial, fingerprint, abi,
       apk: digest(readFileSync(apk)) })
     json('result.json', { sha, status: 'PASS', evidence: 'observations.json' })
   } finally {
