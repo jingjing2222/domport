@@ -310,6 +310,7 @@ function edgeScenario(t,change=()=>{}) {
     command:async(op,data)=>{
       if(op==='open'||op==='dispose')return
       if(op==='reveal'){
+        assert.deepEqual(data,{generation:4,node:26})
         ops.push(['reveal',data.generation,data.node])
         return
       }
