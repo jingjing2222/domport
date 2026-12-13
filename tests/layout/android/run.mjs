@@ -80,6 +80,8 @@ export async function android({ out, stage, sha, platform }, source, fixture) {
     for (const frame of result.frames) {
       assert.equal(frame.width > frame.height, frame.orientation === 'landscape')
       assert.equal(frame.generation, 1)
+      assert(frame.contentBottom > 0 && frame.viewportHeight > 0)
+      assert.equal(frame.rootScroll, frame.contentBottom > frame.viewportHeight)
       assert(Math.abs(frame.lineHeight - 60) < 1 && frame.revision > prior)
       prior = frame.revision
     }
