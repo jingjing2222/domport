@@ -24,6 +24,7 @@ flate2.workspace = true
 brotli.workspace = true
 base64.workspace = true
 encoding_rs.workspace = true
+cssparser.workspace = true
 unicode-normalization = "0.1.25"
 hmac = "0.12.1"
 libc = "0.2"

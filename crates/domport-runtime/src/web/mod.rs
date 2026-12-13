@@ -20,6 +20,8 @@ pub use modules::Execution;
 pub(crate) struct State {
     pub(crate) metadata: document::Metadata,
     pub(crate) input: RefCell<crate::pointer::InputState>,
+    pub(crate) resource_signals: crate::resources::bindings::Signals,
+    pub(crate) script_signals: crate::scripts::Signals,
     modules: modules::Sources,
     resources: crate::policy::Budget,
     now: Cell<u64>,
@@ -40,6 +42,8 @@ impl State {
         Self {
             metadata: document::Metadata::default(),
             input: RefCell::default(),
+            resource_signals: Default::default(),
+            script_signals: Default::default(),
             modules,
             resources,
             now: Cell::new(0),
@@ -59,6 +63,8 @@ pub(crate) fn install<'js>(
     doc: Rc<dyn Any>,
 ) -> JsResult<Function<'js>> {
     if let Ok(doc) = doc.downcast::<RefCell<Document>>() {
+        crate::scripts::install(ctx, &port, &state.script_signals, doc.clone())?;
+        crate::resources::bindings::install(ctx, &port, &state.resource_signals, doc.clone())?;
         document::install(ctx, &port, doc, &state.metadata)?;
     }
     workers::install(ctx, &port, state.modules.clone(), state.resources.clone())?;
@@ -66,9 +72,11 @@ pub(crate) fn install<'js>(
     for source in [
         include_str!("nodes.js"),
         include_str!("elements.js"),
+        include_str!("../resources/elements.js"),
         include_str!("style.js"),
         include_str!("mutations.js"),
         include_str!("tasks.js"),
+        include_str!("../scripts/elements.js"),
         include_str!("workers.js"),
         include_str!("../pointer/input.js"),
     ] {
