@@ -20,7 +20,7 @@ class EditorPublicationTest {
         save()
         assertEquals(listOf(2L), sent)
         sequence = 3
-        pending.removeFirst()()
+        pending.removeAt(0)()
         assertEquals(listOf(2L, 3L), sent)
         save()
         assertTrue(pending.isEmpty())
@@ -36,9 +36,9 @@ class EditorPublicationTest {
         publication.afterEdits({ pending.add(it) }) { sent.add(1) }
         publication.edited()
         publication.afterEdits({ pending.add(it) }) { sent.add(2) }
-        pending.removeFirst()()
+        pending.removeAt(0)()
         assertTrue(sent.isEmpty())
-        pending.removeFirst()()
+        pending.removeAt(0)()
         assertEquals(listOf(2), sent)
     }
 
