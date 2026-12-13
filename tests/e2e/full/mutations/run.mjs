@@ -27,12 +27,15 @@ const active = cases.filter(c=>(!group || group===suites[c.suite].group) && (!re
 assert(active.length && (!requested || requested.length===active.length),'No such selection')
 for (const c of active) {
   assert(/^[\w-]+$/.test(c.id) && c.test && c.defect && c.from && c.from!==c.to)
-  assert(/^(crates|packages|examples|platforms|scripts)\//.test(c.path) && !c.path.split('/').includes('..'))
+  assert(/^(?:crates\/[^/]+\/src|packages|examples|platforms)\//.test(c.path))
+  assert(!c.path.split('/').some(dir=>['..','.','test','tests','__tests__','androidTest'].includes(dir)))
+  assert(!/\.(test|spec)\./i.test(c.path) && !/Tests?\.(swift|kt)$/.test(c.path))
 }
 mkdirSync(out,{recursive:true})
 const save=(file,data)=>writeFileSync(join(out,file),data,{flag:'wx'})
 const json=(file,data)=>save(file,JSON.stringify(data,null,2)+'\n')
-json('plan.json',{sha,group,requested,total:cases.length,cases:active})
+json('plan.json',{sha,group,requested,total:cases.length,cases:active,
+  commands:Object.fromEntries([...new Set(active.map(c=>c.suite))].map(k=>[k,suites[k].command]))})
 const temp = realpathSync(mkdtempSync(join(tmpdir(),'domport-mutations-')))
 const project = join(temp,'project')
 const results=[]
@@ -58,6 +61,7 @@ function exercise(key) {
   const mutants=active.filter(c=>c.suite===key)
   const controls={before:key+'-before',after:key+'-after'}
   console.log('Baseline',key,mutants.length)
+  assert.equal(git(project,'rev-parse','HEAD'),sha)
   const before=execute(suite,controls.before)
   if (!before.complete || before.exit!==0 || before.rows.some(r=>!r.ok)) {
     for (const test of mutants) results.push({id:test.id,suite:key,status:'INVALID',reason:'failed baseline',before:controls.before})
@@ -69,6 +73,7 @@ function exercise(key) {
     const {id,path,from,to}=test
     const file=join(project,path)
     assert.equal(relative(project,realpathSync(file)),path)
+    assert.equal(git(project,'rev-parse','HEAD'),sha)
     const original=readFileSync(file,'utf8')
     assert.equal(original.split(from).length,2,'Non-unique source for '+id)
     const source=original.replace(from,()=>to)
@@ -85,6 +90,8 @@ function exercise(key) {
         'commit-tree',tree,'-p',sha,'-m','Isolated fault '+id)
       git(project,'checkout','--quiet','--detach',commit)
       assert.equal(git(project,'rev-parse','HEAD'),commit)
+      assert.equal(git(project,'diff','--name-only',sha,commit),path)
+      assert.equal(hash(readFileSync(file)),hash(source))
       mutant=execute(suite,id)
       observations.push({id,mutant,commit,tree,beforeSource:hash(original),mutantSource:hash(source),patch:hash(patch),
         test:test.test,defect:test.defect})
@@ -94,6 +101,7 @@ function exercise(key) {
       assert.equal(hash(readFileSync(file)),hash(original))
     }
   }
+  assert.equal(git(project,'rev-parse','HEAD'),sha)
   const after=execute(suite,controls.after)
   for (const {mutant,...record} of observations) {
     const result={...record,suite:key,...controls,...verdict(before,mutant,after,record.test)}

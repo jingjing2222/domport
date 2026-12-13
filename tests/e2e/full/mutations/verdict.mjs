@@ -6,9 +6,10 @@ export function parseRust(log) {
   const summary = [...log.matchAll(/^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;/gm)]
   const rows = [...log.matchAll(/^test ([\w:]+) \.\.\. (ok|FAILED)$/gm)].map(([,name,result])=>{
     const detail = log.split('---- '+name+' stdout ----\n')[1]?.split(/\n---- |\nfailures:\n/)[0] ?? ''
-    return {name, ok:result==='ok', assertion:/assertion (?:failed:|\x60.*\x60 failed)|called \x60Result::unwrap_err\(\)\x60 on an \x60Ok\x60 value/.test(detail),detail}
+    return {name, ok:result==='ok', assertion:/^(?:assertion (?:failed:|\x60.*\x60 failed)|called \x60Result::unwrap_err\(\)\x60 on an \x60Ok\x60 value)/m.test(detail),detail}
   })
-  return parsed(summary.length===1 ? summary[0].slice(2) : [],rows)
+  const valid = summary.length===1 && (summary[0][1]==='ok')===(summary[0][3]==='0')
+  return parsed(valid ? summary[0].slice(2) : [],rows)
 }
 
 export function parseNode(log) {
@@ -16,9 +17,12 @@ export function parseNode(log) {
     const detail = log.slice(all[i].index+line.length,all[i+1]?.index ?? log.length)
     return {name,ok:result==='ok',assertion:/^\s*code: ['"]?ERR_ASSERTION\b/m.test(detail),detail}
   })
-  const counts = ['pass','fail','skipped','cancelled','todo'].map(field=>
-    new RegExp('^# '+field+' (\\d+)$','m').exec(log)?.[1])
-  return parsed(counts,rows)
+  const count = field=>{
+    const matches = [...log.matchAll(new RegExp('^# '+field+' (\\d+)$','gm'))]
+    return matches.length===1 ? matches[0][1] : undefined
+  }
+  const counts = ['pass','fail','skipped','cancelled','todo'].map(count)
+  return parsed(Number(count('tests'))===rows.length ? counts : [],rows)
 }
 
 function parsed(counts,rows) {
@@ -37,12 +41,12 @@ export function verdict(before,mutant,after,target) {
   if (!controls.every(report=>valid(report) && report.exit===0 && report.rows.every(r=>r.ok) && same(report)))
     return {status:'INVALID',reason:'clean controls failed or differed'}
   const candidates = before.rows.filter(r=>r.name.includes(target))
-  if (!candidates.length) return {status:'INVALID',reason:'target test missing'}
+  if (candidates.length!==1) return {status:'INVALID',reason:'target test missing or ambiguous'}
   if (!valid(mutant) || !same(mutant)) return {status:'INVALID',reason:'incomplete mutant run or changed tests'}
   const failed = mutant.rows.filter(r=>!r.ok)
   if (mutant.exit===0 && !failed.length) return {status:'SURVIVED',failed:[]}
   const kills = failed.filter(r=>r.name.includes(target) && r.assertion).map(r=>r.name)
-  if (mutant.exit!==mutant.testFailure || !kills.length)
+  if (![1,101].includes(mutant.testFailure) || mutant.exit!==mutant.testFailure || !kills.length)
     return {status:'INVALID',reason:'no matching assertion failure',failed:failed.map(r=>r.name)}
   return {status:'KILLED',kills,failed:failed.map(r=>r.name)}
 }
