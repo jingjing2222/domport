@@ -25,10 +25,10 @@ brotli.workspace = true
 wuff = { version = "=0.2.10", default-features = false }
 base64.workspace = true
 encoding_rs.workspace = true
-cssparser.workspace = true
 unicode-normalization = "0.1.25"
 hmac = "0.12.1"
 libc = "0.2"
+cssparser.workspace = true
 
 # Network I/O runs outside the QuickJS/document and UI threads. Follow
 # redirects manually so every hop receives a fresh security decision.
@@ -104,3 +104,7 @@ path = "../../tests/ota/update/main.rs"
 [[example]]
 name = "update-probe"
 path = "../../tests/ota/update/probe.rs"
+
+[[test]]
+name = "app-source"
+path = "../../tests/ota/source/main.rs"

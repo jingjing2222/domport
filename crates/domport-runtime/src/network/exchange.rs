@@ -130,6 +130,7 @@ impl Hop {
 }
 
 pub(super) struct Exchange {
+    pub(super) frame: Option<Box<super::FrameSource>>,
     variant: Option<Rc<Variant>>,
     r: Resource,
     opts: Options,
@@ -244,6 +245,7 @@ impl Exchange {
             c.document_url()?
         };
         let mut item = Self {
+            frame: None,
             variant: None,
             r,
             opts,
@@ -413,6 +415,34 @@ impl Exchange {
         }
     }
     fn send(&mut self, c: &Client) -> Result<(), String> {
+        // The selected origin, redirect policy and CSP have already been
+        // checked by begin. A redirect is a network decision, never a new
+        // way to borrow the entry's package authority. A child form still
+        // targets an iframe, even for GET to the exact URL of a signed page.
+        if self.redirects == 0
+            && !self.opts.form
+            && let Some((lease, file)) = c
+                .static_asset(&self.url, &self.r)
+                .map_err(|_| "unsigned or missing asset")?
+        {
+            let connection =
+                transport::local(lease.clone(), file, c.policy.budget()).map_err(|error| {
+                    match error {
+                        PortError::Quota => "response quota",
+                        _ => "local read",
+                    }
+                })?;
+            if self.r.destination == "iframe" {
+                self.frame = Some(Box::new(super::FrameSource {
+                    parent: c.policy.id(),
+                    url: self.url.clone(),
+                    lease,
+                }));
+            }
+            self.from_cache = true;
+            self.connection = Some(connection);
+            return Ok(());
+        }
         self.worker = c
             .intercept(&self.url, &self.r)
             .map_err(|_| "service worker")?;

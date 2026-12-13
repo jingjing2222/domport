@@ -14,6 +14,7 @@ def link = tasks.register('buildDomportNative', Exec) {
         fileTree(new File(repo, 'platforms/android/text/src/main/cpp')),
         fileTree(new File(repo, 'platforms/android/scroll/src/main/cpp')),
         fileTree(new File(repo, 'platforms/android/remote/src/main/cpp')),
+        fileTree(new File(repo, 'platforms/android/appsource/src/main/cpp')),
         fileTree(new File(repo, 'platforms/android/images/src/main/cpp')),
         new File(source, 'build.sh'), new File(source, 'src/main/cpp'))
     inputs.property('frameworks', frameworks)

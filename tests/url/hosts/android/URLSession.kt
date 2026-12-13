@@ -176,6 +176,7 @@ private class URLSession(val activity: Activity, val host: DomportView, val cont
             DomportNavigation.Kind.DOWNLOAD -> preserved("download")
             DomportNavigation.Kind.FAILED -> preserved("failed")
             DomportNavigation.Kind.START -> Unit
+            DomportNavigation.Kind.DOWNLOADING -> error("App acquisition during URL navigation")
         }
     }
     private fun observe(value: RuntimeObservation) {

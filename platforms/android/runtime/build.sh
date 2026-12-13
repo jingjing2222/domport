@@ -45,6 +45,7 @@ mkdir -p "$out"
     -Iplatforms/android/text/src/main/cpp \
     -Icrates/domport-ffi/src/pointer platforms/android/scroll/src/main/cpp/*.c \
     -Icrates/domport-ffi/src/remote platforms/android/remote/src/main/cpp/*.c \
+    -Icrates/domport-ffi/src/sources platforms/android/appsource/src/main/cpp/*.c \
     -Icrates/domport-ffi/src/images -Iplatforms/android/images/src/main/cpp \
     "${sources[@]}" \
     "${CARGO_TARGET_DIR:-target}/$target/$profile/libdomport.a" -ldl -llog -lm \
