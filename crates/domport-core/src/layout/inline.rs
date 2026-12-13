@@ -107,7 +107,11 @@ impl Lines {
                         gap,
                         direction,
                         justify_content,
-                        align_items: AlignItems::CENTER,
+                        align_items: if inputs.text.supports_typography() {
+                            AlignItems::BASELINE
+                        } else {
+                            AlignItems::CENTER
+                        },
                         align_content: AlignContent::START,
                         flex_wrap: if nowrap {
                             FlexWrap::NoWrap
@@ -126,17 +130,66 @@ impl Lines {
             if lines.member[index].is_none() {
                 continue;
             }
-            Self::prepare(&mut p.style);
+            Self::prepare(&mut p.style, tree, p.id, p.content.is_some());
         }
         Ok(lines)
     }
 
-    pub fn prepare(style: &mut Style) {
+    pub fn prepare(style: &mut Style, tree: &Tree, id: NodeId, measured: bool) {
+        let vertical_align = tree.style(id, "vertical-align");
+        let tag = match &tree.nodes[&id].kind {
+            NodeKind::Element(tag) => tag.as_str(),
+            _ => "",
+        };
+        if !tag.is_empty()
+            && tree.style(id, "display") == "inline"
+            && !matches!(
+                tag,
+                "img"
+                    | "iframe"
+                    | "object"
+                    | "svg"
+                    | "video"
+                    | "input"
+                    | "button"
+                    | "select"
+                    | "textarea"
+                    | "canvas"
+                    | "audio"
+                    | "embed"
+            )
+        {
+            // Vertical margins on non-replaced inlines do not advance
+            // the line. Its minimum height comes from the parent strut.
+            style.margin.top = LengthPercentageAuto::length(0.);
+            style.margin.bottom = LengthPercentageAuto::length(0.);
+            if style.min_size.height.is_auto()
+                && let Some(parent) = tree.nodes[&id].parent.and_then(|p| tree.css(p))
+            {
+                let raw = parent.get("line-height");
+                if let Some(h) = raw
+                    .parse::<f32>()
+                    .ok()
+                    .map(|n| n * parent.font_size())
+                    .or_else(|| crate::style::used_length(raw, parent.font_size()))
+                    .filter(|n| n.is_finite() && *n > 0.)
+                {
+                    style.min_size.height = LengthPercentageAuto::length(h);
+                    style.align_content = AlignContent::CENTER;
+                }
+            }
+        }
         // 'flex' on an inline sibling has no effect outside an authored
         // flex container. Replaced elements retain their intrinsic size.
         style.flex_grow = 0.;
         style.flex_basis = Dimension::AUTO;
-        style.align_self = None;
+        style.align_self = match vertical_align {
+            "middle" => Some(AlignItems::CENTER),
+            "top" => Some(AlignItems::START),
+            "bottom" => Some(AlignItems::END),
+            _ if tag == "input" && !measured => Some(AlignItems::CENTER),
+            _ => None,
+        };
         if style.size.width.is_auto() {
             style.flex_shrink = 1.;
             if style.min_size.width.is_auto() {

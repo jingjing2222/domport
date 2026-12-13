@@ -1332,3 +1332,99 @@ fn dpc1_absence_uses_native_digit_and_preserves_author_overrides() -> PortResult
     assert_eq!([frame.width, frame.height], [92., 25.]);
     Ok(())
 }
+
+fn mixed_metrics(packet: &[u8]) -> PortResult<Vec<u8>> {
+    assert_eq!(&packet[..4], b"DPT2");
+    let size = f32::from_le_bytes(packet[12..16].try_into().unwrap());
+    let mut offset = 27;
+    for _ in 0..3 {
+        offset += 4 + u32::from_le_bytes(packet[offset..offset + 4].try_into().unwrap()) as usize;
+    }
+    let count = u32::from_le_bytes(packet[offset..offset + 4].try_into().unwrap());
+    let (ascent, descent, step) = if size < 16. {
+        (32f32 / 2.625, 9. / 2.625, 7f32)
+    } else {
+        (50f32 / 2.625, 15. / 2.625, 10f32)
+    };
+    let mut bytes = b"DPL2".to_vec();
+    bytes.extend(&packet[4..12]);
+    let f = f32::to_bits;
+    for n in [
+        1,
+        0,
+        0,
+        f(count as f32 * step),
+        f(ascent + descent),
+        f(ascent),
+        0,
+        0,
+        count,
+    ] {
+        bytes.extend(n.to_le_bytes());
+    }
+    for i in 0..count {
+        for n in [f(i as f32 * step), f((i + 1) as f32 * step), 0, 0] {
+            bytes.extend(n.to_le_bytes());
+        }
+    }
+    bytes.extend(0u32.to_le_bytes());
+    Ok(bytes)
+}
+
+#[test]
+fn non_replaced_inline_labels_ignore_vertical_margins_and_keep_parent_line_height() -> PortResult<()>
+{
+    let backend = crate::text::NativeTextBackend::with_typography(mixed_metrics);
+    let mut doc = parse(
+        "<!doctype html><style>form{width:190px;font:20px/1.7 sans-serif}label{font:18px/1.7 sans-serif;margin-bottom:calc(30px / 3);margin-left:2px}input{display:inline-block;box-sizing:border-box;width:100px;height:32px}button{display:inline-block;width:90px;height:50px;margin:4px}</style><form id=f><label id=l>Walk<input id=i></label> <button id=b>Go</button></form>",
+    )?;
+    doc.set_text_backend(Some(&backend))?;
+    let [form, label, input, button] = ["f", "l", "i", "b"].map(|id| find(&doc, id));
+    assert_eq!(doc.frame(label)?.x, 2.);
+    assert_eq!(doc.frame(button)?.y, 38.);
+    assert_eq!(doc.frame(form)?.height, 92.);
+    doc.set_style(input, "height", "56px")?;
+    assert_eq!(doc.frame(button)?.y, 60.);
+    doc.set_style(label, "display", "inline-block")?;
+    assert_eq!(doc.frame(button)?.y, 70.);
+    doc.set_style(label, "display", "inline")?;
+    assert_eq!(doc.frame(button)?.y, 60.);
+    Ok(())
+}
+
+#[test]
+fn dpl2_mixed_inline_runs_use_the_native_text_baseline_and_respect_middle() -> PortResult<()> {
+    let backend = crate::text::NativeTextBackend::with_typography(mixed_metrics);
+    let mut doc = parse(
+        "<!doctype html><style>div {font:18px/25.7px sans-serif}button {font:13px Arial;display:inline-block;padding:8px;margin:4px;border:2px solid}input{font:13px Arial;display:inline-block;min-height:32px;box-sizing:border-box}</style><div id=row><button id=b>Press</button> <output id=o>2</output></div><div id=fields><span id=txt>Field</span><input id=q></div>",
+    )?;
+    doc.set_text_backend(Some(&backend))?;
+    doc.resize(Viewport { scale: 2.625, ..VP })?;
+    let [row, button, output, fields, txt, input] =
+        ["row", "b", "o", "fields", "txt", "q"].map(|id| find(&doc, id));
+    let b = doc.frame(button)?;
+    let o = doc.frame(output)?;
+    let baseline = b.y + 8. + 5. / 2.625 + 32. / 2.625;
+    assert!(
+        (o.y + 50. / 2.625 - baseline).abs() < 0.01,
+        "button {b:?}, output {o:?}"
+    );
+    assert!((doc.frame(row)?.height - (b.height + 8.)).abs() < 0.01);
+    let t = doc.frame(txt)?;
+    let i = doc.frame(input)?;
+    assert!(
+        (i.y + i.height / 2. + 11.5 / 2.625 - t.y - 50. / 2.625).abs() < 0.01,
+        "field {i:?}, text {t:?}"
+    );
+    assert_eq!(doc.frame(fields)?.height, 32.);
+    let calls = doc.text_stats();
+    doc.frame(row)?;
+    doc.frame(fields)?;
+    assert_eq!(doc.text_stats(), calls);
+    doc.set_style(output, "vertical-align", "middle")?;
+    let centered = doc.frame(output)?;
+    assert!((centered.y + centered.height / 2. - b.y - b.height / 2.).abs() < 0.01);
+    doc.set_style(output, "vertical-align", "baseline")?;
+    assert_eq!(doc.frame(output)?, o);
+    Ok(())
+}

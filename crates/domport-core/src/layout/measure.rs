@@ -28,8 +28,13 @@ struct Request {
 /// intermediate layouts never reach geometry readers or the mount queue.
 #[derive(Default)]
 pub(super) struct Measurements {
-    values: HashMap<Request, Option<Size<f32>>>,
+    values: HashMap<Request, Option<Measured>>,
     pending: Vec<Request>,
+}
+#[derive(Clone, Copy, Default)]
+struct Measured {
+    size: Size<f32>,
+    first_baseline: Option<f32>,
 }
 impl Measurements {
     pub fn solve(
@@ -50,18 +55,36 @@ impl Measurements {
                     root,
                     dimensions,
                     |params, node, content, style| {
-                        taffy::compute_leaf_layout(
+                        let mut baseline = None;
+                        let mut editor = None;
+                        let mut layout = taffy::compute_leaf_layout(
                             params,
                             style,
                             |_, _| 0.,
                             |known, available| match content {
                                 None => Size::ZERO,
                                 Some(Content::Image(size)) => intrinsic(*size, known),
+                                Some(Content::Editor { center_to_baseline }) => {
+                                    editor = Some(*center_to_baseline);
+                                    Size::ZERO
+                                }
                                 Some(Content::Text { .. }) => {
-                                    self.lookup(node, known, available.width)
+                                    let line = self.lookup(node, known, available.width);
+                                    baseline = line.first_baseline;
+                                    line.size
                                 }
                             },
-                        )
+                        );
+                        // A block propagates its first in-flow child's baseline.
+                        // Feed the actual native line to that same algorithm so
+                        // inline siblings in different fonts share a baseline.
+                        if let Some(offset) = editor {
+                            baseline = Some(layout.size.height * 0.5 + offset);
+                        }
+                        if let Some(y) = baseline {
+                            layout.baselines.first = Some(y);
+                        }
+                        layout
                     },
                 )
             })
@@ -97,7 +120,7 @@ impl Measurements {
         node: NodeId,
         known: Size<Option<f32>>,
         width: AvailableSpace,
-    ) -> Size<f32> {
+    ) -> Measured {
         let request = Request {
             node,
             width: known.width.map(f32::to_bits),
@@ -114,7 +137,7 @@ impl Measurements {
                 self.pending.push(request);
                 None
             })
-            .unwrap_or(Size::ZERO)
+            .unwrap_or_default()
     }
 }
 
@@ -139,6 +162,9 @@ pub(super) enum Content {
         nowrap: bool,
     },
     Image(ImageSize),
+    Editor {
+        center_to_baseline: f32,
+    },
 }
 impl Content {
     pub fn text(data: &str, css: &ComputedStyle, locale: &str, revision: u64) -> Option<Self> {
@@ -212,12 +238,13 @@ impl Content {
         known: Size<Option<f32>>,
         available: AvailableSpace,
         text: &mut NativeTextPort,
-    ) -> PortResult<Size<f32>> {
+    ) -> PortResult<Measured> {
         let width = known.width.unwrap_or(match available {
             AvailableSpace::Definite(width) => width,
             _ => 1_000_000.,
         });
         let measured = self.shape(width, text)?.unwrap();
+        let first_baseline = measured.font_bounds(0).map(|_| measured.lines[0].baseline);
         if known.width.is_none()
             && available == AvailableSpace::MinContent
             && let Self::Text {
@@ -242,14 +269,20 @@ impl Content {
                 }
                 longest = longest.max(length);
             }
-            return Ok(Size {
-                width: longest,
-                height: measured.height(),
+            return Ok(Measured {
+                size: Size {
+                    width: longest,
+                    height: measured.height(),
+                },
+                first_baseline,
             });
         }
-        Ok(Size {
-            width: known.width.unwrap_or_else(|| measured.width()),
-            height: known.height.unwrap_or_else(|| measured.height()),
+        Ok(Measured {
+            size: Size {
+                width: known.width.unwrap_or_else(|| measured.width()),
+                height: known.height.unwrap_or_else(|| measured.height()),
+            },
+            first_baseline,
         })
     }
 }

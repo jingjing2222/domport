@@ -234,6 +234,13 @@ impl Engine {
                         inputs.viewport,
                         inputs.text,
                     )?;
+                    if let Some(metrics) = editor
+                        && matches!(&node.kind, NodeKind::Element(tag) if tag == "input")
+                    {
+                        content = Some(Content::Editor {
+                            center_to_baseline: metrics.center_to_baseline,
+                        });
+                    }
                     if css.properties().any(|(_, v)| v.starts_with("calc(")) {
                         adjustable.push((plan.len(), basis_index));
                         if let Some(metrics) = editor {
@@ -492,7 +499,7 @@ impl Engine {
                 )?;
                 resolved.position = plan[idx].style.position;
                 if lines.member[idx].is_some() {
-                    inline::Lines::prepare(&mut resolved);
+                    inline::Lines::prepare(&mut resolved, tree, id, plan[idx].content.is_some());
                 }
                 if *self.layout.style(key).map_err(internal)? != resolved {
                     stacker::maybe_grow(stack, stack, || self.layout.set_style(key, resolved))

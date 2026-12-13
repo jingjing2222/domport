@@ -15,6 +15,7 @@ use taffy::{
 pub(crate) struct EditorMetrics {
     columns: f32,
     line: f32,
+    pub(super) center_to_baseline: f32,
 }
 
 fn count(node: &NodeSnapshot, key: &str, default: u16) -> f32 {
@@ -101,6 +102,7 @@ pub(crate) fn editor_metrics(
     Ok(Some(EditorMetrics {
         columns,
         line: shape.height(),
+        center_to_baseline: shape.lines[0].baseline - shape.height() * 0.5,
     }))
 }
 
