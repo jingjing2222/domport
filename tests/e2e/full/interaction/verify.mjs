@@ -32,6 +32,7 @@ export function verifyAndroidFocus(rows) {
   for (const [i, start] of ready.entries()) {
     const { data } = start
     assert.equal(data.focused, true)
+    assert.equal(data.served, true)
     assert(Number.isSafeInteger(data.waitMs) && data.waitMs >= 0)
     assert.equal(data.value, 0)
     assert.deepEqual(data.marked, [-1, -1])
