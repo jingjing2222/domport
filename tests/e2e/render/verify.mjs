@@ -24,24 +24,30 @@ function probe(read, meta) {
       const [,key,hex]=packet
       assert.ok(!Object.hasOwn(packets,key))
       packets[key]=Buffer.from(hex,'hex')
-      assert.equal(packets[key].toString('ascii',0,4),'DPM1')
+      assert.equal(packets[key].toString('ascii',0,4),key.startsWith('typography-')?'DPM2':'DPM1')
       assert.equal(packets[key].readBigUInt64LE(8),BigInt(point.surfaceId))
     }
   }
   assert.deepEqual(records,[
     'bridge standard first=300 after=200 reset=300 stale=-3 closed=-4',
     'bridge variant first=173 after=241 reset=173 stale=-3 closed=-4',
+    'bridge typography-standard first=300 after=200 reset=300 stale=-3 closed=-4',
+    'bridge typography-variant first=173 after=241 reset=173 stale=-3 closed=-4',
     'identity deliveries=1 dispose=1 abort=retained callback=closed',
     'pending last=211 discarded=2 retry=3 base=1',
     'movement retained=2 destroyed=3','complete'
   ])
+  const renders=cases.flatMap(({name})=>layouts.map(([,g,r])=>name+'-'+g+'-'+r))
   assert.deepEqual(Object.keys(packets),[
-    ...cases.flatMap(({name})=>layouts.map(([,g,r])=>name+'-'+g+'-'+r)),
+    ...renders,...renders.map(key=>'typography-'+key),
     'removed','retry','insert','move','destroy'
   ])
   for(const [i,key] of ['standard-1-1','standard-1-2','removed'].entries()) {
     assert.deepEqual(packets[key],fixture('mount-'+(i+1)+'.bin'))
   }
+  // These scripts have no text. Both encoders must produce precisely the
+  // same operations. Compare each negotiated header separately above.
+  for(const key of renders) assert.deepEqual(packets['typography-'+key].subarray(4),packets[key].subarray(4))
   assert.equal(packets.retry.readBigUInt64LE(24),1n)
   assert.equal(packets.retry.readBigUInt64LE(32),3n)
   assert.equal(packets.retry.readFloatLE(58),211)
@@ -53,7 +59,7 @@ function probe(read, meta) {
 // it against every event first. Revision, generation, opcodes, values and node
 // IDs remain byte-for-byte comparable to a separate mobile process.
 function canonical(bytes, surface, generation, revision) {
-  assert.equal(bytes.toString('ascii',0,4),'DPM1')
+  assert.equal(bytes.toString('ascii',0,4),'DPM2')
   assert.equal(bytes.readBigUInt64LE(8),BigInt(surface))
   assert.equal(bytes.readBigUInt64LE(16),BigInt(generation))
   assert.equal(bytes.readBigUInt64LE(24),BigInt(revision-1))
@@ -86,7 +92,7 @@ function verifyCase(read,meta,packets,config) {
   if(ios) {
     assert.deepEqual(install.tests,[config.method+'()'])
     const symbols=read(key+'symbols.txt').toString().trim().split('\n')
-    for(const fn of ['create','load','last_width_read','flush','ack','click','close','release_buffer']) {
+    for(const fn of ['create','load','last_width_read','flush','flush_with_typography','ack','click','close','release_buffer']) {
       assert.ok(symbols.includes('_dp_'+fn))
     }
     assert.match(read(name+'.log').toString(),/TEST SUCCEEDED/)
@@ -155,7 +161,7 @@ function verifyCase(read,meta,packets,config) {
     const route=key+step
     const packet=read(route+'.bin')
     const packed=canonical(packet,frame.surfaceId,g,r)
-    assert.deepEqual(packed,packets[name+'-'+g+'-'+r])
+    assert.deepEqual(packed,packets['typography-'+name+'-'+g+'-'+r])
     assert.equal(ack.data.bytes,packet.length)
     assert.equal(ack.data.released,true)
     assert.equal(Number(ack.generation),g)
@@ -247,6 +253,12 @@ function negatives(read, expected) {
   invalid('changed input','render.js',read('variant.js'))
   invalid('missing probe','probe.log',Buffer.alloc(0))
   invalid('wrong transaction','standard-updated.bin',read('standard-first.bin'))
+  const downgraded=Buffer.from(read('standard-first.bin'))
+  downgraded.write('DPM1')
+  invalid('legacy packet on typography surface','standard-first.bin',downgraded)
+  const corrupt=Buffer.from(read('standard-first.bin'))
+  corrupt[40]^=1
+  invalid('changed mount opcode','standard-first.bin',corrupt)
   invalid('wrong surface','standard-first.bin',Buffer.from(read('standard-first.bin')).fill(0,8,16))
   invalid('wrong pixels','variant-first.png',read('standard-first.png'))
   invalid('WebView tree','standard-first'+(expected.platform==='ios'?'.txt':'.xml'),Buffer.from('WKWebView'))

@@ -52,7 +52,13 @@ fn transaction(host: &Surface) -> PortResult<MountBatch> {
     Ok(host.flush()?.expect("missing native transaction"))
 }
 
-fn bridge(source: &str, name: &str, initial: i32, update: i32) {
+fn bridge(source: &str, name: &str, initial: i32, update: i32, typography: bool) {
+    let prefix = if typography { "typography-" } else { "" };
+    let flush = if typography {
+        dp_flush_with_typography
+    } else {
+        dp_flush
+    };
     let mut handle = 0;
     let screen = DpViewport {
         width: 375.,
@@ -98,35 +104,29 @@ fn bridge(source: &str, name: &str, initial: i32, update: i32) {
             (2, width, revision)
         );
         let mut output = DpBuffer::default();
-        assert_eq!(unsafe { dp_flush(handle, &mut output) }, OK);
+        assert_eq!(unsafe { flush(handle, &mut output) }, OK);
         assert!(!output.data.is_null() && output.len > 40 && output.token > 0);
         let bytes = unsafe { std::slice::from_raw_parts(output.data, output.len) };
-        if generation == 1 && name == "standard" {
+        if !typography && generation == 1 && name == "standard" {
             assert_eq!(bytes, FIXED[revision as usize - 1]);
         }
-        packed(&format!("{name}-{generation}-{revision}"), bytes);
+        packed(&format!("{prefix}{name}-{generation}-{revision}"), bytes);
         assert_eq!(dp_release_buffer(output.token), OK);
         assert_eq!(dp_release_buffer(output.token), DP_STALE);
         assert_eq!(dp_ack(handle, generation, revision + 1, 1), DP_STALE);
         if revision == 1 {
             assert_eq!(dp_click(handle, tap), DP_STALE);
         }
-        assert_eq!(
-            unsafe { dp_flush(handle, &mut output) },
-            DP_EMPTY as DpStatus
-        );
+        assert_eq!(unsafe { flush(handle, &mut output) }, DP_EMPTY as DpStatus);
         assert_eq!(dp_ack(handle, generation, revision, 1), OK);
         assert_eq!(dp_ack(handle, generation, revision, 1), DP_STALE);
-        assert_eq!(
-            unsafe { dp_flush(handle, &mut output) },
-            DP_EMPTY as DpStatus
-        );
+        assert_eq!(unsafe { flush(handle, &mut output) }, DP_EMPTY as DpStatus);
     }
     assert_eq!(dp_close(handle), OK);
     assert_eq!(dp_ack(handle, 2, 1, 1), DP_CLOSED);
     assert_eq!(dp_click(handle, tap), DP_CLOSED);
     println!(
-        "bridge {name} first={initial} after={update} reset={initial} stale={DP_STALE} closed={DP_CLOSED}"
+        "bridge {prefix}{name} first={initial} after={update} reset={initial} stale={DP_STALE} closed={DP_CLOSED}"
     );
 }
 
@@ -273,8 +273,10 @@ fn pending() -> PortResult<()> {
 
 fn main() -> PortResult<()> {
     println!("start {} {}", std::env::consts::OS, std::env::consts::ARCH);
-    bridge(BASE, "standard", 300, 200);
-    bridge(VARIANT, "variant", 173, 241);
+    for typography in [false, true] {
+        bridge(BASE, "standard", 300, 200, typography);
+        bridge(VARIANT, "variant", 173, 241, typography);
+    }
     identity()?;
     pending()?;
     println!("complete");
