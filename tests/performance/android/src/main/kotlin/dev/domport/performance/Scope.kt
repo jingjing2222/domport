@@ -14,6 +14,29 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
 
+// A parent can paint one revision before its nested document. Use the
+// independently calibrated frame for this exact phase. A streaming first
+// frame never waits for the withheld tail. The offline verifier still
+// compares every recorded label and its actual pixel coverage.
+internal class SceneInventory(frame: JSONObject) {
+    private val area = frame.getJSONObject("marker").getJSONArray("rect").rect()
+    private val required = labels(frame.getJSONArray("items"), true)
+
+    private fun labels(items: JSONArray, template: Boolean): ExtraLabels {
+        val result = ExtraLabels()
+        for (i in 0 until items.length()) {
+            val item = items.getJSONObject(i)
+            if (template && item.getString("kind") != "text") continue
+            if (!RectF.intersects(area, item.getJSONArray("rect").rect())) continue
+            result.add(item.getInt("frameDepth"), item.optBoolean("marker"), item.getBoolean("owner"),
+                item.getString("color"), item.getString("text"))
+        }
+        return result
+    }
+
+    fun matches(scope: JSONObject) = required.matches(labels(scope.getJSONArray("labels"), false))
+}
+
 private fun View.inside(container: View): Boolean {
     var node: View? = this
     while (node != null) {

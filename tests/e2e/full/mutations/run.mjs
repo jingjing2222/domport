@@ -33,6 +33,7 @@ for (const c of active) {
   if (instruments) {
     assert([
       'tests/performance/android/src/main/java/dev/domport/performance/DisplayModes.java',
+      'tests/performance/android/src/main/java/dev/domport/performance/ExtraLabels.java',
       'tests/performance/android/src/main/java/dev/domport/performance/FontStack.java',
       'tests/performance/android/index.mjs',
       'tests/performance/android/control.mjs',

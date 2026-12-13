@@ -43,6 +43,10 @@ internal class Trial(
     private val scrolling = trial.getString("scene") == "scroll-200ms"
     private val scale = root.resources.displayMetrics.density
     private val display = Display(activity,root,web)
+    private val checkLabels = web && host != "webview"
+    private val bodyLabels = if (checkLabels)
+        SceneInventory(view.optJSONObject("first") ?: view.getJSONObject("before")) else null
+    private val responseLabels = if (checkLabels) SceneInventory(view.getJSONObject("after")) else null
     private val revisions = JSONArray()
     private val typography = Typography(driver.path,scale)
     private val clock = record("apiWait" to "0")
@@ -297,7 +301,7 @@ internal class Trial(
             else -> error("Unexpected host")
         }
         if (closed) return
-        display.waitFor(document,view.getJSONObject("body"),entered,"body") { marker ->
+        display.waitFor(document,view.getJSONObject("body"),entered,"body",bodyLabels) { marker ->
             body = marker.getLong("latestNs")
             if (!priming) {
                 captures.put("before",marker)
@@ -419,7 +423,7 @@ internal class Trial(
         tap = record("x" to x,"y" to y)
         clock.put("input",time.toString()).put("inputDispatch",dispatch.toString())
         stage("input",time,dispatch)
-        display.waitFor(document,view.getJSONObject("after").getJSONObject("marker"),time,"response") { marker ->
+        display.waitFor(document,view.getJSONObject("after").getJSONObject("marker"),time,"response",responseLabels) { marker ->
             val end = marker.getLong("latestNs")
             captures.put("after",marker).put("change",record("before" to marker.getString("baselineSHA256"),
                 "after" to marker.getString("pixelSHA256")))

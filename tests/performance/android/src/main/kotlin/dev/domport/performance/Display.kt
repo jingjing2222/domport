@@ -224,7 +224,8 @@ internal class Display(private val activity: Activity, private val root: View, p
     // Keep an independently read window image until the actual response
     // bounds are known. The button, body and response may all occupy
     // different regions. Always compare identical physical coordinates.
-    fun waitFor(document: View, target: JSONObject, since: Long, phase: String, callback: (JSONObject) -> Unit) {
+    fun waitFor(document: View, target: JSONObject, since: Long, phase: String,
+                inventory: SceneInventory? = null, callback: (JSONObject) -> Unit) {
         check(pending==null)
         lower = since
         attempts = 0
@@ -234,6 +235,10 @@ internal class Display(private val activity: Activity, private val root: View, p
                 if (!reading.accept(ticket)) return@read
                 if (!live || observed == null || ((phase=="control" || phase=="primer") && (!observed.getBoolean("enabled")
                         || !observed.optBoolean("fontsReady",true)))) {
+                    return@read
+                }
+                if (inventory != null && !inventory.matches(observed.getJSONObject("scope"))) {
+                    reader.last.put("fault", "incomplete child text or list markers")
                     return@read
                 }
                 val expected = target.getString("text").filterNot(Char::isWhitespace)

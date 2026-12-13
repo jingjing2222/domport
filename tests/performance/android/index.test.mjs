@@ -55,6 +55,8 @@ test('WebView blocks local network access and only suppresses the exact unauthor
 
 test('WebView navigation retires abandoned reads and rejects stale pixels',()=>javaAssertions('PageRead'))
 
+test('Android first content includes the complete child document and generated labels',()=>javaAssertions('ExtraLabels'))
+
 test('Android window mode follows scene cadence without resizing the viewport',()=>javaAssertions('DisplayModes'))
 
 test('CSS family order and weight axes control the observed native font',()=>javaAssertions('FontStack'))
