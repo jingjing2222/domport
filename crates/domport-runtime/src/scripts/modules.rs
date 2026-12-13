@@ -20,6 +20,7 @@ struct Record {
 #[derive(Default)]
 pub(super) struct Modules {
     records: BTreeMap<String, Record>,
+    classics: HashMap<String, (String, Attributes)>,
     pub imports: BTreeMap<u64, String>,
     inline: u64,
 }
@@ -38,6 +39,18 @@ fn inherited(attrs: &Attributes) -> Attributes {
 }
 
 impl Modules {
+    // QuickJS reports a referrer by filename even for a function invoked
+    // after its script returned. Two classic scripts with the same URL can
+    // have different fetch options. Never use a real module URL as a key.
+    pub fn classic_referrer(&mut self, node: NodeId, url: String, attrs: &Attributes) -> String {
+        let attrs = inherited(attrs);
+        if attrs.is_empty() {
+            return url;
+        }
+        let key = format!("domport-classic:{node}");
+        self.classics.insert(key.clone(), (url, attrs));
+        key
+    }
     pub fn associate(&self, resources: &mut Resources, key: &str, node: NodeId) {
         if let Some(record) = self.records.get(key)
             && let Stage::Loading(ticket) = record.stage
@@ -129,7 +142,7 @@ impl Modules {
         let record = self.records.get(key).ok_or(PortError::Stale)?;
         let attrs = inherited(&record.attributes);
         let delay_load = record.delay_load;
-        let names = scan::dependencies(text)?;
+        let names = scan::dependencies(text)?.unwrap_or_default();
         let mut dependencies = vec![];
         for name in names {
             let target = vm.resolve_module(base.as_str(), &name)?;
@@ -220,11 +233,17 @@ impl Modules {
         base: &str,
         name: &str,
     ) -> Result<String, Failure> {
-        let attrs = self
-            .records
-            .get(base)
-            .map(|record| inherited(&record.attributes))
-            .unwrap_or_default();
+        let (base, attrs) = if let Some((url, attrs)) = self.classics.get(base) {
+            (url.as_str(), attrs.clone())
+        } else {
+            (
+                base,
+                self.records
+                    .get(base)
+                    .map(|record| inherited(&record.attributes))
+                    .unwrap_or_default(),
+            )
+        };
         let url = vm.resolve_module(base, name)?;
         let base = network_url(base).unwrap_or_else(|_| resources.base().clone());
         self.request(
