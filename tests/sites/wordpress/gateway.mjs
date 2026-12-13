@@ -141,6 +141,12 @@ function sessionReader() {
 // separately. Keys never leave this particular run. The public labels encode
 // equality only, never the credential, query, body, or validator itself.
 const credentials = req => [req.headers.cookie, req.headers.authorization, req.headers['x-wp-nonce']]
+// The pinned weather iframe is a file in the fixture, not a PHP page.
+// Only a session-aware pair can prove that every recorded version is public.
+function staticFile(path, sessions) {
+  return /^\/(?:wp\/|blog\/)?wp-(content|includes)\/.*\.(?:m?js|css|woff2?|png|svg|jpe?g)$/.test(path) ||
+    (sessions && /^\/(?:wp\/|blog\/)?wp-content\/mu-plugins\/field-notes\/forecast\.html$/.test(path))
+}
 function captureReader(origin) {
   const routes = new Map(), variants = new Map(), requests = new Map()
   const sources = new WeakMap(), files = new Map()
@@ -160,7 +166,7 @@ function captureReader(origin) {
       const {headers,status,body} = response
       const varies = (headers.vary ?? '').split(',').map(v=>v.trim().toLowerCase())
       file.eligible &&= req.method === 'GET' && !req.headers.authorization &&
-        /^\/(?:wp\/|blog\/)?wp-(content|includes)\/.*\.(?:m?js|css|woff2?|png|svg|jpe?g|html)$/.test(entry.path.split('?')[0]) &&
+        staticFile(entry.path.split('?')[0],true) &&
         !headers['set-cookie'] && !headers.location &&
         !/\b(private|no-store)\b/i.test(headers['cache-control'] ?? '') &&
         varies.every(v => !v || v === 'accept-encoding') &&
@@ -231,7 +237,7 @@ export async function withGateway(upstream, use, port = 0) {
         // A preload can race the module loader. Permit a second read of a
         // previously captured immutable resource, never a dynamic or POST reply.
         if (!response && records && !dynamic && req.method === 'GET' &&
-            /^\/(?:wp\/|blog\/)?wp-(content|includes)\/.*\.(m?js|css|woff2?|png|svg|jpe?g)$/.test(target.pathname) &&
+            staticFile(target.pathname,!!scope.session) &&
             !req.headers.authorization &&
             records.every(r => r.status === records[0].status &&
               (r.status === 200 || (conditional && r.status === 304 && !r.body.length)) &&
@@ -244,7 +250,10 @@ export async function withGateway(upstream, use, port = 0) {
           response = records[0]
           reused = true
         }
-        if (!response) throw new Error('Unrecorded replay request ' + safePath(req.url, origin))
+        if (!response) {
+          const reason = records ? 'exhausted variant' : 'unknown variant'
+          throw new Error('Unrecorded replay request ' + safePath(req.url, origin) + ' (' + reason + ')')
+        }
         scope.cursors.set(key, index + 1)
       } else {
         // Keep the external Host and TLS scheme for WordPress URL and cookie generation.
