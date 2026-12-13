@@ -18,6 +18,7 @@ final class RuntimePlaygroundController: UIViewController, DomportTrustedExtensi
     private var failed = false
     private var before: UIView?
     private var base = ""
+    private var markerSession = ""
 
     private func event(_ type: String, _ fields: [String: Any] = [:]) {
         precondition(Thread.isMainThread)
@@ -68,7 +69,7 @@ final class RuntimePlaygroundController: UIViewController, DomportTrustedExtensi
 
     private func waitForRequest(_ order: Int, deadline: DispatchTime) {
         guard !failed, phase == "waiting" else { return }
-        let marker = URL.documentsDirectory.appendingPathComponent("slow-\(order)")
+        let marker = URL.documentsDirectory.appendingPathComponent("slow-\(markerSession)-\(order)")
         if FileManager.default.fileExists(atPath: marker.path) {
             event("in-flight", ["order": order])
             do {
@@ -158,6 +159,8 @@ final class RuntimePlaygroundController: UIViewController, DomportTrustedExtensi
         do {
             let config = try JSONDecoder().decode([String: String].self, from: Data(base64Encoded: "__INPUT__")!)
             base = config["baseUrl"]!
+            markerSession = config["nonce"]!
+            event("marker-session", ["nonce": markerSession])
             try runtime.configureRemote(directory: URL.documentsDirectory.appendingPathComponent("profile").path,
                                         account: "url", testRootPEM: Data(config["ca"]!.utf8))
             try runtime.loadTrustedTestApp(script: Data(config["trusted"]!.utf8),
