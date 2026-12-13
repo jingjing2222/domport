@@ -1,6 +1,8 @@
 //! CSS selectors, CSSOM and incremental style over the live DOM.
 mod conditions;
 mod declaration;
+mod families;
+pub use families::{FontFamily, font_families};
 mod selector;
 mod sheet;
 mod variables;
