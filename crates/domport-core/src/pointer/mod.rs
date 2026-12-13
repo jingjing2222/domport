@@ -173,22 +173,33 @@ pub const PINCH: u32 = 16;
 pub const AUTO: u32 = PAN_X | PAN_Y | PINCH;
 
 pub fn touch_action(value: &str) -> u32 {
+    parse_touch_action(value).unwrap_or(AUTO)
+}
+
+pub(crate) fn parse_touch_action(value: &str) -> Option<u32> {
+    match value.trim() {
+        "none" => return Some(0),
+        "auto" | "manipulation" => return Some(AUTO),
+        _ => {}
+    }
     let mut mask = 0;
     for name in value.split_ascii_whitespace() {
-        match name {
-            "none" if value.trim() == "none" => return 0,
-            "pan-x" => mask |= PAN_X,
-            "pan-y" => mask |= PAN_Y,
-            "pan-left" => mask |= LEFT,
-            "pan-right" => mask |= RIGHT,
-            "pan-up" => mask |= UP,
-            "pan-down" => mask |= DOWN,
-            "pinch-zoom" => mask |= PINCH,
-            // Unspecified and invalid declarations use the initial value.
-            _ => return AUTO,
+        let (group, permission) = match name {
+            "pan-x" => (PAN_X, PAN_X),
+            "pan-y" => (PAN_Y, PAN_Y),
+            "pan-left" => (PAN_X, LEFT),
+            "pan-right" => (PAN_X, RIGHT),
+            "pan-up" => (PAN_Y, UP),
+            "pan-down" => (PAN_Y, DOWN),
+            "pinch-zoom" => (PINCH, PINCH),
+            _ => return None,
+        };
+        if mask & group != 0 {
+            return None;
         }
+        mask |= permission;
     }
-    if mask == 0 { AUTO } else { mask }
+    (mask != 0).then_some(mask)
 }
 
 #[cfg(test)]
