@@ -52,8 +52,17 @@ function verify(trace) {
   }
   assert(trace.same && trace.creationCount >= 71)
   assert.equal(trace.generation, 1)
-  assert.deepEqual(trace.taps, [6, 6, 7])
   const script = JSON.parse(trace.output)
+  assert.deepEqual(script.edgeDown, ['child', 'border'])
+  assert.deepEqual(trace.taps, [78, 77, 6, 6, 7], 'Native dispatch must respect the clipping edge')
+  assert.deepEqual(script.edgeClicks, script.edgeDown, 'Click and pointer targets disagree on the border')
+  assert(script.panelMax > 36 && script.panelDrift < 1, 'Hidden axis moved ' + script.panelDrift)
+  assert(script.innerDrift < 1, 'Pan-y moved horizontally by ' + script.innerDrift)
+  for (const [view, x] of [[75, 24], [5, 0]]) {
+    const samples = trace.events.filter(e => e.view === view && ['drag', 'momentum'].includes(e.phase))
+    assert(samples.length >= 2 && samples.every(e => Math.abs(e.x - x) < 1),
+      'Disallowed native pan axis on viewport ' + view)
+  }
   for (const name of ['down', 'capture', 'released', 'clicks', 'output']) assert.equal(script[name], 1, name)
   assert(script.moved >= 1 && script.focus)
   assert.deepEqual(script.nestedFocus, [false, true])
