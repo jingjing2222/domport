@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile, execFileSync } from 'node:child_process'
-import { setTimeout as delay } from 'node:timers/promises'
+import { mailbox } from './mailbox.mjs'
 import { androidImage } from '../../../harness/evidence.mjs'
 import { wakeEmulator } from '../../../../examples/android/window.mjs'
 import { withAndroidOrigin } from '../../../sites/wordpress/site.mjs'
@@ -20,10 +20,10 @@ export function emulator(stage='local',serial = process.env.ANDROID_SERIAL) {
 
   // Keep stdin, replies, browser credentials and cookie values out of logs.
   // Device latency must never pause the loopback HTTP server.
-  function exec(args,input) {
+  function exec(args,input,timeout = 45000) {
     return new Promise((resolve,reject) => {
       const child = execFile('adb',['-s',serial,...args],
-        {encoding:'buffer',timeout:45000,maxBuffer:24<<20},
+        {encoding:'buffer',timeout,maxBuffer:24<<20},
         (error,data) => error ? reject(new Error('Device command failed ' + args[0])) : resolve(data))
       child.stdin.on('error',() => {})
       child.stdin.end(input)
@@ -41,33 +41,20 @@ export function emulator(stage='local',serial = process.env.ANDROID_SERIAL) {
     const local = ['run-as',pkg]
     const stdin = async (name,data) => {
       assert.match(name,/^[a-z]+$/)
+      const clear = name === 'command' ? 'rm -f files/response files/progress && ' : ''
       await exec(['shell','-T',...local,'sh','-c',
-        "'cat > files/"+name+".tmp && mv files/"+name+".tmp files/"+name+"'"],JSON.stringify(data))
+        "'cat > files/"+name+".tmp && "+clear+"mv files/"+name+".tmp files/"+name+"'"],JSON.stringify(data),25000)
     }
-    let counter = 0
-    async function command(op,request={}) {
-      const id = ++counter
-      await stdin('command',{...request,op,id})
-      const deadline = performance.now()+25000
-      do {
-        const raw = await run('exec-out',...local,'cat','files/response')
-        if (raw.startsWith('{')) {
-          const reply = JSON.parse(raw)
-          if (reply.id === id) {
-            if (reply.error) throw new Error('Android '+op+' failed '+reply.error+' at '+reply.line)
-            assert.equal(reply.kind,kind)
-            assert.equal(reply.nativeClass,'dev.domport.DomportView')
-            return reply
-          }
-        }
-        await delay(30)
-      } while (performance.now() < deadline)
-      throw new Error('Timed out on Android '+op)
-    }
+    // adb shell -T propagates the remote exit status. Only a missing file
+    // means pending. Permission, process and read errors must not look idle.
+    const read = async (name, timeout) => (await exec(['shell','-T',...local,'sh','-c',
+      "'if test -f files/"+name+"; then cat files/"+name+"; fi'"],undefined,Math.max(1,timeout))).toString().trim()
+    const command = mailbox({kind, publish: data => stdin('command',data),
+      read: ms => read('response',ms), progress: () => read('progress',2000)})
     async function start(options={}) {
       await run('shell','am','force-stop',pkg)
       await run('shell',...local,'mkdir','-p','files')
-      await run('shell',...local,'rm','-f','files/command','files/response','files/start')
+      await run('shell',...local,'rm','-f','files/command','files/response','files/start','files/progress')
       if (kind === 'rn') await stdin('start',options)
       const status = await run('shell','am','start','-W','-n',pkg+'/'+activity)
       assert.match(status,/Status: ok/)

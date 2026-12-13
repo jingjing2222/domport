@@ -13,9 +13,16 @@ function instrument(project) {
     @JvmStatic external fun observe(handle: Long, payload: ByteArray): ByteArray?`)
   const ready = '    private fun whenReady(action: () -> Unit) = schedule {'
   patch(join(sdk,'runtime/src/main/kotlin/dev/domport/NativeRuntime.kt'),ready,`
-    fun inspectRemote(query: ByteArray, callback: (ByteArray?) -> Unit) = whenReady {
-        val bytes = RemoteNative.observe(handle,query)
-        main.post { callback(bytes) }
+    fun inspectRemote(query: ByteArray, progress: (String) -> Unit, callback: (ByteArray?) -> Unit) {
+        check(!stopped.get())
+        schedule {
+            // A pre-layout inspection must report that no snapshot is
+            // available. Waiting for resize can hide the original error.
+            progress("document")
+            val bytes = if (handle == 0L) null else RemoteNative.observe(handle,query)
+            progress("observed")
+            main.post { callback(bytes) }
+        }
     }
 ` + ready)
 }
