@@ -27,6 +27,11 @@ pub fn exercise(dir: &Path) {
         ("module", 2, 6, 2),
         ("async", 2, 5, 5),
         ("pending", 2, 8, 8),
+        ("written-error", 2, 9, 2),
+        ("written-ok", 2, 10, 10),
+        ("inline-denied", 2, 11, 0),
+        ("written-denied", 2, 12, 0),
+        ("module-denied", 2, 13, 0),
         ("bundled", 1, 3, 1),
         ("empty", 0, 3, 0),
         ("broken-stable", 3, 4, 0),
@@ -124,7 +129,42 @@ pub fn exercise(dir: &Path) {
                 .collect::<Vec<_>>()
         };
         let state = store.state().unwrap();
-        let rejected = !matches!(candidate, 5 | 8);
+        if matches!(candidate, 11..=13) {
+            // A complete document with a visible card is not proof that its
+            // CSP-blocked initializer ran. Permission denial is inconclusive.
+            assert_eq!((opened, failed, done), (1, 0, true), "{name} {actions:?}");
+            assert_eq!(versions(Action::Candidate), [candidate]);
+            assert!(
+                versions(Action::Initialized).is_empty(),
+                "{name} {actions:?}"
+            );
+            assert!(versions(Action::Promoted).is_empty());
+            assert!(versions(Action::Quarantined).is_empty());
+            assert!(!state.quarantine.contains(&release.digest));
+            assert_eq!(state.stable.unwrap().version, stable);
+            assert_eq!(state.staged.unwrap().version, candidate);
+            if candidate == 12 {
+                assert!(
+                    surface
+                        .vm()
+                        .unwrap()
+                        .eval::<bool>("outerFinished===true")
+                        .unwrap()
+                );
+            }
+            assert!(
+                surface
+                    .vm()
+                    .unwrap()
+                    .eval::<bool>(
+                        "!!document.getElementById('card') && typeof activations==='undefined'"
+                    )
+                    .unwrap()
+            );
+            result.push((name, opened, failed, expected));
+            continue;
+        }
+        let rejected = !matches!(candidate, 5 | 8 | 10);
         assert_eq!(
             state.quarantine.contains(&release.digest),
             rejected,

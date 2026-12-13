@@ -32,6 +32,7 @@ impl DomAccess for Vm<Document> {
 }
 
 type Parser = HtmlParser<Rc<Vm<Document>>>;
+type WrittenResult = (InsertionPoint, Result<(), String>);
 type WrittenPolicy = Rc<dyn Fn(&ParserScript) -> PortResult<bool>>;
 
 struct Stream {
@@ -40,7 +41,7 @@ struct Stream {
     trusted_local: Cell<bool>,
     replacing: RefCell<Option<Box<dyn Fn() -> bool>>>,
     written_policy: RefCell<Option<WrittenPolicy>>,
-    written_errors: RefCell<Vec<(InsertionPoint, String)>>,
+    written_results: RefCell<Vec<WrittenResult>>,
     evaluated: RefCell<HashSet<u64>>,
 }
 
@@ -78,7 +79,7 @@ impl HtmlLoader {
             trusted_local: Cell::new(false),
             replacing: RefCell::default(),
             written_policy: RefCell::default(),
-            written_errors: RefCell::default(),
+            written_results: RefCell::default(),
             evaluated: RefCell::default(),
         });
         let metadata = Rc::downgrade(&stream);
@@ -148,7 +149,13 @@ impl HtmlLoader {
     /// Drain exceptions from scripts inserted by document.write. The
     /// exceptions belong to those scripts and do not abort the writer.
     pub fn take_written_errors(&self) -> Vec<(InsertionPoint, String)> {
-        self.stream.written_errors.take()
+        self.take_written_results()
+            .into_iter()
+            .filter_map(|(point, result)| result.err().map(|message| (point, message)))
+            .collect()
+    }
+    pub(crate) fn take_written_results(&self) -> Vec<WrittenResult> {
+        self.stream.written_results.take()
     }
     pub fn script(&self, point: InsertionPoint) -> PortResult<ParserScript> {
         self.stream.parser.borrow().script(point)
@@ -342,10 +349,9 @@ impl Stream {
                     // Local and network scripts share the same parser stack.
                     // Consume a JS exception before resuming the script that
                     // wrote this element, or its insertion point stays buried.
-                    if let Err(error) = result.catch(ctx) {
-                        self.written_errors
-                            .borrow_mut()
-                            .push((point, error.to_string()));
+                    let outcome = result.catch(ctx).map_err(|error| error.to_string());
+                    if policy.is_some() || outcome.is_err() {
+                        self.written_results.borrow_mut().push((point, outcome));
                     }
                     if policy.is_some() {
                         // document.open defers the realm swap until this stack
