@@ -14,13 +14,16 @@ const initial = `<!doctype html><meta charset="utf-8">
 <style>
 @font-face{font-family:Square;src:url(/square.woff2) format('woff2')}
 button{display:block;width:208px;height:64px;background-color:#24714c}
+#pane{width:256px;height:88px;overflow:auto}
+#sheet{height:200px}
+#extent{height:1600px}
 #sample{display:block;font-family:Square,serif;font-size:19px;line-height:28px}
 img{display:block}
 </style>
 <script async src="/delayed.js"></script>
-<body><button id="advance">Waiting</button>
+<body><div id="pane"><div id="sheet"><button id="advance">Waiting</button></div></div>
 <div id="sample">IIII</div>
-<img id="hero" src="/hero.png" width="24" height="12">
+<img id="hero" src="/hero.png" width="24" height="12"><div id="extent"></div>
 <script>
 const button=document.getElementById("advance")
 const log=[document.readyState]
