@@ -6,11 +6,16 @@ import UIKit
 @MainActor private final class ViewportScroll: UIScrollView {
     weak var coordinator: ScrollCoordinator?
     var allowsDirectHit = true
+    // Mounted frames remain relative to the border box. Translate their
+    // coordinate space exactly once while keeping the scroll offset logical.
+    let plane = OverflowBox()
     let node: UInt64
     init(node: UInt64, coordinator: ScrollCoordinator) {
         self.node = node
         self.coordinator = coordinator
         super.init(frame: .zero)
+        plane.allowsDirectHit = false
+        addSubview(plane)
         contentInsetAdjustmentBehavior = .never
         bounces = false
         delaysContentTouches = false
@@ -63,7 +68,7 @@ import UIKit
         host.addGestureRecognizer(gesture)
     }
 
-    func container(_ id: UInt64) -> UIView? { scrolls[id] }
+    func container(_ id: UInt64) -> UIView? { scrolls[id]?.plane }
 
     struct Parked {
         fileprivate let containers: [UInt64: ViewportScroll]
@@ -130,7 +135,7 @@ import UIKit
         guard let scroll = scrolls.removeValue(forKey: id) else { return }
         scroll.delegate = nil
         if let parent = scroll.superview, host?.mountedView(id: id) === parent {
-            for child in scroll.subviews where host?.isMounted(child) == true { parent.addSubview(child) }
+            for child in scroll.plane.subviews where host?.isMounted(child) == true { parent.addSubview(child) }
         }
         scroll.removeFromSuperview()
         last[id] = nil
@@ -147,7 +152,7 @@ import UIKit
         let old = plan
         plan = next
         pins.removeAll(keepingCapacity: true)
-        for id in Array(scrolls.keys) where next.rows[id]?.scrolls != true { remove(id) }
+        for id in Array(scrolls.keys) where next.rows[id] == nil { remove(id) }
         if let old {
             for id in old.rows.keys where next.rows[id] == nil {
                 guard let view = host.mountedView(id: id) else { continue }
@@ -162,18 +167,26 @@ import UIKit
             let axes = UInt8((row.flags >> 4) & 3)
             applyCSSClip(parent, axes)
             host.setDirectHit(parent, enabled: !row.skipHit)
-            guard row.scrolls else { continue }
+            // An inset clip also needs a plane when the content fits, or
+            // overflow:clip prevents programmatic and interactive scrolling.
+            let insetClip = (axes & 1 != 0 && (row.origin.x > 0 || row.client.x + 0.5 < parent.bounds.width))
+                || (axes & 2 != 0 && (row.origin.y > 0 || row.client.y + 0.5 < parent.bounds.height))
+            guard row.scrolls || (id != 1 && insetClip) else { remove(id); continue }
             let scroller = scrolls[id] ?? ViewportScroll(node: id, coordinator: self)
             scroller.clipsToBounds = axes == 3
-            scroller.allowsDirectHit = !row.skipHit
+            scroller.isScrollEnabled = row.scrolls
+            scroller.allowsDirectHit = row.scrolls && !row.skipHit
             if scroller.superview !== parent {
                 remove(id)
-                for child in parent.subviews where host.isMounted(child) { scroller.addSubview(child) }
+                for child in parent.subviews where host.isMounted(child) { scroller.plane.addSubview(child) }
                 parent.addSubview(scroller)
                 scrolls[id] = scroller
             }
-            scroller.frame = CGRect(origin: .zero, size: CGSize(width: row.client.x, height: row.client.y))
+            scroller.frame = CGRect(origin: row.origin, size: CGSize(width: row.client.x, height: row.client.y))
             scroller.contentSize = CGSize(width: row.client.x + row.maxX, height: row.client.y + row.maxY)
+            scroller.plane.bounds = CGRect(origin: row.origin, size: scroller.contentSize)
+            scroller.plane.frame = CGRect(origin: .zero, size: scroller.contentSize)
+            applyCSSClip(scroller.plane, axes == 3 ? 0 : axes)
             // Never let a delayed layout or script reply rewind a newer pan.
             if next.through >= last[id, default: 0],
                abs(scroller.contentOffset.x - row.offset.x) > 0.01 ||
@@ -203,7 +216,7 @@ import UIKit
             guard let row = plan.rows[id] else { continue }
             if !reachedScroller { action &= row.action }
             guard action & direction != 0 else { return nil }
-            guard let scroller = scrolls[id] else { continue }
+            guard row.scrolls, let scroller = scrolls[id] else { continue }
             reachedScroller = true
             let max = horizontal ? row.maxX : row.maxY
             let position = horizontal ? scroller.contentOffset.x : scroller.contentOffset.y

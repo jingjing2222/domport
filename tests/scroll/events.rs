@@ -237,7 +237,7 @@ fn mobile_fixture_uses_inverse_coordinates_and_reports_native_inertia() -> PortR
     })?;
     hit.revision = revision;
     let plan = vm.input_plan(Ok)?.unwrap();
-    assert_eq!(&plan[0..4], b"DPS1");
+    assert_eq!(&plan[0..4], b"DPS2");
     let mut send = |id, phase, x, y| {
         pointer.hit = Tap {
             view_id: id,

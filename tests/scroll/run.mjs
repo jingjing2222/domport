@@ -30,6 +30,7 @@ for (const test of ['mobile_fixture_uses_inverse_coordinates_and_reports_native_
   'changing_capture_crosses_only_unshared_element_boundaries',
   'scroll_lease_replay_and_programmatic_reply_are_guarded_by_revision',
   'cancelable_touch_and_radio_activation_defer_focus_and_restore_the_previous_group',
+  'bordered_scroll_uses_the_padding_edges_for_hits_and_sticky_geometry',
   'input_plan_tracks_transformed_fixed_boxes_and_per_axis_clips',
   'touch_action_intersects_parent_and_target_constraints']) assert(host.includes(test + ' ... ok'), test)
 
@@ -42,6 +43,12 @@ function verify(trace) {
   assert.equal(trace.phase, 'Finished')
   if (platform === 'ios') {
     assert.deepEqual(trace.pinnedHits, [true, true, true, true], 'Pinned sibling order and ancestor clips')
+    assert.deepEqual(trace.borderHits, [true, true, true, true, true], 'Border and content hit targets')
+  } else {
+    const expected = [10, 6, 80, 20, -14, -8, 24, 14]
+    assert.equal(trace.borderGeometry.length, expected.length)
+    expected.forEach((css, i) => assert(Math.abs(trace.borderGeometry[i] - css) < 1,
+      'Incorrect border geometry at ' + i + ': ' + trace.borderGeometry))
   }
   assert(trace.same && trace.creationCount >= 71)
   assert.equal(trace.generation, 1)
