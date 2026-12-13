@@ -70,6 +70,9 @@ pub(crate) fn install<'js>(
                     &cx,
                     owner.prepare_element(node, attrs, source, None, Some(force), false),
                 )?;
+                if matches!(prepared, Prepared::External) {
+                    web::call::<()>(&cx, "holdScript", (node,))?;
+                }
                 if let Prepared::Reentrant { source, url } = prepared {
                     // No document, queue or Ctx userdata borrow survives author code.
                     // This is the same JS stack as appendChild, not a new VM turn.

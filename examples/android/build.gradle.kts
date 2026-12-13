@@ -77,12 +77,12 @@ android {
                 java.srcDir("../../tests/frameworks/android/app")
             }
             accessibilityProbe -> {
-                require(!provisional && !imeProbe && !scrollProbe && !bridgeProbe && !layoutProbe)
+                require(!provisional && !imeProbe && !scrollProbe && !bridgeProbe && !layoutProbe && frameworks == null && urlProbe == null)
                 assets.srcDir("../../tests/accessibility/assets")
                 java.srcDir("../../tests/accessibility/android")
             }
             imeProbe -> {
-                require(!provisional && !scrollProbe && !bridgeProbe && !layoutProbe)
+                require(!provisional && !scrollProbe && !bridgeProbe && !layoutProbe && frameworks == null && urlProbe == null)
                 assets.srcDir("../../tests/ime/assets")
                 java.srcDir("../../tests/ime/android")
             }
