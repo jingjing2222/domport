@@ -95,6 +95,9 @@ pub trait ScriptPort {
     fn written_inline(&self, _script: &ParserScript) -> PortResult<bool> {
         Ok(false)
     }
+    /// A nested classic returned in the writer's VM turn. No parser resume
+    /// or independent event dispatch is needed at this insertion point.
+    fn written_finished(&self, _point: InsertionPoint) {}
     fn exception(&self, _point: InsertionPoint, _message: &str) {}
     /// The classic has returned through its microtask checkpoint. Deliver
     /// its DOM events before resuming parsing at this insertion point.
@@ -409,9 +412,17 @@ impl DocumentStream {
                         Action::Classic { source, url } => {
                             let result = self.loader.evaluate_classic(point, &source, &url);
                             let successful = result.is_ok();
-                            for (written, message) in self.loader.take_written_errors() {
-                                self.stats.exceptions += 1;
-                                self.scripts.exception(written, &message);
+                            for (written, outcome) in self.loader.take_written_results() {
+                                if written.document != point.document {
+                                    return Err(PortError::Stale);
+                                }
+                                match outcome {
+                                    Ok(()) => self.scripts.written_finished(written),
+                                    Err(message) => {
+                                        self.stats.exceptions += 1;
+                                        self.scripts.exception(written, &message);
+                                    }
+                                }
                             }
                             match result {
                                 Ok(()) => {}

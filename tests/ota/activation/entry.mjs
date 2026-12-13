@@ -14,6 +14,7 @@ export async function entries(dir) {
     const launch = 'globalThis.activations=(globalThis.activations||0)+1;globalThis.inputs=0;' +
       'document.getElementById("card").addEventListener("click",()=>inputs++);'
     const fail = 'throw Error("startup")'
+    const written = source => 'document.write(' + JSON.stringify('<script>' + source + '</script>') + ');'
     for (const [version, element, script] of [
       [1,'<script src="main.js"></script>',launch],
       [2,'<script defer src="main.js"></script>',launch],
@@ -24,12 +25,18 @@ export async function entries(dir) {
       [7,'<script src="main.js"></script>',fail],
       [8,'<script type="module" src="main.js"></script>',
         'await new Promise(resolve=>{globalThis.confirmLaunch=resolve});' + launch],
+      [9,'<script src="main.js"></script>',written(fail) + written(launch)],
+      [10,'<script src="main.js"></script>',written(launch)],
+      [11,'<script>' + launch + '</script>',''],
+      [12,'<script src="main.js"></script>',written(launch) + 'globalThis.outerFinished=true;'],
+      [13,'<script type="module">' + launch + '</script>',''],
     ]) {
       await ctx.put('index.html','<!doctype html><html><body><div id="card" style="background:blue;width:120px;height:48px"></div>'+
         element+'</body></html>')
       await ctx.put('main.js',script || 'void 0')
+      const scripts = version >= 11 ? "'self'" : "'self' 'unsafe-inline'"
       const release = await ctx.build({ release:{...ctx.release,version}, headers:{
-        'index.html':[['content-security-policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'"]]
+        'index.html':[['content-security-policy',`default-src 'self'; script-src ${scripts}; style-src 'unsafe-inline'`]]
       } })
       await save(version+'.dpk',release.bytes)
     }

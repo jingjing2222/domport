@@ -358,6 +358,11 @@ impl Scripts {
             parser_inserted,
         })
     }
+    fn track_startup(&self, node: NodeId, source: Option<&Url>) {
+        if self.realm.borrow().policy.startup_script(source) {
+            self.startup.borrow_mut().insert(node);
+        }
+    }
     fn skip(&self, node: NodeId) {
         self.note(node, Queue::Blocking, Stage::Skipped)
     }
@@ -401,6 +406,18 @@ impl Scripts {
         let resources = self.resources();
         let base = resources.borrow().base().clone();
         self.note(node, queue, Stage::Prepared);
+        // Record the obligation before an inline policy check can return.
+        // Permission denial establishes neither success nor an app failure.
+        if point.is_some()
+            && kind != Kind::ImportMap
+            && matches!(queue, Queue::Blocking | Queue::Deferred)
+        {
+            if !external {
+                self.track_startup(node, None);
+            } else if let Ok(url) = base.join(attr(&attrs, "src")) {
+                self.track_startup(node, Some(&url));
+            }
+        }
         if !external
             && let Err(err) =
                 self.permitted(node, kind, &attrs, &source, duplicate, point.is_some())
@@ -436,16 +453,6 @@ impl Scripts {
                     &attrs,
                 ),
             });
-        }
-        if point.is_some() && matches!(queue, Queue::Blocking | Queue::Deferred) {
-            let source = external
-                .then(|| base.join(attr(&attrs, "src")).ok())
-                .flatten();
-            if (!external || source.is_some())
-                && self.realm.borrow().policy.startup_script(source.as_ref())
-            {
-                self.startup.borrow_mut().insert(node);
-            }
         }
         let mut resources = resources.try_borrow_mut().map_err(|_| PortError::Busy)?;
         let mut q = self.queues.borrow_mut();
@@ -853,10 +860,18 @@ impl ScriptPort for Scripts {
                 true,
             )
             .is_ok();
+        // A refused script is routed back through prepare_element. Accepted
+        // ones instead complete in the writer's active QuickJS context.
         if ok {
+            if !script.source.is_empty() {
+                self.track_startup(script.point.script, None);
+            }
             self.note(script.point.script, Queue::Blocking, Stage::Started)
         }
         Ok(ok)
+    }
+    fn written_finished(&self, point: InsertionPoint) {
+        self.note(point.script, Queue::Blocking, Stage::Finished)
     }
     fn exception(&self, point: InsertionPoint, message: &str) {
         self.observe_classic(
