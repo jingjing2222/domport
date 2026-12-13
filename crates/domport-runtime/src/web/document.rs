@@ -100,6 +100,9 @@ pub(super) fn install<'js>(
         .matches(id, &selector));
     bind!("closest", |d, id: u64, selector: String| d
         .closest(id, &selector));
+    bind!("pointerLocal", |d, target: u64, x: f32, y: f32| {
+        Ok(d.pointer_offset(target, x, y)?.to_vec())
+    });
     bind!("viewport", |d| {
         let vp = d.viewport();
         Ok(vec![vp.width, vp.height, vp.scale])

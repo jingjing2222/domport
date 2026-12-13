@@ -64,7 +64,7 @@ pub(super) fn lock_file(file: &File, operation: libc::c_int) -> Result<()> {
 /// reference. An unrelated concurrent spawn can still have a duplicate
 /// until exec closes it. End the critical section explicitly in the owner.
 /// A crash still releases the lock through normal kernel cleanup.
-pub(super) struct Exclusive {
+pub(crate) struct Exclusive {
     file: File,
     owner: u32,
 }
@@ -77,13 +77,22 @@ impl Drop for Exclusive {
     }
 }
 
+impl Exclusive {
+    pub(crate) fn acquire(file: File, options: libc::c_int) -> Result<Self> {
+        lock_file(&file, libc::LOCK_EX | options)?;
+        Ok(Self {
+            file,
+            owner: std::process::id(),
+        })
+    }
+
+    pub(crate) fn file_mut(&mut self) -> &mut File {
+        &mut self.file
+    }
+}
+
 fn exclusive(path: &Path, options: libc::c_int) -> Result<Exclusive> {
-    let file = open(path, true, false)?;
-    lock_file(&file, libc::LOCK_EX | options)?;
-    Ok(Exclusive {
-        file,
-        owner: std::process::id(),
-    })
+    Exclusive::acquire(open(path, true, false)?, options)
 }
 
 impl Store {
@@ -252,9 +261,11 @@ fn a_duplicate_descriptor_cannot_extend_a_completed_install() {
     let inherited = writer.file.try_clone().unwrap();
     assert!(matches!(exclusive(&path, libc::LOCK_NB), Err(Error::Busy)));
     drop(writer);
-    let next = exclusive(&path, libc::LOCK_NB).unwrap();
+    let next = exclusive(&path, libc::LOCK_NB);
+    // The new writer must enter while the inherited descriptor is live.
+    assert!(next.is_ok());
     drop(inherited);
     assert!(matches!(exclusive(&path, libc::LOCK_NB), Err(Error::Busy)));
     drop(next);
-    exclusive(&path, libc::LOCK_NB).unwrap();
+    assert!(exclusive(&path, libc::LOCK_NB).is_ok());
 }

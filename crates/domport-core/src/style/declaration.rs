@@ -268,6 +268,7 @@ fn can_overlap(name: &str) -> bool {
         "font",
         "flex",
         "overflow",
+        "overscroll-behavior",
         "place-",
         "align-",
         "justify-",
@@ -346,20 +347,25 @@ pub(super) fn valid(name: &str, value: &str) -> bool {
             lower.as_str(),
             "static" | "fixed" | "relative" | "absolute" | "sticky" | "-webkit-sticky"
         ),
+        "touch-action" => crate::pointer::parse_touch_action(&lower).is_some(),
         "box-sizing" => matches!(lower.as_str(), "content-box" | "border-box"),
+        "overscroll-behavior" | "overscroll-behavior-x" | "overscroll-behavior-y" => {
+            let limit = if name == "overscroll-behavior" { 2 } else { 1 };
+            let mut parts = lower.split_ascii_whitespace();
+            (1..=limit).contains(&parts.clone().count())
+                && parts.all(|v| matches!(v, "auto" | "none" | "contain"))
+        }
         "overflow" | "overflow-x" | "overflow-y" => lower.split_ascii_whitespace().all(|v| {
             matches!(
                 v,
                 "auto" | "hidden" | "scroll" | "visible" | "clip" | "overlay"
             )
         }),
-        "opacity" | "flex-grow" | "flex-shrink" => {
+        "opacity" => super::length::opacity(value).is_some(),
+        "flex-grow" | "flex-shrink" => {
             let mut p = Parser::new(value);
-            matches!(p.next(),Ok(Token::Number{value,..}) if value.is_finite() && (*value>=0.||name=="opacity"))
+            matches!(p.next(), Ok(Token::Number { value, .. }) if value.is_finite() && *value >= 0.)
                 && p.is_exhausted()
-                || (name == "opacity"
-                    && lower.ends_with('%')
-                    && lower[..lower.len() - 1].parse::<f32>().is_ok())
                 || lower.starts_with("calc(")
         }
         "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height"

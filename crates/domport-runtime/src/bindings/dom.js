@@ -146,6 +146,7 @@
       events.get(this).clientY = Number(init?.clientY ?? 0)
       events.get(this).button = Number(init?.button ?? 0)
       events.get(this).buttons = Number(init?.buttons ?? 0)
+      events.get(this).relatedTarget = init?.relatedTarget ?? null
       this.detail = Number(init?.detail ?? 0)
       for (const name of ['ctrlKey','altKey','shiftKey','metaKey']) this[name] = !!init?.[name]
     }
@@ -155,6 +156,7 @@
     get y() { return this.clientY }
     get button() { return events.get(this).button }
     get buttons() { return events.get(this).buttons }
+    get relatedTarget() { return events.get(this).relatedTarget }
   }
   function remove(target, record) {
     if (record.removed) return
@@ -212,8 +214,12 @@
       if (!state) throw new TypeError('Event expected')
       if (state.dispatching || state.uninitialized) throw new DOMException('Event is already being dispatched', 'InvalidStateError')
       if (ids.has(this)) {
-        const path = port.path(id(this), state.type)
-        return dispatch(path.map(wrap), event, false)
+        const path = port.path(id(this), state.type).map(wrap)
+        if (state.type === 'click' && event instanceof MouseEvent && state.button === 0 &&
+            api.activateCheckable && this.localName === 'input') {
+          return api.activateCheckable(this, state.timeStamp, () => dispatch(path, event, false))
+        }
+        return dispatch(path, event, false)
       }
       return dispatch(this === document ? [this, globalThis] : [this], event, false)
     }
