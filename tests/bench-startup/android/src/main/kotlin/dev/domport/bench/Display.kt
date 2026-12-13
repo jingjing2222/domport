@@ -49,6 +49,13 @@ internal class Display(private val activity: Activity, private val root: View) :
             preferredDisplayModeId = match?.modeId ?: 0
             preferredRefreshRate = hz.toFloat()
         }
+        if (android.os.Build.VERSION.SDK_INT >= 35) {
+            // Use the same frame-rate policy for each peer. Touch boost can
+            // change cadence for several seconds after the measured tap.
+            activity.window.setFrameRatePowerSavingsBalanced(false)
+            activity.window.setFrameRateBoostOnTouchEnabled(false)
+            root.setRequestedFrameRate(hz.toFloat())
+        }
         choreographer.postFrameCallback(this)
     }
 

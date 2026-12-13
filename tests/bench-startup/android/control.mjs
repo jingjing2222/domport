@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { createConnection } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -67,30 +67,30 @@ export function launcherFocused(list,home) {
 // One shell round trip for the host and a second only for its renderers.
 // Keep both process-ownership checks inside each batch. Acquiring a new
 // transport for each command can exceed the 500 ms collection window.
-export function readMemory(shell,appId,pid,host,key,primed) {
+export async function readMemory(shell,appId,pid,host,key,primed) {
   assert.match(appId,/^dev\.domport\.startup\.r[a-f0-9]{16,64}$/)
   assert(Number.isSafeInteger(pid)&&pid>0)
   const marker='__DOMPORT_MEMORY_BOUNDARY__'
   const owner='[ "$(pidof '+appId+')" = "'+pid+'" ] || exit 11'
-  const snapshot=ids=>{
+  const snapshot=async ids=>{
     const script=[owner]
     for (const id of ids) {
       assert(Number.isSafeInteger(id)&&id>0)
       script.push('dumpsys meminfo --local '+id+' || exit 12','echo '+marker)
     }
     script.push('dumpsys activity services '+appId+' || exit 13',owner)
-    const parts=shell(script.join('\n')).split(marker)
+    const parts=(await shell(script.join('\n'))).split(marker)
     if(parts.length!==ids.length+1)throw new Unavailable('Incomplete Android PSS snapshot')
     const services=parts.pop()
     return {values:parts.map(pss),ids:webChildren(services,appId,pid)}
   }
-  const {values:[self],ids}=snapshot([pid])
+  const {values:[self],ids}=await snapshot([pid])
   const children=[]
   let complete=self!==null&&ids!==null
   if(host==='webview'&&key==='settled'&&!ids?.length ||
     (host!=='webview'||key==='idle'&&!primed)&&ids?.length)complete=false
   if (ids?.length) {
-    const current=snapshot(ids)
+    const current=await snapshot(ids)
     if(!current.ids||current.ids.length!==ids.length||current.ids.some((id,i)=>id!==ids[i]))complete=false
     for(const value of current.values) {
       if(value===null)complete=false
@@ -98,6 +98,41 @@ export function readMemory(shell,appId,pid,host,key,primed) {
     }
   }
   return {self,children,complete}
+}
+
+// Keep the USB transport open during the run. Only the fixed commands in
+// readMemory enter this channel. The phone supplies no command text.
+function memoryChannel(serial) {
+  const proc=spawn('adb',['-s',serial,'shell','-T','sh'],{stdio:['pipe','pipe','ignore']})
+  const lines=createInterface({input:proc.stdout,crlfDelay:Infinity})
+  const reader=lines[Symbol.asyncIterator]()
+  let stopped=false
+  const close=()=>{
+    if(stopped)return
+    stopped=true
+    lines.close()
+    proc.stdin.destroy()
+    proc.kill()
+  }
+  proc.on('error',close)
+  proc.stdin.on('error',close)
+  return {close,async run(script) {
+    if(stopped)throw new Unavailable('Android PSS transport unavailable')
+    const end='DOMPORT_END_'+randomBytes(16).toString('hex')
+    const timer=setTimeout(close,15000)
+    try {
+      proc.stdin.write(script+'\necho '+end+'\n')
+      let text=''
+      while(!stopped) {
+        const {value,done}=await reader.next()
+        if(done)break
+        if(value===end)return text
+        text+=value+'\n'
+        if(text.length>12<<20)break
+      }
+      throw new Unavailable('Android PSS snapshot interrupted')
+    } finally {clearTimeout(timer)}
+  }}
 }
 
 function bridge(serial,appId) {
@@ -117,9 +152,6 @@ function bridge(serial,appId) {
       // whose randomly generated ID was absent before the run.
       assert.match(appId,/^dev\.domport\.startup\.r[a-f0-9]{16,64}$/)
       assert.equal(command('pm','clear',appId),'Success','Could not reset private trial data')
-    },
-    memory(pid,host,key,primed) {
-      return readMemory(script=>adb('shell','-T',script),appId,pid,host,key,primed)
     },
     tap(pid,x,y) {
       own(pid)
@@ -156,7 +188,7 @@ export async function runAndroid({out,assets,sha,physical,appId,onBatch}) {
   }else assert.match(serial??'',/^emulator-\d+$/)
   const io=bridge(serial,appId)
   const nonce=randomBytes(32).toString('hex')
-  let next=0,received=0,child=0,remote
+  let next=0,received=0,child=0,remote,channel
   let pending=[]
   async function handle(message) {
     const {op,pid,data}=message
@@ -182,7 +214,7 @@ export async function runAndroid({out,assets,sha,physical,appId,onBatch}) {
     assert.equal(op==='row'?data.trial.index:data.index,next)
     if(op==='memory') {
       assert(['idle','settled'].includes(data.key)&&trial.host===data.host)
-      return {measurement:io.memory(pid,trial.host,data.key,trial.scenario==='url-warm')}
+      return {measurement:await readMemory(channel.run,appId,pid,trial.host,data.key,trial.scenario==='url-warm')}
     }
     if(op==='tap'){io.tap(pid,data.x,data.y);return {}}
     assert.equal(op,'row')
@@ -234,6 +266,7 @@ export async function runAndroid({out,assets,sha,physical,appId,onBatch}) {
     throw new Unavailable('Android benchmark did not announce readiness')
   }
   const run=async session=>{
+    channel=memoryChannel(serial)
     remote=io.adb('forward','--no-rebind','tcp:0',endpoint)
     assert.match(remote,/^\d+$/)
     const home=physical?io.command('cmd','package','resolve-activity','--brief','-a',
@@ -258,6 +291,7 @@ export async function runAndroid({out,assets,sha,physical,appId,onBatch}) {
     else await rehearsal(io,appId,artifact,run)
     return {binary,archive,count:received}
   }finally{
+    channel?.close()
     if(/^\d+$/.test(remote??'')&&io.adb('forward','--list').split(/\r?\n/).some(s=>
       s===serial+' tcp:'+remote+' '+endpoint))io.adb('forward','--remove','tcp:'+remote)
   }
