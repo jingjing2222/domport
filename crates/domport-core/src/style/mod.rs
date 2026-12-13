@@ -35,6 +35,17 @@ fn bounded_tokens(text: &str) -> bool {
 }
 mod length;
 pub use length::used_length;
+/// Resolve a source-size length using the initial font metrics. Unlike
+/// property values, percentages have no containing block in a sizes list.
+pub fn media_length(text: &str, viewport: crate::contract::Viewport) -> Option<f32> {
+    length::Units {
+        viewport,
+        font: 16.,
+        root: 16.,
+        basis: None,
+    }
+    .pixels(text)
+}
 mod cascade;
 mod property;
 pub use cascade::ComputedStyle;
