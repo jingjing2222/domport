@@ -1,3 +1,4 @@
+mod budget;
 mod child;
 
 use domport_runtime::{
@@ -226,6 +227,7 @@ fn exercise(site: &Site) -> PortResult<()> {
     let installed = snapshot(&first)?;
     render(&first, true)?;
     drop(first);
+    budget::check(site, &store)?;
     eprintln!(
         "PASS bundled entry and ordered lifecycle {0}",
         installed["order"]
