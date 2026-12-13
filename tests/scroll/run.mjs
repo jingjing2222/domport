@@ -34,6 +34,8 @@ for (const test of ['mobile_fixture_uses_inverse_coordinates_and_reports_native_
   'radio_activation_uses_explicit_form_owners_during_click_and_rollback',
   'offsets_use_the_transformed_targets_padding_edge_even_when_bubbling',
   'nested_contact_enters_each_ancestor_and_leaves_in_reverse_order',
+  'capture_handoffs_recheck_the_pending_target_after_lost_listeners',
+  'pen_contact_captures_across_hits_without_sending_legacy_touch_events',
   'changing_capture_crosses_only_unshared_element_boundaries',
   'scroll_lease_replay_and_programmatic_reply_are_guarded_by_revision',
   'cancelable_touch_and_radio_activation_defer_focus_and_restore_the_previous_group',
