@@ -50,7 +50,12 @@ for (const c of active) {
       'tests/e2e/full/interaction/gboard.mjs',
       'tests/performance/android/src/main/java/dev/domport/performance/PageRead.java'].includes(c.path), 'Unsupported instrument target '+c.id+' in '+c.path)
   } else {
-    assert(/^(?:crates\/[^/]+\/src|packages|examples|platforms)\//.test(c.path))
+    // The pinned QuickJS compiler is part of the product. Limit mutations
+    // there to its compilation flags, never the embedded test programs.
+    if (c.path==='crates/domport-runtime/build.rs') {
+      assert.equal(c.from,'qjs::JS_EVAL_TYPE_GLOBAL | qjs::JS_EVAL_FLAG_STRICT | qjs::JS_EVAL_FLAG_COMPILE_ONLY')
+      assert.equal(c.to,'qjs::JS_EVAL_TYPE_GLOBAL | qjs::JS_EVAL_FLAG_COMPILE_ONLY')
+    } else assert(/^(?:crates\/[^/]+\/src|packages|examples|platforms)\//.test(c.path))
     assert(!c.path.split('/').some(dir=>['..','.','test','tests','__tests__','androidTest'].includes(dir)))
   }
   assert(!/\.(test|spec)\./i.test(c.path) && !/Tests?\.(swift|kt)$/.test(c.path))
