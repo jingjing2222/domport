@@ -23,7 +23,10 @@ Each run takes exactly one source. Use `--document FILE --base-url URL` for
 a local HTML file, `--url URL` for ordinary native navigation, or
 `--app ID [--channel NAME]` for a registered app. The example opens the
 source, reloads and disposes. The standard scenario additionally taps
-the actual view before and after reload. The URL and app modes require
+the actual view before and after reload. Both hosts wait for the first
+presented frame before capturing pixels. The exported trace keeps view
+identities, presentation, native input, revision acknowledgments and final
+teardown in delivery order. The URL and app modes require
 the corresponding linked native services. No HTTP prefetch, trust
 override or script substitution takes place in the CLI. Use public inputs
 or isolated test accounts. The source is packaged inside a temporary
