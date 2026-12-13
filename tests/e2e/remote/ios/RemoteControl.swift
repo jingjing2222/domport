@@ -135,13 +135,17 @@ import UIKit
             runtime.inspectRemote(data) { [weak self] reply in
                 guard let self else { return }
                 guard let reply, var page = try? JSONSerialization.jsonObject(with:reply) as? Object,
-                      page["generation"] as? UInt64 == self.host.generation,
-                      page["revision"] as? UInt64 == self.host.revision else {
+                      let generation = page["generation"] as? UInt64,
+                      let revision = page["revision"] as? UInt64 else {
                     self.respond()
                     return
                 }
-                self.decorate(&page)
-                self.respond(["page":page])
+                var result: Object = ["observedGeneration":generation, "observedRevision":revision]
+                if generation == self.host.generation && revision == self.host.revision {
+                    self.decorate(&page)
+                    result["page"] = page
+                }
+                self.respond(result)
             }
             return
         case "reveal":
