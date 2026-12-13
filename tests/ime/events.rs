@@ -51,6 +51,44 @@ fn fixture() -> PortResult<(Vm<Document>, Edit)> {
 }
 
 #[test]
+fn native_composition_uses_the_sample_time_in_the_active_document() -> PortResult<()> {
+    let (vm, mut edit) = fixture()?;
+    vm.set_task_clock(40_025_000_000, 25_000_000)?;
+    edit.source.monotonic_ns = 40_004_000_000;
+    vm.edit(edit.clone())?;
+    vm.execute(r#"
+        const samples=[]
+        for(const name of ['compositionstart','compositionupdate','beforeinput','input','compositionend']) {
+          el.addEventListener(name,e=>samples.push(e.type+':'+e.timeStamp))
+        }
+    "#)?;
+    edit.sequence += 1;
+    edit.intent = Intent::Composition;
+    edit.source.monotonic_ns = 40_012_500_000;
+    edit.text = Snapshot {
+        value: "ㅎ".into(),
+        selection: 1..1,
+        marked: Some(0..1),
+        backward: false,
+    };
+    vm.edit(edit.clone())?;
+    assert_eq!(
+        vm.eval::<String>("samples.join()")?,
+        "compositionstart:12.5,compositionupdate:12.5,beforeinput:12.5,input:12.5"
+    );
+    // A native callback after a pause must use the new offset, without
+    // shifting the timestamps of events that were dispatched before it.
+    vm.set_task_clock(46_045_000_000, 45_000_000)?;
+    edit.sequence += 1;
+    edit.source.monotonic_ns = 46_037_000_000;
+    edit.text.value = "한".into();
+    edit.text.marked = None;
+    vm.edit(edit)?;
+    assert_eq!(vm.eval::<String>("samples.at(-1)")?, "compositionend:37");
+    Ok(())
+}
+
+#[test]
 fn korean_recomposition_preserves_value_and_composition_event_order() -> PortResult<()> {
     let (vm, mut edit) = fixture()?;
     vm.edit(edit.clone())?;

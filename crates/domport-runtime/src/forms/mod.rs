@@ -74,7 +74,7 @@ impl Vm<Document> {
                 .map_err(|_| PortError::Busy)?
                 .prepare(doc, event)
         })?;
-        let time = step.edit.source.monotonic_ns as f64 / 1e6;
+        let time = self.event_timestamp_ms(step.edit.source.monotonic_ns);
         let focus = match step.edit.intent {
             Intent::Focus => 1,
             Intent::Blur => 2,
