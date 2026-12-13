@@ -129,6 +129,7 @@ struct BoxRecord {
     matrix: Affine,
     world: Affine,
     client: [f32; 2],
+    client_origin: [f32; 2],
     extent: [f32; 2],
     clipped: [bool; 2],
     scrollable: [bool; 2],
@@ -645,6 +646,11 @@ impl Engine {
                     local,
                     parent,
                     client,
+                    client_origin: if id == root {
+                        [0.; 2]
+                    } else {
+                        [layout.border.left, layout.border.top]
+                    },
                     extent,
                     clipped,
                     scrollable,
@@ -747,6 +753,8 @@ impl Engine {
                     scroll.1,
                 )
             };
+            let origin = origin + container.client_origin[n];
+            let start = if parent == scroller { origin } else { start };
             let mut value = 0_f32;
             if let Some(end) = insets[n + 2] {
                 value = value.min(origin + delta + container.client[n] - end - at - sz)
@@ -804,6 +812,11 @@ impl Engine {
     pub fn transform(&self, node: NodeId) -> Option<Affine> {
         self.boxes.get(&node).map(|b| b.world)
     }
+    pub fn client_origin(&self, node: NodeId) -> [f32; 2] {
+        self.boxes
+            .get(&node)
+            .map_or([0.; 2], |item| item.client_origin)
+    }
     pub fn scroll_metrics(&self, node: NodeId) -> [f32; 6] {
         let Some(item) = self.boxes.get(&node) else {
             return [0.; 6];
@@ -839,13 +852,15 @@ impl Engine {
                     return false;
                 };
                 let (a, b) = inverse.apply(x, y);
-                let [width, height] = if item.parent.is_none() {
-                    item.client
+                // A border is part of the element's own hit box. It is
+                // outside the padding box that clips its descendants.
+                let ([left, top], [width, height]) = if n == *id && item.parent.is_some() {
+                    ([0., 0.], [item.local.width, item.local.height])
                 } else {
-                    [item.local.width, item.local.height]
+                    (item.client_origin, item.client)
                 };
-                if ((n == *id || item.clipped[0]) && (a < 0. || a >= width))
-                    || ((n == *id || item.clipped[1]) && (b < 0. || b >= height))
+                if ((n == *id || item.clipped[0]) && (a < left || a >= left + width))
+                    || ((n == *id || item.clipped[1]) && (b < top || b >= top + height))
                 {
                     return false;
                 }

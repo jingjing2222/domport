@@ -94,6 +94,15 @@ final class RuntimePlaygroundController: UIViewController {
         return [front, back, visible, clipped]
     }
 
+    private func borderHits() -> [Bool] {
+        guard let panel = host.mountedView(id: 75), let child = host.mountedView(id: 76) else { return [] }
+        let points = [CGPoint(x: 85, y: 470), CGPoint(x: 94, y: 470), CGPoint(x: 6, y: 470),
+                      CGPoint(x: 16, y: 456), CGPoint(x: 16, y: 485)]
+        return points.enumerated().map { index, point in
+            host.hitTest(point, with: nil) === (index == 0 ? child : panel)
+        }
+    }
+
     private func observe(_ event: ScrollObservation) {
         rows.append(["phase": event.phase, "view": event.viewId, "sequence": event.sequence,
                      "time": String(event.monotonicNs), "duration": String(event.durationNs),
@@ -127,7 +136,7 @@ final class RuntimePlaygroundController: UIViewController {
         let trace: [String: Any] = [
             "sha": Bundle.main.infoDictionary?["DomportBuild"] as? String ?? "",
             "digest": digest, "phase": phase, "events": rows, "frames": frames, "taps": taps,
-            "pinnedHits": hitChecks, "creationCount": count, "output": result ?? "", "error": failure ?? "",
+            "pinnedHits": hitChecks, "borderHits": borderHits(), "creationCount": count, "output": result ?? "", "error": failure ?? "",
             "revision": host.revision, "generation": host.generation,
             "same": initial != nil && initial === host.mountedView(id: 2)
         ]

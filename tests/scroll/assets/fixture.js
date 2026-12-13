@@ -26,6 +26,12 @@ outer.insertBefore(clip, card)
 clip.append(card)
 // A sibling for the UIKit paint-order probe. Initially below the last strip.
 box(outer, 'width:300px;height:44px;position:sticky;top:0;background:#295e73')
+// The visible area spans [10, 90) x [6, 26) within the box. Its content
+// must not cover the border, even when scrolled toward the top left.
+const panel = box(document.body, 'width:100px;height:36px;box-sizing:border-box;border:10px solid #295e73;border-top-width:6px;overflow:auto;background:#295e73')
+box(panel, 'width:185px;height:100px;background:#f4a261')
+panel.scrollLeft = 24
+panel.scrollTop = 14
 const stats = {
   down: 0, capture: 0, moved: 0, released: 0, cancelled: 0, touchCancelled: 0,
   nestedHits: [], nestedFocus: [],
