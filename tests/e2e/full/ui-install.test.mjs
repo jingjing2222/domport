@@ -40,6 +40,51 @@ function report(ok = false) {
   return { summary, tests }
 }
 
+test('installer isolates a prelaunch installcoordinationd disconnect from test failures', () => {
+  const service = 'com.apple.installcoordinationd'
+  const failure = 'Couldn’t communicate with a helper application.'
+  const details = 'connection to service named ' + service
+  const symptom = 'Failed to install or launch the test runner. (Underlying Error: Simulator device ' +
+    'failed to install the application. Failed to create promise. (Underlying Error: ' + metadata +
+    '. Failed to create promise. (Underlying Error: ' + failure +
+    ' Try your operation again. If that fails, quit and relaunch the application and try again. ' + details + ')))'
+  const trace = log.split(missing)[0] + failure + '\nDomain: NSCocoaErrorDomain\nCode: 4097\n' +
+    '    NSDebugDescription = "' + details + '";\n' +
+    '    "device_identifier" = "' + deviceId + '";\n' +
+    '    "operation_errorWorker" = IDELaunchiPhoneSimulatorLauncher;\n** TEST EXECUTE FAILED **\n'
+  const fixture = (description = symptom) => {
+    const value = report()
+    value.summary.testFailures[0].failureText = description
+    const suite = value.tests.testNodes[0].children[0].children[0]
+    suite.children[0].children[0].name = description
+    return value
+  }
+  const expected = { service, domain: 'NSCocoaErrorDomain', code: 4097 }
+  assert.deepEqual(checkInstallFailure(fixture(), deviceId, trace), expected)
+  for (const [before, after] of [[service, 'com.apple.other'], ['metadata', 'policy'],
+    ['playground', 'other'], ['helper application', 'test process'], ['Try your operation again.', '']]) {
+    assert.throws(() => checkInstallFailure(fixture(symptom.replace(before, after)), deviceId, trace),
+      assert.AssertionError)
+  }
+  for (const changed of [
+    trace.replace('4097', '4099'), trace.replace('NSCocoaErrorDomain', 'OtherDomain'),
+    trace.replace('Code: 2', 'Code: 3'), trace.replace(service, 'com.apple.other'),
+    trace.replace('helper application', 'test process'), trace.replace('playground', 'other'),
+    trace.replace('IDELaunchiPhoneSimulatorLauncher', 'TestRunner'), trace.replace(deviceId, placeholder),
+    trace.replace('FAILED', 'SUCCEEDED'), trace + "Test Suite 'RuntimeUITests' started.\n",
+    trace + "Test Case '-[DomportUITests.RuntimeUITests testStandard]' started.\n"
+  ]) assert.throws(() => checkInstallFailure(fixture(), deviceId, changed), assert.AssertionError)
+  const first = { status: 65, signal: null }
+  const events = []
+  runUIOnce({
+    fingerprint: () => 'original',
+    execute() { events.push('install'); if (events.length === 1) throw first },
+    inspectFailure: () => checkInstallFailure(fixture(), deviceId, trace),
+    archive(record) { events.push(record) }
+  })
+  assert.deepEqual(events, ['install', { ...expected, sha256: 'original' }, 'install'])
+})
+
 test('installer refuses actual XCTest failures, log fragments and conflicting placeholder IDs', () => {
   assert.equal(checkInstallFailure(report(), deviceId, log), placeholder)
   for (const corrupt of [

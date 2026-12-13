@@ -64,16 +64,32 @@ export function checkInstallFailure(report, device, log) {
   assert.equal(issue.testIdentifierString, synthetic)
   const message = issue.failureText
   assert.deepEqual(test.children, [{ name: message, nodeType: 'Failure Message' }])
+  assert(!/^Test (?:Case|Suite) '/m.test(log), 'A test already started')
+  assert(log.includes('Failed to set metadata for ' + bundleId +
+    '\nDomain: IXErrorDomain\nCode: 2\nFailure Reason: Failed to create promise.'))
+  const service = 'com.apple.installcoordinationd'
+  const reason = 'Couldn’t communicate with a helper application.'
+  const detail = 'connection to service named ' + service
+  const disconnect = 'Failed to install or launch the test runner. (Underlying Error: ' +
+    'Simulator device failed to install the application. Failed to create promise. ' +
+    '(Underlying Error: Failed to set metadata for ' + bundleId + '. Failed to create promise. ' +
+    '(Underlying Error: ' + reason + ' Try your operation again. If that fails, quit and relaunch ' +
+    'the application and try again. ' + detail + ')))'
+  if (message === disconnect) {
+    assert(log.includes(reason + '\nDomain: NSCocoaErrorDomain\nCode: 4097\n'))
+    assert(log.includes('NSDebugDescription = "' + detail + '";'))
+    assert(log.includes('"device_identifier" = "' + device + '";'))
+    assert(log.includes('"operation_errorWorker" = IDELaunchiPhoneSimulatorLauncher;'))
+    assert.deepEqual(log.match(/^\*\* TEST EXECUTE .* \*\*$/gm), ['** TEST EXECUTE FAILED **'])
+    return { service, domain: 'NSCocoaErrorDomain', code: 4097 }
+  }
   assert(message.startsWith('Failed to install or launch the test runner. (Underlying Error: ' +
     'Simulator device failed to install the application. Failed to locate promise. ' +
     '(Underlying Error: Failed to set metadata for ' + bundleId + '. Failed to create promise. '))
   const id = /Placeholder did not exist for UUID ([0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}) when called for /.exec(message)
   assert(id && message.includes('setMetadataPromiseUUID:completion:] by client CoreSimulatorBridge'))
-  assert(log.includes('Failed to set metadata for ' + bundleId +
-    '\nDomain: IXErrorDomain\nCode: 2\nFailure Reason: Failed to create promise.'))
   assert(log.includes('Placeholder did not exist for UUID ' + id[1] + ' when called for '))
   assert(log.includes('Domain: IXErrorDomain\nCode: 3\nFailure Reason: Failed to locate promise.'))
-  assert(!/^Test (?:Case|Suite) '/m.test(log), 'A test already started')
   return id[1]
 }
 
@@ -110,9 +126,10 @@ export function runUIOnce({ fingerprint, execute, inspectFailure, archive }) {
     execute()
   } catch (error) {
     if (error.status !== 65 || error.signal !== null || error.code) throw error
-    const placeholder = inspectFailure()
+    const failure = inspectFailure()
+    const details = typeof failure === 'string' ? { placeholder: failure } : failure
     assert.equal(fingerprint(), before, 'Build products changed during installation')
-    archive({ placeholder, sha256: before })
+    archive({ ...details, sha256: before })
     execute()
   }
 }
