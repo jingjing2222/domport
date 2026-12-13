@@ -43,6 +43,27 @@ fn fixture(js: &str) -> PortResult<(Vm<Document>, Sample)> {
     ))
 }
 
+#[test]
+fn offsets_use_the_transformed_targets_padding_edge_even_when_bubbling() -> PortResult<()> {
+    let (vm, mut sample) = fixture(include_str!("assets/offsets.js"))?;
+    for (x, y) in [(30., 39.), (8., 9.)] {
+        sample.hit.x = x;
+        sample.hit.y = y;
+        sample.phase = Phase::Down;
+        sample.buttons = 1;
+        vm.pointer(sample)?;
+        sample.phase = Phase::Up;
+        sample.buttons = 0;
+        vm.pointer(sample)?;
+    }
+    assert_eq!(
+        vm.eval::<String>("JSON.stringify(offsets)")?,
+        "[[true,5,7],[true,-6,-3]]"
+    );
+    assert!(vm.take_diagnostics().is_empty());
+    Ok(())
+}
+
 const BOUNDARIES: &str = include_str!("assets/boundaries.js");
 
 #[test]
