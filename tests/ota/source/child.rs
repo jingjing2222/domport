@@ -89,7 +89,20 @@ pub fn check(surface: &mut Surface) -> PortResult<()> {
         "pinned-frame,safe-reply,web:about:srcdoc:/app/frame-owner.html:undefined"
     );
     assert_eq!(surface.policy()?.principal().app.as_ref(), Some(&app));
-    assert_eq!(surface.app_lease(), Some(lease));
+    assert_eq!(surface.app_lease(), Some(lease.clone()));
     eprintln!("PASS dynamic inline frame uses its inherited base without a package lease");
+
+    // The child now submits a GET to the identical URL it just loaded
+    // locally. The server's response and its script must both use the web.
+    vm.execute("frames[0].postMessage('submit',location.origin)")?;
+    super::wait_js(surface, "received.length>=4")?;
+    assert_eq!(
+        vm.eval::<String>("received.slice(3).join(',')")?,
+        "from server:?route=child:undefined"
+    );
+    assert_eq!(surface.policy()?.id().generation, ready.generation);
+    assert_eq!(surface.policy()?.principal().app.as_ref(), Some(&app));
+    assert_eq!(surface.app_lease(), Some(lease));
+    eprintln!("PASS child GET form and its response use the network at a signed URL");
     Ok(())
 }

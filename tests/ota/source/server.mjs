@@ -37,6 +37,17 @@ await withBuild(async ctx => {
   const web = createServer(tls, async (req,res) => {
     const row = record('web',req)
     const name = req.url.substring('/app/'.length)
+    if (req.url === '/app/frame.html?route=child') {
+      // The initial iframe loads this exact signed URL locally. Only the
+      // child's deliberate GET form submission belongs on this connection.
+      res.writeHead(200, {'content-type':'text/html;charset=utf-8','cache-control':'no-store'})
+      return res.end('<!doctype html><body><p id="answer">from server</p><script src="frame-confirm.js"></script>')
+    }
+    if (req.url === '/app/frame-confirm.js') {
+      res.writeHead(200, {'content-type':'text/javascript;charset=utf-8','cache-control':'no-store'})
+      return res.end("parent.postMessage(document.getElementById('answer').textContent+':'+location.search+" +
+        "':'+typeof __dp_domport_haptics_v1_m1,'*')")
+    }
     if (req.url === '/app/inline-source.js') {
       res.writeHead(200, {'content-type':'text/javascript;charset=utf-8', 'cache-control':'no-store'})
       return res.end("parent.postMessage('web:'+document.URL+':'+new URL(document.baseURI).pathname+" +
@@ -88,15 +99,18 @@ await withBuild(async ctx => {
       'client.js':client.outputFiles[0].text,
       'api.json':'{"source":"private static file"}',
       'next.html':'<!doctype html><body><article id="second">pinned next</article><script src="client.js"></script></body>',
-      'frame-owner.html':'<!doctype html><body><script src="listener.js"></script><iframe id="embedded" src="frame.html"></iframe></body>',
+      'frame-owner.html':'<!doctype html><body><script src="listener.js"></script><iframe id="embedded" src="frame.html?route=child"></iframe></body>',
       'listener.js':"globalThis.received=[];addEventListener('message',e=>received.push(e.data))",
       'inline-source.js':"parent.postMessage('unexpected-package','*')",
-      'frame.html':'<!doctype html><body><p id="mark">before</p><script src="frame.js"></script></body>',
+      'frame.html':'<!doctype html><body><p id="mark">before</p>' +
+        '<form action="frame.html"><input name="route" value="child"></form><script src="frame.js"></script></body>',
+      'frame-confirm.js':"parent.postMessage('unexpected-package','*')",
       'frame.js':"document.getElementById('mark').textContent='pinned';" +
         "parent.postMessage(typeof parent.__dp_domport_haptics_v1_m1==='undefined' && " +
         "typeof parent.document==='undefined' && typeof __dp_domport_haptics_v1_m1==='undefined'?'pinned-frame':'leak','*');" +
-        "addEventListener('message',e=>e.source.postMessage(e.data==='check' && " +
-        "typeof e.source.__dp_domport_haptics_v1_m1==='undefined'?'safe-reply':'leak','*'))",
+        "addEventListener('message',e=>{if(e.data==='submit'){document.querySelector('form').requestSubmit();return}" +
+        "e.source.postMessage(e.data==='check' && " +
+        "typeof e.source.__dp_domport_haptics_v1_m1==='undefined'?'safe-reply':'leak','*')})",
     }
     for (const [path,bytes] of Object.entries(files)) await ctx.put(path,bytes)
     const host = {...ctx.host,origin}
@@ -106,7 +120,8 @@ await withBuild(async ctx => {
     const framePolicy = policy.replace("script-src 'self'", 'script-src ' + origin)
     const headers=Object.fromEntries(Object.keys(files).filter(p=>p.endsWith('.html'))
       .map(p=>[p,[['content-security-policy',p==='frame.html'?framePolicy:policy],['x-content-type-options','nosniff']]]))
-    release = await ctx.build({host,release:{...ctx.release,origin,requires},headers})
+    release = await ctx.build({host,release:{...ctx.release,origin,requires,firstScreen:['frame-owner.html']},headers})
+    assert(release.manifest.files.find(file=>file.path==='frame.html').queries.includes('?route=child'))
     const bundledPath = join(ctx.directory,'bundled.dpk')
     await writeFile(bundledPath,release.bytes,{flag:'wx'})
     const config={format:1,...baseline,origin,account:'isolation',target:'ios',
