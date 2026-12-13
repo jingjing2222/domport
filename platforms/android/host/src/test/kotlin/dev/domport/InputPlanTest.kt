@@ -1,5 +1,6 @@
 package dev.domport
 
+import dev.domport.InputPlan.Row.PanRoute
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import org.junit.Assert.assertEquals
@@ -15,6 +16,26 @@ class InputPlanTest {
         for (value in floatArrayOf(3f, 4f, 80f, 62f, 120f, 100f, -2f, -3f, 4f, 5f,
             -10f, -9f, 15f, 18f, x, y)) bytes.putFloat(value)
         return bytes.array()
+    }
+
+    @Test
+    fun shortPanelsKeepContainmentWithoutAViewport() {
+        fun row(flags: Int, extent: Float = 60f) = InputPlan.Row(
+            2, 0, flags, 31, floatArrayOf(0f, 0f, 60f, 60f, extent, extent)
+        )
+        val short = row(15 or 1024)
+        assertEquals(0, short.limit(1, 2f))
+        assertEquals(PanRoute.CONTAIN, short.route(1, -7f, 0, 2f))
+        assertEquals(PanRoute.CHAIN, short.route(0, -7f, 0, 2f))
+        assertEquals(PanRoute.OUTSIDE, row(512).route(0, 1f, 0, 2f))
+        assertEquals(PanRoute.CONTAIN, row(2 or 1024, 140f).route(1, -7f, 0, 2f))
+        val wide = row(15 or 512, 140f)
+        assertEquals(PanRoute.SCROLL, wide.route(0, -7f, 0, 2f))
+        assertEquals(PanRoute.CONTAIN, wide.route(0, 7f, 0, 2f))
+        assertEquals(PanRoute.SCROLL, wide.route(0, -7f, 80, 2f))
+        assertEquals(PanRoute.CONTAIN, wide.route(0, -7f, 160, 2f))
+        assertEquals(PanRoute.SCROLL, wide.route(1, 7f, 160, 2f))
+        assertEquals(PanRoute.CHAIN, wide.route(1, -7f, 160, 2f))
     }
 
     @Test

@@ -337,18 +337,18 @@ internal class ScrollCoordinator(
                 val delta = space.component(localAxis, dx, dy)
                 val direction = (if (delta < 0) 1 else 2) shl (localAxis * 2)
                 if (constrained && row.action and direction == 0) return 0
-                val limit = row.limit(localAxis, density)
-                if (limit > 0) {
-                    constrained = false
-                    val viewport = scrolls[row.view] ?: return 0
-                    val offset = if (localAxis == 0) viewport.scrollX else viewport.scrollY
-                    val hasRoom = if (delta < 0) offset < limit else offset > 0
-                    if (row.flags and (4 shl localAxis) != 0 && hasRoom) {
+                val viewport = scrolls[row.view]
+                val offset = if (localAxis == 0) viewport?.scrollX else viewport?.scrollY
+                when (row.route(localAxis, delta, offset ?: 0, density)) {
+                    InputPlan.Row.PanRoute.OUTSIDE -> Unit
+                    InputPlan.Row.PanRoute.CHAIN -> constrained = false
+                    InputPlan.Row.PanRoute.CONTAIN -> return 0
+                    InputPlan.Row.PanRoute.SCROLL -> {
+                        if (viewport == null) return 0
                         axis = localAxis
                         panSpace = space
                         return row.view
                     }
-                    if (row.flags and (512 shl localAxis) != 0) return 0
                 }
             }
             view = view.parent as? View
