@@ -185,7 +185,7 @@ impl Engine {
             .ancestors(root)
             .skip(1)
             .find_map(|id| tree.nodes[&id].attributes.get("lang"))
-            .map_or("", String::as_str);
+            .map_or("", |tag| Tree::language_tag(tag));
         let mut pending = vec![(root, 0_usize, lang, 1_usize, None::<usize>)];
         let mut depth = 1;
         let mut adjustable = vec![];
@@ -198,7 +198,10 @@ impl Engine {
             if hidden(tree, node) {
                 continue;
             }
-            let locale = node.attributes.get("lang").map_or(language, String::as_str);
+            let locale = node
+                .attributes
+                .get("lang")
+                .map_or(language, |tag| Tree::language_tag(tag));
             let css = tree.css(id);
             let contents = id != root && css.is_some_and(|s| s.get("display") == "contents");
             let mut index = parent;

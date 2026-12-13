@@ -69,6 +69,21 @@ import UIKit
     private var readOnly = false
     private var previous: EditorText?
     private var depth = 0
+    var mountedFont: UIFont? { didSet { applyTextStyle() } }
+    var mountedColor: UIColor? { didSet { applyTextStyle() } }
+
+    // A font patch can precede creation of the editor or arrive during
+    // composition. Never replace live text, selection, or the input mode.
+    private func applyTextStyle() {
+        guard let input, input.markedTextRange == nil else { return }
+        if let field = input as? UITextField {
+            if let mountedFont, field.font != mountedFont { field.font = mountedFont }
+            if let mountedColor, field.textColor != mountedColor { field.textColor = mountedColor }
+        } else if let area = input as? UITextView {
+            if let mountedFont, area.font != mountedFont { area.font = mountedFont }
+            if let mountedColor, area.textColor != mountedColor { area.textColor = mountedColor }
+        }
+    }
 
     func retirePresentation() {
         coordinator = nil
@@ -123,6 +138,7 @@ import UIKit
                 if let area = input as? UITextView { area.text = row.text.value }
             }
         }
+        applyTextStyle()
         if expectedFocus && !input.isFirstResponder { input.becomeFirstResponder() }
         if !expectedFocus && input.isFirstResponder { input.resignFirstResponder() }
         if input.markedTextRange == nil, capture()?.selection != row.text.selection,

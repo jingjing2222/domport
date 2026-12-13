@@ -190,11 +190,11 @@ public enum DomportText {
         return names
     }
 
-    static func registeredFont(family: String, size: CGFloat, scope: UInt32,
+    static func registeredFont(family: String, size: CGFloat, scope: UInt32, locale: String = "",
                                typography: DomportTypography? = nil) throws -> CTFont? {
         guard let last = families(family).last, !last.generic,
               DomportWebFonts.font(scope: scope, family: last.name, size: size) != nil else { return nil }
-        return try resolvedFont(family: family, size: size, locale: "", scope: scope, typography: typography)
+        return try resolvedFont(family: family, size: size, locale: locale, scope: scope, typography: typography)
     }
 
     static func resolvedFont(family: String, size: CGFloat, locale: String, scope: UInt32,
@@ -204,7 +204,7 @@ public enum DomportText {
     }
 
     private static func baseFont(family: String, size: CGFloat, locale: String, scope: UInt32, css: Bool) throws -> CTFont {
-        // DPM carries no language. An explicitly empty language adds a
+        // Passing an explicitly empty language instead of nil adds a
         // descriptor that UILabel cannot round-trip for system font axes.
         let language: CFString? = locale.isEmpty ? nil : locale as CFString
         for candidate in families(family) {

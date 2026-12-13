@@ -52,12 +52,18 @@ fn transaction(host: &Surface) -> PortResult<MountBatch> {
     Ok(host.flush()?.expect("missing native transaction"))
 }
 
-fn bridge(source: &str, name: &str, initial: i32, update: i32, typography: bool) {
-    let prefix = if typography { "typography-" } else { "" };
-    let flush = if typography {
-        dp_flush_with_typography
-    } else {
-        dp_flush
+fn bridge(source: &str, name: &str, initial: i32, update: i32, version: u8) {
+    let prefix = match version {
+        1 => "",
+        2 => "typography-",
+        3 => "language-",
+        _ => unreachable!(),
+    };
+    let flush = match version {
+        1 => dp_flush,
+        2 => dp_flush_with_typography,
+        3 => dp_flush_with_language,
+        _ => unreachable!(),
     };
     let mut handle = 0;
     let screen = DpViewport {
@@ -107,7 +113,7 @@ fn bridge(source: &str, name: &str, initial: i32, update: i32, typography: bool)
         assert_eq!(unsafe { flush(handle, &mut output) }, OK);
         assert!(!output.data.is_null() && output.len > 40 && output.token > 0);
         let bytes = unsafe { std::slice::from_raw_parts(output.data, output.len) };
-        if !typography && generation == 1 && name == "standard" {
+        if version == 1 && generation == 1 && name == "standard" {
             assert_eq!(bytes, FIXED[revision as usize - 1]);
         }
         packed(&format!("{prefix}{name}-{generation}-{revision}"), bytes);
@@ -273,9 +279,9 @@ fn pending() -> PortResult<()> {
 
 fn main() -> PortResult<()> {
     println!("start {} {}", std::env::consts::OS, std::env::consts::ARCH);
-    for typography in [false, true] {
-        bridge(BASE, "standard", 300, 200, typography);
-        bridge(VARIANT, "variant", 173, 241, typography);
+    for version in 1..=3 {
+        bridge(BASE, "standard", 300, 200, version);
+        bridge(VARIANT, "variant", 173, 241, version);
     }
     identity()?;
     pending()?;

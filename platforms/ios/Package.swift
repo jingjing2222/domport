@@ -15,7 +15,7 @@ let tests = ["HostTests", "RuntimeTests", "ExtensionTests"].filter(exists)
 let binary = "Runtime/DomportCore.xcframework"
 let linked = exists(binary)
 let scripts = ["Runtime/build-xcframework.sh", "RuntimeTests/run.mjs", "RuntimeTests/README.md",
-               "RuntimeTests/App", "RuntimeTests/simulator.mjs", "RuntimeTests/verify.mjs",
+               "RuntimeTests/App", "RuntimeTests/simulator.mjs", "RuntimeTests/ui-install.mjs", "RuntimeTests/verify.mjs",
                "ExtensionTests/run.mjs", "ExtensionTests/verify.mjs", "ExtensionTests/verify_registry.rs",
                "ExtensionTests/README.md"].filter(exists)
 let package = Package(

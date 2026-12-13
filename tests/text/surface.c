@@ -24,7 +24,7 @@ static uint32_t word(DpBytes *in) {
  * Verify that the native measurement actually reaches the mounted text. */
 static void check_mount(DpBuffer batch, int typography) {
     DpBytes bytes={batch.data,batch.len};
-    assert(memcmp(take(&bytes,4), typography ? "DPM2" : "DPM1",4)==0);
+    assert(memcmp(take(&bytes,4), typography == 2 ? "DPM3" : typography ? "DPM2" : "DPM1",4)==0);
     uint32_t count=word(&bytes);
     take(&bytes,32);
     int found=0;
@@ -59,6 +59,10 @@ static void check_mount(DpBuffer batch, int typography) {
             assert(word(&bytes)==9 && memcmp(take(&bytes,9),"monospace",9)==0);
             const uint8_t *style=take(&bytes,3);
             assert(style[0]==0x8a && style[1]==2 && style[2]==1);
+            if (typography == 2) {
+                assert(*take(&bytes,1)==2);
+                assert(memcmp(take(&bytes,2),"ko",2)==0);
+            }
         }
         if (fields & 128) assert(word(&bytes)==0x000000ff);
     }
@@ -83,7 +87,8 @@ int dp_test_text_surface(DpHandle handle, int typography) {
         DpStatus s = dp_load(handle, DP_HTML, INPUT(html), INPUT("https://text.test/"), &generation);
         if (s != DP_OK) { fprintf(stderr, "text load failed %d\n",s); return 1; }
         DpBuffer batch = {0};
-        assert((typography ? dp_flush_with_typography(handle, &batch) : dp_flush(handle, &batch))==DP_OK);
+        assert((typography == 2 ? dp_flush_with_language(handle, &batch) :
+                typography ? dp_flush_with_typography(handle, &batch) : dp_flush(handle, &batch))==DP_OK);
         check_mount(batch, typography);
         assert(dp_ack(handle,generation,1,1)==DP_OK);
         assert(dp_release_buffer(batch.token)==DP_OK);
@@ -97,7 +102,7 @@ int dp_test_text_surface(DpHandle handle, int typography) {
 #include "domport_text_android.h"
 JNIEXPORT jint JNICALL Java_dev_domport_TextProbe_surface(JNIEnv *env,jclass cls) {
     (void)cls;
-    for (int mode=0; mode<=1; mode++) {
+    for (int mode=0; mode<=2; mode++) {
         DpHandle handle=0;
         assert(dp_create(91+mode,(DpViewport){360,780,3},&handle)==DP_OK);
         assert(dp_register_android_text(env,handle)==DP_OK);

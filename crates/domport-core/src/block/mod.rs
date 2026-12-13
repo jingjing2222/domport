@@ -117,7 +117,7 @@ impl BlockLayout {
             .ancestors(root)
             .skip(1)
             .find_map(|n| tree.nodes[&n].attributes.get("lang"))
-            .map(|value| Rc::from(value.as_str()));
+            .map(|value| Rc::from(Tree::language_tag(value)));
         let mut tasks = vec![Task::Enter(root, viewport.width, locale)];
         self.stats.passes += 1;
         while let Some(task) = tasks.pop() {
@@ -129,7 +129,7 @@ impl BlockLayout {
                     let locale = node
                         .attributes
                         .get("lang")
-                        .map(|value| Rc::from(value.as_str()))
+                        .map(|value| Rc::from(Tree::language_tag(value)))
                         .or(inherited);
                     // A parent's inherited font can change at a fixed width.
                     let shape = text.available() && matches!(node.kind, NodeKind::Text(_));

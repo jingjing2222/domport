@@ -71,20 +71,22 @@ unsafe extern "C" fn measure(
 #[test]
 fn negotiation_is_independent_for_measurement_and_mount() {
     use crate::surface::{
-        dp_ack, dp_flush, dp_flush_with_fonts, dp_flush_with_text_styles, dp_flush_with_typography,
-        dp_release_buffer,
+        dp_ack, dp_flush, dp_flush_with_fonts, dp_flush_with_language, dp_flush_with_text_styles,
+        dp_flush_with_typography, dp_release_buffer,
     };
     let ok = DP_OK as DpStatus;
     let mut legacy = None;
     let mut modern = None;
+    let mut language = None;
     let mut colored = None;
-    let html = input(b"<!doctype html><div id=p style='font-family:serif;font-weight:650;font-style:italic'>A</div><script>if(document.getElementById('p').offsetHeight!==20)throw Error('text')</script>");
+    let html = input(b"<!doctype html><div id=p lang=ko-KR style='font-family:serif;font-weight:650;font-style:italic'>A</div><script>if(document.getElementById('p').offsetHeight!==20)throw Error('text')</script>");
     for mode in [0, 3] {
         for (version, flush) in [
             dp_flush,
             dp_flush_with_fonts,
             dp_flush_with_text_styles,
             dp_flush_with_typography,
+            dp_flush_with_language,
         ]
         .into_iter()
         .enumerate()
@@ -133,6 +135,15 @@ fn negotiation_is_independent_for_measurement_and_mount() {
             assert_eq!(unsafe { register(handle, DpTextBackend::default()) }, ok);
             assert_eq!(dp_close(handle), ok);
             let slot = match version {
+                4 => {
+                    assert_eq!(&packet[..4], b"DPM3");
+                    assert!(
+                        packet
+                            .windows(14)
+                            .any(|s| s == b"serif\x8a\x02\x01\x05ko-KR")
+                    );
+                    &mut language
+                }
                 3 => {
                     assert_eq!(&packet[..4], b"DPM2");
                     assert!(packet.windows(8).any(|s| s == b"serif\x8a\x02\x01"));

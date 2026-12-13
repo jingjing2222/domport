@@ -32,9 +32,10 @@ struct ViewFont: Equatable, @unchecked Sendable {
     let size: CGFloat
     let face: CTFont
     let typography: DomportTypography?
+    let locale: String?
     static func ==(lhs: ViewFont, rhs: ViewFont) -> Bool {
         lhs.revision == rhs.revision && lhs.family == rhs.family && lhs.size == rhs.size
-            && lhs.typography == rhs.typography
+            && lhs.typography == rhs.typography && lhs.locale == rhs.locale
     }
 }
 
@@ -56,10 +57,11 @@ struct MountBatch: Sendable {
 
     /// Decode while the input is borrowed. No pointer into the buffer escapes.
     static func decode(_ data: Data, layout: Bool = false, fonts: Bool = false, clipping: Bool = false,
-                       foreground: Bool = false, typography: Bool = false) throws -> Self {
+                       foreground: Bool = false, typography: Bool = false, language: Bool = false) throws -> Self {
         try data.withUnsafeBytes { bytes in
-            var cursor = Cursor(bytes: bytes, typography: typography)
-            let expected: UInt32 = typography ? 0x324D5044 : 0x314D5044
+            guard !language || (typography && fonts) else { throw MountError.malformed }
+            var cursor = Cursor(bytes: bytes, typography: typography, language: language)
+            let expected: UInt32 = language ? 0x334D5044 : (typography ? 0x324D5044 : 0x314D5044)
             guard try cursor.read(UInt32.self) == expected else { throw MountError.malformed }
             let count = Int(try cursor.read(UInt32.self))
             let surface = try cursor.read(UInt64.self)
@@ -109,6 +111,7 @@ struct MountBatch: Sendable {
 private struct Cursor {
     let bytes: UnsafeRawBufferPointer
     let typography: Bool
+    let language: Bool
     var offset = 0
     var remaining: Int { bytes.count - offset }
 
@@ -118,6 +121,20 @@ private struct Cursor {
         let value = bytes.loadUnaligned(fromByteOffset: offset, as: type)
         offset += length
         return T(littleEndian: value)
+    }
+
+    mutating func languageTag() throws -> String {
+        let length = Int(try read(UInt8.self))
+        guard length > 0 else { return "" }
+        guard length <= remaining else { throw MountError.malformed }
+        let data = bytes[offset..<(offset + length)]
+        for (index, part) in data.split(separator: 45, omittingEmptySubsequences: false).enumerated() {
+            guard (1...8).contains(part.count), part.allSatisfy({ byte in
+                (65...90).contains(byte) || (97...122).contains(byte) || (index > 0 && (48...57).contains(byte))
+            }) else { throw MountError.malformed }
+        }
+        offset += length
+        return String(decoding: data, as: UTF8.self)
     }
 
     mutating func coordinate() throws -> CGFloat {
@@ -172,17 +189,18 @@ private struct Cursor {
                     else { throw MountError.malformed }
                 style = value
             }
+            let locale = language ? try languageTag() : nil
             let face: CTFont
             if UInt32(truncatingIfNeeded: revision) != 0 {
                 guard let resolved = try DomportText.registeredFont(family: family, size: max(0.001, size), scope: scope,
-                                                                    typography: style)
+                                                                    locale: locale ?? "", typography: style)
                     else { throw MountError.stale }
                 face = resolved
             } else {
-                face = try DomportText.resolvedFont(family: family, size: max(0.001, size), locale: "", scope: 0,
+                face = try DomportText.resolvedFont(family: family, size: max(0.001, size), locale: locale ?? "", scope: 0,
                                                     typography: style)
             }
-            props.font = ViewFont(revision: revision, family: family, size: size, face: face, typography: style)
+            props.font = ViewFont(revision: revision, family: family, size: size, face: face, typography: style, locale: locale)
         }
         if mask & 64 != 0 {
             let axes = try read(UInt8.self)

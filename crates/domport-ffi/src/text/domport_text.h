@@ -2,6 +2,7 @@
 #define DOMPORT_TEXT_H
 #include "domport.h"
 #define DP_TYPOGRAPHY_V2 1
+#define DP_MOUNT_LANGUAGE_V3 1
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -52,6 +53,11 @@ DpStatus dp_flush_with_text_styles(DpHandle handle, DpBuffer *out);
  * revisions require a nonzero high word. Use consistently from first flush.
  * Buffer ownership and ACK rules are identical to dp_flush. */
 DpStatus dp_flush_with_typography(DpHandle handle, DpBuffer *out);
+
+/* Opt in to DPM3. After each DPM2 font style append a u8 byte count
+ * followed by that many ASCII language tag bytes. Zero means unknown.
+ * Use consistently from the first flush. Ownership and ACK are unchanged. */
+DpStatus dp_flush_with_language(DpHandle handle, DpBuffer *out);
 
 /* Register once before loading. The context remains owned by the host until
  * dp_close returns. Both callbacks run on the registering document thread,

@@ -10,6 +10,16 @@ import java.util.function.Supplier;
 final class CssFamilies {
     private CssFamilies() {}
 
+    // null is reserved for DPT1/DPM1/DPM2. A present but empty tag explicitly
+    // requests the web default, including lang="" below a Korean ancestor.
+    static boolean useKoreanSans(String language, Locale ui) {
+        if (language == null) return "ko".equals(ui.getLanguage());
+        Locale locale = Locale.forLanguageTag(language);
+        if (!"ko".equals(locale.getLanguage())) return false;
+        String script = locale.getScript();
+        return script.isEmpty() || "Kore".equals(script) || "Hang".equals(script);
+    }
+
     private static final class Entry {
         final String name;
         final boolean unquoted;

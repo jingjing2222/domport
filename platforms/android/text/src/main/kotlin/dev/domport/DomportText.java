@@ -27,12 +27,15 @@ import java.util.Locale;
 /** Called by the document thread. Never touches a View, Window or Looper. */
 public final class DomportText {
     static Typeface registeredTypeface(String family, int scope) {
+        return registeredTypeface(family, scope, null);
+    }
+    static Typeface registeredTypeface(String family, int scope, String language) {
         String registered = CssFamilies.registeredName(family);
         if (registered == null || DomportWebFonts.face(scope, registered) == null) return null;
-        return Paragraph.typeface(family, scope);
+        return Paragraph.typeface(family, scope, language);
     }
-    static Typeface systemTypeface(String family) {
-        return Paragraph.typeface(family, 0);
+    static Typeface systemTypeface(String family, String language) {
+        return Paragraph.typeface(family, 0, language);
     }
     // Web text with unknown language must not pick up the UI's locale.
     // Legacy DPT1 callers without a tag retain the native Paint defaults.
@@ -41,10 +44,10 @@ public final class DomportText {
         else if (typography) paint.setTextLocale(Locale.ROOT);
     }
 
-    private static Typeface genericSans() {
+    private static Typeface genericSans(String language) {
         // Android WebView can resolve generic sans through a Korean primary
         // family while system-ui and form controls continue to use the UI font.
-        if (Build.VERSION.SDK_INT >= 31 && Locale.getDefault().getLanguage().equals("ko")) {
+        if (Build.VERSION.SDK_INT >= 31 && CssFamilies.useKoreanSans(language, Locale.getDefault())) {
             return KoreanSans.FACE;
         }
         return Typeface.SANS_SERIF;
@@ -180,15 +183,15 @@ public final class DomportText {
             if (previous != chars.length) throw new IllegalArgumentException("incomplete boundaries");
             paint.setTextSize(size * SCALE);
             if (typography) paint.setLinearText(true);
-            Typeface base = typeface(family, (int) (revision >>> 32));
+            Typeface base = typeface(family, (int) (revision >>> 32), typography ? locale : null);
             paint.setTypeface(typography ? styled(base, weight, italic == 1) : base);
             if (typography && Build.VERSION.SDK_INT >= 26)
                 paint.setFontVariationSettings(variations(weight, italic == 1));
             applyLocale(paint, locale, typography);
-            // On a Korean system the generic sans glyphs may come from an
+            // For a Korean text run the generic sans glyphs may come from an
             // installed regional face. Keep their advances, weights and glyphs,
             // but take the normal line strut from Android's default sans.
-            if (typography && base != Typeface.SANS_SERIF && base == genericSans()) {
+            if (typography && base != Typeface.SANS_SERIF && base == genericSans(locale)) {
                 TextPaint reference = new TextPaint(paint);
                 reference.setTypeface(styled(Typeface.SANS_SERIF, weight, italic == 1));
                 if (Build.VERSION.SDK_INT >= 26)
@@ -199,11 +202,11 @@ public final class DomportText {
             }
         }
 
-        private static Typeface typeface(String family, int scope) {
+        private static Typeface typeface(String family, int scope, String language) {
             return CssFamilies.select(family, name -> DomportWebFonts.face(scope, name), name -> {
                 Typeface face = Typeface.create(name, Typeface.NORMAL);
                 return face.equals(Typeface.DEFAULT) ? null : face;
-            }, Typeface.SANS_SERIF, DomportText::genericSans, Typeface.SERIF, Typeface.MONOSPACE);
+            }, Typeface.SANS_SERIF, () -> genericSans(language), Typeface.SERIF, Typeface.MONOSPACE);
         }
 
         int cluster(int index) {

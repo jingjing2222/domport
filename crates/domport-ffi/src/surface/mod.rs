@@ -235,6 +235,15 @@ pub unsafe extern "C" fn dp_flush_with_typography(
 }
 const _: unsafe extern "C" fn(DpHandle, *mut DpBuffer) -> DpStatus =
     crate::abi::dp_flush_with_typography;
+/// # Safety
+/// Same thread, ownership and ACK contract as dp_flush. Use only with a
+/// DPM3 decoder, consistently from the first flush of the surface.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dp_flush_with_language(handle: DpHandle, out: *mut DpBuffer) -> DpStatus {
+    unsafe { flush(handle, out, TextEncoding::Language) }
+}
+const _: unsafe extern "C" fn(DpHandle, *mut DpBuffer) -> DpStatus =
+    crate::abi::dp_flush_with_language;
 
 #[derive(Clone, Copy)]
 enum TextEncoding {
@@ -242,13 +251,14 @@ enum TextEncoding {
     Fonts,
     Foreground,
     Typography,
+    Language,
 }
 
 unsafe fn flush(handle: DpHandle, out: *mut DpBuffer, encoding: TextEncoding) -> DpStatus {
     guarded_status(|| {
         check_out(out)?;
         with_surface(handle, |surface| {
-            let pending = if matches!(encoding, TextEncoding::Typography) {
+            let pending = if matches!(encoding, TextEncoding::Typography | TextEncoding::Language) {
                 surface.flush_with_typography()?
             } else {
                 surface.flush()?
@@ -266,6 +276,7 @@ unsafe fn flush(handle: DpHandle, out: *mut DpBuffer, encoding: TextEncoding) ->
                 TextEncoding::Fonts => batch.encode_negotiated(layout, true, clipping),
                 TextEncoding::Foreground => batch.encode_with_styles(layout, true, clipping, true),
                 TextEncoding::Typography => batch.encode_with_typography(layout, clipping),
+                TextEncoding::Language => batch.encode_with_language(layout, clipping),
             };
             let buffer = match bytes.and_then(buffers::retain) {
                 Ok(buffer) => buffer,

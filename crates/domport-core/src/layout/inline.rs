@@ -85,11 +85,7 @@ impl Lines {
                         family: style.native_families(),
                         size: style.font_size(),
                         width: 1_000_000.,
-                        locale: tree
-                            .ancestors(pid)
-                            .find_map(|a| tree.nodes[&a].attributes.get("lang"))
-                            .cloned()
-                            .unwrap_or_default(),
+                        locale: tree.language(pid).into(),
                         rtl: style.get("direction") == "rtl",
                         font_revision: inputs.revision,
                     };

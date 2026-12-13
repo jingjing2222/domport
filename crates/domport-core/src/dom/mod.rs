@@ -99,6 +99,20 @@ impl Tree {
         self.computed.cached(id).map_or("", |style| style.get(name))
     }
 
+    // Empty or malformed lang explicitly resets inheritance. Never reject a
+    // document because an author supplied a tag larger than the native wire.
+    pub fn language(&self, id: NodeId) -> &str {
+        self.ancestors(id)
+            .find_map(|node| self.nodes[&node].attributes.get("lang"))
+            .map_or("", |tag| Self::language_tag(tag))
+    }
+    pub fn language_tag(tag: &str) -> &str {
+        if crate::contract::valid_text_language(tag) {
+            tag
+        } else {
+            ""
+        }
+    }
     pub fn ancestors(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         std::iter::successors(Some(id), |node| self.nodes[node].parent)
     }
@@ -303,7 +317,8 @@ impl Document {
         };
         self.tree.css(styled)
     }
-    fn mounted_font(&self, css: &ComputedStyle) -> TextFont {
+    fn mounted_font(&self, node: NodeId, css: &ComputedStyle) -> TextFont {
+        let locale = self.tree.language(node).to_owned();
         let size = css.font_size().clamp(0., 16384.);
         let list = css.native_families();
         let mut prefix = String::new();
@@ -324,6 +339,7 @@ impl Document {
                         revision,
                         size,
                         family: prefix,
+                        locale,
                         style: css.font_style(),
                     };
                 }
@@ -338,6 +354,7 @@ impl Document {
             revision: self.font_revision & (!0u64 << 32),
             size,
             family,
+            locale,
             style: css.font_style(),
         }
     }

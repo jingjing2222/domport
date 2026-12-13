@@ -48,6 +48,12 @@ public final class TextProbe extends Instrumentation {
     }
 
     private static void checkLanguage() {
+        for (String tag : new String[]{"", "en", "und", "ja", "ko-Latn"}) {
+            if (DomportText.systemTypeface("sans-serif", tag) != Typeface.SANS_SERIF)
+                throw new AssertionError("unexpected regional fallback " + tag);
+        }
+        if (DomportText.systemTypeface("system-ui", "ko") != Typeface.SANS_SERIF)
+            throw new AssertionError("system-ui must keep its UI face");
         TextPaint paint = new TextPaint();
         paint.setTextLocale(Locale.KOREA);
         DomportText.applyLocale(paint, "", false);
@@ -83,7 +89,7 @@ public final class TextProbe extends Instrumentation {
             checkLanguage();
             System.loadLibrary("textprobe");
             if (surface() != 0) throw new AssertionError("registered paragraph did not wrap");
-            return "PASS live surface DPM1 and DPM2, two HTML replacements each, synchronous width and font reads, failed provisional script, mount and ACK";
+            return "PASS live surface DPM1, DPM2 and DPM3, two HTML replacements each, synchronous width and font reads, failed provisional script, mount and ACK";
         }
         if (input.startsWith("font-")) {
             byte[] data = android.util.Base64.decode(input.substring(5), android.util.Base64.DEFAULT);

@@ -274,6 +274,10 @@ import UIKit
         guard !isDisposed else { throw MountError.disposed }
         guard batch.imageKeys.allSatisfy({ images[$0] != nil }) else { throw MountError.malformed }
         // Validation and topology planning are complete before touching UIKit.
+        var priorLanguages: [UInt64: String] = [:]
+        for case let .update(id, props) in batch.operations where props.font?.locale != nil {
+            priorLanguages[id] = tree.nodes[id]?.style?.locale
+        }
         try tree.accept(batch, surface: surfaceId, generation: generation)
         UIView.performWithoutAnimation {
             scroll?.beforeMount()
@@ -295,7 +299,7 @@ import UIKit
                     container.insertSubview(view, at: index)
                     geometry.insert(id)
                 case let .update(id, props):
-                    configure(mountedView(id: id)!, id: id, props, images)
+                    configure(mountedView(id: id)!, id: id, props, images, prior: priorLanguages[id])
                     if props.frame != nil { geometry.insert(id) }
                 case let .remove(id):
                     views[id]!.removeFromSuperview()
@@ -344,13 +348,19 @@ import UIKit
         return view
     }
 
-    private func configure(_ view: UIView, id: UInt64, _ patch: ViewProperties, _ images: [UInt64: DomportImage]) {
+    private func configure(_ view: UIView, id: UInt64, _ patch: ViewProperties, _ images: [UInt64: DomportImage],
+                           prior: String? = nil) {
         if let font = patch.font {
             let face = font.face as UIFont
+            if let tag = font.locale, tag != prior,
+               view.accessibilityLanguage == nil || view.accessibilityLanguage == prior {
+                view.accessibilityLanguage = tag.isEmpty ? nil : tag
+            }
             switch view {
             case let label as UILabel: label.font = face
             case let button as UIButton: button.titleLabel?.font = face
             case let editor as UITextField where editor.markedTextRange == nil: editor.font = face
+            case let box as EditorBox: box.mountedFont = face
             default: break
             }
         }
@@ -373,6 +383,7 @@ import UIKit
             case let label as UILabel: label.textColor = color(rgba)
             case let button as UIButton: button.setTitleColor(color(rgba), for: .normal)
             case let editor as UITextField: editor.textColor = color(rgba)
+            case let box as EditorBox: box.mountedColor = color(rgba)
             default: break
             }
         }
@@ -380,7 +391,7 @@ import UIKit
         let style = tree.nodes[id]?.style
         func styled(_ text: String) -> NSAttributedString? {
             guard let style else { return nil }
-            return style.typography.attributed(text, face: style.face)
+            return style.attributed(text)
         }
         switch view {
         case let label as UILabel:
@@ -400,7 +411,7 @@ import UIKit
             guard editor.markedTextRange == nil, let text = patch.text ?? editor.text else { return }
             if let attributed = styled(text) {
                 editor.attributedText = attributed
-            } else if patch.text != nil {
+            } else if patch.text != nil || patch.font?.locale != nil {
                 if let style { editor.font = style.face as UIFont }
                 editor.text = text
             }

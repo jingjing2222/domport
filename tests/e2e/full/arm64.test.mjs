@@ -9,9 +9,9 @@ import { publicFunctions, verifyExports, versionTraces } from './arm64.mjs'
 
 test('the production ABI on each slice matches public headers and has no test hooks', () => {
   const api = publicFunctions()
-  assert.equal(api.length, 51)
+  assert.equal(api.length, 52)
   for (const symbol of ['dp_abi_version', 'dp_configure_remote', 'dp_app_background',
-    'dp_flush_with_typography', 'dp_click', 'dp_close']) assert(api.includes(symbol))
+    'dp_flush_with_typography', 'dp_flush_with_language', 'dp_click', 'dp_close']) assert(api.includes(symbol))
   const clean = api.join('\n') + '\n'
   const apple = 'aarch64-apple-ios-sim', android = 'aarch64-linux-android'
   for (const target of [apple, android]) {

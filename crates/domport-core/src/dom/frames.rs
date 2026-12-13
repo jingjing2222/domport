@@ -51,7 +51,7 @@ impl Document {
             if let Some(css) = self.mounted_text_style(node) {
                 props.foreground = crate::block::color(css.get("color"));
                 if self.web_scope != 0 || typography {
-                    props.font = Some(self.mounted_font(css));
+                    props.font = Some(self.mounted_font(node, css));
                 }
             }
         });

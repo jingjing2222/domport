@@ -4,6 +4,19 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class CssFamiliesTest {
+    @Test
+    fun genericSansUsesTheDocumentLanguageIndependentlyOfTheUi() {
+        for (ui in listOf(java.util.Locale.KOREA, java.util.Locale.US, java.util.Locale.JAPAN)) {
+            for (tag in listOf("", "en", "und", "zh-Hant", "ko-Latn", "xyzzy")) {
+                assertEquals("$ui / $tag", false, CssFamilies.useKoreanSans(tag, ui))
+            }
+            for (tag in listOf("ko", "KO-kr", "ko-Hang", "ko-Kore-KR")) {
+                assertEquals("$ui / $tag", true, CssFamilies.useKoreanSans(tag, ui))
+            }
+            assertEquals(ui.language == "ko", CssFamilies.useKoreanSans(null, ui))
+        }
+    }
+
     private fun pick(list: String): String = CssFamilies.select(list,
         { name -> mapOf("Local" to "file", "A, B" to "comma", "sans-serif" to "named-generic")[name] },
         { name -> if (name == "Available") "installed" else null },

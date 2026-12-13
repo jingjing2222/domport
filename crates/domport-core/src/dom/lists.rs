@@ -121,7 +121,7 @@ impl Document {
                         text: text.clone(),
                         size,
                         family: css.native_families(),
-                        locale: String::new(),
+                        locale: self.tree.language(node).into(),
                         width: (size * 32.).clamp(1., 65536.),
                         rtl,
                         font_revision: self.font_revision,

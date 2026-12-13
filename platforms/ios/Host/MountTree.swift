@@ -10,12 +10,26 @@ struct MountTree {
     struct TextStyle {
         let face: CTFont
         let typography: DomportTypography
+        let locale: String?
 
         init?(_ font: ViewFont?) {
             guard let font, let typography = font.typography,
-                  UInt32(truncatingIfNeeded: font.revision) == 0 else { return nil }
+                  font.locale != nil || UInt32(truncatingIfNeeded: font.revision) == 0 else { return nil }
             self.face = font.face
             self.typography = typography
+            self.locale = font.locale
+        }
+
+        func attributed(_ text: String) -> NSAttributedString? {
+            guard let locale, !locale.isEmpty else {
+                return typography.attributed(text, face: face)
+            }
+            let attributes: [NSAttributedString.Key: Any] = [
+                NSAttributedString.Key(kCTFontAttributeName as String): face,
+                NSAttributedString.Key(kCTLanguageAttributeName as String): locale
+            ]
+            return typography.attributed(text, face: face, attributes: attributes)
+                ?? NSAttributedString(string: text, attributes: attributes)
         }
     }
 

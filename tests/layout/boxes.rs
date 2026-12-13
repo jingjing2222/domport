@@ -125,6 +125,115 @@ fn negotiated_typography_tracks_inheritance_and_style_only_mounts() -> PortResul
 }
 
 #[test]
+fn mounted_language_follows_inheritance_resets_and_acknowledged_patches() -> PortResult<()> {
+    for display in ["block", "flex"] {
+        let mut doc = parse(&format!(
+            r#"<!doctype html><html lang=ko-KR><main style="display:{display}"><span id=wrap lang=ja>ink</span><button lang="">Go</button><input></main></html>"#
+        ))?;
+        let wrap = find(&doc, "wrap");
+        let batch = doc.flush_with_typography()?.unwrap();
+        let mut text = None;
+        let mut count = 0;
+        for op in &batch.ops {
+            if let MountOp::Create { id, view, initial } = op {
+                let expected = match view {
+                    ViewKind::Text => {
+                        text = Some(*id);
+                        "ja"
+                    }
+                    ViewKind::Button => "",
+                    ViewKind::Editor => "ko-KR",
+                    _ => continue,
+                };
+                assert_eq!(initial.font.as_ref().unwrap().locale, expected);
+                count += 1;
+            }
+        }
+        assert_eq!(count, 3);
+        doc.ack(ID.generation, batch.revision, true)?;
+        let oversized = format!("en{}", "-ab".repeat(85));
+        for (value, expected) in [
+            (Some(""), ""),
+            (None, "ko-KR"),
+            (Some("zh-Hant-TW"), "zh-Hant-TW"),
+            (Some(oversized.as_str()), ""),
+            (Some("de-1996"), "de-1996"),
+            (Some("ko--KR"), ""),
+            (None, "ko-KR"),
+        ] {
+            doc.set_attribute(wrap, "lang", value)?;
+            let changed = doc.flush_with_typography()?.expect("language-only patch");
+            let [MountOp::Update { id, patch }] = changed.ops.as_slice() else {
+                panic!("unexpected language patch {:?}", changed.ops);
+            };
+            assert_eq!(Some(*id), text);
+            assert_eq!(patch.font.as_ref().unwrap().locale, expected);
+            assert_eq!(
+                *patch,
+                Props {
+                    font: patch.font.clone(),
+                    ..Default::default()
+                }
+            );
+            let modern = changed.encode_with_language(false, false)?;
+            let previous = changed.encode_with_typography(false, false)?;
+            assert_eq!(&modern[..4], b"DPM3");
+            assert_eq!(&previous[..4], b"DPM2");
+            assert_eq!(&modern[4..previous.len()], &previous[4..]);
+            assert_eq!(modern[previous.len()] as usize, expected.len());
+            assert_eq!(&modern[previous.len() + 1..], expected.as_bytes());
+            doc.ack(ID.generation, changed.revision, true)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn dpm3_rejects_nonportable_tags_without_altering_older_payloads() -> PortResult<()> {
+    let mut doc = parse("<!doctype html><button>Go</button>")?;
+    let mut batch = doc.flush_with_typography()?.unwrap();
+    let previous = batch.encode_with_typography(false, false)?;
+    let boundary = format!("eng{}", "-ab".repeat(84));
+    assert_eq!(boundary.len(), 255);
+    for tag in [
+        "",
+        "ko",
+        "es-419",
+        boundary.as_str(),
+        "-ab",
+        "a-",
+        "abc--d",
+        "ab_b",
+        "a\0b",
+        "한",
+        "12",
+        "abcdefghi",
+        &format!("{boundary}-c"),
+    ] {
+        let font = batch
+            .ops
+            .iter_mut()
+            .find_map(|op| match op {
+                MountOp::Create { initial, .. } => initial.font.as_mut(),
+                _ => None,
+            })
+            .unwrap();
+        font.locale = tag.into();
+        assert_eq!(batch.encode_with_typography(false, false)?, previous);
+        if ["", "ko", "es-419", boundary.as_str()].contains(&tag) {
+            assert!(batch.encode_with_language(false, false).is_ok(), "{tag:?}");
+        } else {
+            assert_eq!(
+                batch.encode_with_language(false, false),
+                Err(PortError::Invalid),
+                "{tag:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn malformed_typography_never_crosses_the_mount_boundary() {
     let encode = |weight, revision| {
         MountBatch {
@@ -137,6 +246,7 @@ fn malformed_typography_never_crosses_the_mount_boundary() {
                 patch: Props {
                     font: Some(TextFont {
                         family: "Test".into(),
+                        locale: String::new(),
                         size: 17.,
                         revision,
                         style: FontStyle {

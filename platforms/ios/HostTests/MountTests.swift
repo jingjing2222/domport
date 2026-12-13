@@ -226,6 +226,70 @@ private func fontAdvance(_ font: CTFont) -> CGFloat {
     return CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(text), nil, nil, nil))
 }
 
+private func languagePacket(_ ops: [Data], base: UInt64 = 0) -> Data {
+    var bytes = packet(ops, base: base)
+    bytes[3] = 0x33
+    return bytes
+}
+
+private func languageFace(_ language: String, weight: UInt16 = 400) -> Data {
+    let tag = Data(language.utf8)
+    return styledFace(weight) + Data([UInt8(tag.count)]) + tag
+}
+
+@Test func languageRequiresDPM3AndSurvivesIndependentPatches() throws {
+    func decode(_ data: Data) throws -> MountBatch {
+        try MountBatch.decode(data, fonts: true, foreground: true, typography: true, language: true)
+    }
+    let create = op(1, 2) + Data([2, 160])
+    let color = le(UInt32(0x123456ff))
+    func first(_ tag: String) -> Data {
+        languagePacket([create + languageFace(tag) + color, insert(2, 1, 0)])
+    }
+    let full = first("ko-KR")
+    let onlyText = languagePacket([text(2, "plain")])
+    #expect(throws: MountError.self) { try MountBatch.decode(onlyText, fonts: true, language: true) }
+    #expect(throws: MountError.self) { try MountBatch.decode(onlyText, fonts: true, typography: true) }
+    #expect(throws: MountError.self) { try decode(typographyPacket([text(2, "plain")])) }
+    _ = try decode(onlyText)
+    #expect(throws: MountError.self) { try MountBatch.decode(full, fonts: true, foreground: true, typography: true) }
+    #expect(throws: MountError.self) { try MountBatch.decode(full, fonts: true, foreground: true, language: true) }
+    #expect(throws: MountError.self) { try decode(typographyPacket([create + styledFace(400) + color])) }
+    #expect(throws: MountError.self) { try decode(packet([text(2, "legacy")])) }
+    for end in 0..<full.count {
+        #expect(throws: MountError.self) { try decode(full.prefix(end)) }
+    }
+    for tag in ["ko-", "-ko", "ko--KR", "1ko", "ko_KR", "한", "ko\0", "ko-123456789"] {
+        #expect(throws: MountError.self) { try decode(first(tag)) }
+    }
+    for tag in ["", "ko-KR", "es-419", "zh-Hant-TW", "eng" + String(repeating: "-ab", count: 84)] {
+        let batch = try decode(first(tag))
+        guard case let .create(_, _, props) = batch.operations.first else { throw MountError.malformed }
+        #expect(props.foreground == 0x123456ff)
+        #expect(props.font?.locale == tag)
+    }
+    var tree = MountTree()
+    func accept(_ bytes: Data) throws {
+        try tree.accept(decode(bytes), surface: 7, generation: 1)
+    }
+    try accept(full)
+    try accept(languagePacket([text(2, "漢")], base: 1))
+    let style = try #require(tree.nodes[2]?.style)
+    #expect(style.locale == "ko-KR")
+    let key = NSAttributedString.Key(kCTLanguageAttributeName as String)
+    let run = try #require(style.attributed("漢"))
+    #expect(run.attribute(key, at: 0, effectiveRange: nil) as? String == "ko-KR")
+    let update = op(3, 2) + Data([32])
+    let bad = languagePacket([update + languageFace("ja"), update + styledFace(400) + Data([2, 106])], base: 2)
+    #expect(throws: MountError.self) { try accept(bad) }
+    #expect(tree.revision == 2)
+    #expect(tree.nodes[2]?.style?.locale == "ko-KR")
+    try accept(languagePacket([update + languageFace("")], base: 2))
+    #expect(tree.nodes[2]?.style?.locale == "")
+    try accept(languagePacket([update + languageFace("ja")], base: 3))
+    #expect(tree.nodes[2]?.style?.locale == "ja")
+}
+
 @Test func typographyRequiresItsOwnVersionAndValidStyleBytes() throws {
     func mounted(_ data: Data) throws -> ViewFont {
         let bytes = typographyPacket([op(1, 2) + Data([2, 32]) + data])
@@ -438,6 +502,35 @@ private func fontAdvance(_ font: CTFont) -> CGFloat {
         #expect(host.hitTest(CGPoint(x: 38, y: 30), with: nil) === back)
         #expect(host.hitTest(CGPoint(x: 48, y: 30), with: nil) === front)
     }
+}
+
+@Test @MainActor func languageChangesReuseViewsAndRespectSpokenOverrides() throws {
+    let host = DomportView(surfaceId: 7)
+    try host.commit(generation: 1)
+    func apply(_ ops: [Data]) throws {
+        let data = languagePacket(ops, base: host.revision)
+        let batch = try MountBatch.decode(data, fonts: true, typography: true, language: true)
+        try host.apply(batch, images: [:])
+    }
+    try apply([op(1, 2) + Data([2, 32]) + languageFace("ko-KR"), insert(2, 1, 0)])
+    let label = try #require(host.mountedView(id: 2) as? UILabel)
+    try apply([text(2, "漢")])
+    #expect(label.accessibilityLanguage == "ko-KR")
+    let key = NSAttributedString.Key(kCTLanguageAttributeName as String)
+    #expect(label.attributedText?.attribute(key, at: 0, effectiveRange: nil) as? String == "ko-KR")
+    let update = op(3, 2) + Data([32])
+    try apply([update + languageFace("")])
+    #expect(label.accessibilityLanguage == nil)
+    #expect(label.attributedText?.attribute(key, at: 0, effectiveRange: nil) == nil)
+    try apply([update + languageFace("ja")])
+    label.accessibilityLanguage = "fr-CA"
+    try apply([update + languageFace("ja", weight: 700)])
+    #expect(label.accessibilityLanguage == "fr-CA")
+    try apply([update + languageFace("zh-Hant")])
+    #expect(label.accessibilityLanguage == "fr-CA")
+    #expect(host.mountedView(id: 2) === label)
+    #expect(label.text == "漢")
+    #expect(label.attributedText?.attribute(key, at: 0, effectiveRange: nil) as? String == "zh-Hant")
 }
 
 @Test @MainActor func shapedRunsSurviveIndependentTextAndStyleUpdates() throws {

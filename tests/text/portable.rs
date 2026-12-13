@@ -396,13 +396,21 @@ fn rtl_and_inherited_language_follow_current_css_and_subtree_parent() -> PortRes
     doc.text_layout(text)?;
     doc.set_style(wrapper, "direction", "rtl")?;
     doc.text_layout(text)?;
+    doc.set_attribute(wrapper, "lang", Some(&"x".repeat(256)))?;
+    doc.text_layout(text)?;
+    doc.set_attribute(wrapper, "lang", Some("ko-KR"))?;
+    doc.text_layout(text)?;
+    doc.set_attribute(wrapper, "lang", Some(""))?;
+    doc.text_layout(text)?;
     assert_eq!(
         *recorded.borrow(),
         vec![
             (false, "ko".into()),
             (false, "he".into()),
             (false, "ja".into()),
-            (true, "ja".into())
+            (true, "ja".into()),
+            (true, "".into()),
+            (true, "ko-KR".into())
         ]
     );
     Ok(())

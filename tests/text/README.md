@@ -25,7 +25,7 @@ Numbers are little-endian. Lengths, indices, directions and counts are `u32`, co
 
 Both request and reply are borrowed only during the callback. The sink copies the reply before returning. A successful measurement must deliver exactly one reply. `domport_text.h` describes the C lifetime and thread contract.
 
-Use `dp_flush_with_typography` for the corresponding DPM2 mount format. Android uses weighted typefaces on API 28 and later, or regular and bold variants on older systems. API 26 and later also request the available weight and italic variation axes. The SDK applies the same selection to the text shaper and the native view.
+Use `dp_flush_with_typography` for DPM2 or `dp_flush_with_language` for DPM3. Both production hosts use DPM3 to keep the same inherited language for measurement and display. In Android CSS text, an unknown language uses the neutral locale. A Korean tag can select an installed Korean sans-serif face independently of the device language. Android uses weighted typefaces on API 28 and later, or regular and bold variants on older systems. API 26 and later also request the available weight and italic variation axes. The SDK applies the same selection to the text shaper and the native view.
 
 ## Verification
 

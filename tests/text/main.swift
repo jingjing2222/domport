@@ -4,7 +4,7 @@ import CoreText
 
 let arg = CommandLine.arguments[1]
 if arg == "surface" {
-    for mode in Int32(0)...1 {
+    for mode in Int32(0)...2 {
         var handle: UInt64 = 0
         precondition(dp_create(91 + UInt64(mode), DpViewport(width: 360, height: 780, scale: 3), &handle) == DP_OK)
         precondition(DomportText.register(handle: handle) == DP_OK)
