@@ -72,7 +72,7 @@ fn config(doc: &Document, id: NodeId) -> PortResult<Option<Config>> {
         .unwrap_or_default();
     Ok(Some(Config {
         multiline,
-        disabled: attrs.contains_key("disabled"),
+        disabled: doc.matches(id, ":disabled")?,
         read_only: attrs.contains_key("readonly"),
         password: !multiline && kind == "password",
         editable: multiline
@@ -178,6 +178,7 @@ impl Editors {
         };
         let field = self.controls.entry(id).or_default();
         let mut changed = field.config != config;
+        let reenabled = field.config.disabled && !config.disabled;
         field.config = config;
         if !field.dirty {
             let default = default_value(doc, id, config)?;
@@ -187,14 +188,25 @@ impl Editors {
                 changed = true;
             }
         }
-        if config.disabled && field.focused {
+        if config.disabled {
             field.focused = false;
             field.state.marked = None;
-            self.active = None;
-            changed = true;
+            field.pending_value = None;
+            field.native_base = None;
+            if self.active == Some(id) {
+                self.active = None;
+            }
         }
         if changed {
             self.publish(id)?;
+            if reenabled {
+                // Reusing the same view must not revive packets queued by
+                // the input session that was just disabled.
+                let field = self.controls.get_mut(&id).unwrap();
+                if let Some((_, floor)) = &mut field.mounted {
+                    *floor = field.command;
+                }
+            }
         }
         Ok(true)
     }
@@ -337,19 +349,20 @@ impl Editors {
     }
 
     pub fn focus(&mut self, doc: &Document, id: NodeId, focused: bool) -> PortResult<()> {
+        if !self.ensure(doc, id)? {
+            return Ok(());
+        }
+        let field = &self.controls[&id];
+        if field.config.disabled || !field.config.editable || field.focused == focused {
+            return Ok(());
+        }
         if focused
             && let Some(old) = self.active
             && old != id
         {
             self.focus(doc, old, false)?;
         }
-        if !self.ensure(doc, id)? {
-            return Ok(());
-        }
         let field = self.controls.get_mut(&id).unwrap();
-        if field.config.disabled || !field.config.editable || field.focused == focused {
-            return Ok(());
-        }
         field.focused = focused;
         if focused {
             self.active = Some(id);

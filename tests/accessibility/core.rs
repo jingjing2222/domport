@@ -368,3 +368,208 @@ fn inline_name_fragments_keep_only_authored_spaces_and_box_boundaries() -> PortR
     check(&mut doc, "파일삭제중 대기")?;
     Ok(())
 }
+
+#[test]
+fn fieldset_first_legend_preserves_only_eligible_accessibility_actions() -> PortResult<()> {
+    let mut doc = document()?;
+    let body = doc.body()?;
+    let group = element(&mut doc, body, "fieldset", &[("disabled", "")])?;
+    // The exception uses the first legend, even with a preceding sibling.
+    let ordinary = element(&mut doc, group, "button", &[("aria-label", "Later")])?;
+    let first = element(&mut doc, group, "legend", &[])?;
+    let wrapper = element(&mut doc, first, "span", &[])?;
+    let toggle = element(&mut doc, wrapper, "button", &[("aria-label", "Enable")])?;
+    let second = element(&mut doc, group, "legend", &[])?;
+    let other = element(&mut doc, second, "button", &[("aria-label", "Second")])?;
+    let link = element(
+        &mut doc,
+        group,
+        "a",
+        &[("href", "#details"), ("aria-label", "Help")],
+    )?;
+    let nested = element(&mut doc, first, "fieldset", &[("disabled", "")])?;
+    let inner = element(&mut doc, nested, "input", &[("aria-label", "Inner")])?;
+    let mut editors = Editors::default();
+    let mut tree = Tree::default();
+    flush(&mut doc)?;
+    editors.plan(&doc, Ok)?;
+    tree.snapshot(&mut doc, &mut editors, Ok)?;
+    let actions_for = |tree: &Tree, id| {
+        let entry = tree
+            .entries
+            .iter()
+            .find(|entry| entry.node == id)
+            .expect("accessible control");
+        (entry.flags & state::DISABLED, entry.actions)
+    };
+    assert_eq!(actions_for(&tree, toggle), (0, action::ACTIVATE));
+    assert_eq!(actions_for(&tree, link), (0, action::ACTIVATE));
+    for id in [ordinary, other, inner] {
+        assert_eq!(actions_for(&tree, id), (state::DISABLED, 0), "{id}");
+    }
+    let old = request(&doc, &tree, toggle);
+    tree.validate(&doc, &editors, old)?;
+    doc.insert_before(group, second, Some(first))?;
+    flush(&mut doc)?;
+    editors.plan(&doc, Ok)?;
+    assert_eq!(tree.validate(&doc, &editors, old), Err(PortError::Stale));
+    tree.snapshot(&mut doc, &mut editors, Ok)?;
+    assert_eq!(actions_for(&tree, toggle), (state::DISABLED, 0));
+    assert_eq!(actions_for(&tree, other), (0, action::ACTIVATE));
+    assert_eq!(
+        tree.validate(&doc, &editors, request(&doc, &tree, toggle)),
+        Err(PortError::Denied)
+    );
+    doc.set_attribute(group, "disabled", None)?;
+    doc.set_attribute(first, "aria-disabled", Some("true"))?;
+    flush(&mut doc)?;
+    tree.snapshot(&mut doc, &mut editors, Ok)?;
+    assert_eq!(actions_for(&tree, toggle), (state::DISABLED, 0));
+    assert_eq!(actions_for(&tree, ordinary), (0, action::ACTIVATE));
+    doc.set_attribute(first, "aria-disabled", None)?;
+    doc.set_attribute(nested, "disabled", None)?;
+    flush(&mut doc)?;
+    tree.snapshot(&mut doc, &mut editors, Ok)?;
+    assert_eq!(actions_for(&tree, inner), (0, action::FOCUS));
+    assert_eq!(actions_for(&tree, toggle), (0, action::ACTIVATE));
+    Ok(())
+}
+
+#[test]
+fn native_checkedness_and_role_specific_mixed_states_do_not_conflict() -> PortResult<()> {
+    let mut doc = document()?;
+    let body = doc.body()?;
+    let check = element(
+        &mut doc,
+        body,
+        "input",
+        &[
+            ("type", "checkbox"),
+            ("aria-label", "Native"),
+            ("aria-checked", "true"),
+        ],
+    )?;
+    let radio = element(
+        &mut doc,
+        body,
+        "input",
+        &[
+            ("type", "radio"),
+            ("checked", ""),
+            ("aria-label", "One"),
+            ("aria-checked", "mixed"),
+        ],
+    )?;
+    let mut custom = vec![];
+    for (role, key, state) in [
+        ("checkbox", "aria-checked", "mixed"),
+        ("radio", "aria-checked", "mixed"),
+        ("switch", "aria-checked", "mixed"),
+        ("button", "aria-pressed", "mixed"),
+        ("switch", "aria-checked", "true"),
+        ("button", "aria-checked", "true"),
+        ("checkbox", "aria-pressed", "mixed"),
+    ] {
+        custom.push(element(
+            &mut doc,
+            body,
+            "div",
+            &[("role", role), (key, state), ("aria-label", "Test")],
+        )?);
+    }
+    let mut tree = Tree::default();
+    let mut editors = Editors::default();
+    flush(&mut doc)?;
+    tree.snapshot(&mut doc, &mut editors, Ok)?;
+    let bits = |tree: &Tree, id| {
+        tree.entries
+            .iter()
+            .find(|e| e.node == id)
+            .expect("control")
+            .flags
+            & (state::CHECKED | state::MIXED | state::PRESSED)
+    };
+    assert_eq!(
+        bits(&tree, check),
+        0,
+        "checkedness comes from the native control"
+    );
+    assert_eq!(bits(&tree, radio), state::CHECKED);
+    assert_eq!(
+        custom.iter().map(|&id| bits(&tree, id)).collect::<Vec<_>>(),
+        [state::MIXED, 0, 0, state::MIXED, state::CHECKED, 0, 0]
+    );
+    doc.set_control_checked(check, true)?;
+    doc.set_attribute(check, "aria-checked", Some("false"))?;
+    doc.set_attribute(custom[3], "aria-pressed", Some("true"))?;
+    doc.set_attribute(custom[0], "aria-checked", Some("true"))?;
+    flush(&mut doc)?;
+    tree.snapshot(&mut doc, &mut editors, Ok)?;
+    assert_eq!(bits(&tree, check), state::CHECKED);
+    assert_eq!(bits(&tree, custom[0]), state::CHECKED);
+    assert_eq!(bits(&tree, custom[3]), state::PRESSED);
+    Ok(())
+}
+
+#[test]
+fn aria_disabled_override_does_not_enable_a_disabled_html_control() -> PortResult<()> {
+    let mut doc = document()?;
+    let body = doc.body()?;
+    let group = element(&mut doc, body, "div", &[("aria-disabled", "true")])?;
+    let button = element(&mut doc, group, "button", &[("aria-label", "Submit")])?;
+    let mut tree = Tree::default();
+    let mut editors = Editors::default();
+    for (value, disabled, expected) in [
+        (None, None, 0),
+        (Some("false"), None, action::ACTIVATE),
+        (Some("false"), Some(""), 0),
+        (Some("true"), None, 0),
+        (None, None, 0),
+    ] {
+        doc.set_attribute(button, "aria-disabled", value)?;
+        doc.set_attribute(button, "disabled", disabled)?;
+        flush(&mut doc)?;
+        tree.snapshot(&mut doc, &mut editors, Ok)?;
+        let row = tree.entries.iter().find(|e| e.node == button).unwrap();
+        assert_eq!(row.actions, expected, "{value:?} {disabled:?}");
+        assert_eq!(row.flags & state::DISABLED != 0, expected == 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn indeterminate_selector_updates_without_fabricating_a_content_attribute() -> PortResult<()> {
+    let mut doc = document()?;
+    let body = doc.body()?;
+    let style = doc.create_element("style")?;
+    let rule = doc.create_text("input:indeterminate { opacity: 0.5 }")?;
+    doc.append_child(style, rule)?;
+    doc.append_child(body, style)?;
+    let box_id = element(
+        &mut doc,
+        body,
+        "input",
+        &[("type", "checkbox"), ("indeterminate", "")],
+    )?;
+    let progress = element(&mut doc, body, "progress", &[])?;
+    assert!(doc.matches(progress, ":indeterminate")?);
+    doc.set_attribute(progress, "value", Some("0"))?;
+    assert!(!doc.matches(progress, ":indeterminate")?);
+    doc.set_attribute(progress, "value", None)?;
+    assert!(doc.matches(progress, ":indeterminate")?);
+    assert!(!doc.matches(box_id, ":indeterminate")?);
+    doc.set_attribute(box_id, "indeterminate", None)?;
+    assert_eq!(doc.computed_style(box_id)?.get("opacity"), "1");
+    let version = doc.mutation_version();
+    doc.set_control_indeterminate(box_id, true)?;
+    assert!(doc.matches(box_id, ":indeterminate")?);
+    assert_eq!(doc.computed_style(box_id)?.get("opacity"), "0.5");
+    assert_eq!(doc.mutation_version(), version);
+    doc.set_control_checked(box_id, true)?;
+    assert!(doc.matches(box_id, ":checked:indeterminate")?);
+    doc.set_control_indeterminate(box_id, false)?;
+    assert_eq!(doc.computed_style(box_id)?.get("opacity"), "1");
+    assert!(doc.matches(box_id, ":checked:not(:indeterminate)")?);
+    assert_eq!(doc.mutation_version(), version);
+    Ok(())
+}

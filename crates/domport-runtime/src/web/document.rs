@@ -130,6 +130,9 @@ pub(super) fn install<'js>(
     bind!("checked", |d, id: u64| d.control_checked(id));
     bind!("setChecked", |d, id: u64, value: bool| d
         .set_control_checked(id, value));
+    bind!("indeterminate", |d, id: u64| d.control_indeterminate(id));
+    bind!("setIndeterminate", |d, id: u64, value: bool| d
+        .set_control_indeterminate(id, value));
     bind!("selectIndex", |d, id: u64, index: i32| d
         .select_index(id, index));
     bind!("comment", |d, value: String| d.create_comment(&value));

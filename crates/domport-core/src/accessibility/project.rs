@@ -68,21 +68,34 @@ fn flags(doc: &Document, node: &NodeSnapshot, role: Role, disabled: bool) -> Por
     let mut flags = 0;
     let has = |name| node.attributes.contains_key(name);
     let yes = |name| attr(node, name).eq_ignore_ascii_case("true");
-    let actual = matches!(tag(node), "input" | "option") && doc.control_checked(node.id)?;
+    let input = tag(node) == "input";
+    let checkbox = input && attr(node, "type").eq_ignore_ascii_case("checkbox");
+    let native = checkbox || (input && attr(node, "type").eq_ignore_ascii_case("radio"));
+    let option = tag(node) == "option" && doc.control_checked(node.id)?;
+    // Native controls expose live properties. A checkbox can be both
+    // checked and indeterminate, but the host must receive one state.
+    let mixed = if native {
+        checkbox && doc.control_indeterminate(node.id)?
+    } else {
+        match role {
+            Role::Checkbox => attr(node, "aria-checked").eq_ignore_ascii_case("mixed"),
+            Role::Button => attr(node, "aria-pressed").eq_ignore_ascii_case("mixed"),
+            _ => false,
+        }
+    };
+    let checked = if native {
+        doc.control_checked(node.id)?
+    } else {
+        matches!(role, Role::Checkbox | Role::Radio | Role::Switch) && yes("aria-checked")
+    };
     for (bit, active) in [
         (s::DISABLED, disabled),
         (
             s::SELECTED,
-            yes("aria-selected") || (role == Role::Option && actual),
+            yes("aria-selected") || (role == Role::Option && option),
         ),
-        (
-            s::CHECKED,
-            yes("aria-checked") || (actual && role != Role::Option),
-        ),
-        (
-            s::MIXED,
-            attr(node, "aria-checked") == "mixed" || attr(node, "aria-pressed") == "mixed",
-        ),
+        (s::CHECKED, checked && !mixed),
+        (s::MIXED, mixed),
         (s::EXPANDED, yes("aria-expanded")),
         (s::COLLAPSED, attr(node, "aria-expanded") == "false"),
         (s::REQUIRED, has("required") || yes("aria-required")),
@@ -95,7 +108,7 @@ fn flags(doc: &Document, node: &NodeSnapshot, role: Role, disabled: bool) -> Por
             s::MULTILINE,
             tag(node) == "textarea" || yes("aria-multiline"),
         ),
-        (s::PRESSED, yes("aria-pressed")),
+        (s::PRESSED, role == Role::Button && yes("aria-pressed")),
         (
             s::INVALID,
             !matches!(attr(node, "aria-invalid"), "" | "false"),
@@ -224,7 +237,7 @@ pub(super) fn entries(doc: &mut Document, editors: &mut Editors) -> PortResult<V
     };
     let ids = doc.subtree(body)?.map(|node| node.id).collect::<Vec<_>>();
     let mut names = Names::index(doc, &ids)?;
-    let mut disabled = HashSet::new();
+    let mut aria_disabled = HashSet::new();
     let mut consumed = HashSet::new();
     let mut roles = Vec::new();
     let mut bounds = HashMap::new();
@@ -277,11 +290,14 @@ pub(super) fn entries(doc: &mut Document, editors: &mut Editors) -> PortResult<V
         own.insert(id, frame);
         bounds.insert(id, frame);
         let node = doc.node_ref(id)?;
-        if disabled.contains(&parent)
-            || node.attributes.contains_key("disabled")
-            || attr(node, "aria-disabled") == "true"
+        // ARIA describes the container's semantic state. HTML disabled
+        // fieldsets instead affect form controls, with a first-legend
+        // exception. Links and ordinary descendants remain actionable.
+        let aria = attr(node, "aria-disabled");
+        if aria.eq_ignore_ascii_case("true")
+            || (aria_disabled.contains(&parent) && !aria.eq_ignore_ascii_case("false"))
         {
-            disabled.insert(id);
+            aria_disabled.insert(id);
         }
         if names.invisible.contains(&id) {
             if consumed.contains(&parent) {
@@ -344,7 +360,9 @@ pub(super) fn entries(doc: &mut Document, editors: &mut Editors) -> PortResult<V
         if name.is_empty() && matches!(role, Role::Text | Role::Image | Role::Group | Role::List) {
             continue;
         }
-        let flags = flags(doc, node, role, disabled.contains(&id))?;
+        let disabled = aria_disabled.contains(&id)
+            || (!tag(node).is_empty() && doc.matches(id, ":disabled")?);
+        let flags = flags(doc, node, role, disabled)?;
         let actions = actions(role, flags);
         entries.push(Entry {
             node: id,
