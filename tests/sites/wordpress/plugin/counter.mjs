@@ -1,3 +1,4 @@
+import '@wordpress/block-library/navigation/view'
 import { store, getContext, getElement } from '@wordpress/interactivity'
 
 store('field-notes', {
