@@ -10,6 +10,7 @@ use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 struct State {
     base: Option<Url>,
     changed: BTreeSet<NodeId>,
+    retired: BTreeSet<NodeId>,
     images: HashMap<NodeId, (String, bool)>,
 }
 #[derive(Clone, Default)]
@@ -21,8 +22,15 @@ impl Signals {
     pub(super) fn changed(&self) -> BTreeSet<NodeId> {
         std::mem::take(&mut self.0.borrow_mut().changed)
     }
+    pub(super) fn retire(&self, node: NodeId) {
+        self.0.borrow_mut().retired.insert(node);
+    }
     pub(super) fn clear(&self) {
-        *self.0.borrow_mut() = State::default()
+        let mut state = self.0.borrow_mut();
+        let old = std::mem::take(&mut *state);
+        state.retired = old.retired;
+        state.retired.extend(old.images.into_keys());
+        state.retired.extend(old.changed);
     }
     pub(super) fn forget(&self, id: NodeId) {
         self.0.borrow_mut().images.remove(&id);
@@ -49,8 +57,22 @@ pub(crate) fn install<'js>(
         "imageChanged",
         Function::new(ctx.clone(), move |node: NodeId| {
             let mut state = state.0.borrow_mut();
+            state.retired.remove(&node);
             state.changed.insert(node);
             state.images.remove(&node);
+            state.base.is_some()
+        })?,
+    )?;
+    let state = signals.clone();
+    port.set(
+        "takeRetiredImages",
+        Function::new(ctx.clone(), move || {
+            let mut state = state.0.borrow_mut();
+            (!state.retired.is_empty()).then(|| {
+                std::mem::take(&mut state.retired)
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            })
         })?,
     )?;
     let state = signals.clone();
