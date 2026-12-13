@@ -6,7 +6,7 @@ export function parseRust(log) {
   const summary = [...log.matchAll(/^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;/gm)]
   const rows = [...log.matchAll(/^test ([\w:]+) \.\.\. (ok|FAILED)$/gm)].map(([,name,result])=>{
     const detail = log.split('---- '+name+' stdout ----\n')[1]?.split(/\n---- |\nfailures:\n/)[0] ?? ''
-    return {name, ok:result==='ok', assertion:/assertion (?:failed:|\x60.*\x60 failed)|assertion failed\b/.test(detail),detail}
+    return {name, ok:result==='ok', assertion:/assertion (?:failed:|\x60.*\x60 failed)|called \x60Result::unwrap_err\(\)\x60 on an \x60Ok\x60 value/.test(detail),detail}
   })
   return parsed(summary.length===1 ? summary[0].slice(2) : [],rows)
 }
