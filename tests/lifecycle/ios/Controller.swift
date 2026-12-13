@@ -17,6 +17,9 @@ final class RuntimePlaygroundController: UIViewController {
     private var phases: [String] = []
     private var completed: [UInt64: UInt64] = [:]
     private var presented: [UInt64: HostEvent] = [:]
+    private weak var activeButton: UIButton?
+    private var acknowledged: [UInt64: UInt64] = [:]
+    private var input: [[String: Any]] = []
     private var observations: [[String: Any]] = []
 
     override func viewDidLoad() {
@@ -63,8 +66,19 @@ final class RuntimePlaygroundController: UIViewController {
             }
             inspect()
         }
+        host.onTap = { [weak self] tap in self?.record("recognized", tap) }
         runtime.onEvent = { [weak self] event in
-            if case .acknowledged(_, _, true) = event { self?.inspect() }
+            guard let self else { return }
+            switch event {
+            case let .acknowledged(generation, revision, true):
+                acknowledged[generation] = revision
+                inspect()
+            case .deliveredTap(let tap): record("delivered", tap)
+            case .staleTap(let tap):
+                record("stale", tap)
+                fail("stale tap")
+            default: break
+            }
         }
         do {
             struct Config: Decodable { let ca: String, url: URL }
@@ -75,6 +89,29 @@ final class RuntimePlaygroundController: UIViewController {
             try runtime.configureRemote(directory: dir.path, account: "reader",
                                         testRootPEM: Data(config.ca.utf8), scripting: true)
             try host.loadURL(config.url)
+        } catch { fail(String(describing: error)) }
+    }
+
+    private func record(_ stage: String, _ tap: NativeTap) {
+        var row: [String: Any] = ["stage": stage, "generation": tap.generation,
+            "revision": tap.revision, "view": tap.viewId, "surface": tap.surfaceId,
+            "x": tap.x, "y": tap.y, "ns": String(tap.monotonicNs)]
+        if stage == "recognized" {
+            row["phase"] = phases.last ?? ""
+            if let button = activeButton, let view = host.mountedView(id: tap.viewId) {
+                row["hit"] = view === button || view.isDescendant(of: button)
+                let point = button.convert(CGPoint(x: CGFloat(tap.x), y: CGFloat(tap.y)), from: host)
+                row["inside"] = button.bounds.contains(point)
+            }
+        }
+        input.append(row)
+        save(input, "input.json")
+    }
+
+    private func save(_ rows: [[String: Any]], _ name: String) {
+        do {
+            let file = URL.documentsDirectory.appendingPathComponent(name)
+            try JSONSerialization.data(withJSONObject: rows).write(to: file, options: .atomic)
         } catch { fail(String(describing: error)) }
     }
 
@@ -121,8 +158,13 @@ final class RuntimePlaygroundController: UIViewController {
         }
         guard let frame = presented[host.generation], phases.last != title else { return }
         guard phases.count < names.count, names[phases.count] == title else { fail("wrong transition"); return }
-        if (title == "Ready" || title == "Restored") && planned != host.generation { return }
+        // Only expose actionable frames after the document has accepted the
+        // mount and UIKit has installed its input plan. Back restores a parked
+        // hierarchy, which need not receive a fresh mount acknowledgment.
+        if title != "Restored", acknowledged[host.generation] != host.revision { return }
+        if title != "Styled first", planned != host.generation { return }
         phases.append(title)
+        activeButton = button
         button.isAccessibilityElement = true
         button.accessibilityIdentifier = "lifecycle.advance"
         button.accessibilityTraits = .button
@@ -141,10 +183,8 @@ final class RuntimePlaygroundController: UIViewController {
             "presentationRevision": frame.revision, "presentationNs": String(frame.monotonicNs),
             "font": line?.font.fontName ?? "", "created": host.creationCount]
         observations.append(record)
-        do {
-            let file = URL.documentsDirectory.appendingPathComponent("observations.json")
-            try JSONSerialization.data(withJSONObject: observations).write(to: file, options: .atomic)
-        } catch { fail(String(describing: error)); return }
+        save(observations, "observations.json")
+        guard failure == nil else { return }
         status.text = title + " revision " + String(host.revision)
     }
 }
