@@ -1880,6 +1880,7 @@ fn first_render_uses_the_live_tree_after_parser_and_animation_callbacks() -> Por
         false,
     )?;
     let first = f.commit()?;
+    assert!(first.ops.iter().any(|op| matches!(op, MountOp::Create { initial, .. } if initial.text.as_deref() == Some("ready"))));
     let id = view(&first, "ready");
     assert!(!f.page.stream.stats().source_ended);
     for op in &first.ops {
@@ -2029,5 +2030,76 @@ fn replacing_a_pending_iframe_releases_only_the_retired_document() -> PortResult
     );
     assert_eq!(f.page.children.len(), 1);
     view(&f.commit()?, "new child");
+    Ok(())
+}
+
+#[test]
+fn an_inflight_presentation_allows_js_but_only_its_own_ack_unblocks_caching() -> PortResult<()> {
+    let mut f = Fixture::new(URL)?;
+    f.feed(&format!(r#"{OBSERVE}<body><button>one</button>"#), true)?;
+    f.page.take_trace();
+    let first = f.render()?.unwrap();
+    let id = view(&first, "one");
+    assert_eq!(
+        f.page
+            .take_trace()
+            .into_iter()
+            .map(|t| t.event)
+            .collect::<Vec<_>>(),
+        [Event::Submitted(first.revision)]
+    );
+    f.page.vm()?.execute(
+        "setTimeout(()=>{document.querySelector('button').textContent='two';mark('pong')},1)",
+    )?;
+    f.time += 5_000_000;
+    f.drain()?;
+    assert_eq!(f.log()?.last().unwrap(), "pong");
+    for (generation, revision) in [
+        (DOC.generation - 1, first.revision),
+        (DOC.generation, first.revision + 1),
+    ] {
+        assert_eq!(
+            f.page.ack(generation, revision, true),
+            Err(PortError::Stale)
+        );
+        assert_eq!(f.page.hide(true, f.time), Err(PortError::Busy));
+        assert!(!f.page.cacheable());
+        assert!(f.page.take_trace().is_empty());
+    }
+    f.page.ack(DOC.generation, first.revision, true)?;
+    assert!(f.page.cacheable());
+    assert_eq!(
+        f.page.ack(DOC.generation, first.revision, true),
+        Err(PortError::Stale)
+    );
+    let later = f.render()?.unwrap();
+    assert!(later.revision > first.revision);
+    assert!(
+        later
+            .ops
+            .iter()
+            .any(|op| matches!(op, MountOp::Update { id: current, .. } if *current == id))
+    );
+    assert_eq!(
+        f.page.ack(DOC.generation, first.revision, true),
+        Err(PortError::Stale)
+    );
+    assert!(!f.page.cacheable());
+    f.page.ack(DOC.generation, later.revision, true)?;
+    let trace = f.page.take_trace();
+    assert!(
+        trace
+            .iter()
+            .all(|t| t.document == DOC && t.request == REQUEST)
+    );
+    assert_eq!(
+        trace.into_iter().map(|t| t.event).collect::<Vec<_>>(),
+        [
+            Event::Acknowledged(first.revision),
+            Event::Submitted(later.revision),
+            Event::Acknowledged(later.revision)
+        ]
+    );
+    assert!(f.page.cacheable());
     Ok(())
 }
