@@ -255,14 +255,24 @@ test('a present srcdoc suppresses src even when empty and cannot hide missing or
     await assert.rejects(ctx.build(),/MIME mismatch/)
   }))
 
-test('a module preceding base can select the only worker or choose correctly between two files', ()=>
+test('a module preceding base locates a worker available only under the final base', ()=>
   withBuild(async ctx=>{
     await ctx.put('index.html','<script type="module" src="js/main.js"></script><base href="sub/">')
     await ctx.put('js/main.js','new Worker("worker.js")')
     await ctx.put('sub/worker.js','self.close()')
     const expected=['index.html','js/main.js','sub/worker.js']
     assert.deepEqual((await ctx.build()).manifest.firstScreen,expected)
-    await ctx.put('worker.js','self.close()')
+  }))
+
+// Both candidates exist. A missing-file error cannot stand in for an
+// assertion about which of the two URLs a deferred module actually uses.
+test('when both workers exist only the final base supplies the deferred worker', ()=>
+  withBuild(async ctx=>{
+    await ctx.put('index.html','<script type="module" src="js/main.js"></script><base href="sub/">')
+    await ctx.put('js/main.js','new Worker("worker.js")')
+    await ctx.put('sub/worker.js','self.close()')
+    await ctx.put('worker.js','self.postMessage("root")')
+    const expected=['index.html','js/main.js','sub/worker.js']
     assert.deepEqual((await ctx.build()).manifest.firstScreen,expected)
     await ctx.put('index.html','<link rel="modulepreload" href="js/main.js">'+
       '<script type="module" src="js/main.js"></script><base href="sub/">')

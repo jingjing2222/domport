@@ -151,6 +151,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private data class Parked(
         val tree: MountTree, val views: Map<Long, View>, val params: Map<Long, FrameParams>,
         val roots: List<View>, val created: Long, val color: Int,
+        val viewports: Map<Long, NativeViewport>,
     )
     private var parked: Parked? = null
     private var runtime: DomportRuntime? = null
@@ -207,6 +208,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             requireNotNull(tree), views.filterKeys { it != 1L }, params.toMap(),
             List(childCount) { getChildAt(it) }, creationCount,
             (background as? android.graphics.drawable.ColorDrawable)?.color ?: Color.TRANSPARENT,
+            scroll?.park().orEmpty(),
         )
         clearViews()
         views[1] = this
@@ -216,6 +218,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             params.putAll(incoming.params)
             setBackgroundColor(incoming.color)
             incoming.roots.forEach { addView(it) }
+            scroll?.restore(incoming.viewports)
         }
         for ((id, view) in views) installClick(view, id)
         creationCount = incoming?.created ?: 0

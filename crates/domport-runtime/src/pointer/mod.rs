@@ -19,6 +19,21 @@ pub(crate) struct InputState {
 }
 
 impl Vm<Document> {
+    pub(crate) fn resume_presentation(&self, generation: Generation) -> PortResult<()> {
+        self.with_document(|doc| {
+            let mut input = self
+                .web
+                .input
+                .try_borrow_mut()
+                .map_err(|_| PortError::Busy)?;
+            doc.resume_presentation(generation)?;
+            *input = InputState {
+                native: input.native,
+                ..InputState::default()
+            };
+            Ok(())
+        })
+    }
     pub fn enable_native_scroll(&self) -> PortResult<()> {
         self.with_document(|doc| doc.set_native_scroll(true))?;
         self.web
@@ -32,8 +47,17 @@ impl Vm<Document> {
     /// Native offsets already moved on the UI thread. Mark that version as
     /// observed before invoking JS, so a synchronous scrollTo in the listener
     /// is still sent back to the native viewport.
-    pub fn native_scroll(&self, position: Tap, sequence: u64, finished: bool) -> PortResult<()> {
+    pub fn native_scroll(
+        &self,
+        mut position: Tap,
+        sequence: u64,
+        finished: bool,
+    ) -> PortResult<()> {
         let (target, root) = self.with_document(|doc| {
+            if position.generation != doc.presentation_id().generation {
+                return Err(PortError::Stale);
+            }
+            position.generation = doc.identity().generation;
             let mut input = self
                 .web
                 .input
@@ -93,8 +117,12 @@ impl Vm<Document> {
 
     /// Whether the event was accepted for its default action. Scrolling itself
     /// is negotiated by touch-action on the UI thread, never by a sync reply.
-    pub fn pointer(&self, sample: Sample) -> PortResult<bool> {
+    pub fn pointer(&self, mut sample: Sample) -> PortResult<bool> {
         let route = self.with_document(|doc| {
+            if sample.hit.generation != doc.presentation_id().generation {
+                return Err(PortError::Stale);
+            }
+            sample.hit.generation = doc.identity().generation;
             self.web
                 .input
                 .try_borrow_mut()
