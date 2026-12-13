@@ -29,7 +29,13 @@ assert(active.length && (!requested || requested.length===active.length),'No suc
 for (const c of active) {
   assert(/^[\w-]+$/.test(c.id) && c.test && c.defect && c.from && c.from!==c.to)
   if (instruments) {
-    assert(['tests/bench-startup/android/control.mjs','tests/bench-startup/verify.mjs',
+    assert([
+      'tests/conformance/inventory.mjs',
+      'tests/e2e/full/receipts.mjs',
+      'tests/e2e/full/remote.mjs',
+      'tests/performance/ios/instruments.mjs',
+      'tests/performance/ios/scenes/verify.mjs',
+      'tests/bench-startup/android/control.mjs','tests/bench-startup/verify.mjs',
       'tests/sites/wordpress/gateway.mjs','tests/performance/scenes/verify.mjs',
       'tests/e2e/full/interaction/verify.mjs','tests/e2e/full/interaction/index.mjs',
       'tests/performance/android/src/main/java/dev/domport/performance/PageRead.java'].includes(c.path))
