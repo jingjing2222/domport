@@ -9,7 +9,7 @@
     "classic": {"slug":"twentytwentyone","version":"2.4","sha256":"bb483c83733cf3ea2047ea66ad37958b6016a2cc6053429cf8e86aacd4abe7ef"},
     "block": {"slug":"twentytwentyfive","version":"1.3","sha256":"209467fc310c3d01c2329d0d2d660ef77271dad99251a50b9d892319f26f0288"},
     "layouts": {"root":["/","/"],"blog":["/blog/","/blog/"],"split":["/","/wp/"]},
-    "components": {"fixturePlugin":"1.0.0","seedSchema":1,"coreJQuery":"3.7.1"},
+    "components": {"fixturePlugin":"1.0.1","seedSchema":1,"coreJQuery":"3.7.1"},
     "fixtureLock": "S06 must record content, plugin and configuration digests before a live or replay run. Never hash ephemeral credentials as fixture inputs."
   },
   "tls": {
