@@ -4,10 +4,11 @@
   const {id, specialize, dispatch} = dom
   const created = new Set(), force = new Set()
   // The pending fetch owns its script even after removal from the tree.
-  // Preserve expandos and listeners until the trusted load/error has run.
+  // Successful inline graphs release silently. Other graphs finish by event.
   const pending = new Map()
   dom.abortScripts = () => { pending.clear() }
   dom.holdScript = handle => { pending.set(handle, dom.wrap(handle)) }
+  dom.releaseScript = handle => { pending.delete(handle) }
   dom.finishScript = (handle, success) => {
     try { dom.dispatchHost(handle, success ? 'load' : 'error') }
     finally { pending.delete(handle) }

@@ -70,7 +70,7 @@ pub(crate) fn install<'js>(
                     &cx,
                     owner.prepare_element(node, attrs, source, None, Some(force), false),
                 )?;
-                if matches!(prepared, Prepared::External) {
+                if matches!(prepared, Prepared::Pending) {
                     web::call::<()>(&cx, "holdScript", (node,))?;
                 }
                 if let Prepared::Reentrant { source, url } = prepared {
