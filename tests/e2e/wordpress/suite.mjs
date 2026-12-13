@@ -26,7 +26,7 @@ export async function deployment(settings,site,devices) {
           const tape = await site.pair(async mode=>{
             const sample = trace.visit(mode)
             const result = await exercise({device,site,scripting,account,mode,
-              inspect(reply) { sample('inspect',reply) },
+              inspect(reply,pending) { sample('inspect',reply,pending) },
               record(frame) {
                 sample(frame.label,frame)
                 checkSecrets(frame,secrets)
