@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
-import { execFile, execFileSync, spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseArgs, promisify } from 'node:util'
+import { parseArgs } from 'node:util'
 import { withServer } from '../server.mjs'
 import { verify } from './verify.mjs'
+import { markers } from './markers.mjs'
 
 process.chdir(fileURLToPath(new URL('../../../', import.meta.url)))
 const { values } = parseArgs({ options: Object.fromEntries(
@@ -22,29 +24,11 @@ mkdirSync(dirname(out), { recursive: true })
 const json = (name, value) => writeFileSync(join(out, name), JSON.stringify(value, null, 2) + '\n')
 const read = name => JSON.parse(readFileSync(join(out, name)))
 const assets = mkdtempSync(join(tmpdir(), 'domport-navigation-'))
-// A START event means the navigation was enqueued. A slow simulator may
-// still be opening TLS at that point. Notify the isolated test application
-// only after the server has read the corresponding request.
-let arrivals = 0
-async function receivedSlow() {
-  const order = ++arrivals
-  assert(order <= 2)
-  const name = 'slow-' + order
-  const target = readFileSync(join(assets, 'test-device'), 'utf8')
-  if (platform === 'ios') {
-    assert.match(target, /^[A-F0-9-]{36}$/i)
-    const { stdout } = await promisify(execFile)('xcrun', ['simctl', 'get_app_container', target,
-      'dev.domport.playground', 'data'], { timeout: 8000 })
-    const documents = join(stdout.trim(), 'Documents')
-    assert(isAbsolute(documents) && existsSync(join(documents, 'navigation.json')))
-    writeFileSync(join(documents, name), '', { flag: 'wx' })
-  } else {
-    assert.match(target, /^emulator-\d+$/)
-    assert.equal(target, process.env.ANDROID_SERIAL)
-    await promisify(execFile)('adb', ['-s', target, 'shell', 'run-as', 'dev.domport.urlprobe',
-      'touch', 'files/' + name], { timeout: 8000 })
-  }
-}
+const nonce = randomBytes(16).toString('hex')
+const slow = markers({
+  platform, nonce, serial: process.env.ANDROID_SERIAL,
+  target: () => readFileSync(join(assets, 'test-device'), 'utf8')
+})
 try {
   await withServer(async ({ ca, baseUrl, logs }) => {
     // A pending, locally trusted call must die with its original document.
@@ -52,7 +36,7 @@ try {
     const fixture = file => readFileSync('examples/web/assets/extensions/' + file, 'utf8')
     const trusted = fixture('app.js') + '\ncheckExtensions()\n'
     const manifest = fixture('domport.requires.json')
-    writeFileSync(join(assets, 'navigation.json'), JSON.stringify({ ca, baseUrl, trusted, manifest }))
+    writeFileSync(join(assets, 'navigation.json'), JSON.stringify({ ca, baseUrl, trusted, manifest, nonce }))
     try {
       const child = spawn(process.execPath, ['tests/url/hosts/driver.mjs', ...process.argv.slice(2)], {
         stdio: 'inherit', env: { ...process.env, DOMPORT_NAVIGATION_ASSETS: assets }
@@ -65,14 +49,15 @@ try {
     } finally {
       mkdirSync(out, { recursive: true })
       json('requests.json', logs)
+      json('markers.json', slow.events)
     }
     assert.equal(sha, git('rev-parse', 'HEAD'))
-    assert.equal(arrivals, 2, 'Each cancelled navigation must reach the server')
+    await slow.finish()
     const proof = verify(read('trace.json'), logs, baseUrl, platform)
-    json('observations.json', { ...read('observations.json'), ...proof, requests: 'requests.json' })
+    json('observations.json', { ...read('observations.json'), ...proof, requests: 'requests.json', markers: 'markers.json' })
     json('result.json', { sha, status: 'PASS', evidence: 'observations.json' })
     console.log(platform, sha, proof)
-  }, {holdNext:true,onSlow:receivedSlow})
+  }, { holdNext: true, onStart: slow.start, onSlow: slow.received })
 } catch (error) {
   mkdirSync(out, { recursive: true })
   writeFileSync(join(out, 'failure.log'), String(error.stack ?? error))
