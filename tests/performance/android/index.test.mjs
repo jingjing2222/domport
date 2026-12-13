@@ -349,6 +349,12 @@ test('offline verification binds global indices, input, image change, bounds and
       g=>{delete g.raster.scale},g=>{g.raster.scale=2.8125},g=>{g.fontSize+=0.01},
       g=>{delete g.raster.advance},g=>{g.raster.advance=19},g=>{g.browserAdvance+=1/1024},
       g=>{g.raster.width=55},g=>{g.raster.candidates[0].advance=19},
+      g=>{g.raster.candidates[0].advance+=1/32},
+      g=>{
+        // Internally consistent evidence from another display.
+        Object.assign(g.raster,{scale:2.8125,size:45,advance:53.4375,width:148,height:184,baseline:90})
+        for(const candidate of g.raster.candidates)candidate.advance=g.raster.advance
+      },
       g=>{delete g.dom},g=>{delete g.dom.exclusion},g=>{g.dom.width=19.25},
       g=>{g.dom.width=19+1/64+0.0001},g=>{g.dom.width=-19},g=>{g.dom.fragments=2},
       g=>{g.dom.textSHA256=hash},g=>{g.dom.language='ko'},g=>{g.dom.direction='rtl'},
@@ -424,6 +430,7 @@ test('offline verification binds global indices, input, image change, bounds and
     for(const mutate of [
       b=>{b.language='ko'},b=>{b.direction='rtl'},b=>{b.kerning='none'},
       b=>{b.pixelSHA256=hash},b=>{b.textSHA256=hash},b=>{b.size=15},b=>{b.weight=600},
+      b=>{b.size+=0.25},b=>{b.advance+=1/32},
       b=>{b.italic=false},b=>{b.advance=21},b=>{b.files[0].decodedSHA256=hash},
       b=>{b.files[0].ttcIndex=1},b=>{b.files=[]},b=>{b.files[0].resizedSHA256=archive},
     ]){
