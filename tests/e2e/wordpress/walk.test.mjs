@@ -54,6 +54,11 @@ test('session actions need one fresh tap on the same rendered control before a v
   const late = {...frame,eventCount:3,origin:{...origin,eventCount:2}}
   const paint = {type:'present',generation:4}
   verifyResponse(base,late,[events[0],paint,events[1]])
+  const partial = {...late,origin:{...origin,eventCount:1.5}}
+  assert.throws(()=>verifyResponse(base,partial,[events[0],paint,events[1]]),assert.AssertionError)
+  const aliased = structuredClone(frame)
+  aliased.page.nodes['#rest-result'].id=aliased.origin.node=21
+  assert.throws(()=>verifyResponse(base,aliased,events),assert.AssertionError)
   assert.throws(()=>verifyResponse(base,late,[events[0],events[1],paint]),/Action predates/)
   const change = structuredClone(frame)
   change.label='expired-rest'
@@ -416,6 +421,15 @@ test('a clipped answer is revealed once and recorded only after a fresh visible 
   assert.deepEqual(frames[1].origin,{surface:8,generation:4,realm:4,request:20,revision:2,node:26,
     control:25,empty:true,eventCount:2})
   verifyResponse(frames[0],frames[1],events)
+})
+
+test('a permission button cannot serve as its own output even if it has matching text',async t=>{
+  const scenario=edgeScenario(t,page=>{
+    if (page.revision>2) page.nodes['#ajax-result'].id=page.nodes['#ajax'].id
+  })
+  await assert.rejects(scenario.run(),/Control and response share an identity/)
+  assert.deepEqual(scenario.ops,[['tap',21],['tap',25]])
+  assert.equal(scenario.frames.length,1)
 })
 
 test('a prefilled permission output is rejected before sending another action',async t=>{
