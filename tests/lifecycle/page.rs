@@ -933,6 +933,115 @@ fn nested_pointer_capture_projects_each_frame_before_delivering_the_event() -> P
 }
 
 #[test]
+fn nested_message_sources_are_distinct_routable_and_follow_only_live_contexts() -> PortResult<()> {
+    let mut f = Fixture::new(URL)?;
+    f.feed(r#"<!doctype html><script>
+        const peers = [], observations = []
+        onmessage = event => {
+            const sender = event.source
+            if (!peers.includes(sender)) peers.push(sender)
+            observations.push([event.data, peers.indexOf(sender), sender===frames[0], sender.closed].join('/'))
+            sender.postMessage('wrong', 'https://other.test')
+            sender.postMessage('response-' + event.data, '*')
+        }
+        </script><iframe srcdoc="&lt;iframe id='a' srcdoc='first'&gt;&lt;/iframe&gt;&lt;iframe id='b' srcdoc='second'&gt;&lt;/iframe&gt;"></iframe>"#, true)?;
+    let top = f.page.vm()?;
+    let children = |f: &Fixture| -> PortResult<Vec<Rc<Vm<Document>>>> {
+        f.page
+            .children
+            .values()
+            .next()
+            .unwrap()
+            .page
+            .children
+            .values()
+            .map(|frame| frame.page.vm())
+            .collect()
+    };
+    let listen =
+        r#"const received = []; onmessage = e => received.push(e.data + '/' + (e.source===top))"#;
+    let initial = children(&f)?;
+    assert_eq!(initial.len(), 2);
+    for child in &initial {
+        child.execute(listen)?;
+    }
+    for (index, name) in [(0, "one"), (1, "two"), (0, "again")] {
+        initial[index].execute(&format!("top.postMessage('{name}', '*')"))?;
+        f.drain()?;
+    }
+    assert_eq!(
+        top.eval::<Vec<String>>("observations.slice()")?,
+        [
+            "one/0/false/false",
+            "two/1/false/false",
+            "again/0/false/false"
+        ]
+    );
+    assert_eq!(
+        initial[0].eval::<Vec<String>>("received.slice()")?,
+        ["response-one/true", "response-again/true"]
+    );
+    assert_eq!(
+        initial[1].eval::<Vec<String>>("received.slice()")?,
+        ["response-two/true"]
+    );
+    let middle = f.page.children.values().next().unwrap().page.vm()?;
+    middle.execute("document.getElementById('a').srcdoc='new first'")?;
+    f.drain()?;
+    let next = children(&f)?;
+    next[0].execute(listen)?;
+    top.execute("peers[0].postMessage('new document','*')")?;
+    next[0].execute("top.postMessage('replaced','*')")?;
+    f.drain()?;
+    assert_eq!(
+        next[0].eval::<Vec<String>>("received.slice()")?,
+        ["new document/true", "response-replaced/true"]
+    );
+    assert_eq!(
+        top.eval::<String>("observations.at(-1)")?,
+        "replaced/0/false/false"
+    );
+    middle.execute(
+        "const saved=document.getElementById('a'), old=saved.contentWindow; saved.remove()",
+    )?;
+    f.drain()?;
+    assert!(top.eval::<bool>("peers[0].closed && !peers[1].closed")?);
+    top.execute("peers[0].postMessage('stale','*');peers[1].postMessage('live','*')")?;
+    f.drain()?;
+    assert_eq!(
+        initial[1].eval::<Vec<String>>("received.slice()")?,
+        ["response-two/true", "live/true"]
+    );
+    // Reusing the exact same DOM node after a real detach creates a fresh
+    // browsing context. Neither a direct nor a distant old proxy can reach it.
+    middle.execute("document.body.appendChild(saved)")?;
+    f.drain()?;
+    let fresh = children(&f)?
+        .into_iter()
+        .find(|vm| !Rc::ptr_eq(vm, &initial[1]))
+        .unwrap();
+    fresh.execute(listen)?;
+    assert!(middle.eval::<bool>("old.closed && old !== saved.contentWindow")?);
+    fresh.execute("top.postMessage('fresh','*')")?;
+    f.drain()?;
+    assert_eq!(
+        top.eval::<String>("observations.at(-1)")?,
+        "fresh/2/false/false"
+    );
+    top.execute("peers[0].postMessage('lost','*');peers[2].postMessage('new','*')")?;
+    middle.execute(
+        "old.postMessage('wrong owner','*');saved.contentWindow.postMessage('parent','*')",
+    )?;
+    f.drain()?;
+    assert_eq!(
+        fresh.eval::<Vec<String>>("received.slice()")?,
+        ["response-fresh/true", "new/true", "parent/false"]
+    );
+    assert!(top.eval::<bool>("peers[0].closed && !peers[2].closed")?);
+    Ok(())
+}
+
+#[test]
 fn child_document_origin_visibility_message_and_native_identity_are_scoped() -> PortResult<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let data=STANDARD.encode(r#"<!doctype html><button id=b>child</button><script>
