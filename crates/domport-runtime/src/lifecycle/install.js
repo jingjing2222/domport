@@ -6,7 +6,7 @@
     dom.eventNow = now
     Object.assign(performance, { timeOrigin: Date.now() - now(), now })
   }
-  dom.setupPage = (post, child, parentIsTop, origin, [sheet, allowed,nested,access]) => {
+  dom.setupPage = (post, child, parentIsTop, origin, [sheet, allowed,nested,access,closed]) => {
     const scope = globalThis, doc = document
     dom.allowChild=nested
     const compile = Function, defer = queueMicrotask
@@ -25,10 +25,12 @@
     const remotes = new WeakSet(), proxies = new Map()
     const link=dom.linkWindows(access,remote)
     const frameDocument=frame=>frame.isConnected ? link.document(id(frame)) ?? dom.frameDocument(frame) : null
-    const send = key => function postMessage(value, target = '/') {
+    const send = (key, proxy) => function postMessage(value, target = '/') {
       if (target && typeof target === 'object') target = target.targetOrigin ?? '/'
       target = String(target)
-      codec.deliver(value, packet => post(key, target, packet))
+      codec.deliver(value, packet => {
+        if (key <= 0 || proxies.get(key) === proxy) post(key, target, packet)
+      })
     }
     function remote(key) {
       if (key===0) return scope
@@ -40,8 +42,8 @@
           }
         })
         Object.defineProperties(proxy, {
-          postMessage: {value:send(key)}, self:{get:()=>proxy}, window:{get:()=>proxy},
-          closed: {get:()=>key>0 && proxies.get(key)!==proxy}
+          postMessage: {value:send(key, proxy)}, self:{get:()=>proxy}, window:{get:()=>proxy},
+          closed: {get:()=>key < -2 ? closed(key) : key>0 && proxies.get(key)!==proxy}
         })
         if (key>0) {
           // A retained WindowProxy must resolve the active document at access
@@ -98,7 +100,8 @@
         link.release(key)
       }
     }
-    dom.receiveMessage = (key, origin, packet) => {
+    dom.receiveMessage = (key, origin, packet, retired) => {
+      for (const id of retired) proxies.delete(id)
       const event = new MessageEvent('message',{origin,source:remote(key),data:codec.read(packet)})
       dispatch([scope],event,true)
     }

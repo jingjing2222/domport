@@ -117,6 +117,7 @@ impl Page {
     fn frame_list(&self) -> PortResult<()> {
         let vm = self.vm()?;
         let ids = vm.with_document(|doc| doc.query_selector_all(doc.document_node(), "iframe"))?;
+        self.realm.endpoint.retain_children(&ids);
         vm.turn(|ctx| web::call(ctx, "frameList", (ids,)))
     }
     fn frame_viewport(&self, node: NodeId) -> PortResult<Viewport> {
@@ -255,6 +256,7 @@ impl Page {
         self.vm()?
             .turn(|ctx| web::call::<()>(ctx, "isolateFrame", (node,)))?;
         self.graph.borrow_mut().commit_child(node, policy);
+        page.realm.endpoint.publish();
         self.children.insert(
             node,
             Child {

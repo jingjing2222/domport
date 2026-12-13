@@ -11,15 +11,31 @@ use crate::{
 use rquickjs::{Ctx, Function, Value};
 use std::rc::Weak;
 
+// A WindowProxy names a browsing context, not the current document. The
+// slot survives navigation, but neither it nor a queued reply owns a realm.
+#[derive(Default)]
+struct WindowSlot(RefCell<Weak<Endpoint>>);
+impl WindowSlot {
+    fn active(&self) -> Option<Rc<Endpoint>> {
+        self.0
+            .borrow()
+            .upgrade()
+            .filter(|peer| peer.policy.require_live().is_ok())
+    }
+}
 struct Message {
-    source: Weak<Endpoint>,
+    source: Rc<WindowSlot>,
+    origin: String,
     packet: Packet,
     _charge: Reservation,
 }
 pub(super) struct Endpoint {
     policy: DocumentPolicy,
     parent: Option<(NodeId, Weak<Self>)>,
-    children: RefCell<BTreeMap<NodeId, Weak<Self>>>,
+    children: RefCell<BTreeMap<NodeId, Rc<WindowSlot>>>,
+    slot: Rc<WindowSlot>,
+    aliases: RefCell<BTreeMap<i32, Weak<WindowSlot>>>,
+    next_alias: Cell<i32>,
     inbox: RefCell<VecDeque<Message>>,
     pub(super) stopped: Cell<bool>,
     vm: RefCell<Weak<Vm<Document>>>,
@@ -27,23 +43,47 @@ pub(super) struct Endpoint {
 }
 impl Endpoint {
     pub fn new(policy: DocumentPolicy, parent: Option<(NodeId, Weak<Self>)>) -> Rc<Self> {
+        let slot = parent
+            .as_ref()
+            .and_then(|(node, owner)| owner.upgrade()?.children.borrow().get(node).cloned())
+            .unwrap_or_default();
         let endpoint = Rc::new(Self {
             policy,
             parent,
             children: Default::default(),
+            slot,
+            aliases: Default::default(),
+            next_alias: Cell::new(-3),
             inbox: Default::default(),
             stopped: Default::default(),
             vm: Default::default(),
             url: Default::default(),
         });
-        if let Some((node, peer)) = &endpoint.parent
-            && let Some(peer) = peer.upgrade()
-        {
-            peer.children
-                .borrow_mut()
-                .insert(*node, Rc::downgrade(&endpoint));
+        if endpoint.parent.is_none() {
+            endpoint.publish();
         }
         endpoint
+    }
+    // Do not redirect replies during a provisional or failed navigation.
+    pub fn publish(self: &Rc<Self>) {
+        self.slot.0.replace(Rc::downgrade(self));
+        if let Some((node, owner)) = &self.parent
+            && let Some(owner) = owner.upgrade()
+        {
+            owner.children.borrow_mut().insert(*node, self.slot.clone());
+        }
+    }
+    pub fn retain_children(&self, owners: &[NodeId]) {
+        // An attribute change can retire a document before its replacement
+        // loads. Only removal of the owner discards the browsing context.
+        let live: std::collections::BTreeSet<_> = owners.iter().copied().collect();
+        self.children.borrow_mut().retain(|node, slot| {
+            if live.contains(node) {
+                return true;
+            }
+            slot.0.replace(Weak::new());
+            false
+        });
     }
     fn parent(&self) -> Option<Rc<Self>> {
         self.parent.as_ref()?.1.upgrade()
@@ -59,9 +99,57 @@ impl Endpoint {
                 }
                 Some(top)
             }
-            id if id > 0 => self.children.borrow().get(&(id as u64))?.upgrade(),
-            _ => None,
+            id if id > 0 => self.children.borrow().get(&(id as u64))?.active(),
+            id => self
+                .aliases
+                .borrow()
+                .get(&i32::try_from(id).ok()?)?
+                .upgrade()?
+                .active(),
         }
+    }
+    fn source_key(self: &Rc<Self>, source: &Rc<WindowSlot>) -> PortResult<(i64, Vec<i32>)> {
+        if Rc::ptr_eq(&self.slot, source) {
+            return Ok((0, vec![]));
+        }
+        if self.parent().is_some_and(|p| Rc::ptr_eq(&p.slot, source)) {
+            return Ok((-1, vec![]));
+        }
+        if self.peer(-2).is_some_and(|p| Rc::ptr_eq(&p.slot, source)) {
+            return Ok((-2, vec![]));
+        }
+        if let Some(peer) = source.active()
+            && let Some((node, parent)) = &peer.parent
+            && parent.ptr_eq(&Rc::downgrade(self))
+        {
+            return Ok((*node as i64, vec![]));
+        }
+        let mut aliases = self.aliases.borrow_mut();
+        let mut retired = vec![];
+        let mut found = None;
+        let weak = Rc::downgrade(source);
+        aliases.retain(|&key, slot| {
+            if slot.strong_count() == 0 {
+                retired.push(key);
+                return false;
+            }
+            if slot.ptr_eq(&weak) {
+                found = Some(key);
+            }
+            true
+        });
+        let key = match found {
+            Some(key) => key,
+            None => {
+                // A script can hold a closed proxy forever. Never reuse its key.
+                let key = self.next_alias.get();
+                self.next_alias
+                    .set(key.checked_sub(1).ok_or(PortError::Quota)?);
+                aliases.insert(key, weak);
+                key
+            }
+        };
+        Ok((i64::from(key), retired))
     }
     fn send(self: &Rc<Self>, key: i64, target: &str, packet: Packet) -> PortResult<()> {
         self.policy.require_live()?;
@@ -96,7 +184,8 @@ impl Endpoint {
                 .budget()
                 .reserve(Charge::ResponseBytes, packet.len() as u64)?;
             inbox.push_back(Message {
-                source: Rc::downgrade(self),
+                source: self.slot.clone(),
+                origin: self.policy.principal().origin.clone(),
                 packet,
                 _charge: charge,
             })
@@ -123,6 +212,13 @@ impl Endpoint {
                     )
                 },
             )?;
+            let routes = Rc::downgrade(self);
+            let closed = Function::new(ctx.clone(), move |key: i64| {
+                routes
+                    .upgrade()
+                    .and_then(|endpoint| endpoint.peer(key))
+                    .is_none()
+            })?;
             let sheet = Function::new(ctx.clone(), move |cx: Ctx<'_>, node: NodeId| {
                 bridge(
                     &cx,
@@ -178,7 +274,7 @@ impl Endpoint {
                     child,
                     parent_is_top,
                     origin.as_str(),
-                    vec![sheet, allowed, nested, linked],
+                    vec![sheet, allowed, nested, linked, closed],
                 ),
             )
         })
@@ -187,30 +283,17 @@ impl Endpoint {
         let Some(message) = self.inbox.borrow_mut().pop_front() else {
             return Ok(false);
         };
-        let Some(source) = message
-            .source
-            .upgrade()
-            .filter(|s| s.policy.require_live().is_ok())
-        else {
-            return Ok(true);
-        };
-        let key = if Rc::ptr_eq(self, &source) {
-            0
-        } else if self.parent().is_some_and(|p| Rc::ptr_eq(&p, &source)) {
-            -1
-        } else if let Some((node, parent)) = &source.parent
-            && parent.ptr_eq(&Rc::downgrade(self))
-        {
-            *node as i64
-        } else {
-            -3
-        }; // non-immediate descendant, still opaque
-        let origin = &source.policy.principal().origin;
+        let (key, retired) = self.source_key(&message.source)?;
         vm.turn(|ctx| {
             web::call::<()>(
                 ctx,
                 "receiveMessage",
-                (key, origin.as_str(), message.packet.decode(ctx)?),
+                (
+                    key,
+                    message.origin.as_str(),
+                    message.packet.decode(ctx)?,
+                    retired,
+                ),
             )
         })?;
         Ok(true)
