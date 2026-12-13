@@ -447,6 +447,78 @@ fn plan(
 }
 
 impl Resources {
+    /// A navigation belongs to the child browsing context, not to the
+    /// element's src or srcdoc attribute. Keep the discovery plan untouched
+    /// so the next DOM reconciliation cannot navigate back to that attribute.
+    pub(crate) fn navigate_frame(
+        &mut self,
+        node: NodeId,
+        current: DocumentId,
+        nav: &crate::navigation::Navigation,
+    ) -> PortResult<Ticket> {
+        self.check()?;
+        if self.children.get(&node).map(|p| p.id()) != Some(current) {
+            return Err(PortError::Stale);
+        }
+        let element = self.elements.get_mut(&node).ok_or(PortError::Stale)?;
+        if !matches!(element.plan.kind, Kind::Frame) {
+            return Err(PortError::Stale);
+        }
+        let plan = &element.plan;
+        if nav.form
+            && plan.attrs.get("sandbox").is_some_and(|flags| {
+                !flags
+                    .split_ascii_whitespace()
+                    .any(|v| v.eq_ignore_ascii_case("allow-forms"))
+            })
+        {
+            return Err(PortError::Denied);
+        }
+        let mut res = request(
+            self.fetches.policy.id(),
+            &plan.base,
+            nav.url.as_str(),
+            "iframe",
+            &plan.attrs,
+            Blockers {
+                load: !plan.lazy(),
+                ..Default::default()
+            },
+            false,
+        )?;
+        res.request.method.clone_from(&nav.method);
+        res.request.headers.clone_from(&nav.headers);
+        res.request.body.clone_from(&nav.body);
+        let mut opts = options(&plan.attrs);
+        // A reload, a POST and two distinct browsing contexts must not
+        // consume the same completed network job.
+        opts.cache = "no-store".into();
+        let ticket = self.fetches.navigate_frame(res, opts)?;
+        self.fetches.associate(ticket, node);
+        if let State::Frame { ticket: old, .. } = element.state {
+            self.fetches.release(old, Some(Phase::Cancelled));
+        }
+        self.notices.retain(
+            |n| !matches!(n, Notice::Element{node:id,..}|Notice::Frame{node:id,..} if *id==node),
+        );
+        element.state = State::Frame {
+            ticket,
+            delivered: false,
+        };
+        Ok(ticket)
+    }
+
+    pub(crate) fn cancel_frame_navigation(&mut self, node: NodeId, ticket: Ticket) {
+        if let Some(element) = self.elements.get_mut(&node)
+            && matches!(element.state,State::Frame{ticket:old,..} if old==ticket)
+        {
+            element.state = State::Done;
+            self.notices
+                .retain(|n| !matches!(n, Notice::Frame{ticket:old,..} if *old==ticket));
+            self.fetches.release(ticket, Some(Phase::Cancelled));
+        }
+    }
+
     pub(super) fn reconcile(
         &mut self,
         doc: &mut Document,

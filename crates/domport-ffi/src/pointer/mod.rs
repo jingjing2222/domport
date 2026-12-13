@@ -50,7 +50,7 @@ pub extern "C" fn dp_pointer(handle: DpHandle, event: DpPointerSample) -> DpStat
                 DP_POINTER_MOUSE => Device::Mouse,
                 _ => return Err(PortError::Invalid),
             };
-            surface.vm()?.pointer(Sample {
+            surface.pointer(Sample {
                 hit: tap(event.hit),
                 pointer: event.pointer,
                 device,
