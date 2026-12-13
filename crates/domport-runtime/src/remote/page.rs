@@ -81,6 +81,7 @@ impl Page {
             return Err(PortError::Stale);
         }
         self.inner.restore_into(now, viewport)?;
+        self.inner.vm()?.resume_presentation(generation)?;
         self.presentation = generation;
         Ok(())
     }
