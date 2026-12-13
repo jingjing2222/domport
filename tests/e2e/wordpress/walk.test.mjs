@@ -103,6 +103,44 @@ for (const scripting of [false,true]) {
   })
 }
 
+test('a failed document navigation cannot reuse a complete page from the old request',async()=>{
+  const args=probe(()=>sized)
+  const run=args.device.command
+  const secret='private-login-data'
+  const capture=new Error('old page was accepted')
+  let calls=0
+  args.device.command=async op=>{
+    const value=await run(op)
+    if (op==='inspect') {
+      calls++
+      value.events.push({type:'navigation',kind:1,request:5,generation:1})
+      value.events.push({type:'navigation',kind:7,request:5,generation:1,document:1,http:0,url:secret})
+    }
+    return value
+  }
+  await assert.rejects(exercise({...args,scripting:false,record:()=>{throw capture}}),
+    e=>e.message==='Navigation failed (request 5, document 1, HTTP 0)')
+  assert.equal(calls,1)
+  assert.equal(args.ops.at(-1),'dispose')
+})
+
+test('navigation failures retain only numeric identifiers while cancellation stays distinct',async()=>{
+  const args=probe(()=>sized)
+  const original=args.device.command
+  const fake='token-in-place-of-numeric-id'
+  let fail=false
+  args.device.command=async op=>{
+    const result=await original(op)
+    if (op==='inspect') result.events.push({type:'navigation',kind:fail?7:8,request:fake,document:fake,http:fake})
+    return result
+  }
+  const accepted=new Error('captured home')
+  const run=()=>exercise({...args,scripting:false,record:()=>{throw accepted}})
+  await assert.rejects(run(),e=>e===accepted)
+  fail=true
+  await assert.rejects(run(),e=>e.message==='Navigation failed (request ?, document ?, HTTP ?)')
+})
+
 test('a permanently clipped link still fails the initial deadline without scrolling',async t=>{
   let now = 0
   t.mock.method(performance,'now',()=>now)
