@@ -46,7 +46,7 @@ impl Child {
         {
             return Ok(true);
         }
-        let ticket = match graph.navigate_frame(node, self.page.identity(), &navigation) {
+        let ticket = match graph.navigate_frame(node, client, &navigation) {
             Ok(ticket) => ticket,
             Err(PortError::Stale) => return Ok(false),
             Err(PortError::Denied) => return Ok(true),

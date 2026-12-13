@@ -124,6 +124,15 @@ impl Profile {
     }
 }
 
+/// A child can navigate its own frame. Keep only immutable request inputs,
+/// never a reference to the retiring realm, its queue, or its storage.
+pub(crate) struct FrameInitiator {
+    source: Url,
+    origin: String,
+    headers: Headers,
+    form: bool,
+}
+
 pub struct Client {
     web: Rc<bindings::State>,
     service: service::Manager,
@@ -157,6 +166,30 @@ impl Client {
             client.ancestors.push(self.source.clone());
         }
         Ok(client)
+    }
+    pub(crate) fn frame_initiator(
+        &self,
+        policy: &DocumentPolicy,
+        form: bool,
+    ) -> PortResult<Box<FrameInitiator>> {
+        self.check_policy(policy)?;
+        if self.policy.realm() != Realm::Child {
+            return Err(PortError::Denied);
+        }
+        Ok(Box::new(FrameInitiator {
+            source: self.document_url()?,
+            origin: self.policy.principal().origin.clone(),
+            headers: self
+                .headers
+                .iter()
+                .filter(|(name, _)| {
+                    name.eq_ignore_ascii_case("content-security-policy")
+                        || name.eq_ignore_ascii_case("referrer-policy")
+                })
+                .cloned()
+                .collect(),
+            form,
+        }))
     }
     pub fn check_policy(&self, policy: &DocumentPolicy) -> PortResult<()> {
         self.policy.callback().check(policy)
@@ -207,19 +240,22 @@ impl Client {
         self.start_with(r, Options::default())
     }
     pub fn start_with(&self, r: Resource, options: Options) -> PortResult<RequestId> {
-        self.enqueue_exchange(r, options, |_| ()).map(|(id, ())| id)
+        self.enqueue_exchange(r, options, None, |_| ())
+            .map(|(id, ())| id)
     }
     pub(crate) fn start_resource(
         &self,
         r: Resource,
         options: Options,
+        initiator: Option<Box<FrameInitiator>>,
     ) -> PortResult<(RequestId, Rc<Variant>)> {
-        self.enqueue_exchange(r, options, |exchange| exchange.variant(self))
+        self.enqueue_exchange(r, options, initiator, |exchange| exchange.variant(self))
     }
     fn enqueue_exchange<T>(
         &self,
         mut r: Resource,
         options: Options,
+        initiator: Option<Box<FrameInitiator>>,
         snapshot: impl FnOnce(&mut Exchange) -> T,
     ) -> PortResult<(RequestId, T)> {
         self.policy.require_live()?;
@@ -244,7 +280,7 @@ impl Client {
             return Err(PortError::Busy);
         }
         let id = r.request.id;
-        let mut exchange = Exchange::new(self, r, options)?;
+        let mut exchange = Exchange::new(self, r, options, initiator)?;
         let context = snapshot(&mut exchange);
         queue.push_back(exchange);
         Ok((id, context))

@@ -149,6 +149,7 @@ struct User {
 struct Job {
     key: Key,
     variant: Option<Rc<crate::network::Variant>>,
+    initiator: Option<Box<crate::network::FrameInitiator>>,
     request: Option<RequestId>,
     finished_request: Option<RequestId>,
     consumers: usize,
@@ -326,7 +327,12 @@ impl Fetches {
         }
         self.network_request(res, options)
     }
-    pub(super) fn navigate_frame(&mut self, res: Resource, options: Options) -> PortResult<Ticket> {
+    pub(super) fn navigate_frame(
+        &mut self,
+        res: Resource,
+        options: Options,
+        initiator: Box<crate::network::FrameInitiator>,
+    ) -> PortResult<Ticket> {
         if res.destination != "iframe"
             || res.mode != "navigate"
             || options.cache != "no-store"
@@ -335,7 +341,20 @@ impl Fetches {
         {
             return Err(PortError::Invalid);
         }
-        self.network_request(res, options)
+        // A no-store navigation has a private job. Cancelling it before
+        // dispatch drops the snapshot together with the job.
+        let ticket = self.network_request(res, options)?;
+        self.jobs
+            .get_mut(&ticket)
+            .ok_or(PortError::Stale)?
+            .initiator = Some(initiator);
+        Ok(ticket)
+    }
+    pub(super) fn take_initiator(
+        &mut self,
+        job: Ticket,
+    ) -> Option<Box<crate::network::FrameInitiator>> {
+        self.jobs.get_mut(&job)?.initiator.take()
     }
     fn network_request(&mut self, mut res: Resource, options: Options) -> PortResult<Ticket> {
         self.policy.require_live()?;
@@ -448,6 +467,7 @@ impl Fetches {
                 Job {
                     key,
                     variant: None,
+                    initiator: None,
                     request: None,
                     finished_request: None,
                     consumers: 1,
