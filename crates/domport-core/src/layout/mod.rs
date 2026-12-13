@@ -801,6 +801,18 @@ impl Engine {
             .get(&node)
             .map_or_else(Frame::default, |b| b.frame)
     }
+    /// Local content rectangle before transforms. A nested browsing context
+    /// does not include the embedding element's border or padding.
+    pub fn content_box(&self, node: NodeId) -> Option<Frame> {
+        let layout = self.layout.layout(*self.keys.get(&node)?).ok()?;
+        let size = layout.content_box_size();
+        Some(Frame {
+            x: layout.border.left + layout.padding.left,
+            y: layout.border.top + layout.padding.top,
+            width: size.width.max(0.),
+            height: size.height.max(0.),
+        })
+    }
     pub fn bounds(&self, node: NodeId) -> Frame {
         self.boxes.get(&node).map_or_else(Frame::default, |b| {
             b.world.bounds(b.frame.width, b.frame.height)

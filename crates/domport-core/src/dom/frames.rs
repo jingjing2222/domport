@@ -25,6 +25,23 @@ impl DocumentBackends {
     }
 }
 impl Document {
+    fn embedded_box(&self, owner: NodeId) -> Option<Frame> {
+        self.layout.complex.as_ref()?.content_box(owner)
+    }
+    pub fn iframe_box(&mut self, owner: NodeId) -> PortResult<Option<Frame>> {
+        self.node_ref(owner)?;
+        self.update_layout()?;
+        Ok(self.embedded_box(owner))
+    }
+    pub fn iframe_offset(&mut self, owner: NodeId, x: f32, y: f32) -> PortResult<[f32; 2]> {
+        let frame = self.iframe_box(owner)?.ok_or(PortError::Stale)?;
+        let inverse = self
+            .world_transform(owner)?
+            .and_then(|m| m.inverse())
+            .ok_or(PortError::Stale)?;
+        let (x, y) = inverse.apply(x, y);
+        Ok([x - frame.x, y - frame.y])
+    }
     pub(super) fn composite_scene(&mut self, typography: bool) -> PortResult<Scene> {
         let mut scene = self.layout.scene(&self.tree);
         self.project_list_markers(&mut scene)?;
@@ -39,7 +56,12 @@ impl Document {
             }
         });
         for (&owner, child) in &self.frames {
-            scene.embed(owner, child)?;
+            if let Some(frame) = self.embedded_box(owner)
+                && frame.width > 0.
+                && frame.height > 0.
+            {
+                scene.embed(owner, child, frame)?;
+            }
         }
         Ok(scene)
     }
@@ -51,12 +73,9 @@ impl Document {
             return Ok(None);
         }
         self.update_layout()?;
-        let scene = FrameScene::capture(
-            self.id,
-            self.viewport,
-            self.composite_scene(false)?,
-            |key| self.images.bytes(key),
-        )?;
+        let scene = FrameScene::capture(self.id, self.composite_scene(false)?, |key| {
+            self.images.bytes(key)
+        })?;
         self.render_dirty = false;
         Ok(Some(scene))
     }

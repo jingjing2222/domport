@@ -10,13 +10,11 @@ pub(crate) fn is_frame_id(id: u64) -> bool {
 
 pub struct FrameScene {
     pub(crate) document: DocumentId,
-    viewport: Viewport,
     scene: Scene,
 }
 impl FrameScene {
     pub(crate) fn capture(
         document: DocumentId,
-        viewport: Viewport,
         mut scene: Scene,
         mut image: impl FnMut(u64) -> PortResult<Rc<[u8]>>,
     ) -> PortResult<Self> {
@@ -31,11 +29,7 @@ impl FrameScene {
         {
             scene.bytes.insert(key, image(key)?);
         }
-        Ok(Self {
-            document,
-            viewport,
-            scene,
-        })
+        Ok(Self { document, scene })
     }
     fn key(&self, local: u64) -> u64 {
         if is_frame_id(local) {
@@ -54,7 +48,12 @@ impl FrameScene {
     }
 }
 impl Scene {
-    pub(crate) fn embed(&mut self, owner: NodeId, child: &FrameScene) -> PortResult<()> {
+    pub(crate) fn embed(
+        &mut self,
+        owner: NodeId,
+        child: &FrameScene,
+        viewport: Frame,
+    ) -> PortResult<()> {
         let Some(frame) = self.views.get_mut(&owner) else {
             return Ok(());
         }; // display:none
@@ -67,11 +66,7 @@ impl Scene {
             let mut view = child.scene.views[&source].clone();
             if source == HOST_ROOT {
                 view.parent = Some(owner);
-                view.props.frame = Some(Frame {
-                    width: child.viewport.width,
-                    height: child.viewport.height,
-                    ..Default::default()
-                });
+                view.props.frame = Some(viewport);
             } else {
                 view.parent = view.parent.map(|parent| child.key(parent))
             }

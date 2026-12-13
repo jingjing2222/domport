@@ -238,7 +238,7 @@ pub(crate) fn control_size(
 }
 
 pub(super) fn needs_boxes(node: &NodeSnapshot, css: &ComputedStyle) -> bool {
-    matches!(&node.kind,NodeKind::Element(name) if name=="img")
+    matches!(&node.kind,NodeKind::Element(name) if name=="img" || name=="iframe")
         || matches!(
             css.get("display"),
             "inline"
