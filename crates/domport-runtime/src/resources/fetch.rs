@@ -320,13 +320,27 @@ impl Fetches {
             Some(response),
         )
     }
-    pub fn discover(&mut self, mut res: Resource, options: Options) -> PortResult<Ticket> {
+    pub fn discover(&mut self, res: Resource, options: Options) -> PortResult<Ticket> {
+        if res.request.method != "GET" || !res.request.body.is_empty() {
+            return Err(PortError::Invalid);
+        }
+        self.network_request(res, options)
+    }
+    pub(super) fn navigate_frame(&mut self, res: Resource, options: Options) -> PortResult<Ticket> {
+        if res.destination != "iframe"
+            || res.mode != "navigate"
+            || options.cache != "no-store"
+            || !matches!(res.request.method.as_str(), "GET" | "POST")
+            || (res.request.method == "GET" && !res.request.body.is_empty())
+        {
+            return Err(PortError::Invalid);
+        }
+        self.network_request(res, options)
+    }
+    fn network_request(&mut self, mut res: Resource, options: Options) -> PortResult<Ticket> {
         self.policy.require_live()?;
         if res.request.document != self.policy.id() {
             return Err(PortError::Stale);
-        }
-        if res.request.method != "GET" || !res.request.body.is_empty() {
-            return Err(PortError::Invalid);
         }
         if let Some(lease) = &res.request.lease {
             self.policy.check_lease(lease)?;
@@ -508,6 +522,9 @@ impl Fetches {
         }
         let job = *self.by_request.get(&id).ok_or(PortError::Stale)?;
         let data = self.jobs.get_mut(&job).ok_or(PortError::Stale)?;
+        // An iframe navigation can display an HTTP error document. Failed
+        // scripts, styles and images still reject and discard their bodies.
+        let frame = data.key.destination == "iframe";
         let failure = match part {
             ResponsePart::Head {
                 status,
@@ -528,7 +545,8 @@ impl Fetches {
                 Err(error) => error.into(),
             },
             ResponsePart::Bytes(bytes) if data.body.is_some() => {
-                if !matches!(data.body.as_ref().map(|body| body.status), Some(200..=299)) {
+                if !frame && !matches!(data.body.as_ref().map(|body| body.status), Some(200..=299))
+                {
                     return Ok(());
                 }
                 match data.body.as_mut().unwrap().push(&self.policy, &bytes) {
@@ -538,7 +556,7 @@ impl Fetches {
             }
             ResponsePart::End => {
                 let result = data.body.take().ok_or(Failure::Decode).and_then(|body| {
-                    if (200..=299).contains(&body.status) {
+                    if frame || (200..=299).contains(&body.status) {
                         Ok(Rc::new(body))
                     } else {
                         Err(Failure::Status(body.status))

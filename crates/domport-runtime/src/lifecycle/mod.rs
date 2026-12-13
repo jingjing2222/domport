@@ -379,6 +379,7 @@ impl Page {
             return Ok(true);
         }
         progress |= self.refresh()?;
+        progress |= self.pending_child_navigations()?;
         if self.notice()? {
             return Ok(true);
         }
@@ -421,6 +422,9 @@ impl Page {
         };
         match notice {
             Notice::Element { node, result } => {
+                if result.is_err() {
+                    self.clear_failed_navigation(node);
+                }
                 let vm = self.vm()?;
                 if matches!(&result,Err(Failure::Network(reason)) if reason.starts_with("CSP:style-src"))
                 {
@@ -452,9 +456,7 @@ impl Page {
             }
             Notice::Frame { node, ticket } => {
                 if let Err(error) = self.open_child(node, ticket) {
-                    self.graph
-                        .borrow_mut()
-                        .finish_frame(node, ticket, Err(error.into()))?
+                    self.reject_child(node, ticket, error)?
                 }
             }
             Notice::FrameDetached { node, document } => self.detach_child(node, document)?,
@@ -498,7 +500,7 @@ impl Page {
             && self.submitted.is_none()
             && self.realm.client.pending() == 0
             && !self.stream.replacement_pending()
-            && self.children.values().all(|child| child.page.cacheable())
+            && self.children.values().all(Child::cacheable)
     }
     pub fn restore(&mut self, monotonic_ns: u64) -> PortResult<()> {
         self.restore_into(monotonic_ns, self.realm.viewport.get())

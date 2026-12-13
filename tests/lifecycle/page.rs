@@ -1555,6 +1555,339 @@ fn deferred_script_waits_for_a_later_stylesheet_and_dcl_can_add_a_load_blocker()
 }
 
 #[test]
+fn child_navigation_replaces_only_its_realm_and_preserves_the_iframe_source() -> PortResult<()> {
+    let mut server = Server::new();
+    let owner = server.url("/index.html");
+    let mut f = Fixture::new(&owner)?;
+    f.feed(
+        &format!(
+            r#"{OBSERVE}<body><button>keep</button><iframe id=f src="/a"></iframe>
+        <script>const frame=document.getElementById('f');frame.onload=()=>mark('frame')</script>"#
+        ),
+        true,
+    )?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/a"))
+    })?;
+    server.send(
+        "/a",
+        200,
+        "Content-Type: text/html\r\n",
+        b"<!doctype html><button>A</button>",
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.complete())
+    })?;
+    let first = f.commit()?;
+    let top = f.page.vm()?;
+    let old = f.page.children.values().next().unwrap().page.vm()?;
+    let old_id = old.identity();
+    old.execute("location.href='/wrong';location.href='/b'")?;
+    f.drain()?;
+    assert!(f.page.take_navigation()?.is_none());
+    assert!(
+        f.page
+            .children
+            .values()
+            .next()
+            .unwrap()
+            .page
+            .take_navigation()?
+            .is_none(),
+        "a navigation issued by the child must not remain queued"
+    );
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/b"))
+    })?;
+    assert!(!server.requested("/wrong"));
+    assert_eq!(
+        old.eval::<String>("document.querySelector('button').textContent")?,
+        "A"
+    );
+    assert!(f.render()?.is_none());
+    server.send(
+        "/b",
+        200,
+        "Content-Type: text/html\r\n",
+        b"<!doctype html><button>B</button>",
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.log()?.iter().filter(|s| *s == "frame").count() == 2)
+    })?;
+    let child = f.page.children.values().next().unwrap().page.vm()?;
+    assert_ne!(old_id, child.identity());
+    assert_eq!(old.execute("1"), Err(PortError::Closed));
+    assert_eq!(child.eval::<String>("location.href")?, server.url("/b"));
+    assert_eq!(top.eval::<String>("location.href")?, owner);
+    assert_eq!(top.eval::<String>("frame.getAttribute('src')")?, "/a");
+    assert!(Rc::ptr_eq(&top, &f.page.vm()?));
+    assert!(f.page.take_navigation()?.is_none());
+    assert_eq!(
+        f.log()?,
+        [
+            "loading",
+            "interactive",
+            "DCL",
+            "frame",
+            "complete",
+            "load",
+            "show:false",
+            "frame"
+        ]
+    );
+    assert_eq!(
+        f.page.click(click(&first, view(&first, "A"))),
+        Err(PortError::Stale)
+    );
+    let changed = f.commit()?;
+    view(&changed, "B");
+    assert!(
+        !changed
+            .ops
+            .iter()
+            .any(|op| matches!(op, MountOp::Destroy{id} if *id==view(&first,"keep")))
+    );
+    f.drain()?;
+    assert!(f.render()?.is_none());
+    assert_eq!(server.requests.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn child_navigation_during_parsing_keeps_the_parent_load_blocker() -> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/index"))?;
+    f.feed(
+        &format!(
+            r#"{OBSERVE}<body><iframe id=f src="a"></iframe>
+        <script>document.getElementById('f').onload=()=>mark('frame')</script>"#
+        ),
+        true,
+    )?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/a"))
+    })?;
+    server.send(
+        "/a",
+        200,
+        "Content-Type: text/html\r\n",
+        b"<!doctype html><script>location.replace('/b')</script>",
+    );
+    server.until(|s| {
+        f.drain()?;
+        assert!(!f.page.complete());
+        Ok::<_, PortError>(s.requested("/b"))
+    })?;
+    assert_eq!(f.log()?, ["loading", "interactive", "DCL"]);
+    server.send(
+        "/b",
+        200,
+        "Content-Type: text/html\r\n",
+        b"<!doctype html><button>final</button>",
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.complete())
+    })?;
+    assert_eq!(
+        f.log()?,
+        [
+            "loading",
+            "interactive",
+            "DCL",
+            "frame",
+            "complete",
+            "load",
+            "show:false"
+        ]
+    );
+    view(&f.commit()?, "final");
+    Ok(())
+}
+
+#[test]
+fn child_navigation_noncommits_leave_the_old_page_and_http_errors_can_render() -> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/index"))?;
+    f.feed(
+        &format!(
+            r#"{OBSERVE}<body><iframe id=f srcdoc="&lt;button&gt;original&lt;/button&gt;"></iframe>
+        <script>const frame=document.getElementById('f');frame.onload=()=>mark('frame')</script>"#
+        ),
+        true,
+    )?;
+    let original = f.page.children.values().next().unwrap().page.vm()?;
+    let first = f.commit()?;
+    view(&first, "original");
+    let log = f.log()?;
+    for (path, status, headers, body) in [
+        ("/empty", 204, "", b"".as_slice()),
+        ("/reset", 205, "", b"".as_slice()),
+        (
+            "/save",
+            200,
+            "Content-Type: text/html\r\nContent-Disposition: attachment; filename=note.html\r\n",
+            b"<button>download</button>".as_slice(),
+        ),
+    ] {
+        original.execute(&format!("location.href='{path}'"))?;
+        server.until(|s| {
+            f.drain()?;
+            Ok::<_, PortError>(s.requested(path))
+        })?;
+        server.send(path, status, headers, body);
+        server.until(|_| {
+            f.drain()?;
+            Ok::<_, PortError>(f.page.graph.borrow().pending().load == 0)
+        })?;
+        assert_eq!(f.log()?, log, "must not commit {status} {path}");
+        assert_eq!(
+            original.eval::<String>("document.querySelector('button').textContent")?,
+            "original"
+        );
+        assert!(f.render()?.is_none());
+    }
+    original.execute("location.assign('/missing')")?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/missing"))
+    })?;
+    server.send(
+        "/missing",
+        404,
+        "Content-Type: text/html\r\n",
+        b"<!doctype html><button>not found</button>",
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.graph.borrow().pending().load == 0)
+    })?;
+    let current = f.page.children.values().next().unwrap().page.vm()?;
+    assert_eq!(current.eval::<String>("location.pathname")?, "/missing");
+    assert_eq!(f.log()?.len(), log.len() + 1);
+    assert_eq!(original.execute("1"), Err(PortError::Closed));
+    view(&f.commit()?, "not found");
+    Ok(())
+}
+
+#[test]
+fn child_navigation_fragment_and_owner_replacement_cancel_provisional_loads() -> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/index"))?;
+    f.feed(
+        &format!(
+            r#"{OBSERVE}<body><iframe id=f srcdoc="&lt;button&gt;original&lt;/button&gt;"></iframe>
+        <script>const frame=document.getElementById('f');frame.onload=()=>mark('frame')</script>"#
+        ),
+        true,
+    )?;
+    let child = f.page.children.values().next().unwrap().page.vm()?;
+    let first = f.commit()?;
+    view(&first, "original");
+    let baseline = f.log()?;
+    child.execute("location.href='/first'")?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/first"))
+    })?;
+    child.execute("location.hash='local'")?;
+    f.drain()?;
+    assert_eq!(child.eval::<String>("location.hash")?, "#local");
+    assert_eq!(f.page.graph.borrow().pending().load, 0);
+    assert_eq!(f.log()?, baseline);
+    child.execute("location.href='/second'")?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/second"))
+    })?;
+    f.page
+        .vm()?
+        .execute("frame.srcdoc='<button>owner</button>'")?;
+    f.drain()?;
+    assert_eq!(child.execute("1"), Err(PortError::Closed));
+    assert_eq!(f.page.graph.borrow().pending().load, 0);
+    assert_eq!(f.log()?.len(), baseline.len() + 1);
+    view(&f.commit()?, "owner");
+    Ok(())
+}
+
+#[test]
+fn child_navigation_form_preserves_post_and_honors_sandbox_and_form_action() -> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/index"))?;
+    let form = "<form method=post action=/save><input name=q value='a b'></form>";
+    f.feed(
+        &format!(
+            r#"{OBSERVE}<body>
+        <iframe sandbox="allow-scripts" srcdoc="{form}"></iframe>
+        <iframe src="/restricted"></iframe>
+        <iframe srcdoc="{form}"></iframe>"#
+        ),
+        true,
+    )?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/restricted"))
+    })?;
+    server.send(
+        "/restricted",
+        200,
+        "Content-Type: text/html\r\nContent-Security-Policy: form-action 'none'\r\n",
+        form.as_bytes(),
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.complete())
+    })?;
+    let children = f
+        .page
+        .children
+        .values()
+        .map(|c| c.page.vm())
+        .collect::<PortResult<Vec<_>>>()?;
+    assert_eq!(children.len(), 3);
+    for child in &children[..2] {
+        child.execute("document.querySelector('form').submit()")?;
+        f.drain()?;
+        assert_eq!(f.page.graph.borrow().pending().load, 0);
+        assert!(f.page.take_navigation()?.is_none());
+        assert_eq!(
+            child.eval::<String>("document.querySelector('input').value")?,
+            "a b"
+        );
+    }
+    server
+        .expected_posts
+        .insert("/save".into(), b"q=a+b".to_vec());
+    children[2].execute("document.querySelector('form').submit()")?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/save"))
+    })?;
+    assert!(server.expected_posts.is_empty());
+    assert_eq!(server.requests.len(), 2);
+    server.send(
+        "/save",
+        200,
+        "Content-Type: text/html\r\n",
+        b"<!doctype html><button>posted</button>",
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.graph.borrow().pending().load == 0)
+    })?;
+    assert_eq!(children[2].execute("1"), Err(PortError::Closed));
+    assert!(f.page.take_navigation()?.is_none());
+    view(&f.commit()?, "posted");
+    Ok(())
+}
+
+#[test]
 fn replacing_a_pending_iframe_releases_only_the_retired_document() -> PortResult<()> {
     let mut server = Server::new();
     let mut f = Fixture::new(&server.url("/index.html"))?;
