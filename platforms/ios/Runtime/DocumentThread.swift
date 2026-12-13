@@ -1,5 +1,8 @@
 #if canImport(UIKit) && canImport(DomportCore)
 import DomportCore
+#if canImport(DomportTextCore)
+import DomportTextCore
+#endif
 import Foundation
 #if canImport(DomportFrameworkCore)
 import DomportFrameworkCore
@@ -27,6 +30,7 @@ enum DocumentCommand: Sendable {
 }
 
 enum DocumentOutput: Sendable {
+    case cachedViews(generation: UInt64, park: UInt64, restore: UInt64)
     case trust(DocumentTrust?)
     case request(RuntimeCall)
     case event(RuntimeEvent)
@@ -299,6 +303,7 @@ private struct Session {
             if let event {
                 if event.kind == .commit {
                     guard event.generation > generation else { return }
+                    deliver(.cachedViews(generation: event.generation, park: event.park, restore: event.restore))
                     commit(event.generation, trusted: nil)
                 }
                 if event.generation == 0 || event.generation == generation || event.kind == .start {
@@ -366,7 +371,11 @@ private struct Session {
     mutating func flush() {
         guard generation > 0, !awaitingAck else { return }
         var batch = DpBuffer()
+        #if canImport(DomportTextCore)
+        let status = dp_flush_with_fonts(handle, &batch)
+        #else
         let status = dp_flush(handle, &batch)
+        #endif
         if status == DP_EMPTY {
             inputPlan()
             if requestedFrame { emit(.idle(generation: generation)) }
@@ -385,12 +394,12 @@ private struct Session {
         }
         emit(.released(generation: generation, byteCount: bytes.count))
         do {
-            let decoded = try MountBatch.decode(bytes, layout: true, clipping: true)
+            let decoded = try MountBatch.decode(bytes, layout: true, fonts: true, clipping: true)
             let images = try DomportImages.prepare(decoded, handle: handle)
             awaitingAck = true
             deliver(.batch(generation: generation, batch: decoded, images: images, byteCount: bytes.count))
         } catch {
-            let base = (try? MountBatch.decode(bytes, layout: true, clipping: true).base) ?? 0
+            let base = (try? MountBatch.decode(bytes, layout: true, fonts: true, clipping: true).base) ?? 0
             _ = dp_ack(handle, generation, base, 0)
             emit(.failed(generation: generation, operation: "layout", status: DP_INVALID))
         }

@@ -73,7 +73,11 @@
     skipWaiting:async()=>{},clients:Object.freeze({claim:async()=>{}})})
   globalThis.URLSearchParams=URLSearchParams
   const codecs=installFetch({call,requests,absolute,parse,stringify})
-  installStorage({call,absolute,parse,stringify,...codecs,worker:true})
+  function report(error){
+    // An exception in an error listener must not report itself recursively.
+    try{route.dispatchEvent(Object.assign(new Event('error'),{error,message:String(error)}))}catch{}
+  }
+  installStorage({call,absolute,parse,stringify,...codecs,worker:true,report})
   const finish=out=>send(stringify(out))
   async function fire(type,request){
     const pending=[]

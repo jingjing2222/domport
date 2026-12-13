@@ -39,6 +39,14 @@ fn inherited(attrs: &Attributes) -> Attributes {
 }
 
 impl Modules {
+    pub(super) fn abort_loading(&mut self) -> Vec<u64> {
+        for record in self.records.values_mut() {
+            if matches!(record.stage, Stage::Loading(_)) {
+                record.stage = Stage::Failed(PortError::Stale.into());
+            }
+        }
+        std::mem::take(&mut self.imports).into_keys().collect()
+    }
     // QuickJS reports a referrer by filename even for a function invoked
     // after its script returned. Two classic scripts with the same URL can
     // have different fetch options. Never use a real module URL as a key.

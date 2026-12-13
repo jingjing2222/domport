@@ -84,7 +84,11 @@ JNIEXPORT jobject JNICALL JNI_METHOD(flush)(JNIEnv *env, jclass cls, jlong h, jl
     NO_CLASS;
     if (!out || (*env)->GetArrayLength(env, out) != 2) return NULL;
     DpBuffer buffer = {0};
+#if __has_include("domport_text_android.h")
+    DpStatus status = dp_flush_with_fonts(h, &buffer);
+#else
     DpStatus status = dp_flush(h, &buffer);
+#endif
     jobject view = NULL;
     if (status == DP_OK) {
         if (buffer.len <= INT_MAX) {

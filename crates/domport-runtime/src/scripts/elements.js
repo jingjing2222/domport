@@ -6,6 +6,7 @@
   // The pending fetch owns its script even after removal from the tree.
   // Successful inline graphs release silently. Other graphs finish by event.
   const pending = new Map()
+  dom.abortScripts = () => { pending.clear() }
   dom.holdScript = handle => { pending.set(handle, dom.wrap(handle)) }
   dom.releaseScript = handle => { pending.delete(handle) }
   dom.finishScript = (handle, success) => {

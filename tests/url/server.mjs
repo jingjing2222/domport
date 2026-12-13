@@ -21,7 +21,7 @@ const home = html('Home',
   'if(typeof __dp_domport_haptics_v1_m1==="function"){'+
   'document.getElementById("marker").textContent="Unexpected grant";__dp_domport_haptics_v1_m1()}</script>')
 
-export async function withServer(run, {holdNext=false,onSlow}={}) {
+export async function withServer(run, {holdNext=false,onStart,onSlow}={}) {
   const dir=await mkdtemp(join(tmpdir(),'domport-url-'))
   let server
   try{
@@ -42,6 +42,7 @@ export async function withServer(run, {holdNext=false,onSlow}={}) {
         }
         switch(path){
           case '/start':
+            onStart?.()
             res.writeHead(302,{location:'/folder/home','set-cookie':'session=visit; Path=/; Secure; HttpOnly; SameSite=Lax'})
             return res.end()
           case '/folder/home':return page(home)

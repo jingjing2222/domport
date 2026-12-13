@@ -34,8 +34,11 @@ impl Run {
     fn tick(&mut self) -> PortResult<Observation> {
         let e = self
             .surface
-            .remote_step(self.epoch.elapsed().as_nanos() as u64)?;
+            .remote_step_with_cache(self.epoch.elapsed().as_nanos() as u64, true)?;
         if e.kind == Kind::Commit {
+            // All HTML in this fixture is no-store. Even a cache-capable host
+            // must discard the old presentation and commit a new realm.
+            assert_eq!((e.views.park, e.views.restore), (0, 0));
             assert_eq!(self.surface.generation(), Some(e.generation));
             let policy = self.surface.policy()?;
             assert_eq!(policy.realm(), Realm::Web);
@@ -392,7 +395,7 @@ fn provisional_click_and_clock(site: &Site) -> PortResult<()> {
         assert!(start.elapsed() < Duration::from_secs(6));
         let signal = run
             .surface
-            .remote_step(base + start.elapsed().as_nanos() as u64)?;
+            .remote_step_with_cache(base + start.elapsed().as_nanos() as u64, true)?;
         if signal.kind == Kind::Complete {
             break;
         }
@@ -404,9 +407,9 @@ fn provisional_click_and_clock(site: &Site) -> PortResult<()> {
     assert!(!vm.eval::<bool>("fired")?);
     let due = vm.next_timer_ns()?.expect("pending response timer");
     assert!(due >= base + 10_000_000_000);
-    run.surface.remote_step(due - 1)?;
+    run.surface.remote_step_with_cache(due - 1, true)?;
     assert!(!vm.eval::<bool>("fired")?);
-    run.surface.remote_step(due)?;
+    run.surface.remote_step_with_cache(due, true)?;
     assert!(vm.eval::<bool>("fired")?);
     Ok(())
 }

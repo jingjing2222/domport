@@ -32,9 +32,10 @@ JNIEXPORT jint JNICALL REMOTE(command)(JNIEnv *env, jclass cls, jlong h, jint op
 
 JNIEXPORT jbyteArray JNICALL REMOTE(step)(JNIEnv *env, jclass cls, jlong h, jlong now, jlongArray fields) {
     (void)cls;
-    if (!fields || (*env)->GetArrayLength(env, fields) != 7) return NULL;
+    if (!fields || (*env)->GetArrayLength(env, fields) != 9) return NULL;
     DpRemoteEvent event = {0};
-    DpStatus status = dp_remote_step(h, (uint64_t)now, &event);
+    DpCachedViews views = {0};
+    DpStatus status = dp_remote_step_with_cache(h, (uint64_t)now, &event, &views);
     jbyteArray url = NULL;
     if (event.url.token) {
         if (!event.url.data || event.url.len > INT32_MAX) status = DP_INVALID;
@@ -48,7 +49,7 @@ JNIEXPORT jbyteArray JNICALL REMOTE(step)(JNIEnv *env, jclass cls, jlong h, jlon
         if (released != DP_OK) status = released;
     }
     jlong result[] = {status, (jlong)event.request, (jlong)event.generation, event.kind,
-                      event.http_status, event.active, event.work};
-    if (!(*env)->ExceptionCheck(env)) (*env)->SetLongArrayRegion(env, fields, 0, 7, result);
+                      event.http_status, event.active, event.work, (jlong)views.park, (jlong)views.restore};
+    if (!(*env)->ExceptionCheck(env)) (*env)->SetLongArrayRegion(env, fields, 0, 9, result);
     return url;
 }

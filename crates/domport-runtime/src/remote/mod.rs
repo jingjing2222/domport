@@ -2,6 +2,7 @@
 //! distinct lifetime from both the visible page and the next admitted realm.
 //! The UI never drives parsing and a failed candidate never revokes a page.
 mod page;
+mod restoration;
 use crate::{
     contract::*,
     navigation::{Action, EntryKey, History, Navigation},
@@ -12,6 +13,7 @@ use crate::{
 };
 use domport_core::{dom::Document, text::NativeTextBackend};
 pub use page::Page;
+pub use restoration::CachedViews;
 use std::{
     cell::Cell,
     collections::VecDeque,
@@ -41,6 +43,7 @@ pub struct Observation {
     pub url: String,
     pub active: bool,
     pub work: bool,
+    pub views: CachedViews,
 }
 pub struct Settings {
     pub profile: Profile,
@@ -60,8 +63,10 @@ pub struct Host<'a> {
     pub viewport: Viewport,
     pub text: Option<&'a NativeTextBackend>,
     pub generations: Rc<Cell<Generation>>,
-    pub images: Option<&'a domport_core::layout::ImageBackend>,
     pub scripting: bool,
+    pub images: Option<&'a domport_core::layout::ImageBackend>,
+    pub assets: Option<crate::lifecycle::AssetHandlers>,
+    pub native_scroll: bool,
 }
 // A partial response can replace the initiating document before its
 // body fails. Keep the original network policy, never the old VM or grants.
@@ -104,6 +109,7 @@ struct Committed {
     status: u16,
     url: String,
     complete: bool,
+    eligible: bool,
     dispose: Vec<Box<dyn FnOnce()>>,
 }
 impl Drop for Committed {
@@ -116,10 +122,14 @@ impl Drop for Committed {
     }
 }
 pub(crate) struct Controller {
+    pub(crate) images: Option<domport_core::layout::ImageBackend>,
+    pub(crate) assets: Option<crate::lifecycle::AssetHandlers>,
+    parked: Option<Committed>,
+    restoring: Option<restoration::Resume>,
+    pub(crate) cache_enabled: bool,
     surface: SurfaceId,
     next_request: RequestId,
     generations: Rc<Cell<Generation>>,
-    pub(crate) images: Option<domport_core::layout::ImageBackend>,
     pending: Option<Pending>,
     current: Option<Committed>,
     settings: Option<Settings>,
@@ -132,14 +142,17 @@ fn header<'a>(h: &'a Headers, k: &str) -> Option<&'a str> {
         .find(|(name, _)| name.eq_ignore_ascii_case(k))
         .map(|(_, v)| v.as_str())
 }
-fn displayable(headers: &Headers) -> bool {
-    if header(headers, "content-disposition").is_some_and(|v| {
+pub(crate) fn attachment(headers: &Headers) -> bool {
+    header(headers, "content-disposition").is_some_and(|v| {
         v.split(';')
             .next()
             .unwrap_or("")
             .trim()
             .eq_ignore_ascii_case("attachment")
-    }) {
+    })
+}
+fn displayable(headers: &Headers) -> bool {
+    if attachment(headers) {
         return false;
     }
     let mime = header(headers, "content-type")
@@ -155,10 +168,14 @@ fn displayable(headers: &Headers) -> bool {
 impl Controller {
     pub fn new(surface: SurfaceId) -> Self {
         Self {
+            images: None,
+            assets: None,
+            parked: None,
+            restoring: None,
+            cache_enabled: false,
             surface,
             next_request: 1,
             generations: Rc::new(Cell::new(0)),
-            images: None,
             pending: None,
             current: None,
             settings: None,
@@ -168,7 +185,7 @@ impl Controller {
         }
     }
     pub fn configure(&mut self, settings: Settings) -> PortResult<()> {
-        if self.pending.is_some() {
+        if self.pending.is_some() || self.restoring.is_some() {
             return Err(PortError::Busy);
         }
         if self.current.is_some()
@@ -178,6 +195,12 @@ impl Controller {
                 .is_some_and(|old| old.account != settings.account)
         {
             return Err(PortError::Denied);
+        }
+        // Profiles may have different trust anchors or storage even when
+        // their account labels match. Never move cached pages across them.
+        self.parked = None;
+        if let Some(current) = &mut self.current {
+            current.eligible = false;
         }
         self.settings = Some(settings);
         Ok(())
@@ -209,7 +232,7 @@ impl Controller {
         self.page().ok_or(PortError::Closed)?.vm()
     }
     pub fn generation(&self) -> Generation {
-        self.page().map_or(0, |v| v.identity().generation)
+        self.page().map_or(0, Page::presentation)
     }
     pub fn url(&self) -> Option<String> {
         let doc = self.current.as_ref()?;
@@ -225,6 +248,8 @@ impl Controller {
     }
     pub fn retire(&mut self) {
         self.pending = None;
+        self.restoring = None;
+        self.parked = None;
         self.events.clear();
         self.retry = None;
         if let Some(mut prior) = self.current.take() {
@@ -240,6 +265,7 @@ impl Controller {
             url,
             active: false,
             work: false,
+            views: Default::default(),
         });
     }
     fn history(&self) -> PortResult<History> {
@@ -249,6 +275,30 @@ impl Controller {
             .unwrap_or_else(|| Ok(History::default()))
     }
     pub fn cancel(&mut self, id: RequestId) -> PortResult<()> {
+        if self
+            .restoring
+            .as_ref()
+            .is_some_and(|r| id == 0 || r.request == id)
+        {
+            let discarded = self.restoring.take().unwrap();
+            self.notify(discarded.request, Kind::Cancelled, discarded.url, 0);
+            return Ok(());
+        }
+        // EOF retires the document transfer, but an async script, child,
+        // stylesheet or image can still own a pending load event.
+        if self.pending.is_none()
+            && let Some(current) = self.current.as_mut()
+            && (id == 0 || current.request == id)
+            && !current.complete
+            && !current.page.complete()
+        {
+            current.complete = true;
+            current.eligible = false;
+            current.page.abort_loading()?;
+            let (request, url) = (current.request, current.url.clone());
+            self.notify(request, Kind::Cancelled, url, 0);
+            return Ok(());
+        }
         if id != 0 && self.pending.as_ref().is_none_or(|r| r.id != id) {
             return Err(PortError::Stale);
         }
@@ -256,7 +306,9 @@ impl Controller {
             if old.committed
                 && let Some(current) = &mut self.current
             {
-                current.complete = true
+                current.complete = true;
+                current.eligible = false;
+                current.page.abort_loading()?;
             }
             self.notify(old.id, Kind::Cancelled, old.input.url.to_string(), 0);
         }
@@ -276,6 +328,14 @@ impl Controller {
         }
         self.admit(input, Initiator::Retry(failure.source.clone()))
     }
+    /// A fragment supersedes a queued traversal or a provisional response.
+    /// It must not stop the visible document's committed HTML stream.
+    fn cancel_provisional(&mut self) -> PortResult<()> {
+        if self.restoring.is_some() || self.pending.as_ref().is_some_and(|p| !p.committed) {
+            self.cancel(0)?;
+        }
+        Ok(())
+    }
     fn observe_local_navigation(&mut self) -> PortResult<bool> {
         if !self
             .current
@@ -284,13 +344,7 @@ impl Controller {
         {
             return Ok(false);
         }
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|request| !request.committed)
-        {
-            self.cancel(0)?;
-        }
+        self.cancel_provisional()?;
         let request = self.request_id()?;
         let current = self.current.as_mut().ok_or(PortError::Closed)?;
         let href = current
@@ -342,9 +396,7 @@ impl Controller {
             }
         }
         if local {
-            if self.pending.as_ref().is_some_and(|p| !p.committed) {
-                self.cancel(0)?
-            }
+            self.cancel_provisional()?;
             let current = self.current.as_mut().ok_or(PortError::Closed)?;
             let old = current.url.clone();
             current.client.restore_history(history)?;
@@ -361,6 +413,19 @@ impl Controller {
             )?;
             self.notify(id, Kind::Fragment, input.url.to_string(), 0);
             self.retry = None;
+            return Ok(id);
+        }
+        if self.restoring.is_some() {
+            self.cancel(0)?
+        }
+        if let Action::Traverse(delta) = input.action
+            && self.queue_restore(id, delta, &mut history, &input)?
+        {
+            // A cached traversal is an admitted navigation too. Do not let
+            // older page actions win the race against restore_previous.
+            if !queued && let Some(current) = &self.current {
+                current.client.supersede_queued_navigations();
+            }
             return Ok(id);
         }
         let generation = self.generation_id()?;
@@ -483,8 +548,10 @@ impl Controller {
         let host = Host {
             viewport,
             text,
-            generations: self.generations.clone(),
             images: self.images.as_ref(),
+            assets: self.assets.clone(),
+            native_scroll: false,
+            generations: self.generations.clone(),
             scripting: settings.scripting,
         };
         let page = Page::new(
@@ -495,9 +562,11 @@ impl Controller {
             pending.id,
             host,
         )?;
-        if let Some(mut previous) = self.current.take() {
-            previous.page.hide(self.now)
-        }
+        let park = self.leave_current(matches!(
+            effective.action,
+            Action::Push | Action::Traverse(_)
+        ));
+        let eligible = restoration::eligible(&headers, status, &effective);
         self.current = Some(Committed {
             page,
             headers,
@@ -506,12 +575,14 @@ impl Controller {
             status,
             url: url.clone(),
             complete: false,
+            eligible,
             dispose: vec![],
         });
         pending.input = effective;
         pending.target = committed_target;
         pending.committed = true;
         self.notify(pending.id, Kind::Commit, url, status);
+        self.events.back_mut().unwrap().views.park = park;
         Ok(true)
     }
     fn receive(
@@ -544,7 +615,6 @@ impl Controller {
                 if !req.committed || current.request != req.id {
                     return Err(PortError::Stale);
                 }
-                current.page.vm()?.set_task_clock(self.now)?;
                 let accepted = current.page.receive(&part)?;
                 if let ResponsePart::Bytes(mut data) = part {
                     if accepted > data.len() {
@@ -561,6 +631,24 @@ impl Controller {
             }
             ResponsePart::Failed(_) | ResponsePart::Cancelled => Err(PortError::Io),
         }
+    }
+    fn observe_state_change(&mut self) -> PortResult<bool> {
+        let Some(doc) = &mut self.current else {
+            return Ok(false);
+        };
+        let href = doc
+            .client
+            .history()?
+            .current()
+            .map(|u| u.to_string())
+            .ok_or(PortError::Closed)?;
+        if href == doc.url {
+            return Ok(false);
+        }
+        doc.url = href.clone();
+        let request = doc.request;
+        self.notify(request, Kind::Fragment, href, 0);
+        Ok(true)
     }
     fn dispatch_page_navigation(&mut self) -> PortResult<bool> {
         if self.observe_local_navigation()? {
@@ -584,7 +672,16 @@ impl Controller {
         if self.dispatch_page_navigation()? {
             return Ok(true);
         }
+        // A script can push an entry while the host is handling Start.
+        // Report that same-document change before resolving any traversal.
+        if self.observe_state_change()? {
+            return Ok(true);
+        }
         let mut work = false;
+        if let Some(resume) = self.restoring.take() {
+            self.restore_previous(resume, viewport)?;
+            return Ok(true);
+        }
         if let Some(mut pending) = self.pending.take() {
             match self.receive(&mut pending, viewport, text) {
                 Ok((keep, progress)) => {
@@ -603,7 +700,9 @@ impl Controller {
                     if pending.committed
                         && let Some(c) = &mut self.current
                     {
-                        c.complete = true
+                        c.complete = true;
+                        c.eligible = false;
+                        c.page.abort_loading()?;
                     }
                 }
             }
@@ -612,28 +711,36 @@ impl Controller {
             return Ok(true);
         }
         if let Some(doc) = &mut self.current {
-            doc.page.vm()?.set_task_clock(self.now)?;
+            let before = doc.page.identity();
             work |= doc.page.pump(self.now)?;
+            if doc.page.identity() != before {
+                // document.open retired the old client and parser. Old
+                // navigation bytes can no longer be offered to this owner.
+                self.pending = None;
+                doc.client = doc.page.active_client();
+                doc.complete = false;
+                doc.eligible = false;
+                let request = doc.request;
+                let url = doc.url.clone();
+                let status = doc.status;
+                for dispose in doc.dispose.drain(..).rev() {
+                    let _ = catch_unwind(AssertUnwindSafe(dispose));
+                }
+                self.parked = None;
+                self.notify(request, Kind::Commit, url, status);
+                return Ok(true);
+            }
         }
-        if self.dispatch_page_navigation()? {
+        if self.dispatch_page_navigation()? || self.observe_state_change()? {
             return Ok(true);
         }
-        if let Some(doc) = &mut self.current {
-            let href = doc
-                .client
-                .history()?
-                .current()
-                .map(|u| u.to_string())
-                .ok_or(PortError::Closed)?;
-            if href != doc.url {
-                doc.url = href.clone();
-                let request = doc.request;
-                self.notify(request, Kind::Fragment, href, 0);
-            } else if doc.page.complete() && !doc.complete {
-                doc.complete = true;
-                let (request, url, status) = (doc.request, doc.url.clone(), doc.status);
-                self.notify(request, Kind::Complete, url, status);
-            }
+        if let Some(doc) = &mut self.current
+            && doc.page.complete()
+            && !doc.complete
+        {
+            doc.complete = true;
+            let (request, url, status) = (doc.request, doc.url.clone(), doc.status);
+            self.notify(request, Kind::Complete, url, status);
         }
         Ok(work)
     }
@@ -660,9 +767,13 @@ impl Controller {
             url: String::new(),
             active: false,
             work: false,
+            views: Default::default(),
         });
-        event.active = self.pending.is_some() || self.current.is_some() || !self.events.is_empty();
-        event.work = progress || !self.events.is_empty();
+        event.active = self.pending.is_some()
+            || self.current.is_some()
+            || !self.events.is_empty()
+            || self.restoring.is_some();
+        event.work = progress || !self.events.is_empty() || self.restoring.is_some();
         Ok(event)
     }
 }

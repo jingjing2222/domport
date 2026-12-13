@@ -130,7 +130,7 @@ impl Client {
         Queue(Rc::downgrade(&self.web))
     }
 
-    pub(super) fn document_url(&self) -> PortResult<Url> {
+    pub(crate) fn document_url(&self) -> PortResult<Url> {
         self.policy.require_live()?;
         self.web
             .history
@@ -208,7 +208,25 @@ impl Client {
     }
     fn history_info(&self) -> Value {
         let h = self.web.history.borrow();
-        json!({"length":h.len(),"href":h.current().unwrap_or(&self.source).as_str(),"state":h.state()})
+        let current = h.current().unwrap_or(&self.source);
+        let href = if self.srcdoc_base.is_some() {
+            format!("about:srcdoc{}", &current[url::Position::AfterQuery..])
+        } else {
+            current.to_string()
+        };
+        json!({"length":h.len(),"href":href,"state":h.state(),
+               "inheritedBase":self.srcdoc_base.as_ref().map(Url::as_str)})
+    }
+    // Keep the existing network-backed history key private. Only a local
+    // fragment can change in an about:srcdoc entry; never fetch that key.
+    fn srcdoc_entry(&self, target: &Url) -> Option<Url> {
+        self.srcdoc_base.as_ref()?;
+        if &target[..url::Position::AfterQuery] != "about:srcdoc" {
+            return None;
+        }
+        let mut entry = self.source.clone();
+        entry.set_fragment(target.fragment());
+        Some(entry)
     }
     fn rpc(&self, op: &str, data: &Value) -> PortResult<Value> {
         self.policy.require_live()?;
@@ -223,6 +241,11 @@ impl Client {
             "history" => Ok(self.history_info()),
             "state" => {
                 let target = parsed_url(data)?;
+                let target = if self.srcdoc_base.is_some() {
+                    self.srcdoc_entry(&target).ok_or(PortError::Denied)?
+                } else {
+                    target
+                };
                 let state = data["state"].as_str().map(str::to_owned);
                 self.web.history.borrow_mut().state_change(
                     doc,
@@ -251,6 +274,17 @@ impl Client {
                 Ok(self.history_info())
             }
             "navigate" => {
+                if self.srcdoc_base.is_some()
+                    && data["form"] != true
+                    && let Some(target) = self.srcdoc_entry(&parsed_url(data)?)
+                {
+                    let mut history = self.web.history.borrow_mut();
+                    let replace = data["replace"] == true || history.current() == Some(&target);
+                    history.state_change(doc, target, None, replace)?;
+                    drop(history);
+                    self.navigated_locally();
+                    return Ok(self.history_info());
+                }
                 let mut nav = Navigation::get(arg(data, "url")?)?;
                 if data["replace"] == true {
                     nav.action = Action::Replace
@@ -276,7 +310,7 @@ impl Client {
                     .current()
                     .cloned()
                     .ok_or(PortError::Closed)?;
-                if nav.same_document(&current) {
+                if self.srcdoc_base.is_none() && nav.same_document(&current) {
                     let replace = nav.action == Action::Replace || current == nav.url;
                     self.web
                         .history
@@ -318,7 +352,7 @@ impl Client {
                     speculative: false,
                     blockers: Blockers::default(),
                 };
-                let ok = Exchange::new(self, r, Options::default())?.beacon();
+                let ok = Exchange::new(self, r, Options::default(), None)?.beacon();
                 if ok {
                     self.web.keepalive.set(n)
                 }
@@ -456,6 +490,34 @@ impl Client {
     }
     pub(super) fn forget_web(&self, id: RequestId) {
         self.web.requests.borrow_mut().remove(&id);
+    }
+    pub(crate) fn abort_loading(&self, vm: &Rc<Vm<Document>>) -> PortResult<()> {
+        self.policy.require_live()?;
+        if !self
+            .web
+            .vm
+            .borrow()
+            .upgrade()
+            .is_some_and(|owner| Rc::ptr_eq(vm, &owner))
+        {
+            return Err(PortError::Stale);
+        }
+        let ids = self.web.requests.take();
+        self.cancel_all();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        vm.turn(|ctx| {
+            let hook: Function = ctx
+                .userdata::<Hooks>()
+                .ok_or_else(|| Exception::throw_message(ctx, "Missing network hooks"))?
+                .0
+                .clone();
+            for id in ids {
+                deliver(ctx, hook.clone(), id, ResponsePart::Cancelled)?;
+            }
+            Ok(())
+        })
     }
     pub fn pump_web(&self, vm: &Rc<Vm<Document>>) -> PortResult<bool> {
         if let Err(e) = self.policy.require_live() {

@@ -38,18 +38,36 @@
       return proxy
     }})
   }
+  const requestTransactions=new WeakMap()
   function emit(target,type,data={}){
     const event=Object.assign(new Event(type,{cancelable:type==='error'}),data)
-    target.dispatchEvent(event)
-    const handler=target['on'+type]
-    if(typeof handler==='function')handler.call(target,event)
+    // Only requests have an owner. Handler code can shadow any public
+    // property, so determine ownership before invoking application code.
+    const owner=requestTransactions.get(target)
+    let failed=false
+    try {
+      target.dispatchEvent(event)
+      failed=service.listenerThrew?.(event)
+      const handler=target['on'+type]
+      if(typeof handler==='function')handler.call(target,event)
+    } catch(error) {
+      failed=true
+      service.report(error)
+    }
+    // DOM dispatch already reported listener exceptions. They have the
+    // same rollback semantics as exceptions from handler properties.
+    if(failed&&owner&&!owner._done){
+      owner._aborted=true
+      owner.error=exception('AbortError')
+    }
     return event
   }
   class IDBRequest extends EventTarget {
     constructor(source=null,transaction=null){
-      super();this.source=source;this.transaction=transaction;this.readyState='pending'
+      super();this.source=source;requestTransactions.set(this,transaction);this.readyState='pending'
       this.result=undefined;this.error=null
     }
+    get transaction(){return requestTransactions.get(this)}
     _done(result){this.result=result;this.readyState='done';emit(this,'success')}
     _fail(error){this.error=error;this.readyState='done';return emit(this,'error').defaultPrevented}
   }
@@ -243,7 +261,7 @@
       try{req._done(operation())}
       catch(error){
         if(req.readyState==='pending'){
-          if(!req._fail(error)){this._aborted=true;this.error=error}
+          if(!req._fail(error)&&!this._aborted){this._aborted=true;this.error=error}
         }else{this._aborted=true;this.error=exception('AbortError')}
       }
       later(()=>this._next())
@@ -255,18 +273,19 @@
         try{k('indexed','commit',this.db.name,stringify(this._copy),this._rev)}
         catch(e){this._aborted=true;this.error=e}
       }
-      if(this._open){this.db._upgrade=null;this._open.transaction=null}
-      if(this._aborted){
-        for(const [r] of this._queue)r._fail(exception('AbortError'))
-        this.db._schema=read(this.db.name)
-        emit(this,'abort')
-        this._open?._fail(this.error??exception('AbortError'))
-      }else{
-        this.db._schema=this._copy
-        emit(this,'complete')
-        this._open?._done(this.db)
-      }
-      advance()
+      try {
+        if(this._open){this.db._upgrade=null;requestTransactions.set(this._open,null)}
+        if(this._aborted){
+          for(const [r] of this._queue)r._fail(exception('AbortError'))
+          this.db._schema=read(this.db.name)
+          emit(this,'abort')
+          this._open?._fail(this.error??exception('AbortError'))
+        }else{
+          this.db._schema=this._copy
+          emit(this,'complete')
+          this._open?._done(this.db)
+        }
+      }finally{advance()}
     }
     _request(source,operation,write=false){
       if(!this._active||this._aborted)throw exception('TransactionInactiveError')
@@ -416,22 +435,33 @@
       if(version!==undefined&&(!Number.isSafeInteger(version)||version<=0))throw new TypeError('Invalid version')
       const req=new IDBOpenDBRequest()
       schedule(()=>{
+        let upgrading=false
         try{
           const revision=k('indexed','revision'),schema=read(name),oldVersion=schema.version
           version??=oldVersion||1
-          if(version<oldVersion){req._fail(exception('VersionError'));advance();return}
+          if(version<oldVersion){req._fail(exception('VersionError'));return}
           const db=new IDBDatabase(name,schema)
-          if(version===oldVersion){req._done(db);advance();return}
+          if(version===oldVersion){req._done(db);return}
           schema.version=version
           const tx=new IDBTransaction(db,db.objectStoreNames,'versionchange',req)
-          db._upgrade=tx;tx._rev=revision;tx._copy=schema;req.transaction=tx;req.result=db;req.readyState='done'
-          try{emit(req,'upgradeneeded',{oldVersion,newVersion:version})}catch{tx.abort()}
+          db._upgrade=tx;tx._rev=revision;tx._copy=schema;requestTransactions.set(req,tx);req.result=db;req.readyState='done'
+          emit(req,'upgradeneeded',{oldVersion,newVersion:version})
           later(()=>tx._next())
-        }catch(e){req._fail(e);advance()}
+          upgrading=true
+        }catch(e){req._fail(e)}
+        finally{if(!upgrading)advance()}
       })
       return req
     }
-    deleteDatabase(name){const req=new IDBOpenDBRequest();schedule(()=>{try{k('indexed','set',String(name));req._done()}catch(e){req._fail(e)}advance()});return req}
+    deleteDatabase(name){
+      const req=new IDBOpenDBRequest()
+      schedule(()=>{
+        try{k('indexed','set',String(name));req._done()}
+        catch(e){req._fail(e)}
+        finally{advance()}
+      })
+      return req
+    }
     async databases(){return k('indexed','keys').map(name=>({name,version:read(name).version}))}
     cmp(a,b){return compare(copyKey(a),copyKey(b))}
   }
