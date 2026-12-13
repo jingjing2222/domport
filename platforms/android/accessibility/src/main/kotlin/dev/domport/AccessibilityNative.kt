@@ -62,6 +62,11 @@ internal class AccessibilityPlan private constructor(val surface: Long, val gene
     class Entry(val node: Long, val view: Long, val role: SemanticRole, private val flags: Int,
         private val actions: Int, val frame: Frame, val name: String, val value: String, val hint: String,
         val fragments: List<Frame>) {
+        fun sameTarget(other: Entry?): Boolean = this === other || other != null &&
+            node == other.node && view == other.view && role == other.role && flags == other.flags &&
+            actions == other.actions && frame == other.frame && name == other.name && value == other.value &&
+            hint == other.hint && fragments == other.fragments
+
         fun has(bits: Int) = flags and bits != 0
         fun permits(action: Int) = !has(SemanticState.DISABLED) && actions and action != 0
     }
