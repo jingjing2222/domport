@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { cells, plan, hosts } from './plan.mjs'
 import { checkTrace, comparison, frameStats, nearestRank, timing, verifyCell } from './verify.mjs'
-import { focused, launcherFocused, pss, webChildren } from './android/control.mjs'
+import { focused, launcherFocused, pss, webChildren, readMemory } from './android/control.mjs'
 
 const sha='0'.repeat(40)
 const hardware={sha,platform:'android',physical:true,stage:'w13'}
@@ -80,6 +80,38 @@ test('the WebView PSS collector requires a renderer bound to the exact host',()=
   assert.equal(webChildren(header+own.replace('452:','?:'),app,431),null)
   assert.equal(webChildren(own,app,431),null)
   assert.throws(()=>webChildren(header,'arbitrary',431))
+})
+
+test('PSS snapshots bind both ends of every batch and reject changed renderers',()=>{
+  const app='dev.domport.startup.r0123456789abcdef'
+  const services='ACTIVITY MANAGER SERVICES (dumpsys activity services)\n'
+  const renderer=pid=>'  * ServiceRecord{a u0 '+app+'/org.chromium.content.app.SandboxedProcessService0:0}\n'+
+    '    app=ProcessRecord{abc '+pid+':com.google.android.webview:sandboxed_process0/u0a390i42}\n'+
+    '    * Client AppBindRecord{abc ProcessRecord{abc 431:'+app+'/u0a390}}\n'
+  const samples=(...reports)=>script=>{
+    const commands=script.split('\n')
+    assert.equal(commands[0],commands.at(-1))
+    assert(commands[0].includes('pidof '+app))
+    assert(commands[0].includes('= "431"'))
+    const [ids,children]=reports.shift()
+    assert.deepEqual(commands.filter(c=>c.startsWith('dumpsys meminfo ')),
+      ids.map(id=>'dumpsys meminfo --local '+id+' || exit 12'))
+    assert.equal(commands.at(-2),'dumpsys activity services '+app+' || exit 13')
+    const separator=commands.find(c=>c.startsWith('echo ')).slice(5)
+    return ids.map(id=>'TOTAL PSS: '+id+'\n'+separator+'\n').join('')+services+children.map(renderer).join('')
+  }
+  const read=(shell,host='webview',key='settled',primed=false)=>readMemory(shell,app,431,host,key,primed)
+  const single=[[431],[]], group=[[431],[454,452,452]], stable=[[452,454],[452,454]]
+  assert.deepEqual(read(samples(single),'native'),{self:431*1024,children:[],complete:true})
+  assert.deepEqual(read(samples(group,stable)),{self:431*1024,children:[452*1024,454*1024],complete:true})
+  assert(!read(samples(group,[[452,454],[452,455]])).complete)
+  assert(!read(samples(group,stable),'domport').complete)
+  assert(!read(samples(single)).complete)
+  assert(!read(samples(group,stable),'webview','idle').complete)
+  assert(read(samples(group,stable),'webview','idle',true).complete)
+  assert.throws(()=>read(()=>services))
+  assert.throws(()=>readMemory(()=>assert.fail(),app+'; echo',431,'native','idle',false),/match/)
+  assert.throws(()=>readMemory(()=>assert.fail(),app,'431; echo','native','idle',false),/SafeInteger/)
 })
 
 test('only the exact benchmark activity on display zero may receive an input',()=>{

@@ -64,6 +64,42 @@ export function launcherFocused(list,home) {
   return current===pkg+'/'+full || full.startsWith(pkg+'.')&&current===pkg+'/'+full.slice(pkg.length)
 }
 
+// One shell round trip for the host and a second only for its renderers.
+// Keep both process-ownership checks inside each batch. Acquiring a new
+// transport for each command can exceed the 500 ms collection window.
+export function readMemory(shell,appId,pid,host,key,primed) {
+  assert.match(appId,/^dev\.domport\.startup\.r[a-f0-9]{16,64}$/)
+  assert(Number.isSafeInteger(pid)&&pid>0)
+  const marker='__DOMPORT_MEMORY_BOUNDARY__'
+  const owner='[ "$(pidof '+appId+')" = "'+pid+'" ] || exit 11'
+  const snapshot=ids=>{
+    const script=[owner]
+    for (const id of ids) {
+      assert(Number.isSafeInteger(id)&&id>0)
+      script.push('dumpsys meminfo --local '+id+' || exit 12','echo '+marker)
+    }
+    script.push('dumpsys activity services '+appId+' || exit 13',owner)
+    const parts=shell(script.join('\n')).split(marker)
+    if(parts.length!==ids.length+1)throw new Unavailable('Incomplete Android PSS snapshot')
+    const services=parts.pop()
+    return {values:parts.map(pss),ids:webChildren(services,appId,pid)}
+  }
+  const {values:[self],ids}=snapshot([pid])
+  const children=[]
+  let complete=self!==null&&ids!==null
+  if(host==='webview'&&key==='settled'&&!ids?.length ||
+    (host!=='webview'||key==='idle'&&!primed)&&ids?.length)complete=false
+  if (ids?.length) {
+    const current=snapshot(ids)
+    if(!current.ids||current.ids.length!==ids.length||current.ids.some((id,i)=>id!==ids[i]))complete=false
+    for(const value of current.values) {
+      if(value===null)complete=false
+      else children.push(value)
+    }
+  }
+  return {self,children,complete}
+}
+
 function bridge(serial,appId) {
   const adb=(...args)=>{
     const result=spawnSync('adb',['-s',serial,...args],{encoding:'utf8',timeout:60000,maxBuffer:12<<20})
@@ -83,28 +119,7 @@ function bridge(serial,appId) {
       assert.equal(command('pm','clear',appId),'Success','Could not reset private trial data')
     },
     memory(pid,host,key,primed) {
-      own(pid)
-      const measure=id=>pss(command('dumpsys','meminfo','--local',String(id)))
-      const self=measure(pid)
-      const children=[]
-      // Android registers isolated renderer services under the embedding
-      // package. A provider-only filter misses these child processes.
-      // Keep the dump and process IDs in memory only.
-      let complete=self!==null
-      const ids=webChildren(command('dumpsys','activity','services',appId),appId,pid)
-      if(!ids||host==='webview'&&key==='settled'&&!ids.length||
-        (host!=='webview'||key==='idle'&& !primed)&&ids?.length)complete=false
-      if(ids)for(const id of ids) {
-        const value=measure(id)
-        if(value===null)complete=false
-        else children.push(value)
-      }
-      if(ids?.length){
-        const current=webChildren(command('dumpsys','activity','services',appId),appId,pid)
-        if(!current||current.length!==ids.length||current.some((id,i)=>id!==ids[i]))complete=false
-      }
-      own(pid)
-      return {self,children,complete}
+      return readMemory(script=>adb('shell','-T',script),appId,pid,host,key,primed)
     },
     tap(pid,x,y) {
       own(pid)
