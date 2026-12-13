@@ -123,7 +123,8 @@ private class ImeProbe(val activity: Activity, val host: DomportView, val status
         .put("ns", System.nanoTime().toString())
 
     private val operations = listOf("initial", "initial jamo", "vowel", "final", "resyllabify", "commit",
-        "middle", "delete", "paste", "end", "rapid")
+        "middle", "delete", "paste", "end", "rapid",
+        "emoji prefix", "compound final", "split final", "compound commit", "replace vowel", "flag paste")
 
     private fun run(field: EditText, step: Int, retries: Int = 100) {
         if (stopped || failure.isNotEmpty()) return
@@ -157,7 +158,17 @@ private class ImeProbe(val activity: Activity, val host: DomportView, val status
             }
             8 -> input.setSelection(2, 2)
             9 -> input.commitText("a", 1) && input.commitText("b", 1)
-            10 -> {
+            // 👩🏽‍💻 is a single cluster occupying seven UTF-16 positions.
+            10 -> input.commitText("👩🏽‍💻", 1)
+            11 -> input.setComposingText("닭", 1)
+            12 -> input.setComposingText("달가", 1)
+            13 -> input.finishComposingText()
+            14 -> input.setSelection(12, 13)
+            15 -> {
+                val data = ClipData.newPlainText("Replacement", "🇰🇷")
+                field.performReceiveContent(ContentInfo.Builder(data, ContentInfo.SOURCE_CLIPBOARD).build()) == null
+            }
+            16 -> {
                 if (plain) {
                     reference.clearFocus()
                     (reference.parent as ViewGroup).removeView(reference)
@@ -167,7 +178,7 @@ private class ImeProbe(val activity: Activity, val host: DomportView, val status
                 input.commitText("!", 1)
             }
             else -> {
-                if (editable.toString() != "한가ab") fail("cancelable beforeinput") else setPhase("Next")
+                if (editable.toString() != "한가ab👩🏽‍💻달🇰🇷") fail("cancelable beforeinput") else setPhase("Next")
                 return
             }
         }
