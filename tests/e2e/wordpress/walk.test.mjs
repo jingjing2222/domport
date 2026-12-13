@@ -39,12 +39,27 @@ const sized = {attached:true,visible:true,x:42,y:528,w:996,h:68}
 test('session actions need one fresh tap on the same rendered control before a visible answer', () => {
   const base = {eventCount:1,page:{generation:4,revision:12,surface:8}}
   const events = [{type:'tap',id:21,generation:4},{type:'tap',id:21,generation:4}]
-  const frame = {eventCount:2,label:'visitor-rest',page:{generation:4,revision:13,surface:8,nodes:{
+  const origin = {surface:8,generation:4,realm:4,request:12,revision:12,node:22,control:21,empty:true,eventCount:1}
+  const frame = {eventCount:2,label:'visitor-rest',origin,page:{generation:4,realmGeneration:4,request:12,revision:13,surface:8,nodes:{
     '#rest':{id:21,native:sized},
-    '#rest-result':{text:'Sign in required',native:sized},
+    '#rest-result':{id:22,text:'Sign in required',native:sized},
     '#reader':{text:'Visitor'}
   }}}
   verifyResponse(base,frame,events)
+  for (const wrong of [undefined, ...[{surface:9},{generation:5},{realm:7},{request:19},{revision:13},
+      {revision:11},{node:23},{control:32},{empty:false},{eventCount:0},{eventCount:2},
+      {revision:12.5},{eventCount:1.5}].map(p=>({...origin,...p}))]) {
+    assert.throws(()=>verifyResponse(base,{...frame,origin:wrong},events),assert.AssertionError)
+  }
+  const late = {...frame,eventCount:3,origin:{...origin,eventCount:2}}
+  const paint = {type:'present',generation:4}
+  verifyResponse(base,late,[events[0],paint,events[1]])
+  const partial = {...late,origin:{...origin,eventCount:1.5}}
+  assert.throws(()=>verifyResponse(base,partial,[events[0],paint,events[1]]),assert.AssertionError)
+  const aliased = structuredClone(frame)
+  aliased.page.nodes['#rest-result'].id=aliased.origin.node=21
+  assert.throws(()=>verifyResponse(base,aliased,events),assert.AssertionError)
+  assert.throws(()=>verifyResponse(base,late,[events[0],events[1],paint]),/Action predates/)
   const change = structuredClone(frame)
   change.label='expired-rest'
   change.page.nodes['#reader'].text='Subscriber'
@@ -79,10 +94,12 @@ test('AJAX cannot reuse a successful REST result or a stale role',()=>{
   const events = [{type:'activate',id:25,generation:6}]
   const nodes = {
     '#ajax':{id:25,native:sized},
-    '#rest-result':{text:'Sign in required',native:sized},
+    '#rest-result':{id:26,text:'Sign in required',native:sized},
     '#reader':{text:'Visitor'}
   }
-  const frame = {eventCount:1,label:'after-expiry-ajax',page:{generation:6,revision:8,surface:8,nodes}}
+  const origin = {surface:8,generation:6,realm:6,request:14,revision:7,node:26,control:25,empty:true,eventCount:0}
+  const frame = {eventCount:1,label:'after-expiry-ajax',origin,
+    page:{generation:6,realmGeneration:6,request:14,revision:8,surface:8,nodes}}
   assert.throws(()=>verifyResponse(base,frame,events))
   nodes['#ajax-result']={...nodes['#rest-result']}
   verifyResponse(base,frame,events)
@@ -362,7 +379,7 @@ function edgeScenario(t,change=()=>{}) {
   let now=0
   t.mock.method(performance,'now',()=>now)
   const events=[{type:'present',generation:4}],frames=[],ops=[]
-  const result=(id,visible)=>({id,text:'Sign in required',native:{...sized,visible}})
+  const result=(id,visible)=>({id,text:events.some(e=>e.id===id-1)?'Sign in required':'',native:{...sized,visible}})
   const control=(id,cy)=>({id,native:{...sized,cy,cx:100}})
   const device={
     platform:'android',kind:'native',start:async()=>({kind:'native'}),
@@ -381,7 +398,7 @@ function edgeScenario(t,change=()=>{}) {
       assert.equal(op,'inspect')
       now+=5000
       const shown=ops.some(row=>row[0]==='reveal')
-      const page={surface:8,generation:4,revision:events.length,complete:true,address:{path:'/'},
+      const page={surface:8,generation:4,realmGeneration:4,request:20,revision:events.length,complete:true,address:{path:'/'},
         policy:{realm:'Web',installed:false,grants:0,dispatched:0},webViews:0,viewCount:5,
         nodes:{'#rest':control(21,545),'#rest-result':result(22,true),
           '#ajax':control(25,563),'#ajax-result':result(26,shown),'#reader':{text:'Visitor'}}}
@@ -401,8 +418,48 @@ test('a clipped answer is revealed once and recorded only after a fresh visible 
   await run()
   assert.deepEqual(ops,[['tap',21],['tap',25],['reveal',4,26]])
   assert.deepEqual(frames.map(f=>f.label),['visitor-rest','visitor-ajax'])
+  assert.deepEqual(frames[1].origin,{surface:8,generation:4,realm:4,request:20,revision:2,node:26,
+    control:25,empty:true,eventCount:2})
   verifyResponse(frames[0],frames[1],events)
 })
+
+test('a permission button cannot serve as its own output even if it has matching text',async t=>{
+  const scenario=edgeScenario(t,page=>{
+    if (page.revision>2) page.nodes['#ajax-result'].id=page.nodes['#ajax'].id
+  })
+  await assert.rejects(scenario.run(),/Control and response share an identity/)
+  assert.deepEqual(scenario.ops,[['tap',21],['tap',25]])
+  assert.equal(scenario.frames.length,1)
+})
+
+test('a prefilled permission output is rejected before sending another action',async t=>{
+  const scenario=edgeScenario(t,page=>{
+    if (page.revision===2) page.nodes['#ajax-result'].text='Sign in required'
+  })
+  await assert.rejects(scenario.run(),/Session output already populated before visitor-ajax/)
+  assert.deepEqual(scenario.ops,[['tap',21]])
+  assert.equal(scenario.frames.length,1)
+})
+
+for (const [what,change] of [
+  ['a replaced output',p=>{p.nodes['#ajax-result'].id=27}],
+  ['a stale native revision',p=>{p.revision=2}],
+  ['a different surface',p=>{p.surface=9}],
+  ['a replaced realm',p=>{p.realmGeneration++}],
+  ['a different document request',p=>{p.request++}]
+]) {
+  test('a permission result rejects '+what+' between the tap and the first answer',async t=>{
+    const scenario=edgeScenario(t,page=>{
+      if (page.revision>2) {
+        page.nodes['#ajax-result'].native.visible=true
+        change(page)
+      }
+    })
+    await assert.rejects(scenario.run(),/Timed out on visitor-ajax/)
+    assert.deepEqual(scenario.ops,[['tap',21],['tap',25]])
+    assert.equal(scenario.frames.length,1)
+  })
+}
 
 test('a reveal cannot replace the tapped control, response or original deadline',async t=>{
   const scenario=edgeScenario(t,(page,shown,expire)=>{
