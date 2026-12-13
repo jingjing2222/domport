@@ -234,14 +234,20 @@
     if (kind !== 'checkbox' && kind !== 'radio') return sendClick()
     const previous = target.checked
     const mixed = target.indeterminate
-    const changed = []
+    let choice = null
     if (kind === 'radio' && target.name && !previous) {
       const form = target.form
-      for (const other of document.querySelectorAll('input')) {
+      const root = target.getRootNode()
+      const inputs = root.querySelectorAll('input')
+      // querySelectorAll excludes its root. A script can put controls under
+      // a detached input, including the previously checked group member.
+      const group = root.localName === 'input' ? [root, ...inputs] : inputs
+      for (const other of group) {
         if (other !== target && other.type.toLowerCase() === 'radio' && other.name === target.name &&
             other.checked && other.form === form) {
           // The setter clears the group. Keep its previous choice for rollback.
-          changed.push(other)
+          choice = other
+          break
         }
       }
     }
@@ -251,7 +257,13 @@
     if (!allowed) {
       target.checked = previous
       if (kind === 'checkbox') target.indeterminate = mixed
-      for (const old of changed) old.checked = true
+      // A click handler may have moved, renamed, or reassociated a peer.
+      // Only restore it if it still belongs to this radio button group.
+      if (choice && target.name && choice.name === target.name &&
+          target.type.toLowerCase() === 'radio' && choice.type.toLowerCase() === 'radio' &&
+          choice.getRootNode() === target.getRootNode() && choice.form === target.form) {
+        choice.checked = true
+      }
     } else if (target.checked !== previous && target.isConnected) {
       emit(target, new Event('input', { bubbles: true, composed: true }), time)
       emit(target, new Event('change', { bubbles: true }), time)

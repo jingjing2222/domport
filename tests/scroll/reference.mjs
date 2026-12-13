@@ -8,6 +8,7 @@ const source = asset('boundaries.js')
 const expected = asset('boundaries.txt').toString().trim()
 const offsetSource = asset('offsets.js')
 const radioSource = asset('radios.js')
+const detachedSource = asset('detached.js')
 const disabledSource = asset('disabled.js')
 const results = []
 for (const engine of [chromium, webkit]) {
@@ -41,6 +42,16 @@ for (const engine of [chromium, webkit]) {
     ], engine.name())
     await page.goto('about:blank')
     await page.setContent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><body></body>')
+    await page.addScriptTag({ content: detachedSource.toString() })
+    const detached = await page.evaluate(() =>
+      ['section', 'fragment', 'input'].map(root => detachedRollback(root)))
+    assert.deepEqual(detached, Array(3).fill('true,false,true|false,true,true|true,false,true'), engine.name())
+    // Engines differ when a listener takes the old peer out of the group.
+    // Record those cases separately. The VM asserts HTML's cancellation rules.
+    const regrouped = await page.evaluate(() => Object.fromEntries(
+      ['name', 'tree', 'target', 'form', 'type'].map(edit => [edit, detachedRollback('section', edit)])))
+    await page.goto('about:blank')
+    await page.setContent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><body></body>')
     await page.addScriptTag({ content: disabledSource.toString() })
     const states = await page.evaluate(() => {
       const values = []
@@ -67,7 +78,7 @@ for (const engine of [chromium, webkit]) {
       [false, 'true/true/true/'],
       [true, 'false/false/false/click:false:false|input:false:true|change:false:true']
     ], engine.name())
-    results.push({ engine: engine.name(), version: browser.version(), trace, offsets, selections, states })
+    results.push({ engine: engine.name(), version: browser.version(), trace, offsets, selections, detached, regrouped, states })
   } finally {
     await browser.close()
   }
@@ -75,4 +86,5 @@ for (const engine of [chromium, webkit]) {
 console.log(JSON.stringify({ source: createHash('sha256').update(source).digest('hex'),
   offsets: createHash('sha256').update(offsetSource).digest('hex'),
   radios: createHash('sha256').update(radioSource).digest('hex'),
+  detached: createHash('sha256').update(detachedSource).digest('hex'),
   disabled: createHash('sha256').update(disabledSource).digest('hex'), results }))
