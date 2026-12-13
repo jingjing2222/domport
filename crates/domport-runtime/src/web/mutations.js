@@ -118,9 +118,10 @@
     // Unchanged edges can be read directly. Seed the others from the first
     // edit to each edge, then replay the journal in chronological order.
     const parents = new Map()
+    const retained = batch?.retained ?? []
     for (const raw of changes) {
       if (raw.type !== 'childList') continue
-      dom.relink(raw.removed)
+      dom.relink(raw.removed, retained)
       dom.relink(raw.added)
       for (const handle of raw.removed) if (!parents.has(handle)) parents.set(handle, raw.target)
       for (const handle of raw.added) if (!parents.has(handle)) parents.set(handle, 0)
@@ -140,18 +141,22 @@
         for (const handle of raw.added) parents.set(handle, raw.target)
       }
     }
+    // Matching records and transient observers now own their references.
+    // A replacement assembles one record across several native calls.
+    if (!batch) retained.length = 0
     port.retireChanges?.()
   }
   dom.collect = collect
   dom.replace = (target, action) => {
     if (!registered.size) return action()
     const parent = batch
-    batch = { type: 'childList', target: id(target), added: [], removed: [] }
+    batch = { type: 'childList', target: id(target), added: [], removed: [], retained: parent?.retained ?? [] }
     try { return action() }
     finally {
       const replacement = batch
       batch = parent
       if (replacement.active) dispatch(replacement)
+      if (!parent) replacement.retained.length = 0
     }
   }
   // Schedule immediately, at the mutation's place among Promise reaction jobs.
