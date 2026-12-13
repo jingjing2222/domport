@@ -118,9 +118,15 @@ final class RuntimePlaygroundController: UIViewController {
         button.accessibilityIdentifier = "lifecycle.advance"
         button.accessibilityTraits = .button
         button.accessibilityLabel = title
+        var viewports = 0
+        var ancestor = button.superview
+        while let parent = ancestor, parent !== host {
+            if parent is UIScrollView { viewports += 1 }
+            ancestor = parent.superview
+        }
         let record: [String: Any] = ["phase": title, "generation": host.generation, "revision": host.revision,
             "width": button.bounds.width, "height": button.bounds.height, "images": images.count,
-            "completeRequest": completed[host.generation] ?? 0,
+            "viewports": viewports, "completeRequest": completed[host.generation] ?? 0,
             "presentationRevision": frame.revision, "presentationNs": String(frame.monotonicNs),
             "font": line?.font.fontName ?? "", "created": host.creationCount]
         observations.append(record)
