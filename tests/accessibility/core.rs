@@ -166,6 +166,18 @@ fn explicit_labels_descriptions_dynamic_checks_and_secure_redaction() -> PortRes
     assert_eq!(tree.entries[0].flags & state::REQUIRED, state::REQUIRED);
     assert_eq!(tree.entries[1].value, "");
     assert_eq!(tree.entries[1].flags & state::SECURE, state::SECURE);
+    // A role update must never make a password observable, even if
+    // the page supplies a second representation of it for accessibility.
+    doc.set_attribute(secure, "role", Some("textbox"))?;
+    doc.set_attribute(secure, "aria-label", Some("New passcode"))?;
+    doc.set_attribute(secure, "aria-valuetext", Some("private-token"))?;
+    flush(&mut doc)?;
+    let updated = tree.snapshot(&mut doc, &mut editors, Ok)?.unwrap();
+    assert!(!updated.windows(13).any(|word| word == b"private-token"));
+    assert_eq!(tree.entries[1].node, secure);
+    assert_eq!(tree.entries[1].name, "New passcode");
+    assert_eq!(tree.entries[1].value, "");
+    assert_eq!(tree.entries[1].flags & state::SECURE, state::SECURE);
     let old = request(&doc, &tree, check);
     doc.set_control_checked(check, true)?;
     editors.write(&doc, field, "Reader")?;
