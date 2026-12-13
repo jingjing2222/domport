@@ -13,13 +13,15 @@ pub enum Dispatch {
     Cancelled(RequestId),
 }
 impl Resources {
-    fn check_client(&self, client: &Client) -> PortResult<()> {
-        if let Some(expected) = &self.client {
-            let owner = expected.upgrade().ok_or(PortError::Stale)?;
-            if !std::ptr::eq(owner.as_ref(), client) {
-                return Err(PortError::Denied);
-            }
+    // A policy can belong to more than one client, each starting at ID 1.
+    // Check the policy before binding, then the immutable queue identity,
+    // including when draining cancellation commands after revocation.
+    pub(super) fn bind_client(&mut self, client: &Client) -> PortResult<()> {
+        if let Some(expected) = &self.connection {
+            return expected.check(client);
         }
+        client.check_policy(self.policy())?;
+        self.connection = Some(client.queue());
         Ok(())
     }
 
@@ -28,7 +30,7 @@ impl Resources {
         client: &Client,
         mut observe: impl FnMut(Dispatch),
     ) -> PortResult<bool> {
-        self.check_client(client)?;
+        self.bind_client(client)?;
         let mut progress = false;
         for _ in 0..64 {
             let Some(cmd) = self.next_command() else {
@@ -44,7 +46,7 @@ impl Resources {
                     let url = resource.request.url.clone();
                     let destination = resource.destination.clone();
                     let speculative = resource.speculative;
-                    let id = client.start_with(
+                    let started = client.start_resource(
                         *resource,
                         NetworkOptions {
                             nonce: options.nonce,
@@ -55,14 +57,16 @@ impl Resources {
                             ..Default::default()
                         },
                     );
-                    if let Ok(id) = id {
+                    let id = started.map(|(id, variant)| {
+                        self.fetches.bind_variant(job, variant);
                         observe(Dispatch::Started {
                             id,
                             url,
                             destination,
                             speculative,
-                        })
-                    }
+                        });
+                        id
+                    });
                     self.started(job, id)?;
                 }
                 Command::Cancel(id) => {
@@ -79,16 +83,13 @@ impl Resources {
         mut observe: impl FnMut(RequestId, &ResponsePart),
     ) -> PortResult<bool> {
         self.check()?;
-        self.check_client(client)?;
+        self.bind_client(client)?;
         let mut progress = false;
         for _ in 0..64 {
-            let Some(delivery) = client.poll_resource()? else {
+            let Some(delivery) = client.poll_resource(|id| self.fetches.accepts(id))? else {
                 break;
             };
             progress = true;
-            if !self.fetches.accepts(delivery.id) {
-                continue;
-            }
             observe(delivery.id, &delivery.part);
             self.fetches
                 .deliver(self.document(), delivery.id, delivery.part, delivery.frame)?;
