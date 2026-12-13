@@ -22,9 +22,10 @@ function order(events, names) {
 export function check(events) {
   order(events,['loading','config','classic:123px:false:classic.js','classic-microtask','error:missing',
     'recovered','write-start','written','write-end','dynamic-inline:sync','after-dynamic-inline',
-    'interactive','A:interactive','A-microtask','module:true','B','resumed','DCL','complete','load'])
+    'interactive','A:interactive','A-microtask','inline-module','module:true','B','resumed','DCL','complete','load'])
   order(events,['insert:first.js:false','insert:last.js:false','insert:natural.js:true','dynamic-A','dynamic-B','load'])
-  order(events,['insert:natural.js:true','natural','load'])
+  order(events,['insert:natural.js:true','natural','detached:present:false:true','load'])
+  order(events,['module:true','external-load','load'])
   assert(!events.some(name => name.startsWith('forbidden')))
 }
 
