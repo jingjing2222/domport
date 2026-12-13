@@ -450,7 +450,7 @@ fn embedded_native_contacts_use_the_child_viewport_and_stop_at_its_boundary() ->
         height: 2.,
         buttons: 1,
     };
-    f.page.pointer(event(Phase::Down, 0))?;
+    assert_eq!(f.page.pointer(event(Phase::Down, 0)), Ok(true));
     assert_eq!(f.page.pointer(event(Phase::Down, 1)), Err(PortError::Stale));
     f.page.pointer(event(Phase::Move, 2))?;
     f.page.pointer(event(Phase::Up, 3))?;
@@ -470,7 +470,7 @@ fn embedded_native_contacts_use_the_child_viewport_and_stop_at_its_boundary() ->
     f.page.pointer(event(Phase::Down, 4))?;
     let mut cancel = event(Phase::Cancel, 5);
     cancel.hit.view_id = 0;
-    f.page.pointer(cancel)?;
+    assert_eq!(f.page.pointer(cancel), Ok(true));
     assert_eq!(child.eval::<String>("seen.at(-1)")?, "pointercancel:9:7");
     f.page.pointer(event(Phase::Down, 6))?;
     f.page
@@ -483,7 +483,7 @@ fn embedded_native_contacts_use_the_child_viewport_and_stop_at_its_boundary() ->
     let mut down = event(Phase::Down, 9);
     down.hit.view_id = view(&batch, "outside");
     down.hit.revision = next.revision;
-    f.page.pointer(down)?;
+    assert_eq!(f.page.pointer(down), Ok(true));
     assert_eq!(f.page.vm()?.eval::<i32>("outer.length")?, 1);
     Ok(())
 }
@@ -527,16 +527,16 @@ fn nested_pointer_capture_projects_each_frame_before_delivering_the_event() -> P
     };
     contact.hit.x = 28.;
     contact.hit.y = 22.;
-    f.page.pointer(contact)?;
+    assert_eq!(f.page.pointer(contact), Ok(true));
     contact.hit.view_id = view(&batch, "parent");
     contact.hit.x = 36.;
     contact.hit.y = 30.;
     contact.hit.monotonic_ns += 1;
     contact.phase = Phase::Move;
-    f.page.pointer(contact)?;
+    assert_eq!(f.page.pointer(contact), Ok(true));
     contact.hit.monotonic_ns += 1;
     contact.phase = Phase::Up;
-    f.page.pointer(contact)?;
+    assert_eq!(f.page.pointer(contact), Ok(true));
     assert_eq!(
         nested.eval::<Vec<String>>("trace.slice()")?,
         ["pointerdown/10/6", "pointermove/14/10", "pointerup/14/10"]
@@ -1598,11 +1598,13 @@ fn child_navigation_replaces_only_its_realm_and_preserves_the_iframe_source() ->
             .is_none(),
         "a navigation issued by the child must not remain queued"
     );
+    assert_eq!(f.page.graph.borrow().pending().load, 1);
+    assert!(!f.page.cacheable());
     server.until(|s| {
         f.drain()?;
+        assert!(!s.requested("/wrong"));
         Ok::<_, PortError>(s.requested("/b"))
     })?;
-    assert!(!server.requested("/wrong"));
     assert_eq!(
         old.eval::<String>("document.querySelector('button').textContent")?,
         "A"
@@ -1622,6 +1624,7 @@ fn child_navigation_replaces_only_its_realm_and_preserves_the_iframe_source() ->
     assert_ne!(old_id, child.identity());
     assert_eq!(old.execute("1"), Err(PortError::Closed));
     assert_eq!(child.eval::<String>("location.href")?, server.url("/b"));
+    assert_eq!(child.eval::<i32>("history.length")?, 2);
     assert_eq!(top.eval::<String>("location.href")?, owner);
     assert_eq!(top.eval::<String>("frame.getAttribute('src')")?, "/a");
     assert!(Rc::ptr_eq(&top, &f.page.vm()?));
