@@ -33,3 +33,32 @@ export function gestureTiming(motion, density) {
   return { durationMs: last.eventMs - first.eventMs, arrivalMs: last.receivedMs - first.receivedMs,
     maxInputGapMs, maxArrivalGapMs, maxDelayMs, samples, deliveries: motion.length, distance }
 }
+
+// The independent sender must account for the actual DOWN and UP received
+// by the test window. Intermediate Android events may be coalesced or resampled.
+export function verifyInjection(sent, motion, { from, to, requestedMs }) {
+  assert(Array.isArray(sent) && sent.length >= 4, 'Missing injected moves')
+  const down = motion[0], up = motion.at(-1)
+  assert.equal(sent[0][1], down.eventMs, 'Wrong injected down')
+  assert.equal(sent.at(-1)[1], up.eventMs, 'Wrong injected up')
+  assert.equal(down.y, from)
+  assert.equal(up.y, to)
+  const start = sent[1][1]
+  assert.equal(sent[0][2], from)
+  assert.equal(sent[1][2], from, 'Contact moved before the timed swipe')
+  let previous = down.eventMs, maxGapMs = 0
+  for (const [i, [action, time, y]] of sent.entries()) {
+    const last = i === sent.length - 1
+    assert.equal(action, i === 0 ? 0 : last ? 1 : 2)
+    assert(Number.isSafeInteger(time) && (i === 0 || time > previous))
+    const elapsed = Math.max(time - start, 0)
+    assert(last ? elapsed >= requestedMs : elapsed < requestedMs)
+    const expected = from + (to - from) * Math.min(elapsed / requestedMs, 1)
+    assert(Number.isFinite(y) && Math.abs(y - expected) < 0.01, 'Changed swipe trajectory')
+    if (i > 1) maxGapMs = Math.max(maxGapMs, time - previous)
+    previous = time
+  }
+  // A longer gap can be interpreted as a stop by Android's VelocityTracker.
+  assert(maxGapMs <= 40, 'Interrupted swipe at input source')
+  return { injected: sent.length, maxGapMs, contactMs: start - down.eventMs, movementMs: up.eventMs - start }
+}
