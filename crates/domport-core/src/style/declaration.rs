@@ -347,6 +347,7 @@ pub(super) fn valid(name: &str, value: &str) -> bool {
             lower.as_str(),
             "static" | "fixed" | "relative" | "absolute" | "sticky" | "-webkit-sticky"
         ),
+        "touch-action" => crate::pointer::parse_touch_action(&lower).is_some(),
         "box-sizing" => matches!(lower.as_str(), "content-box" | "border-box"),
         "overscroll-behavior" | "overscroll-behavior-x" | "overscroll-behavior-y" => {
             let limit = if name == "overscroll-behavior" { 2 } else { 1 };
