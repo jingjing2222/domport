@@ -501,6 +501,8 @@ pub(super) fn compute<'a>(
                 | "box-sizing"
                 | "overflow-x"
                 | "overflow-y"
+                | "overscroll-behavior-x"
+                | "overscroll-behavior-y"
                 | "visibility"
                 | "flex-direction"
                 | "flex-wrap"

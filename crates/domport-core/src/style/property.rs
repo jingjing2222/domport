@@ -85,12 +85,36 @@ pub(super) fn initial(name: &str) -> &'static str {
         "flex-direction" => "row",
         "flex-wrap" => "nowrap",
         "overflow" | "overflow-x" | "overflow-y" | "visibility" => "visible",
-        "width" | "height" | "min-width" | "min-height" | "inline-size" | "block-size"
-        | "min-inline-size" | "min-block-size" | "flex-basis" | "top" | "right" | "bottom"
-        | "left" | "z-index" | "cursor" | "pointer-events" | "align-self" | "justify-self"
-        | "aspect-ratio" | "grid-template" | "grid-auto-columns" | "grid-auto-rows"
-        | "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end"
-        | "user-select" | "touch-action" => "auto",
+        "width"
+        | "height"
+        | "min-width"
+        | "min-height"
+        | "inline-size"
+        | "block-size"
+        | "min-inline-size"
+        | "min-block-size"
+        | "flex-basis"
+        | "top"
+        | "right"
+        | "bottom"
+        | "left"
+        | "z-index"
+        | "cursor"
+        | "pointer-events"
+        | "align-self"
+        | "justify-self"
+        | "aspect-ratio"
+        | "grid-template"
+        | "grid-auto-columns"
+        | "grid-auto-rows"
+        | "grid-row-start"
+        | "grid-row-end"
+        | "grid-column-start"
+        | "grid-column-end"
+        | "user-select"
+        | "touch-action"
+        | "overscroll-behavior-x"
+        | "overscroll-behavior-y" => "auto",
         "max-width"
         | "max-height"
         | "max-inline-size"
@@ -352,13 +376,19 @@ pub(super) fn expand(name: &str, value: &str, mut emit: impl FnMut(&str, &str)) 
             emit("background-color", background_color);
             emit("background-image", image);
         }
-        "gap" | "overflow" | "place-items" | "place-content" | "place-self" => {
+        "gap"
+        | "overflow"
+        | "overscroll-behavior"
+        | "place-items"
+        | "place-content"
+        | "place-self" => {
             let parts = parts();
             let Some(first) = parts.first() else { return };
             let second = parts.get(1).unwrap_or(first);
             let (x, y) = match name {
                 "gap" => ("row-gap", "column-gap"),
                 "overflow" => ("overflow-x", "overflow-y"),
+                "overscroll-behavior" => ("overscroll-behavior-x", "overscroll-behavior-y"),
                 "place-content" => ("align-content", "justify-content"),
                 "place-self" => ("align-self", "justify-self"),
                 _ => ("align-items", "justify-items"),
