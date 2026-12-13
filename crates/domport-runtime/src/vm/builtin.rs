@@ -87,8 +87,8 @@ mod tests {
 
     #[test]
     fn distinct_installers_survive_concurrent_first_use_without_mixing_realms() {
-        let first = embedded!("one.qbc");
-        let other = embedded!("two.qbc");
+        let first = &embedded!("one.qbc");
+        let other = &embedded!("two.qbc");
         let wait = std::sync::Barrier::new(4);
         std::thread::scope(|threads| {
             for marker in [10, 20, 30, 40] {
