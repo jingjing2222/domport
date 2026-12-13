@@ -102,7 +102,33 @@ function verifyEditors(rows, mode) {
   }
 }
 
-function verifyScroll(rows) {
+// Count UI callbacks independently of visible movement. In particular, a
+// stationary callback cannot be substituted for a missing presentation.
+export function verifyAndroidFrames(rows, during) {
+  let previous, callbacks = 0
+  for (const [i, row] of rows.entries()) {
+    if (row.name === 'frame') assert.equal(rows[i - 1]?.name, 'choreographer')
+    if (row.name !== 'choreographer') continue
+    assert.equal(row.phase, 'scroll')
+    const { vsyncNs, y } = row.data
+    assert(decimal(vsyncNs) && BigInt(vsyncNs) <= BigInt(row.ns))
+    assert(!previous || BigInt(vsyncNs) > BigInt(previous.vsyncNs))
+    assert(Number.isFinite(y))
+    const frame = rows[i + 1]
+    if (previous?.y === y) {
+      assert.notEqual(frame?.name, 'frame', 'Repeated stationary frame')
+    } else {
+      assert.equal(frame?.name, 'frame', 'Missing changed position')
+      assert.equal(frame.data.y, y, 'Frame does not match native scroll position')
+    }
+    if (during(row.ns)) callbacks++
+    previous = row.data
+  }
+  assert(previous, 'No callbacks from Android Choreographer')
+  return callbacks
+}
+
+function verifyScroll(rows, android) {
   const { stats, taps, count, same } = one(by(rows, 'scrolled'))
   assert(same && count >= 71)
   assert.deepEqual(taps, [6, 6, 7])
@@ -130,7 +156,9 @@ function verifyScroll(rows) {
   const start = BigInt(busy.time)
   const during = time => BigInt(time) > start && BigInt(time) < start + BigInt(busy.duration)
   const moving = frames.filter(r => during(r.ns))
-  assert(moving.length >= 3 && moving.at(-1).data.y - moving[0].data.y > 5)
+  const callbacks = android ? verifyAndroidFrames(rows, during) : 'unmeasured'
+  assert(moving.length >= 3 && moving.at(-1).data.y - moving[0].data.y > 5,
+    `Busy interval ${busy.duration}ns had ${moving.length} moving frames and ${callbacks} UI callbacks`)
   assert(scroll.filter(r => r.view === 2 && r.operation === 'momentum' && during(r.time)).length >= 3)
   assert(scroll.some(r => r.view === 5 && r.operation === 'script' && Math.abs(r.y - 37) < 1))
   const end = scroll.find(r => r.view === 2 && r.operation === 'end')
@@ -309,7 +337,7 @@ export function verify(raw, plan, platform) {
     assert.equal(rows.at(-1).name, 'execution-complete')
     assert.equal(one(by(rows, 'execution-complete')).exit, 0)
   }
-  verifyScroll(rows)
+  verifyScroll(rows, android)
   verifyReader(rows, platform, human)
   verifyHaptics(rows, platform, human)
 }

@@ -7,7 +7,7 @@ import { runners } from '../../../harness/evidence.mjs'
 import { fixtures, plan, source, sha256 } from './assets.mjs'
 import { checkFocus, emulatorSerial, keycaps, verifyGboard, verifyGboardEvents, verifyGboardSteps } from './gboard.mjs'
 import { interaction } from './index.mjs'
-import { verify, verifyAndroidFocus, verifyKeyboard, verifyReplacementEvents, verifySimulator } from './verify.mjs'
+import { verify, verifyAndroidFrames, verifyAndroidFocus, verifyKeyboard, verifyReplacementEvents, verifySimulator } from './verify.mjs'
 
 test('staged fixtures include the unmodified haptic entry and linked React renderer', () => {
   const files = fixtures()
@@ -290,5 +290,25 @@ test('Android input waits for actual editor focus across a slow React mount', ()
     const altered = structuredClone(rows)
     change(altered)
     assert.throws(() => verifyAndroidFocus(altered), { code: 'ERR_ASSERTION' })
+  }
+})
+
+test('Android animation receipts distinguish stationary frames from missing callbacks', () => {
+  const tick = (time, y) => ({ name: 'choreographer', phase: 'scroll', ns: String(time + 2),
+    data: { vsyncNs: String(time), y } })
+  const frame = (time, y) => ({ name: 'frame', phase: 'scroll', ns: String(time + 3), data: { y } })
+  const rows = [tick(10, 0), frame(10, 0), tick(20, 0), tick(30, 7), frame(30, 7),
+    tick(45, 7), tick(60, 8), frame(60, 8)]
+  const during = ns => BigInt(ns) > 21n && BigInt(ns) < 50n
+  assert.equal(verifyAndroidFrames(rows, during), 3)
+  for (const change of [
+    x => { x[2].data.vsyncNs = '10' }, x => { x[2].data.vsyncNs = '23' },
+    x => { x[3].phase = 'reader' }, x => { x[3].data.y = Infinity },
+    x => x.splice(4, 1), x => x.splice(3, 1), x => x.splice(3, 0, frame(20, 0)),
+    x => { x[4].data.y = 8 }, x => x.splice(1, 0, {name: 'scroll'}), x => x.splice(0)
+  ]) {
+    const altered = structuredClone(rows)
+    change(altered)
+    assert.throws(() => verifyAndroidFrames(altered, during), { code: 'ERR_ASSERTION' })
   }
 })

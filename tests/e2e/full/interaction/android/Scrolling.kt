@@ -41,8 +41,14 @@ internal class Scrolling(val app: Interaction) : Choreographer.FrameCallback {
         Choreographer.getInstance().postFrameCallback(this)
         val outer = host.nativeView(2) as? ViewGroup ?: return
         val viewport = outer.getChildAt(0) as? ScrollView ?: return
-        if (viewport.scrollY == index) return
-        index = viewport.scrollY
+        val position = viewport.scrollY
+        // Record the callbacks that do not move the viewport too. A gap
+        // between visible positions alone cannot identify a UI thread stall.
+        if (app.automatic != null) {
+            app.record("choreographer", data("vsyncNs" to frameTimeNanos.toString(), "y" to position / density))
+        }
+        if (position == index) return
+        index = position
         fun top(view: View): Int = IntArray(2).also { view.getLocationOnScreen(it) }[1]
         val sticky = host.nativeView(3) ?: return
         app.record("frame", data("y" to index / density, "sticky" to (top(sticky) - top(host)) / density,

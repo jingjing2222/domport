@@ -38,7 +38,21 @@ internal class Automatic(private val app: Interaction) {
             }
         } else if (scroll == 2 && event.viewId == 5L && event.phase == "script") {
             scroll = 3
-            host.postDelayed({ gesture(145, 396, 245, 105) {} }, 150)
+            // Give the nested script scroll a fixed lead-in on the real
+            // animation clock. Do not retry the measured flick or discard
+            // slow callbacks when the device is busy.
+            val start = SystemClock.uptimeMillis()
+            var frames = 0
+            fun settle() {
+                if (!ready("scroll")) return
+                frames++
+                if (frames < 8 || SystemClock.uptimeMillis() - start < 150) {
+                    host.postOnAnimation { settle() }
+                } else {
+                    gesture(145, 396, 245, 105) {}
+                }
+            }
+            host.postOnAnimation { settle() }
         }
     }
 
