@@ -92,7 +92,17 @@ internal class Automatic(private val app: Interaction) {
             fun awaitEdit(typing: Boolean, attempts: Int) {
                 if (!ready("reader")) return
                 val field = host.nativeView(4) as? EditText
-                if (field == null || !field.isFocused || (typing && field.text.toString() != "7")) {
+                // ACTION_SET_TEXT updates EditText synchronously, before the
+                // document thread commits the new value to its virtual node.
+                // A click in that gap can still read the empty DOM value.
+                val committed = if (!typing) true else {
+                    val info = provider.createAccessibilityNodeInfo(editor)
+                    try { info?.text?.toString() == "7" } finally {
+                        @Suppress("DEPRECATION")
+                        info?.recycle()
+                    }
+                }
+                if (field == null || !field.isFocused || !committed || (typing && field.text.toString() != "7")) {
                     if (attempts == 0) app.stop("reader-timeout")
                     else host.postDelayed({ awaitEdit(typing, attempts - 1) }, 25)
                     return

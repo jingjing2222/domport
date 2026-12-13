@@ -76,6 +76,9 @@ internal class Interaction(val activity: Activity, val host: DomportView, val st
         }
         host.onEditorObservation = {
             if (host.generation == expectedGeneration && phase in listOf("plain", "react")) editors.observe(it)
+            else if (automatic != null && phase == "reader") {
+                record("access-edit", data("operation" to it.phase, "view" to it.viewId, "sequence" to it.sequence))
+            }
         }
         host.onAccessibilityObservation = { if (phase == "reader") reader.observe(it) }
         host.onApplied = applied@{

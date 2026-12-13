@@ -68,7 +68,13 @@ internal class Reader(val app: Interaction) {
                 "frame" to JSONArray(listOf(bounds.left, bounds.top, bounds.width(), bounds.height()))))
             node.recycle()
         }
-        if (!seen || button < 0) return
+        if (!seen || button < 0) {
+            if (app.automatic != null) {
+                app.record("awaiting", data("stage" to stage, "button" to (button >= 0),
+                    "expectedLabel" to seen, "revision" to host.revision, "nodes" to rows))
+            }
+            return
+        }
         if (stage == 0) original = button
         app.record("hierarchy", data("stage" to stage, "nodes" to rows, "screenReader" to talkBack(),
             "same" to (button == original), "hasView" to (host.nativeView(5) != null),
