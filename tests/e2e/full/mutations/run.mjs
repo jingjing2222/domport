@@ -33,7 +33,7 @@ mkdirSync(out,{recursive:true})
 const save=(file,data)=>writeFileSync(join(out,file),data,{flag:'wx'})
 const json=(file,data)=>save(file,JSON.stringify(data,null,2)+'\n')
 json('plan.json',{sha,group,requested,total:cases.length,cases:active})
-const temp = mkdtempSync(join(tmpdir(),'domport-mutations-'))
+const temp = realpathSync(mkdtempSync(join(tmpdir(),'domport-mutations-')))
 const project = join(temp,'project')
 const results=[]
 const keys = [...new Set(active.map(c=>c.suite))]
