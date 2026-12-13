@@ -6,6 +6,7 @@ import { chromium, webkit } from 'playwright'
 const asset = name => readFileSync(new URL('assets/' + name, import.meta.url))
 const source = asset('boundaries.js')
 const expected = asset('boundaries.txt').toString().trim()
+const captureSource = asset('capture.js')
 const offsetSource = asset('offsets.js')
 const radioSource = asset('radios.js')
 const detachedSource = asset('detached.js')
@@ -78,12 +79,37 @@ for (const engine of [chromium, webkit]) {
       [false, 'true/true/true/'],
       [true, 'false/false/false/click:false:false|input:false:true|change:false:true']
     ], engine.name())
-    results.push({ engine: engine.name(), version: browser.version(), trace, offsets, selections, detached, regrouped, states })
+    const captures = {}
+    for (const mode of ['detach', 'replace', 'switch', 'pending', 'during', 'release']) {
+      await page.goto('about:blank')
+      await page.setContent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><body style="margin:0"></body>')
+      await page.addScriptTag({ content: captureSource.toString() })
+      await page.mouse.move(18, 18)
+      await page.mouse.down()
+      if (mode !== 'pending') await page.mouse.move(19, 18)
+      const initial = await page.evaluate(mode => {
+        changeCapture(mode)
+        return capLog.join('|')
+      }, mode)
+      assert.equal(initial, mode === 'pending' ? '' : 'got@a+|move@a+', mode)
+      await page.mouse.move(20, 18)
+      await page.mouse.up()
+      captures[mode] = await page.evaluate(() => capLog.join('|'))
+    }
+    assert.equal(captures.detach, 'got@a+|move@a+|lost@document|move@h|up@h')
+    assert.equal(captures.replace, 'got@a+|move@a+|lost@document|got@b+|move@b+|up@b+|lost@b')
+    assert.equal(captures.switch, 'got@a+|move@a+|lost@a|got@b+|move@b+|up@b+|lost@b')
+    // Browsers disagree on move and lost when the pending node disappears.
+    // Neither gives the disconnected target a new capture.
+    assert(!captures.during.includes('got@b'))
+    assert(!captures.pending.includes('got@b'))
+    results.push({ engine: engine.name(), version: browser.version(), trace, captures, offsets, selections, detached, regrouped, states })
   } finally {
     await browser.close()
   }
 }
 console.log(JSON.stringify({ source: createHash('sha256').update(source).digest('hex'),
+  capture: createHash('sha256').update(captureSource).digest('hex'),
   offsets: createHash('sha256').update(offsetSource).digest('hex'),
   radios: createHash('sha256').update(radioSource).digest('hex'),
   detached: createHash('sha256').update(detachedSource).digest('hex'),
