@@ -185,10 +185,8 @@ fn fieldset_editability_follows_the_first_legend_after_reordering() -> PortResul
     }
     assert!(doc.matches(id, ":disabled")?);
     let plan = editors.plan(&doc, Ok)?;
-    assert!(
-        plan.is_some(),
-        "disabling an ancestor must update the native editor"
-    );
+    // Disabling an ancestor must update the native editor.
+    assert!(plan.is_some());
     let bytes = plan.unwrap();
     let flags = u32::from_le_bytes(bytes[56..60].try_into().unwrap());
     assert_eq!(flags & 5, 4, "disabled and unfocused");
