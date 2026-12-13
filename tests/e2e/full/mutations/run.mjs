@@ -42,6 +42,7 @@ for (const c of active) {
       'tests/conformance/inventory.mjs',
       'tests/lifecycle/verify.mjs',
       'tests/scroll/android/gesture.mjs',
+      'tests/scroll/android/stops.mjs',
       'tests/e2e/full/receipts.mjs',
       'tests/e2e/full/remote.mjs',
       'tests/e2e/remote/surface.mjs',
