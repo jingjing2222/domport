@@ -406,3 +406,102 @@ fn radio_activation_uses_explicit_form_owners_during_click_and_rollback() -> Por
     assert!(vm.take_diagnostics().is_empty());
     Ok(())
 }
+
+#[test]
+fn disabled_fieldset_skips_trusted_click_and_focus_except_in_first_legend() -> PortResult<()> {
+    for (parent, enabled) in [("fieldset", false), ("second", false), ("first", true)] {
+        let setup = format!(
+            "{}\n{parent}.append(control)",
+            include_str!("assets/disabled.js")
+        );
+        let (vm, mut input) = fixture(&setup)?;
+        input.hit.view_id = vm.with_document(|doc| {
+            let node = doc.query_selector(doc.body()?, "#subject")?.unwrap();
+            Ok(doc.applied_view(node)?.unwrap())
+        })?;
+        vm.pointer(input)?;
+        input.phase = Phase::Up;
+        input.buttons = 0;
+        vm.pointer(input)?;
+        assert_eq!(vm.click(input.hit)?, enabled, "{parent}");
+        assert_eq!(
+            vm.eval::<bool>("document.activeElement === control")?,
+            enabled
+        );
+        let state = vm.eval::<String>("take()")?;
+        if enabled {
+            assert_eq!(
+                state,
+                "true/false/false/click:true:true|input:true:true|change:true:true"
+            );
+        } else {
+            assert_eq!(state, "false/false/true/");
+        }
+        assert!(vm.take_diagnostics().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn inherited_disabled_state_is_live_for_scripted_focus_and_click() -> PortResult<()> {
+    let (vm, _) = fixture(include_str!("assets/disabled.js"))?;
+    vm.execute("second.append(control); control.focus()")?;
+    assert!(!vm.eval::<bool>("document.activeElement === control")?);
+    vm.execute("control.click()")?;
+    assert_eq!(vm.eval::<String>("take()")?, "false/false/true/");
+    vm.execute("first.append(control); control.focus(); control.click()")?;
+    assert!(vm.eval::<bool>("document.activeElement === control")?);
+    assert_eq!(
+        vm.eval::<String>("take()")?,
+        "true/false/false/click:true:false|input:true:true|change:true:true"
+    );
+    vm.execute("control.disabled=true; control.click()")?;
+    assert_eq!(vm.eval::<String>("take()")?, "true/true/true/");
+    vm.execute(
+        "control.disabled=false; fieldset.disabled=false; second.append(control); control.click()",
+    )?;
+    assert_eq!(
+        vm.eval::<String>("take()")?,
+        "false/false/false/click:false:false|input:false:true|change:false:true"
+    );
+    assert!(vm.take_diagnostics().is_empty());
+    Ok(())
+}
+
+#[test]
+fn scripted_checkbox_cancels_mixed_state_and_limits_reentry_to_the_same_control() -> PortResult<()>
+{
+    let (vm, _) = fixture(include_str!("assets/disabled.js"))?;
+    vm.execute(
+        r#"
+        first.append(control)
+        control.setAttribute('type','ChEcKbOx')
+        control.indeterminate = true
+        const peer = document.createElement('input')
+        peer.type = 'checkbox'
+        document.body.append(peer)
+        const phases = []
+        control.addEventListener('click', event => {
+            phases.push([control.checked, control.indeterminate, event.isTrusted].join(':'))
+            peer.click()
+            control.click()
+            event.preventDefault()
+        }, { once:true })
+        control.click()
+    "#,
+    )?;
+    assert_eq!(vm.eval::<String>("phases.join()")?, "true:false:false");
+    assert_eq!(
+        vm.eval::<String>("take()")?,
+        "false/false/false/click:true:false"
+    );
+    assert!(vm.eval::<bool>("control.indeterminate && peer.checked")?);
+    vm.execute("control.click()")?;
+    assert!(vm.eval::<bool>("control.checked && !control.indeterminate")?);
+    assert_eq!(
+        vm.eval::<String>("take()")?,
+        "true/false/false/click:true:false|input:true:true|change:true:true"
+    );
+    assert!(vm.take_diagnostics().is_empty());
+    Ok(())
+}
