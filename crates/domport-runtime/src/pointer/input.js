@@ -3,9 +3,9 @@
   const { id, wrap, events, dispatch, define, handler } = dom
   const contacts = new Map()
   const path = (node, type) => node === document ? [document] : port.path(id(node), type).map(wrap)
-  const emit = (target, event, time) => {
+  const emit = (target, event, time, route) => {
     events.get(event).timeStamp = time
-    return dispatch(path(target, event.type), event, true)
+    return dispatch(route ?? path(target, event.type), event, true)
   }
   const pointerNames = ['pointerover', 'pointerenter', 'pointerdown', 'pointermove', 'pointerup',
     'pointercancel', 'pointerout', 'pointerleave', 'gotpointercapture', 'lostpointercapture']
@@ -103,19 +103,43 @@
     scroll(...args) { scrollTo(...args) }
   })
 
-  function pointer(contact, target, type) {
+  function pointer(contact, target, type, relatedTarget = null, route) {
     const boundary = type === 'pointerenter' || type === 'pointerleave'
-    const event = new PointerEvent(type, { ...contact.init, bubbles: !boundary, composed: !boundary,
+    const event = new PointerEvent(type, { ...contact.init, relatedTarget, bubbles: !boundary, composed: !boundary,
       cancelable: !boundary && !type.endsWith('capture') && type !== 'pointercancel' })
-    return emit(target, event, contact.time)
+    return emit(target, event, contact.time, route)
   }
-  function capture(contact) {
+  // Enter and leave do not bubble. Every crossed ancestor is a separate
+  // target. Freeze the two chains before dispatch, since handlers can move
+  // nodes, and never send a boundary event across a shared ancestor.
+  function boundaries(contact, next) {
+    const old = contact.over
+    if (old === next) return
+    contact.over = next
+    const from = old ? path(old, 'pointerleave') : []
+    const to = next ? path(next, 'pointerenter') : []
+    let exits = from.length
+    let entries = to.length
+    while (exits && entries && from[exits - 1] === to[entries - 1]) {
+      exits--
+      entries--
+    }
+    if (old) pointer(contact, old, 'pointerout', next, from.slice())
+    for (let i = 0; i < exits; ++i) pointer(contact, from[i], 'pointerleave', next, from.slice(i))
+    if (next) pointer(contact, next, 'pointerover', old, to.slice())
+    for (let i = entries - 1; i >= 0; --i) pointer(contact, to[i], 'pointerenter', old, to.slice(i))
+  }
+  function capture(contact, hit) {
     if (!contact.pending?.isConnected) contact.pending = null
     const next = contact.pending
-    if (next === contact.captured) return
+    if (next === contact.captured) {
+      boundaries(contact, next ?? hit)
+      return
+    }
     const old = contact.captured
     contact.captured = next
     if (old) pointer(contact, old.isConnected ? old : document, 'lostpointercapture')
+    boundaries(contact, next ?? hit)
     if (next) pointer(contact, next, 'gotpointercapture')
   }
   function touch(contact, phase) {
@@ -146,17 +170,15 @@
     const direct = pointerType === 'touch'
     if (phase === 1) {
       lastTap = null
-      contacts.set(pointerId, { initial: hit, captured: null, pending: direct ? hit : null,
+      contacts.set(pointerId, { initial: hit, over: null, captured: null, pending: direct ? hit : null,
         suppressMouse: false, suppressTap: false })
     }
     const contact = active(pointerId)
     contact.time = time
     contact.init = { pointerId, pointerType, isPrimary, clientX, clientY, pressure, width, height,
       button: phase === 2 || phase === 4 ? -1 : 0, buttons }
-    if (phase === 1) {
-      pointer(contact, hit, 'pointerover')
-      pointer(contact, hit, 'pointerenter')
-    } else capture(contact)
+    if (phase === 1) boundaries(contact, hit)
+    else capture(contact, hit)
     const target = contact.captured ?? hit
     const allowed = pointer(contact, target, ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'][phase - 1])
     if (!allowed && phase === 1) contact.suppressMouse = true
@@ -169,9 +191,7 @@
     if (phase >= 3) {
       if (isPrimary) lastTap = { initial: contact.initial, target, time, suppress: phase === 4 || contact.suppressTap }
       contact.pending = null
-      capture(contact)
-      pointer(contact, target, 'pointerout')
-      pointer(contact, target, 'pointerleave')
+      capture(contact, null)
       contacts.delete(pointerId)
     }
     return allowed && !contact.suppressTap
