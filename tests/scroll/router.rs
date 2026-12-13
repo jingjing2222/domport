@@ -117,9 +117,65 @@ fn terminal_contact_rejects_invalid_identity_time_and_unissued_revisions() -> Po
 }
 
 #[test]
+fn viewport_intersects_html_and_body_actions_without_restricting_inner_scrollers() -> PortResult<()>
+{
+    let (mut doc, sample) = mounted()?;
+    doc.set_native_scroll(true)?;
+    let html = doc.document_element()?.unwrap();
+    let body = doc.body()?;
+    let panel = sample.hit.view_id;
+    let content = doc.create_element("div")?;
+    doc.append_child(panel, content)?;
+    doc.set_style(content, "height", "900px")?;
+    doc.set_style(panel, "overflow", "auto")?;
+    doc.set_style(panel, "touch-action", "pan-y")?;
+    doc.set_style(body, "height", "1200px")?;
+    for (root_css, body_css, expected) in [
+        ("none", "auto", 0),
+        ("pan-x", "pan-y", 0),
+        ("pan-x", "auto", PAN_X),
+        ("PaN-y", "PAN-UP", UP),
+        ("pan-y pinch-zoom", "pan-up pan-x", UP),
+        ("auto", "pan-right", RIGHT),
+        ("auto", "auto", AUTO),
+    ] {
+        doc.set_style(html, "touch-action", root_css)?;
+        doc.set_style(body, "touch-action", body_css)?;
+        // Invalid declarations cannot override the previous CSSOM value.
+        doc.set_style(html, "touch-action", "pan-left pan-right")?;
+        if let Some(batch) = doc.flush()? {
+            doc.ack(4, batch.revision, true)?;
+        }
+        let input = plan::Plan::prepare(&mut doc, 0)?;
+        let action = |id: u64| {
+            let row = input.bytes[40..]
+                .chunks_exact(88)
+                .find(|row| row[..8] == id.to_le_bytes())
+                .unwrap();
+            u32::from_le_bytes(row[20..24].try_into().unwrap())
+        };
+        assert_eq!(
+            action(doc.applied_view(body)?.unwrap()),
+            expected,
+            "{root_css} / {body_css}"
+        );
+        assert_eq!(action(doc.applied_view(panel)?.unwrap()), PAN_Y);
+    }
+    Ok(())
+}
+
+#[test]
 fn touch_action_intersects_parent_and_target_constraints() {
     assert_eq!(touch_action("none"), 0);
     assert_eq!(touch_action("manipulation"), AUTO);
+    for invalid in [
+        "pan-right pan-x",
+        "pan-y pan-up",
+        "pinch-zoom pinch-zoom",
+        "none pan-x",
+    ] {
+        assert_eq!(touch_action(invalid), AUTO, "{invalid}");
+    }
     assert_eq!(touch_action("pan-y") & touch_action("pan-x"), 0);
     assert_eq!(
         touch_action("pan-up pan-x") & touch_action("pan-y pinch-zoom"),
