@@ -578,6 +578,65 @@ fn dynamic_insertions_preserve_fragment_order_forced_async_and_inert_clones() ->
 }
 
 #[test]
+fn late_import_maps_keep_discovery_and_evaluation_on_the_same_url() -> PortResult<()> {
+    for map in [
+        r#"{"imports":{"./dir/a.mjs":"./wrong.mjs","late":"./fresh.mjs"}}"#,
+        r#"{"imports":{"./dir/":"./wrong/","late":"./fresh.mjs"}}"#,
+        r#"{"scopes":{"./":{"./dir/a.mjs":null,"late":"./fresh.mjs"}}}"#,
+        r#"{"scopes":{"./index.html":{"./dir/":"./wrong/","late":"./fresh.mjs"}}}"#,
+    ] {
+        let mut p = Page::parse(&format!(
+            r#"<script type=module>import {{value}} from './dir/a.mjs';mark('first:'+value)</script>
+            <script type=importmap>{map}</script>
+            <script type=module>import {{value}} from '/orders/dir/a.mjs';import {{late}} from 'late';mark(value+late)</script>"#
+        ))?;
+        assert_eq!(
+            p.requests.keys().cloned().collect::<Vec<_>>(),
+            [Page::url("dir/a.mjs"), Page::url("fresh.mjs")],
+            "The later import map retargeted a discovered dependency: {map}"
+        );
+        p.respond("fresh.mjs", "export const late=':late'")?;
+        p.respond("dir/a.mjs", "export const value='original'")?;
+        assert_eq!(
+            p.events()?,
+            ["first:original", "original:late", "DCL", "load"],
+            "{map}"
+        );
+        assert!(p.loaded && p.requests.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn late_import_maps_only_exclude_matching_successful_resolutions() -> PortResult<()> {
+    let mut p = Page::parse(
+        r#"<script type=module>import './dir/a.mjs'</script>
+        <script type=importmap>{"imports":{"./dir/":"./wrong/"},
+          "scopes":{"/unrelated/":{"./dir/":"./other/"}}}</script>"#,
+    )?;
+    // A conflicting prefix must be discarded as a whole. A non-matching
+    // referrer scope can still resolve the very same normalized specifier.
+    assert_eq!(
+        p.vm.resolve_module(PAGE, "./dir/b.mjs")?,
+        Page::url("dir/b.mjs")
+    );
+    assert_eq!(
+        p.vm.resolve_module(&Page::url("/unrelated/mod.mjs"), "/orders/dir/a.mjs")?,
+        Page::url("other/a.mjs")
+    );
+    assert!(p.vm.resolve_module(PAGE, "missing").is_err());
+    let map = maps::ImportMap::parse(
+        &url::Url::parse(PAGE).unwrap(),
+        r#"{"imports":{"missing":"./now.mjs"}}"#,
+    )?;
+    p.vm.install_script_map(map)?;
+    assert_eq!(p.vm.resolve_module(PAGE, "missing")?, Page::url("now.mjs"));
+    p.respond("dir/a.mjs", "export {}")?;
+    assert!(p.loaded && p.requests.is_empty());
+    Ok(())
+}
+
+#[test]
 fn scoped_absolute_and_prefix_maps_are_resolved_against_the_referrer() -> PortResult<()> {
     let mut p = Page::parse(
         r#"<base href="/files/"><script type=importmap>{
