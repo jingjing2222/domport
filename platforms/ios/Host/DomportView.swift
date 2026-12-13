@@ -276,7 +276,7 @@ import UIKit
                     views[id] = view
                     ids[ObjectIdentifier(view)] = id
                     creationCount += 1
-                    configure(view, props, images)
+                    configure(view, id: id, props, images)
                     geometry.insert(id)
                 case let .insert(id, parent, index), let .move(id, parent, index):
                     let view = views[id]!
@@ -285,7 +285,7 @@ import UIKit
                     container.insertSubview(view, at: index)
                     geometry.insert(id)
                 case let .update(id, props):
-                    configure(mountedView(id: id)!, props, images)
+                    configure(mountedView(id: id)!, id: id, props, images)
                     if props.frame != nil { geometry.insert(id) }
                 case let .remove(id):
                     views[id]!.removeFromSuperview()
@@ -334,13 +334,13 @@ import UIKit
         return view
     }
 
-    private func configure(_ view: UIView, _ patch: ViewProperties, _ images: [UInt64: DomportImage]) {
+    private func configure(_ view: UIView, id: UInt64, _ patch: ViewProperties, _ images: [UInt64: DomportImage]) {
         if let font = patch.font {
             let face = font.face as UIFont
             switch view {
             case let label as UILabel: label.font = face
             case let button as UIButton: button.titleLabel?.font = face
-            case let editor as UITextField: editor.font = face
+            case let editor as UITextField where editor.markedTextRange == nil: editor.font = face
             default: break
             }
         }
@@ -366,14 +366,37 @@ import UIKit
             default: break
             }
         }
-        if let text = patch.text {
-            switch view {
-            case let label as UILabel: label.text = text
-            case let button as UIButton: button.setTitle(text, for: .normal)
-            case let editor as UITextField: editor.text = text
-            case is EditorBox: break // Only acknowledged editor commands may set live text.
-            default: view.accessibilityLabel = text
+        guard patch.text != nil || patch.font != nil else { return }
+        let style = tree.nodes[id]?.style
+        func styled(_ text: String) -> NSAttributedString? {
+            guard let style else { return nil }
+            return style.typography.attributed(text, face: style.face)
+        }
+        switch view {
+        case let label as UILabel:
+            guard let text = patch.text ?? label.text else { return }
+            if let attributed = styled(text) {
+                label.attributedText = attributed
+            } else {
+                label.attributedText = nil
+                if let style { label.font = style.face as UIFont }
+                label.text = text
             }
+        case let button as UIButton:
+            guard let text = patch.text ?? button.title(for: .normal) else { return }
+            button.setTitle(text, for: .normal)
+            button.setAttributedTitle(styled(text), for: .normal)
+        case let editor as UITextField:
+            guard editor.markedTextRange == nil, let text = patch.text ?? editor.text else { return }
+            if let attributed = styled(text) {
+                editor.attributedText = attributed
+            } else if patch.text != nil {
+                if let style { editor.font = style.face as UIFont }
+                editor.text = text
+            }
+        case is EditorBox: break // Only acknowledged editor commands may set live text.
+        default:
+            if let text = patch.text { view.accessibilityLabel = text }
         }
     }
 

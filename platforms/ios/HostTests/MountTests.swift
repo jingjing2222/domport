@@ -163,6 +163,33 @@ private func measuredWidth(_ weight: UInt16) throws -> CGFloat {
 }
 
 #if os(iOS)
+@Test func cssScriptFallbackAndWordAdvancesMatchMobileWebKit() throws {
+    // WKWebView Range, normal line box and inline marker on the pinned
+    // simulator at 16 CSS pixels. Include kerning on both sides of a space,
+    // combining marks and a joiner missing from the primary font.
+    let cases: [(String, String, UInt16, Float, Float, Float)] = [
+        ("Times New Roman", "A T", 400, 24.445312, 20, 15),
+        ("Arial", "Hello, Test", 400, 74.695312, 20, 15),
+        ("system-ui", "AV-AV", 400, 46.296875, 20, 16),
+        ("serif", "مرحبا", 400, 31.341772, 24, 16),
+        ("serif", "A語ب", 400, 35.629768, 24, 16),
+        ("serif", "نَحْنُ فِي", 700, 51.059677, 24, 16),
+        ("system-ui", "עברית ABC", 700, 83.121094, 20, 16),
+        ("Georgia", "A\u{200d}BC", 400, 31.46875, 19, 15)
+    ]
+    for (family, sample, weight, width, line, baseline) in cases {
+        let request = measurementRequest(weight, family: family, size: 16, text: sample)
+        let bytes = try DomportText.measure(request)
+        func read(_ offset: Int) -> Float {
+            let word = bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self) }
+            return Float(bitPattern: UInt32(littleEndian: word))
+        }
+        #expect(abs(read(24) - width) < 0.01, "\(family) \(sample)")
+        #expect(read(28) == line)
+        #expect(read(32) == baseline)
+    }
+}
+
 @Test func cssFontSpanAndLineMetricsRemainDistinct() throws {
     func metrics(_ family: String, _ size: Float, _ weight: UInt16, _ text: String) throws -> [Float] {
         let request = measurementRequest(weight, family: family, size: size, text: text)
@@ -343,6 +370,65 @@ private func fontAdvance(_ font: CTFont) -> CGFloat {
 }
 
 #if canImport(UIKit)
+@Test @MainActor func shapedRunsSurviveIndependentTextAndStyleUpdates() throws {
+    let host = DomportView(surfaceId: 7)
+    try host.commit(generation: 1)
+    func apply(_ ops: [Data]) throws {
+        let data = typographyPacket(ops, base: host.revision)
+        let batch = try MountBatch.decode(data, fonts: true, foreground: true, typography: true)
+        try host.apply(batch, images: [:])
+    }
+    let ids: [UInt64] = [2, 3, 4]
+    var rows: [Data] = []
+    for (index, kind) in [UInt8(2), 5, 4].enumerated() {
+        rows.append(op(1, ids[index]) + Data([kind, 32]) + styledFace(400, family: "serif"))
+        rows.append(insert(ids[index], 1, UInt32(index)))
+    }
+    try apply(rows)
+    let label = try #require(host.mountedView(id: 2) as? UILabel)
+    let button = try #require(host.mountedView(id: 3) as? UIButton)
+    let field = try #require(host.mountedView(id: 4) as? UITextField)
+    func verify(_ sample: String, _ weight: UInt16, _ family: String) throws {
+        let bytes = try DomportText.measure(measurementRequest(weight, family: family, text: sample))
+        let bits = bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 24, as: UInt32.self) }
+        let expected = Double(Float(bitPattern: UInt32(littleEndian: bits)))
+        for content in [label.attributedText, button.attributedTitle(for: .normal), field.attributedText] {
+            let value = try #require(content)
+            let line = CTLineCreateWithAttributedString(value)
+            #expect(value.string == sample)
+            #expect(abs(CTLineGetTypographicBounds(line, nil, nil, nil) - expected) < 0.01)
+        }
+    }
+
+    try apply(ids.map { text($0, "A T") })
+    try verify("A T", 400, "serif")
+    let mixed = "A語ب"
+    try apply(ids.map { text($0, mixed) })
+    try verify(mixed, 400, "serif")
+    try apply(ids.map { op(3, $0) + Data([32]) + styledFace(700) })
+    try verify(mixed, 700, "system-ui")
+    try apply(ids.map { text($0, "A کِتاب") })
+    try verify("A کِتاب", 700, "system-ui")
+    field.setMarkedText("한", selectedRange: NSRange(location: 1, length: 0))
+    let initial = try #require(field.markedTextRange)
+    #expect(field.text(in: initial) == "한")
+    try apply(ids.map { text($0, "Search walks") })
+    let marked = try #require(field.markedTextRange)
+    #expect(field.text(in: marked) == "한")
+    #expect(button.attributedTitle(for: .normal) == nil)
+    #expect(label.text == "Search walks" && button.currentTitle == label.text)
+    let width = try measuredWidth(700)
+    #expect(abs(fontAdvance(label.font) - width) < 0.01)
+    let buttonFont = try #require(button.titleLabel?.font)
+    #expect(abs(fontAdvance(buttonFont) - width) < 0.01)
+
+    try apply([op(5, 3), op(6, 3)])
+    try apply([create(3, 5), insert(3, 1, 1), text(3, mixed)])
+    let next = try #require(host.mountedView(id: 3) as? UIButton)
+    #expect(button !== next)
+    #expect(next.currentTitle == mixed && next.attributedTitle(for: .normal) == nil)
+}
+
 @Test @MainActor func typographyUpdatesTheSameNativeViews() throws {
     let host = DomportView(surfaceId: 7)
     try host.commit(generation: 1)

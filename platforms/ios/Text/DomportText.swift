@@ -16,6 +16,107 @@ struct DomportTypography: Equatable, Sendable {
         self.italic = italic == 1
     }
 
+    // Resolve one face for each connected script run. Applying a weight
+    // only to the Latin face loses the requested axes during fallback.
+    private static let scripts = try? NSRegularExpression(pattern:
+        #"(\p{scx=Arabic}[\p{scx=Arabic}\p{M}\u200C\u200D]*)|(\p{scx=Hebrew}[\p{scx=Hebrew}\p{M}\u200C\u200D]*)"#)
+
+    private static let latinJoiner = try? NSRegularExpression(pattern: #"(?<=\p{sc=Latin})\u200D(?=\p{sc=Latin})"#)
+
+    func attributed(_ text: String, face: CTFont,
+                    attributes: [NSAttributedString.Key: Any] = [:]) -> NSAttributedString? {
+        let boundaries = text.utf8.contains { $0 == 32 || $0 == 45 || $0 == 0xA0 }
+        let mayFallback = !text.utf8.allSatisfy { $0 < 128 }
+        guard boundaries || mayFallback, CTFontCopyAttribute(face, kCTFontURLAttribute) != nil else { return nil }
+        let fontKey = NSAttributedString.Key(kCTFontAttributeName as String)
+        var attrs = attributes
+        attrs[fontKey] = face
+        let value = NSMutableAttributedString(string: text, attributes: attrs)
+        var styled = false
+        if mayFallback, let scripts = Self.scripts {
+            let range = NSRange(location: 0, length: value.length)
+            let source = text as CFString
+            let family = CTFontCopyFamilyName(face) as String
+            let size = CTFontGetSize(face)
+            scripts.enumerateMatches(in: text, range: range) { result, _, _ in
+                guard let result else { return }
+                let r = result.range
+                let arabic = result.range(at: 1).location != NSNotFound
+                let language = (arabic ? "ar" : "he") as CFString
+                let base: CTFont
+                if arabic && (family == "Times New Roman" || family == "Arial") {
+                    base = CTFontCreateWithName("Helvetica" as CFString, size, nil)
+                } else if let system = CTFontCreateUIFontForLanguage(.system, size, nil),
+                          family == CTFontCopyFamilyName(system) as String ||
+                          family == CTFontCopyFamilyName(self.apply(to: system)) as String,
+                          let localized = CTFontCreateUIFontForLanguage(.system, size, language) {
+                    base = localized
+                } else { return }
+                let run = CTFontCreateForStringWithLanguage(base, source,
+                    CFRangeMake(r.location, r.length), language)
+                value.addAttribute(fontKey, value: self.apply(to: run), range: r)
+                styled = true
+            }
+        }
+        // If the base font has no joiner glyph, Core Text can substitute
+        // the neighbouring Latin letters too. Bound the fallback to the
+        // control without splitting cursive shaping or emoji sequences.
+        if mayFallback && text.utf16.contains(0x200D), let joiners = Self.latinJoiner {
+            var joiner: UniChar = 0x200D
+            var glyph = CGGlyph()
+            if !CTFontGetGlyphsForCharacters(face, &joiner, &glyph, 1) {
+                joiners.enumerateMatches(in: text, range: NSRange(location: 0, length: value.length)) { result, _, _ in
+                    guard let result else { return }
+                    value.addAttribute(NSAttributedString.Key(kCTLigatureAttributeName as String),
+                                       value: 1, range: result.range)
+                    styled = true
+                }
+            }
+        }
+        if boundaries && Self.separateWords(value) { styled = true }
+        return styled ? value : nil
+    }
+
+    // A browser word ends after its separator. Keep the shaping of the
+    // preceding glyph, including any kerning against the separator. Undo
+    // only the separator's own adjustment toward the next word.
+    private static func separateWords(_ value: NSMutableAttributedString) -> Bool {
+        let line = CTLineCreateWithAttributedString(value)
+        let text = value.string as NSString
+        let kern = NSAttributedString.Key(kCTKernAttributeName as String)
+        var changed = false
+        for run in CTLineGetGlyphRuns(line) as! [CTRun] {
+            guard !CTRunGetStatus(run).contains(.rightToLeft) else { continue }
+            let attrs = CTRunGetAttributes(run) as NSDictionary
+            let font = attrs[kCTFontAttributeName] as! CTFont
+            let count = CTRunGetGlyphCount(run)
+            guard count > 0 else { continue }
+            var indices = [CFIndex](repeating: 0, count: min(256, count))
+            for start in stride(from: 0, to: count, by: indices.count) {
+                let n = min(indices.count, count - start)
+                CTRunGetStringIndices(run, CFRangeMake(start, n), &indices)
+                for j in 0..<n {
+                    let index = indices[j]
+                    guard index >= 0, index + 1 < text.length else { continue }
+                    let code = text.character(at: index)
+                    guard code == 32 || code == 160 || code == 45 else { continue }
+                    let range = CFRangeMake(start + j, 1)
+                    var glyph = CGGlyph()
+                    var actual = CGSize.zero
+                    CTRunGetGlyphs(run, range, &glyph)
+                    CTRunGetAdvances(run, range, &actual)
+                    let nominal = CTFontGetAdvancesForGlyphs(font, .horizontal, &glyph, nil, 1)
+                    let delta = CGFloat(nominal) - actual.width
+                    if abs(delta) > 0.00001 {
+                        value.addAttribute(kern, value: delta, range: NSRange(location: index, length: 1))
+                        changed = true
+                    }
+                }
+            }
+        }
+        return changed
+    }
+
     func apply(to base: CTFont) -> CTFont {
         let axes = CTFontCopyVariationAxes(base) as? [NSDictionary] ?? []
         var coordinates = [NSNumber: NSNumber]()
@@ -268,11 +369,13 @@ public enum DomportText {
                     valueSize: MemoryLayout<CTWritingDirection>.size, value: ptr)
                 return CTParagraphStyleCreate(&settings, 1)
             }
-            let value = NSAttributedString(string: text, attributes: [
+            let attributes: [NSAttributedString.Key: Any] = [
                 NSAttributedString.Key(kCTFontAttributeName as String): font,
                 NSAttributedString.Key(kCTLanguageAttributeName as String): locale,
                 NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraph
-            ])
+            ]
+            let value = typography?.attributed(text, face: font, attributes: attributes)
+                ?? NSAttributedString(string: text, attributes: attributes)
             let typesetter = CTTypesetterCreateWithAttributedString(value)
             let strut = typography == nil ? nil : CSSMetrics(font)
             var output = Writer(data: Data((strut == nil ? "DPL1" : "DPL2").utf8))
