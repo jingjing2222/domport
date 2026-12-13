@@ -1581,6 +1581,99 @@ fn mixed_metrics(packet: &[u8]) -> PortResult<Vec<u8>> {
 }
 
 #[test]
+fn nested_inline_struts_follow_reflow_without_changing_the_authored_line_height() -> PortResult<()>
+{
+    use crate::text::{LineProfile, NativeTextBackend};
+    for (profile, outer) in [(LineProfile::WebKit, 34.), (LineProfile::Fractional, 34.75)] {
+        let backend = NativeTextBackend::with_profile(|request| Ok(four_glyphs(request)), profile);
+        let mut doc = Document::new(ID, VP)?;
+        doc.set_text_backend(Some(&backend))?;
+        let body = doc.body()?;
+        let block = doc.create_element("div")?;
+        let label = doc.create_element("label")?;
+        let inner = doc.create_element("span")?;
+        let text = doc.create_text("abcd")?;
+        doc.append_child(body, block)?;
+        doc.append_child(block, label)?;
+        doc.append_child(label, inner)?;
+        doc.append_child(inner, text)?;
+        doc.set_style(block, "width", "25px")?;
+        doc.set_style(block, "line-height", "34.75px")?;
+        doc.set_style(label, "line-height", "20px")?;
+        doc.set_style(inner, "line-height", "normal")?;
+        let check = |doc: &mut Document, height: f32, count: usize| -> PortResult<()> {
+            let layout = doc.text_layout(text)?;
+            assert_eq!(layout.lines.len(), count);
+            for (i, line) in layout.lines.iter().enumerate() {
+                let y = i as f32 * height;
+                approx(line.frame, [0., y, 40. / count as f32, height]);
+                assert!((line.baseline - y - height * 0.5 - 5.).abs() < 0.01);
+            }
+            assert_eq!(doc.computed_style(inner)?.get("line-height"), "normal");
+            Ok(())
+        };
+        check(&mut doc, outer, 2)?;
+        doc.set_style(label, "line-height", "41px")?;
+        check(&mut doc, 41., 2)?;
+        doc.set_style(label, "line-height", "20px")?;
+        doc.set_style(label, "display", "inline-block")?;
+        check(&mut doc, 20., 2)?;
+        doc.set_style(inner, "display", "block")?;
+        check(&mut doc, 18., 2)?;
+        doc.set_style(inner, "display", "inline")?;
+        doc.set_style(label, "display", "inline")?;
+        doc.set_style(block, "width", "60px")?;
+        check(&mut doc, outer, 1)?;
+        doc.set_style(block, "width", "25px")?;
+        check(&mut doc, outer, 2)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn wrapped_inline_label_keeps_outer_strut_on_each_text_line() -> PortResult<()> {
+    let backend = crate::text::NativeTextBackend::with_typography(mixed_metrics);
+    let mut doc = parse(
+        r#"<!doctype html><style>
+        form{width:190px;font:20px/1.7 sans-serif}
+        label{font:18px/1.7 sans-serif}
+        input{display:inline-block;box-sizing:border-box;width:170px;height:56px}
+        button{display:inline-block;width:90px;height:50px;margin:4px}
+        </style><form id=f><label id=l>Walk <input id=i type=search></label> <button id=b>Go</button></form>"#,
+    )?;
+    doc.set_text_backend(Some(&backend))?;
+    doc.resize(Viewport {
+        scale: 2.8125,
+        ..VP
+    })?;
+    let [form, label, input, button] = ["f", "l", "i", "b"].map(|id| find(&doc, id));
+    let position = |doc: &mut Document, line: f32| -> PortResult<()> {
+        let field = doc.frame(input)?;
+        let action = doc.frame(button)?;
+        assert!(
+            (field.y - line).abs() < 0.01,
+            "input={field:?}, action={action:?}, expected first line {line}"
+        );
+        assert!((field.height - 56.).abs() < 0.01);
+        assert!((action.y - line - 60.).abs() < 0.01);
+        Ok(())
+    };
+    position(&mut doc, 34.)?;
+    doc.set_style(label, "display", "inline-block")?;
+    position(&mut doc, 30.6)?;
+    doc.set_style(label, "display", "block")?;
+    position(&mut doc, 30.6)?;
+    doc.set_style(label, "display", "inline")?;
+    doc.set_style(form, "line-height", "2")?;
+    position(&mut doc, 40.)?;
+    doc.set_style(form, "line-height", "1")?;
+    position(&mut doc, 30.6)?;
+    doc.set_style(form, "line-height", "1.7")?;
+    position(&mut doc, 34.)?;
+    Ok(())
+}
+
+#[test]
 fn non_replaced_inline_labels_ignore_vertical_margins_and_keep_parent_line_height() -> PortResult<()>
 {
     let backend = crate::text::NativeTextBackend::with_typography(mixed_metrics);

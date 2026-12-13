@@ -159,6 +159,7 @@ pub(crate) enum Content {
         paragraph: Paragraph,
         style: crate::contract::FontStyle,
         fixed_line: Option<f32>,
+        min_line: f32,
         nowrap: bool,
     },
     Image(ImageSize),
@@ -198,6 +199,7 @@ impl Content {
                 font_revision: revision,
             },
             fixed_line,
+            min_line: 0.,
             nowrap: matches!(css.get("white-space"), "pre" | "nowrap"),
         })
     }
@@ -210,6 +212,7 @@ impl Content {
             paragraph,
             style,
             fixed_line,
+            min_line,
             nowrap,
         } = self
         else {
@@ -224,12 +227,24 @@ impl Content {
         let result = text.layout_styled(paragraph, *style);
         paragraph.width = old;
         let mut result = result?;
-        if let Some(h) = fixed_line {
+        if fixed_line.is_some()
+            || (*min_line > 0. && result.lines.iter().any(|l| l.frame.height < *min_line))
+        {
+            let mut extra = 0.;
             for (idx, line) in Rc::make_mut(&mut result).lines.iter_mut().enumerate() {
-                let offset = line.baseline - line.frame.y + (*h - line.frame.height) * 0.5;
-                line.frame.y = idx as f32 * *h;
-                line.frame.height = *h;
+                let height = fixed_line.unwrap_or(line.frame.height).max(*min_line);
+                let delta = height - line.frame.height;
+                let offset = line.baseline - line.frame.y + delta * 0.5;
+                // Preserve native spacing between normal lines, including
+                // fallback faces with different ascents and descents.
+                line.frame.y = if fixed_line.is_some() {
+                    idx as f32 * height
+                } else {
+                    line.frame.y + extra
+                };
+                line.frame.height = height;
                 line.baseline = line.frame.y + offset;
+                extra += delta;
             }
         }
         Ok(Some(result))

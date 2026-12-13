@@ -122,34 +122,38 @@ impl Lines {
                 }
             }
         }
+        // A split inline participates in the outer line on every fragment.
+        // A minimum on its box alone only protects the combined height.
+        // Plans are parent-first. Atomic boxes and out-of-flow children
+        // establish a boundary and never forward a strut to their text.
+        let profile = inputs.text.line_profile();
+        let mut struts = HashMap::<NodeId, f32>::new();
         for (index, p) in plan.iter_mut().enumerate() {
+            let outer = p.parent.and_then(|id| struts.get(&id)).copied();
+            if let Some(Content::Text { min_line, .. }) = &mut p.content {
+                *min_line = outer.unwrap_or_default();
+            }
             if lines.member[index].is_none() {
                 continue;
             }
-            Self::prepare(
-                &mut p.style,
-                tree,
-                p.id,
-                p.content.is_some(),
-                inputs.text.line_profile(),
-            );
+            if let NodeKind::Element(tag) = &tree.nodes[&p.id].kind
+                && Self::ordinary_inline(tree, p.id, tag)
+            {
+                let parent = p
+                    .parent
+                    .and_then(|id| tree.css(id))
+                    .and_then(|css| profile.line_height(css));
+                if let Some(height) = outer.into_iter().chain(parent).reduce(f32::max) {
+                    struts.insert(p.id, height);
+                }
+            }
+            Self::prepare(&mut p.style, tree, p.id, p.content.is_some(), profile);
         }
         Ok(lines)
     }
 
-    pub fn prepare(
-        style: &mut Style,
-        tree: &Tree,
-        id: NodeId,
-        measured: bool,
-        profile: crate::text::LineProfile,
-    ) {
-        let vertical_align = tree.style(id, "vertical-align");
-        let tag = match &tree.nodes[&id].kind {
-            NodeKind::Element(tag) => tag.as_str(),
-            _ => "",
-        };
-        if !tag.is_empty()
+    fn ordinary_inline(tree: &Tree, id: NodeId, tag: &str) -> bool {
+        !tag.is_empty()
             && tree.style(id, "display") == "inline"
             && !matches!(
                 tag,
@@ -166,7 +170,21 @@ impl Lines {
                     | "audio"
                     | "embed"
             )
-        {
+    }
+
+    pub fn prepare(
+        style: &mut Style,
+        tree: &Tree,
+        id: NodeId,
+        measured: bool,
+        profile: crate::text::LineProfile,
+    ) {
+        let vertical_align = tree.style(id, "vertical-align");
+        let tag = match &tree.nodes[&id].kind {
+            NodeKind::Element(tag) => tag.as_str(),
+            _ => "",
+        };
+        if Self::ordinary_inline(tree, id, tag) {
             // Vertical margins on non-replaced inlines do not advance
             // the line. Its minimum height comes from the parent strut.
             style.margin.top = LengthPercentageAuto::length(0.);
