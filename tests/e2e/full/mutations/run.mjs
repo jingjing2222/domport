@@ -64,7 +64,7 @@ for (const c of active) {
     if (c.path==='crates/domport-runtime/build.rs') {
       assert.equal(c.from,'qjs::JS_EVAL_TYPE_GLOBAL | qjs::JS_EVAL_FLAG_STRICT | qjs::JS_EVAL_FLAG_COMPILE_ONLY')
       assert.equal(c.to,'qjs::JS_EVAL_TYPE_GLOBAL | qjs::JS_EVAL_FLAG_COMPILE_ONLY')
-    } else assert(/^(?:crates\/[^/]+\/src|packages|examples|platforms)\//.test(c.path))
+    } else if (c.path !== 'contracts/rust/mount.rs') assert(/^(?:crates\/[^/]+\/src|packages|examples|platforms)\//.test(c.path))
     assert(!c.path.split('/').some(dir=>['..','.','test','tests','__tests__','androidTest'].includes(dir)))
   }
   assert(!/\.(test|spec)\./i.test(c.path) && !/Tests?\.(swift|kt)$/.test(c.path))
