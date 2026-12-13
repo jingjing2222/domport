@@ -231,7 +231,7 @@ function diagnostics(rounds) {
 // Reconstruct the cell from the pinned schedule outside this function. Retain
 // every reason, including failures in warmups. An incomplete comparison has no
 // percentile verdict, even if most observations were usable.
-export function analyzeCell(rows, schedule, scene, identity) {
+export function analyzeCell(rows, schedule, scene, identity, checkCalibration) {
   const { sha, platform, cell, physical, trials, warmups, samples } = schedule
   const { key, hz, cache, network } = trials[0]
   const failed = [], blocked = [], variable = [], rounds = []
@@ -240,6 +240,7 @@ export function analyzeCell(rows, schedule, scene, identity) {
   for (const [i, trial] of trials.entries()) {
     const { index } = trial
     try {
+      checkCalibration?.(rows[i])
       const value = observe(rows[i], trial, schedule, scene, identity)
       if (value.stratum !== hz) variable.push({ index, stratum: value.stratum })
       if (value.missing.length) blocked.push({ index, missing: value.missing })

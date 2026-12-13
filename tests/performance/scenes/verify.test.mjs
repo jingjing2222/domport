@@ -70,6 +70,23 @@ test('physical diagnostics preserve the first three host launches and never issu
   assert.equal(result(selected[0], rows => { rows[1].lostInput++ }).status, 'FAIL')
 })
 
+test('a calibration mismatch fails its own trial and preserves the rest of the schedule', () => {
+  const all = schedules({ sha, platform: 'android', stage: 'integration', physical: true }, viewport, fixtures)
+  for (const schedule of [warmupPlan(all[0]), physical[0]]) {
+    const rows = schedule.trials.map(captured)
+    const seen = []
+    const verdict = analyzeCell(rows, schedule, fixtures.render, null, row => {
+      seen.push(row.trial.index)
+      if (row.trial.index === 1) throw new Error('Measured font set changed')
+    })
+    assert.equal(verdict.status, 'FAIL')
+    assert.deepEqual(verdict.failed, [{ index: 1, reason: 'Measured font set changed' }])
+    assert.deepEqual(seen, schedule.trials.map(t => t.index))
+    assert.equal(verdict.recorded, rows.length)
+    assert(!Object.hasOwn(verdict, 'summary'))
+  }
+})
+
 test('100 matched rounds retain quantization bounds, stage times, memory and physical counters', () => {
   for (const schedule of physical.slice(0,2)) {
     const r = result(schedule)

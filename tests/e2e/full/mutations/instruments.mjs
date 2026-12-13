@@ -459,5 +459,15 @@ export const cases=[
     defect:"An unsupported screenshot packing can be interpreted as 32-bit RGBA.",
     test:"Gboard raster inspection",
     from:"assert.equal(pixels.readUInt32LE(8), 1)",
-    to:"assert(pixels.readUInt32LE(8) > 0)" }
+    to:"assert(pixels.readUInt32LE(8) > 0)" },
+  { id:"calibration-missed", suite:"warmups", path:"tests/performance/scenes/verify.mjs",
+    defect:"The WebView calibration check is omitted and a mismatched face can be scored.",
+    test:"a calibration mismatch fails",
+    from:"checkCalibration?.(rows[i])",
+    to:"void checkCalibration" },
+  { id:"calibration-abort", suite:"warmups", path:"tests/performance/scenes/verify.mjs",
+    defect:"An early calibration error truncates the rest of a verified schedule and hides other failures.",
+    test:"a calibration mismatch fails",
+    from:"failed.push({ index, reason: String(error.message).slice(0, 240) })",
+    to:"failed.push({ index, reason: String(error.message).slice(0, 240) }); break" }
 ]

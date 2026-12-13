@@ -196,13 +196,15 @@ function nativeRows(out, schedule, record, seen) {
 export function auditCell(out, schedule, scene, record, seen, provenance, device) {
   assert.deepEqual(record.templates, templates(schedule, { [scene.key]: scene }))
   const rows = nativeRows(out, schedule, record, seen)
-  for (const row of rows) {
+  // An invalid journal or template is fatal above. A valid capture that
+  // disagrees with the calibrated device, viewport or font set fails its
+  // own cell. Keep the journal and continue all other scheduled cells.
+  return analyzeCell(rows, schedule, scene, record.tls, row => {
     if (row.trial.source === 'web' && row.status === 'PASS') {
       const view = verifyCalibratedTrial({ row, provenance, device })
       assert.equal(view, digest(canonical(scene.view)), 'Uncalibrated measured view')
     }
-  }
-  return analyzeCell(rows, schedule, scene, record.tls)
+  })
 }
 
 // Rebuild treatment and re-read original native captures. A computed verdict
