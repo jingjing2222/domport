@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { X509Certificate } from 'node:crypto'
 import { once } from 'node:events'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:https'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { publicationDelay } from '../../harness/wordpress.mjs'
 import { fixtureLock, read } from './assets.mjs'
 import { certificates, exchange, safePath, withGateway } from './gateway.mjs'
 import { cases, withAndroidOrigin, withSite } from './site.mjs'
@@ -218,5 +224,46 @@ test('document and asset replay match the captured session before serving a sing
   } finally {
     server.closeAllConnections()
     await new Promise(resolve => server.close(resolve))
+  }
+})
+
+test('the private origin is valid for clients one second ahead or behind at publication', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'domport-published-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const { ca, cert } = certificates()
+  const published = Math.floor(Date.now() / 1000)
+  const root = new X509Certificate(ca)
+  const leaf = new X509Certificate(cert)
+  const earliest = Math.max(root.validFromDate.getTime(), leaf.validFromDate.getTime()) / 1000
+  const expiry = Math.min(root.validToDate.getTime(), leaf.validToDate.getTime()) / 1000
+  const trust = join(dir, 'root.pem')
+  writeFileSync(trust, ca, { mode: 0o600 })
+  const verify = (at, ip = '127.0.0.1') => {
+    const result = spawnSync('openssl', ['verify', '-CAfile', trust, '-purpose', 'sslserver',
+      '-attime', String(at), '-verify_ip', ip], { input: cert, timeout: 5000 })
+    assert.ifError(result.error)
+    return result.status === 0
+  }
+  assert(!verify(earliest - 1))
+  assert(verify(earliest))
+  assert(!verify(expiry))
+  assert(!verify(published, '127.0.0.2'))
+  assert(verify(published + 1))
+  assert(verify(published - 1), 'The trailing client clock still precedes certificate validity')
+})
+
+test('both certificate dates bound publication even if only one clock is ahead or expired', () => {
+  const now = 1_800_000_000_000
+  const cert = (from, to) => ({ validFromDate: new Date(now + from), validToDate: new Date(now + to) })
+  const fresh = cert(-2000, 60_000)
+  for (const rootFirst of [true, false]) {
+    const delay = other => rootFirst ? publicationDelay(fresh, other, now) : publicationDelay(other, fresh, now)
+    assert.equal(delay(cert(-1000, 2000)), 0)
+    assert.equal(delay(cert(-999, 2000)), 1)
+    assert.equal(delay(cert(0, 3000)), 1000)
+    assert.equal(delay(cert(1000, 4000)), 2000)
+    assert.throws(() => delay(cert(1001, 4000)), /clock/)
+    for (const end of [-1, 0, 1000]) assert.throws(() => delay(cert(-2000, end)), /expiring/)
+    assert.throws(() => delay(cert(1000, 3000)), /expiring/)
   }
 })
