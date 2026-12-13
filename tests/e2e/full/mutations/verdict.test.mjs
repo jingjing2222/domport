@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { parseNode, parseRust, parseSwift, parseJUnit, select, verdict } from './verdict.mjs'
 
+import { only,batches,checkOnly } from './isolate.mjs'
+import { suites } from './catalog.mjs'
+
 // These tiny reporter transcripts exercise the classifier. Only run.mjs may
 // issue evidence for a product mutation, using real child processes.
 function rust(failed = '', message = 'assertion failed: order.is_empty()') {
@@ -88,4 +91,49 @@ test('JUnit rejects absent, skipped and duplicate classes, and separates errors 
   assert.equal(parse(group,group).complete,false)
   for (const patch of [{skipped:'1'},{errors:'1'},{tests:'2'},{failures:'0'},{cases:[{...test,invalid:true}]}])
     assert.equal(parse({...group,...patch}).complete,false)
+})
+
+test('focused runs use literal Node names and replace partial Rust filters',()=>{
+  const name='submit [1] (A+B) costs $1.00 | route?'
+  const filtered=only(suites.cli,name).command
+  const pattern=new RegExp(filtered.at(-2).split('=')[1])
+  assert.equal(filtered.at(-1),suites.cli.command.at(-1))
+  assert(pattern.test(name))
+  assert(!pattern.test(name+' 2'))
+  assert(!pattern.test(name.replace('$','')))
+  const test='cases::limits_and_retention'
+  const quota=only(suites.quota,test).command
+  assert.deepEqual(quota.slice(-6),['--test','isolation',test,'--','--test-threads=1','--exact'])
+  assert.deepEqual(only(suites.ffi,'mount').command.slice(-5),['--lib','mount','--','--test-threads=1','--exact'])
+  assert.throws(()=>only(suites.quota,'quota'))
+})
+
+test('focused native tests filter one method and check the resulting inventory',()=>{
+  const swift=only(suites.swiftMount,'layoutFieldsRequireValidation()')
+  const filter=new RegExp(swift.command.at(-1))
+  assert(filter.test('Tests.Foo/layoutFieldsRequireValidation()'))
+  assert(!filter.test('Tests.Foo/layoutFieldsRequireValidationExtra()'))
+  const method='dev.domport.MountTest.accepts'
+  const kotlin=only(suites.kotlinMount,method)
+  assert.deepEqual(kotlin.classes,['dev.domport.MountTest'])
+  assert.deepEqual(kotlin.command.slice(-2),['--tests',method])
+  assert.equal(kotlin.command.filter(a=>a==='--tests').length,1)
+  assert.throws(()=>only(suites.kotlinMount,'dev.other.Foo.accepts'))
+  assert.throws(()=>only(suites.kotlinMount,'dev.domport.MountTest.*'))
+  assert.throws(()=>checkOnly({rows:[]},method))
+  assert.throws(()=>checkOnly({rows:[{name:method},{name:method+'2'}]},method))
+  assert.throws(()=>checkOnly({rows:[{name:method+'2'}]},method))
+})
+
+test('one passing discovery identifies the sole test for each isolated source fault',()=>{
+  const rows=['submit twice','submit again'].map(name=>({ok:true,name}))
+  const discovery={rows,complete:true,exit:0}
+  const items=[{id:'a',test:'twice'},{id:'b',test:'again'},{id:'c',test:'submit twice'}]
+  const focus=(group,report=discovery)=>batches('cli',suites.cli,group,report)
+  assert.deepEqual(focus(items).map(b=>[b.label,b.name,b.mutants.map(m=>m.id)]),
+    [['cli-only-0','submit twice',['a','c']],['cli-only-1','submit again',['b']]])
+  assert.throws(()=>focus([{id:'a',test:'submit'}]))
+  assert.throws(()=>focus([{id:'a',test:'undeclared'}]))
+  for (const change of [{complete:false},{exit:1},{error:'timeout'},{signal:'SIGKILL'},{rows:[{name:'twice',ok:false}]}])
+    assert.throws(()=>focus([items[0]],{...discovery,...change}))
 })

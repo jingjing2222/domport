@@ -28,6 +28,10 @@ For a focused investigation add `--group rust`, `--group node`, `--group native`
 
 Use the shortlist for quick regression checks. Retain all mandatory unit, conformance, browser, host, device, performance and release checks. The score measures detection of the listed defects only.
 
+## Confirm each selected test on its own
+
+Repeat both commands with `--isolate` and a fresh output directory. The inventory runs once per suite to resolve the expected name unambiguously. Each distinct name then runs alone on the clean source, on each of its independent mutations, and on the restored source. For example, Rust uses the exact test name and `--exact`. Gradle filters the one class and method. The verifier reads each transcript or JUnit report and rejects zero results, extra siblings, wrong names, ambiguous matches and failed controls. A failure in a different test cannot confirm a selection. Checkpoint files and the final result are independent from the original suite runs.
+
 ## Check the measuring code
 
-Use a second, empty output directory and add `--instruments` to both the runner and reviewer. This separate catalog mutates only the Android measurement driver, startup, scene and interaction verifiers, and WordPress replay gateway. It checks whether their existing tests catch abandoned WebView queries, late page replies, stale pixels, renderer changes, a reused process ID, early or late memory samples, unstable display timing, percentile errors, incomplete warmups, automated runs with human confirmations, misclassified device results and replay of an unapproved page. The application score excludes these results. Both catalogs leave the tests and their expected values unchanged.
+Use a second, empty output directory and add `--instruments` to both the runner and reviewer. This separate catalog mutates only the Android measurement driver, startup and scene verifiers and WordPress replay gateway. It checks whether their existing tests catch renderer changes, a reused process ID, early or late memory samples, unstable display timing, percentile errors, incomplete warmups and replay of an unapproved page. The application score excludes these results. Both catalogs leave the tests and their expected values unchanged.

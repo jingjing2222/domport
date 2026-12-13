@@ -10,9 +10,11 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { parseRust,parseNode,parseSwift,parseJUnit,verdict,select } from './verdict.mjs'
 
+import { batches,checkOnly } from './isolate.mjs'
+
 const root = realpathSync(fileURLToPath(new URL('../../../../',import.meta.url)))
-const {values:{out,group,sha,ids,instruments}} = parseArgs({options:{
-  out:{type:'string'},sha:{type:'string'},group:{type:'string'},ids:{type:'string'},instruments:{type:'boolean'}
+const {values:{out,group,sha,ids,instruments,isolate}} = parseArgs({options:{
+  out:{type:'string'},sha:{type:'string'},group:{type:'string'},ids:{type:'string'},instruments:{type:'boolean'},isolate:{type:'boolean'}
 }})
 const catalog=instruments?'instruments.mjs':'catalog.mjs'
 const {cases,suites}=await import('./'+catalog)
@@ -51,7 +53,7 @@ for (const c of active) {
 mkdirSync(out,{recursive:true})
 const save=(file,data)=>writeFileSync(join(out,file),data,{flag:'wx'})
 const json=(file,data)=>save(file,JSON.stringify(data,null,2)+'\n')
-json('plan.json',{sha,group,requested,total:cases.length,cases:active,
+json('plan.json',{sha,group,requested,isolate,total:cases.length,cases:active,
   commands:Object.fromEntries([...new Set(active.map(c=>c.suite))].map(k=>[k,suites[k].command]))})
 const temp = realpathSync(mkdtempSync(join(tmpdir(),'domport-mutations-')))
 const project = join(temp,'project')
@@ -83,13 +85,12 @@ function execute(suite,key) {
   return report
 }
 
-function exercise(key) {
-  const suite=suites[key]
-  const mutants=active.filter(c=>c.suite===key)
-  const controls={before:key+'-before',after:key+'-after'}
-  console.log('Baseline',key,mutants.length)
+function exercise(key,{suite,label,name,mutants}) {
+  const controls={before:label+'-before',after:label+'-after'}
+  console.log('Baseline',label,mutants.length)
   assert.equal(git(project,'rev-parse','HEAD'),sha)
   const before=execute(suite,controls.before)
+  checkOnly(before,name)
   if (!before.complete || before.exit!==0 || before.rows.some(r=>!r.ok)) {
     for (const test of mutants) results.push({id:test.id,suite:key,status:'INVALID',reason:'failed baseline',before:controls.before})
     console.error('Invalid baseline',key)
@@ -125,6 +126,7 @@ function exercise(key) {
       assert.equal(git(project,'diff','--name-only',sha,commit),path)
       assert.equal(hash(readFileSync(file)),hash(source))
       mutant=execute(suite,id)
+      checkOnly(mutant,name)
       observations.push({id,mutant,commit,tree,beforeSource:hash(original),mutantSource:hash(source),patch:hash(patch),
         test:test.test,defect:test.defect})
       console.log(id,mutant.exit,mutant.rows.filter(r=>!r.ok).map(r=>r.name).join(','))
@@ -135,6 +137,7 @@ function exercise(key) {
   }
   assert.equal(git(project,'rev-parse','HEAD'),sha)
   const after=execute(suite,controls.after)
+  checkOnly(after,name)
   for (const {mutant,...record} of observations) {
     const result={...record,suite:key,...controls,...verdict(before,mutant,after,record.test)}
     json(record.id+'-result.json',result)
@@ -150,7 +153,9 @@ try {
   // filtered and full runs the same locked dependencies before any control.
   run(project,'pnpm','install','--offline','--ignore-scripts','--frozen-lockfile')
   for (const key of keys) {
-    exercise(key)
+    const discovery=isolate ? execute(suites[key],key+'-inventory') : null
+    const mutants=active.filter(c=>c.suite===key)
+    for (const batch of batches(key,suites[key],mutants,discovery)) exercise(key,batch)
     json(key+'-checkpoint.json',{sha,complete:results.length,results:results.filter(r=>r.suite===key)})
   }
   assert.equal(git(project,'rev-parse','HEAD'),sha)
@@ -159,7 +164,7 @@ try {
   const counts=Object.fromEntries(['KILLED','SURVIVED','INVALID'].map(s=>[s,results.filter(r=>r.status===s).length]))
   const status=counts.KILLED===active.length?'PASS':'FAIL'
   const selected=select(results)
-  json('result.json',{sha,status,total:cases.length,executed:active.length,counts,selected,results})
+  json('result.json',{sha,status,isolate,total:cases.length,executed:active.length,counts,selected,results})
   console.log(status,sha,counts,selected.length,'selected tests')
   if (status!=='PASS') process.exitCode=1
 } finally {

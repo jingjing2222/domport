@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict'
+
+const literal=name=>name.replace(/[.*+?^$()|[\]\\]/g,'\\$&')
+
+// Use the runner's own selection mechanism. Keep the test file, build
+// target, test runner, reporter and flags identical to the discovery run.
+export function only(suite,name) {
+  const args=suite.command.slice()
+  assert(name && !/[\r\n\0]/.test(name))
+  if (suite.group==='node') {
+    assert.equal(args.at(-2),'--test-reporter=tap')
+    args.splice(-1,0,'--test-name-pattern=^'+literal(name)+'$')
+  } else if (suite.group==='rust') {
+    const end=args.indexOf('--')
+    const target=args.includes('--lib') ? args.indexOf('--lib')+1 : args.indexOf('--test')+2
+    assert(target>1 && end>=target && end-target<=1 && /^[\w:]+$/.test(name))
+    if (end>target) assert(name.includes(args[target]))
+    args.splice(target,end-target,name)
+    args.push('--exact')
+  } else if (suite.format==='swift') {
+    assert.equal(args.at(-2),'--filter')
+    assert(/^\w+\(\)$/.test(name))
+    args[args.length-1]='(?:^|[./])'+literal(name.slice(0,-2))+'(?:\\(\\))?$'
+  } else {
+    assert.equal(suite.format,'junit')
+    const owner=name.slice(0,name.lastIndexOf('.'))
+    assert(suite.classes.includes(owner) && /^[\w.]+$/.test(name))
+    const i=args.indexOf('--tests')
+    assert(i>0)
+    args.splice(i+1,Infinity,name)
+    return {...suite,classes:[owner],command:args}
+  }
+  return {...suite,command:args}
+}
+
+export function batches(key,suite,mutants,discovery) {
+  if (!discovery) return [{suite,label:key,mutants}]
+  assert(discovery.complete && discovery.exit===0 && !discovery.signal && !discovery.error &&
+    discovery.rows.every(row=>row.ok),'Failed test discovery in '+key)
+  const groups=new Map()
+  for (const item of mutants) {
+    const matches=discovery.rows.filter(row=>row.name.includes(item.test))
+    assert.equal(matches.length,1,'Expected one test for '+item.id)
+    const name=matches[0].name
+    if (!groups.has(name)) groups.set(name,{
+      suite:only(suite,name),name,label:key+'-only-'+groups.size,mutants:[]})
+    groups.get(name).mutants.push(item)
+  }
+  return [...groups.values()]
+}
+
+// A permissive runner filter, duplicated name or unreported skip cannot
+// turn a multi-test run into an independently confirmed selection.
+export function checkOnly(report,name) {
+  if (name) assert.deepEqual(report.rows.map(row=>row.name),[name])
+}

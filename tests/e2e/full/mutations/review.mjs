@@ -10,7 +10,9 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { parseJUnit, parseNode, parseRust, parseSwift, select, verdict } from './verdict.mjs'
 
-const {values:{out,sha,progress,instruments}}=parseArgs({options:{out:{type:'string'},sha:{type:'string'},progress:{type:'boolean'},instruments:{type:'boolean'}}})
+import { batches,checkOnly } from './isolate.mjs'
+
+const {values:{out,sha,progress,instruments,isolate}}=parseArgs({options:{out:{type:'string'},sha:{type:'string'},progress:{type:'boolean'},instruments:{type:'boolean'},isolate:{type:'boolean'}}})
 const catalog=instruments?'instruments.mjs':'catalog.mjs'
 const {cases,suites}=await import('./'+catalog)
 assert(isAbsolute(out) && /^[a-f0-9]{40}$/.test(sha))
@@ -19,7 +21,7 @@ const read=name=>readFileSync(join(out,name),'utf8')
 const json=name=>JSON.parse(read(name+'.json'))
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex')
 const plan=json('plan')
-assert.deepEqual(plan,{sha,total:cases.length,cases,commands:Object.fromEntries(
+assert.deepEqual(plan,{sha,...(isolate ? {isolate} : {}),total:cases.length,cases,commands:Object.fromEntries(
   [...new Set(cases.map(c=>c.suite))].map(key=>[key,suites[key].command]))},'Expected the complete catalog with no filters')
 const summary=progress && !existsSync(join(out,'result.json')) ? null : json('result')
 const results=[]
@@ -72,30 +74,38 @@ try {
     readFileSync(new URL('./'+catalog,import.meta.url),'utf8'))
   for (const key of new Set(cases.map(c=>c.suite))) {
     if (!summary && !existsSync(join(out,key+'-checkpoint.json'))) break
-    const suite=suites[key]
-    const before=report(suite,key+'-before')
-    const after=report(suite,key+'-after')
+    const discovery=isolate ? report(suites[key],key+'-inventory') : null
     const records=[]
-    for (const test of cases.filter(c=>c.suite===key)) {
-      const row=json(test.id+'-result')
-      for (const name of ['id','suite','defect','test']) assert.equal(row[name],test[name])
-      assert.equal(row.before,key+'-before')
-      assert.equal(row.after,key+'-after')
-      checkPatch(test,row)
-      const mutant=report(suite,test.id)
-      assert(Date.parse(before.finished)<=Date.parse(mutant.started))
-      assert(Date.parse(mutant.finished)<=Date.parse(after.started))
-      const decision=verdict(before,mutant,after,test.test)
-      assert.equal(decision.status,'KILLED',test.id+' lacks a verified assertion failure')
-      assert.deepEqual(row,{...row,...decision})
-      records.push(row)
-      results.push(row)
+    const mutants=cases.filter(c=>c.suite===key)
+    for (const {suite,label,name,mutants:items} of batches(key,suites[key],mutants,discovery)) {
+      const before=report(suite,label+'-before')
+      const after=report(suite,label+'-after')
+      checkOnly(before,name)
+      checkOnly(after,name)
+      if (discovery) assert(Date.parse(discovery.finished)<=Date.parse(before.started))
+      for (const test of items) {
+        const row=json(test.id+'-result')
+        for (const name of ['id','suite','defect','test']) assert.equal(row[name],test[name])
+        assert.equal(row.before,label+'-before')
+        assert.equal(row.after,label+'-after')
+        checkPatch(test,row)
+        const mutant=report(suite,test.id)
+        checkOnly(mutant,name)
+        assert(Date.parse(before.finished)<=Date.parse(mutant.started))
+        assert(Date.parse(mutant.finished)<=Date.parse(after.started))
+        const decision=verdict(before,mutant,after,test.test)
+        assert.equal(decision.status,'KILLED',test.id+' lacks a verified assertion failure')
+        assert.deepEqual(row,{...row,...decision})
+        records.push(row)
+        results.push(row)
+      }
     }
     assert.deepEqual(json(key+'-checkpoint'),{sha,complete:results.length,results:records})
     console.log('Verified',key,records.length)
   }
   if (summary) {
     assert.equal(summary.sha,sha)
+    assert.equal(summary.isolate,isolate)
     assert.equal(summary.total,cases.length)
     assert.equal(summary.executed,cases.length)
     assert.equal(summary.results.length,cases.length)
