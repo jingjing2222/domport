@@ -9,7 +9,7 @@ import { isAbsolute,join,relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { cases,suites } from './catalog.mjs'
-import { parseRust,parseNode,verdict,select } from './verdict.mjs'
+import { parseRust,parseNode,parseSwift,parseJUnit,verdict,select } from './verdict.mjs'
 
 const root = realpathSync(fileURLToPath(new URL('../../../../',import.meta.url)))
 const {values:{out,group,sha,ids}} = parseArgs({options:{
@@ -43,12 +43,22 @@ const keys = [...new Set(active.map(c=>c.suite))]
 
 function execute(suite,key) {
   const [cmd,...args]=suite.command
+  const junit='platforms/android/host/build/test-results/testDebugUnitTest'
+  if (suite.format==='junit') rmSync(join(project,junit),{recursive:true,force:true})
   const started=new Date().toISOString()
   const result=spawnSync(cmd,args,{cwd:project,encoding:'utf8',maxBuffer:64<<20,timeout:900000,
     env:{...process.env,CARGO_TERM_COLOR:'never',CARGO_INCREMENTAL:'0',RUST_BACKTRACE:'0',NO_COLOR:'1'}})
   const log = (result.stdout??'')+'\n'+(result.stderr??'')
   save(key+'.log',log)
-  const parsed=suite.group==='rust'?parseRust(log):parseNode(log)
+  let parsed
+  if (suite.format==='junit') {
+    // The directory is cleared before every invocation. Never accept stale
+    // Gradle XML after a failed compilation or a vanished test process.
+    const data=JSON.parse(run(project,'python3','tests/e2e/full/mutations/junit.py',junit))
+    json(key+'-junit.json',data)
+    parsed=parseJUnit(data,suite.classes)
+  } else if (suite.format==='swift') parsed=parseSwift(log)
+  else parsed=suite.group==='rust'?parseRust(log):parseNode(log)
   const report={command:suite.command,started,finished:new Date().toISOString(),log:key+'.log',sha256:hash(log),
     exit:result.status,error:result.error?.message,signal:result.signal,testFailure:suite.group==='rust'?101:1,...parsed}
   json(key+'.json',{...report,rows:parsed.rows.map(({name,ok,assertion})=>({name,ok,assertion}))})

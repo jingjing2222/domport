@@ -25,6 +25,43 @@ export function parseNode(log) {
   return parsed(Number(count('tests'))===rows.length ? counts : [],rows)
 }
 
+// Parse Swift Testing's serial result records. A thrown error, toolchain
+// failure, truncated transcript or abort is not an expectation failure.
+export function parseSwift(log) {
+  const summaries=[...log.matchAll(/^[✔✘] Test run with (\d+) tests? in \d+ suites? (passed|failed) after /gm)]
+  const starts=[...log.matchAll(/^◇ Test ([\w.]+\(\)) started\.$/gm)]
+  const rows=[...log.matchAll(/^[✔✘] Test ([\w.]+\(\)) (passed|failed) after /gm)].map(([,name,status],i)=>{
+    const detail=log.slice(starts[i]?.index,starts[i+1]?.index??log.length)
+    const assertion=detail.split('\n').some(line=>line.startsWith('✘ Test '+name+' recorded an issue at ') &&
+      /\.swift:\d+:\d+: Expectation failed:/.test(line))
+    return {name,ok:status==='passed',assertion}
+  })
+  const failed=rows.filter(r=>!r.ok).length
+  const valid=summaries.length===1 && Number(summaries[0][1])===rows.length &&
+    (summaries[0][2]==='passed')===(failed===0) && starts.length===rows.length &&
+    rows.every((r,i)=>r.name===starts[i][1])
+  return parsed(valid?[rows.length-failed,failed]:[],rows)
+}
+
+// Class and method form one identity. Reject partial Gradle reports,
+// infrastructure exceptions, skips, mismatched totals and duplicate rows.
+export function parseJUnit(suites,expected) {
+  const rows=[]
+  let valid=expected.length===suites.length && new Set(expected).size===expected.length
+  for (const name of expected) {
+    const group=suites.filter(s=>s.name===name)
+    if (group.length!==1) { valid=false; continue }
+    const [{tests,failures,errors,skipped,cases}]=group
+    const failed=cases.filter(c=>c.failure!==null)
+    valid=valid && Number(tests)===cases.length && cases.length>0 && Number(failures)===failed.length &&
+      skipped==='0' && errors==='0' && cases.every(c=>c.classname===name && c.name && !c.invalid)
+    for (const c of cases) rows.push({name:name+'.'+c.name,ok:c.failure===null,
+      assertion:['java.lang.AssertionError','org.junit.ComparisonFailure'].includes(c.failure)})
+  }
+  const failed=rows.filter(r=>!r.ok).length
+  return parsed(valid?[rows.length-failed,failed]:[],rows)
+}
+
 function parsed(counts,rows) {
   const passed = rows.filter(r=>r.ok).length
   const complete = rows.length>0 && new Set(rows.map(r=>r.name)).size===rows.length &&

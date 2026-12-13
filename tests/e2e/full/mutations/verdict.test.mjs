@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { parseNode, parseRust, select, verdict } from './verdict.mjs'
+import { parseNode, parseRust, parseSwift, parseJUnit, select, verdict } from './verdict.mjs'
 
 // These tiny reporter transcripts exercise the classifier. Only run.mjs may
 // issue evidence for a product mutation, using real child processes.
@@ -60,4 +60,32 @@ test('selection covers every verified defect once and separates suites',()=>{
     {test:'one / second',detected:['a','b']},
     {test:'two / second',detected:['c']},
   ])
+})
+
+
+test('Swift requires a named expectation, a completed test and a final total',()=>{
+  const sample=[
+    '◇ Test clip() started.',
+    '✘ Test clip() recorded an issue at MountTests.swift:44:8: Expectation failed: found == 3',
+    '✘ Test clip() failed after 0.1 seconds with 1 issue.',
+    '✘ Test run with 1 test in 0 suites failed after 0.1 seconds with 1 issue.',
+  ].join('\n')
+  assert.deepEqual(parseSwift(sample),{complete:true,rows:[{name:'clip()',ok:false,assertion:true}]})
+  assert.equal(parseSwift(sample.replace('Expectation failed','Caught error')).rows[0].assertion,false)
+  assert.equal(parseSwift(sample.replace('clip() started','other() started')).complete,false)
+  assert.equal(parseSwift(sample.split('Test run')[0]).complete,false)
+  assert.equal(parseSwift(sample+'\n'+sample).complete,false)
+})
+
+test('JUnit rejects absent, skipped and duplicate classes, and separates errors from assertions',()=>{
+  const test={name:'clip',classname:'dev.domport.LayoutTest',failure:'java.lang.AssertionError'}
+  const group={name:test.classname,tests:'1',failures:'1',skipped:'0',errors:'0',cases:[test]}
+  const parse=(...suites)=>parseJUnit(suites,[group.name])
+  assert.equal(parse(group).complete,true)
+  assert.equal(parse(group).rows[0].assertion,true)
+  assert.equal(parse({...group,cases:[{...test,failure:'java.lang.NullPointerException'}]}).rows[0].assertion,false)
+  assert.equal(parse().complete,false)
+  assert.equal(parse(group,group).complete,false)
+  for (const patch of [{skipped:'1'},{errors:'1'},{tests:'2'},{failures:'0'},{cases:[{...test,invalid:true}]}])
+    assert.equal(parse({...group,...patch}).complete,false)
 })
