@@ -51,6 +51,11 @@ test('reject an old session, controller, sequence or operation even with a plaus
     assert.equal(h.reads,2)
     assert.equal(h.writes,2)
   }
+  for (const invalid of [null, '', 'unknown']) {
+    const h=harness()
+    h.reply=()=>JSON.stringify({...h.ack(),owner:invalid})
+    await assert.rejects(h.send('hello'),/mismatched response/)
+  }
   for (const diff of [{kind:'native'},{nativeClass:'android.webkit.WebView'}]) {
     const h=harness()
     h.reply=()=>JSON.stringify({...h.ack(),...diff})
@@ -94,7 +99,7 @@ test('report the last matching stage without exposing any page data or ADB error
 
 test('malformed, late and native error responses fail without echoing their contents',async()=>{
   for(const [raw,pattern] of [
-    [()=>'{'+secret,/Malformed Android response/],
+    [()=>'{'+secret,/^Malformed Android response$/],
     [h=>JSON.stringify({...h.ack(),error:secret,line:secret}),/Android inspect failed error at \?/],
     [h=>JSON.stringify({...h.ack(),error:'IllegalStateException',line:52}),/IllegalStateException at 52/],
     [h=>{ h.now=25000; return '' },/inspect timed out at document/]
