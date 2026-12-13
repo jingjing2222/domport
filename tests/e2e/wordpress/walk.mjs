@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { open } from '../remote/surface.mjs'
+import { visibleHomeLink } from './verify.mjs'
 
 const available = (p,s) => !!p.nodes[s]?.native?.attached
 const complete = (p,s) => p.complete && available(p,s)
@@ -87,11 +88,13 @@ async function sessions(host,site,account,mode) {
   await permissions(host,'after-expiry')
 }
 
-export async function exercise({device,site,scripting,account,mode,record,save}) {
+export async function exercise({device,site,scripting,account,mode,record,save,inspect}) {
   const host = await open(device,site,scripting,record)
   try {
-    const initial = await host.read('home',homeNodes,p => complete(p,'#recent-walks a') &&
-      (!scripting || (available(p,'#take-step') && !p.nodes['#take-step'].disabled)),{traces:true})
+    // A mounted revision can precede the native layout traversal. Require
+    // the verifier's unscrolled viewport evidence before taking the first frame.
+    const initial = await host.read('home',homeNodes,p => p.complete && visibleHomeLink(p) &&
+      (!scripting || (available(p,'#take-step') && !p.nodes['#take-step'].disabled)),{traces:true,inspect})
     assert.equal(initial.address.origin,site.origin)
     assert.equal(initial.address.path,new URL(site.url).pathname)
     assert.equal(content(initial,'#recent-walks a'),'Ridge path')

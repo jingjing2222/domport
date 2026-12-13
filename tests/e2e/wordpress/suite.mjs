@@ -3,6 +3,7 @@ import { emittedTags } from '../../sites/wordpress/browser.mjs'
 import { checkSecrets } from '../../sites/wordpress/verify.mjs'
 import { withSite } from '../../sites/wordpress/site.mjs'
 import { verifyPair } from './verify.mjs'
+import { journal } from './diagnostics.mjs'
 import { exercise } from './walk.mjs'
 import { writeProof } from './evidence.mjs'
 
@@ -19,20 +20,31 @@ export async function deployment(settings,site,devices) {
       const screenshots = []
       for (const scripting of [false,true]) {
         const images = {live:{},replay:{}}
-        const tape = await site.pair(async mode=>{
-          const result = await exercise({device,site,scripting,account,mode,
-            record(frame) {
-              checkSecrets(frame,secrets)
-              settings.progress?.({name,scripting,mode,label:frame.label,generation:frame.page.generation})
-            },
-            save(label,data) { images[mode][label]=data }
-          })
-          console.log('Verified',name,scripting?'scripts':'document',mode,result.frames.length)
-          return result
-        },{sessions:true})
-        tape.recording = verifyPair(tape,site,scripting,secrets)
-        tapes.push(tape)
-        screenshots.push(images)
+        const trace = journal(settings,site,device,scripting)
+        let passed = false
+        try {
+          const tape = await site.pair(async mode=>{
+            const sample = trace.visit(mode)
+            const result = await exercise({device,site,scripting,account,mode,
+              inspect(reply) { sample('inspect',reply) },
+              record(frame) {
+                sample(frame.label,frame)
+                checkSecrets(frame,secrets)
+                settings.progress?.({name,scripting,mode,label:frame.label,generation:frame.page.generation})
+              },
+              save(label,data) { images[mode][label]=data }
+            })
+            console.log('Observed',name,scripting?'scripts':'document',mode,result.frames.length)
+            return result
+          },{sessions:true})
+          trace.verify()
+          tape.recording = verifyPair(tape,site,scripting,secrets)
+          tapes.push(tape)
+          screenshots.push(images)
+          passed = true
+        } finally {
+          trace.finish(passed)
+        }
       }
       for (const mode of ['live','replay']) {
         results.push(writeProof(settings,site,device,tapes,mode,tags,screenshots,secrets))

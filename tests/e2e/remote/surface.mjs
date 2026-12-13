@@ -35,6 +35,7 @@ export async function open(device,site,scripting,record = () => {}) {
     do {
       const reply = await command('inspect',{query:fields})
       consume(reply)
+      config.inspect?.(reply)
       last = reply
       const page = reply.page
       if (page && page.revision > 0 && page.viewCount > 1 && accept(page)) {
@@ -65,9 +66,15 @@ export async function open(device,site,scripting,record = () => {}) {
       const response = resources.find(r=>r.ticket===row.ticket && r.event==='Received')
       return row.destination+'#'+row.ticket+'='+row.failure+'/'+(response?.status ?? 'no-response')
     })
+    const geometry = found.flatMap(selector=>{
+      const v = page.nodes[selector].native
+      if (!v) return []
+      const box = [v.x,v.y,v.w,v.h].map(value=>Number.isFinite(value) ? value : null)
+      return [selector+'='+[v.attached===true,v.visible===true,...box].join('/')]
+    })
     const states = events.slice(-4).map(e => e.type+(e.kind ?? '')+'@'+e.generation)
     throw new Error('Timed out on '+label+' at '+(page?.address.path ?? 'no active document')+' '+
-      [page?.ready,page?.revision,found.join(','),states.join(','),...failures,...failedResources].join(' '))
+      [page?.ready,page?.revision,found.join(','),states.join(','),...failures,...failedResources,...geometry].join(' '))
   }
   async function target(selector) {
     const present = page => !!page.nodes[selector]?.native?.attached
