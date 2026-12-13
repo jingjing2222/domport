@@ -54,6 +54,12 @@ function verify(trace) {
   assert.equal(trace.generation, 1)
   const script = JSON.parse(trace.output)
   assert.deepEqual(script.edgeDown, ['child', 'border'])
+  const turned = trace.events.filter(e => e.view === 80 && e.phase === 'drag')
+  assert(turned.length > 0 && script.rotatedMax > 15, 'No local scrolling after horizontal drag on rotated box')
+  assert(turned.every(e => Math.abs(e.x) < 1), 'Rotated viewport moved along its local X axis')
+  if (platform === 'android') {
+    assert(Math.abs(turned.at(-1).y - 28) < 1, '56 screen pixels must map to 28 local pixels')
+  }
   assert.deepEqual(trace.taps, [78, 77, 6, 6, 7], 'Native dispatch must respect the clipping edge')
   assert.deepEqual(script.edgeClicks, script.edgeDown, 'Click and pointer targets disagree on the border')
   assert(script.panelMax > 36 && script.panelDrift < 1, 'Hidden axis moved ' + script.panelDrift)
