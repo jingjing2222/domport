@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { lifecyclePhases, verifyLifecycle } from './verify.mjs'
+import { lifecyclePhases, verifyIOSTaps, verifyLifecycle } from './verify.mjs'
 import { execFileSync, fork } from 'node:child_process'
 import { once } from 'node:events'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -49,16 +49,29 @@ function ios(config) {
     copyFileSync('tests/lifecycle/ios/UITests.swift', join(app, 'RuntimeUITests.swift'))
     writeFileSync(join(app, 'variant.js'), JSON.stringify(config))
     const testName = 'testProgressivePresentation'
-    test('lifecycle', [testName], 'LifecycleUITests/' + testName)
-    const data = sim('get_app_container', 'dev.domport.playground', 'data')
-    const frames = JSON.parse(readFileSync(join(data, 'Documents/observations.json')))
+    // Collect even partial receipts before the simulator is deleted. Preserve
+    // the XCTest error if the test failed before the app could be installed.
+    try {
+      test('lifecycle', [testName], 'LifecycleUITests/' + testName)
+    } finally {
+      try {
+        const data = sim('get_app_container', 'dev.domport.playground', 'data')
+        for (const [name, target] of [['observations.json', 'frames.json'], ['input.json', 'input.json']]) {
+          const file = join(data, 'Documents', name)
+          if (existsSync(file)) copyFileSync(file, join(out, target))
+        }
+      } catch (error) { save('collection-error.log', String(error)) }
+    }
+    const frames = JSON.parse(readFileSync(join(out, 'frames.json')))
+    const input = JSON.parse(readFileSync(join(out, 'input.json')))
+    verifyIOSTaps(frames, input)
     const bundle = sim('get_app_container', 'dev.domport.playground', 'app')
     const binary = join(bundle, 'DomportPlayground.debug.dylib')
     const symbols = xc('nm', '-gj', binary).split('\n')
     for (const symbol of ['dp_flush_with_language', 'dp_set_text_backend_v2', 'dp_image_bytes', 'dp_click']) {
       assert(symbols.includes('_' + symbol), 'Missing ' + symbol)
     }
-    return { ...verify(frames), device, sdk: names, uiTest: testName, binary: digest(readFileSync(binary)) }
+    return { ...verify(frames), input, device, sdk: names, uiTest: testName, binary: digest(readFileSync(binary)) }
   })
 }
 

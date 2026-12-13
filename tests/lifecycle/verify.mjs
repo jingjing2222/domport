@@ -9,6 +9,34 @@ export function lifecyclePhases(platform) {
   return phases
 }
 
+// Pair the UIKit hit with the event returned after dp_click. A delivered
+// native command alone is insufficient. The independent HTTP trace and the
+// next committed phase still have to prove the trusted DOM action.
+export function verifyIOSTaps(frames, input) {
+  const phases = lifecyclePhases('ios').slice(0, -1)
+  assert(Array.isArray(input))
+  assert.equal(input.length, 2 * phases.length)
+  let last = 0n
+  for (const [i, phase] of phases.entries()) {
+    const { stage, phase: observed, hit, inside, ...tap } = input[i * 2]
+    assert.equal(stage, 'recognized')
+    assert.equal(observed, phase)
+    assert.equal(hit, true)
+    assert.equal(inside, true)
+    assert.equal(tap.surface, 7)
+    assert.equal(tap.generation, frames[i].generation)
+    assert(Number.isSafeInteger(tap.revision) && tap.revision >= frames[i].revision)
+    if (frames[i + 1].generation === tap.generation) assert(tap.revision < frames[i + 1].revision)
+    assert(Number.isSafeInteger(tap.view) && tap.view > 1)
+    assert(Number.isFinite(tap.x) && Number.isFinite(tap.y))
+    assert(typeof tap.ns === 'string' && /^[1-9][0-9]*$/.test(tap.ns))
+    const time = BigInt(tap.ns)
+    assert(time > last && time > BigInt(frames[i].presentationNs))
+    last = time
+    assert.deepEqual(input[i * 2 + 1], { stage: 'delivered', ...tap })
+  }
+}
+
 export function verifyLifecycle(platform, frames, log) {
   const phases = lifecyclePhases(platform)
   assert.deepEqual(frames.map(f => f.phase), phases)
