@@ -716,5 +716,10 @@ export const cases=[
     defect:"Replay network records under another trace name.",
     test:"binds each archive to its device and both measured HTTP delays",
     from:"assert.equal(data.trace, measured.trace)",
-    to:"assert(data.trace.endsWith(\".json\"))" }
+    to:"assert(data.trace.endsWith(\".json\"))" },
+  { id:"life-extra-document", suite:"lifecycle", path:"tests/lifecycle/verify.mjs",
+    defect:"Silently commit another document between the styled page and Back.",
+    test:"validates presentation identity and the restored resource set on both platforms",
+    from:"assert.equal(restored.generation, css.generation + 1)",
+    to:"assert(restored.generation > css.generation)" }
 ]
