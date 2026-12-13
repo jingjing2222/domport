@@ -178,3 +178,66 @@ fn explicit_labels_descriptions_dynamic_checks_and_secure_redaction() -> PortRes
     assert_ne!(tree.entries[2].flags & state::CHECKED, 0);
     Ok(())
 }
+
+#[test]
+fn visible_children_can_override_css_visibility_but_not_subtree_exclusions() -> PortResult<()> {
+    let mut doc = document()?;
+    let mut tree = Tree::default();
+    let mut editors = Editors::default();
+    let body = doc.body()?;
+    let outer = element(&mut doc, body, "div", &[("aria-label", "Hidden")])?;
+    doc.set_style(outer, "visibility", "hidden")?;
+    let inherited = element(&mut doc, outer, "button", &[("aria-label", "Inherits")])?;
+    let inner = element(&mut doc, outer, "button", &[("aria-label", "Read me")])?;
+    doc.set_style(inner, "visibility", "visible")?;
+    flush(&mut doc)?;
+    tree.snapshot(&mut doc, &mut editors, Ok)?;
+    assert_eq!(
+        tree.entries.iter().map(|e| e.node).collect::<Vec<_>>(),
+        [inner]
+    );
+    assert_eq!(tree.entries[0].name, "Read me");
+    tree.validate(&doc, &editors, request(&doc, &tree, inner))?;
+    doc.set_attribute(outer, "aria-hidden", Some("true"))?;
+    flush(&mut doc)?;
+    tree.snapshot(&mut doc, &mut editors, Ok)?;
+    assert!(tree.entries.is_empty());
+    doc.set_attribute(outer, "aria-hidden", None)?;
+    doc.set_style(outer, "display", "none")?;
+    flush(&mut doc)?;
+    tree.snapshot(&mut doc, &mut editors, Ok)?;
+    assert!(tree.entries.is_empty());
+    doc.set_style(outer, "display", "block")?;
+    doc.set_style(outer, "visibility", "visible")?;
+    flush(&mut doc)?;
+    tree.snapshot(&mut doc, &mut editors, Ok)?;
+    assert_eq!(
+        tree.entries.iter().map(|e| e.node).collect::<Vec<_>>(),
+        [outer, inherited, inner]
+    );
+    Ok(())
+}
+
+#[test]
+fn visible_label_descendants_contribute_without_hidden_siblings() -> PortResult<()> {
+    let mut doc = document()?;
+    let mut tree = Tree::default();
+    let mut editors = Editors::default();
+    let body = doc.body()?;
+    let label = element(&mut doc, body, "label", &[("for", "field")])?;
+    let wrapper = element(&mut doc, label, "span", &[("aria-label", "Wrong")])?;
+    doc.set_style(wrapper, "visibility", "hidden")?;
+    let hidden = doc.create_text("Do not speak")?;
+    doc.append_child(wrapper, hidden)?;
+    let visible = element(&mut doc, wrapper, "span", &[])?;
+    doc.set_style(visible, "visibility", "visible")?;
+    let spoken = doc.create_text("Visible")?;
+    doc.append_child(visible, spoken)?;
+    let field = element(&mut doc, body, "input", &[("id", "field")])?;
+    flush(&mut doc)?;
+    tree.snapshot(&mut doc, &mut editors, Ok)?;
+    assert_eq!(tree.entries.len(), 1);
+    assert_eq!(tree.entries[0].node, field);
+    assert_eq!(tree.entries[0].name, "Visible");
+    Ok(())
+}

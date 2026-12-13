@@ -248,11 +248,12 @@ pub(super) fn entries(doc: &mut Document, editors: &mut Editors) -> PortResult<V
         let mut scroll = id == body;
         if element {
             let style = doc.computed_style(id)?;
-            if style.get("display") == "none"
-                || matches!(style.get("visibility"), "hidden" | "collapse")
-            {
+            if style.get("display") == "none" {
                 names.hidden.insert(id);
                 continue;
+            }
+            if matches!(style.get("visibility"), "hidden" | "collapse") {
+                names.invisible.insert(id);
             }
             scroll |= ["overflow-x", "overflow-y"]
                 .iter()
@@ -262,7 +263,14 @@ pub(super) fn entries(doc: &mut Document, editors: &mut Editors) -> PortResult<V
                 scroll = extent_x > width || extent_y > height;
             }
         }
-        let frame = doc.bounding_rect(id)?;
+        if !element && names.invisible.contains(&parent) {
+            names.invisible.insert(id);
+        }
+        let frame = if names.invisible.contains(&id) {
+            Frame::default()
+        } else {
+            doc.bounding_rect(id)?
+        };
         own.insert(id, frame);
         bounds.insert(id, frame);
         let node = doc.node_ref(id)?;
@@ -271,6 +279,12 @@ pub(super) fn entries(doc: &mut Document, editors: &mut Editors) -> PortResult<V
             || attr(node, "aria-disabled") == "true"
         {
             disabled.insert(id);
+        }
+        if names.invisible.contains(&id) {
+            if consumed.contains(&parent) {
+                consumed.insert(id);
+            }
+            continue;
         }
         let role = role(node, scroll);
         if consumed.contains(&parent)
