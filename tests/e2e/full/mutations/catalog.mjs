@@ -366,4 +366,10 @@ export const cases = [
     test:"initialize_first_with_splash",
     from:"revision != launch.mounted || monotonic_ns == 0",
     to:"revision != launch.mounted" },
+  { id:"inline-error-scope", suite:"scripts",
+    path:"crates/domport-runtime/src/web/mod.rs",
+    defect:"The outer script becomes currentScript before an inserted script reports its exception.",
+    test:"reentrant_inline_errors",
+    from:"    // Report inside the failing script's scope. Even a reporting failure\n    // must not strand the nested element as document.currentScript.\n    let report = if let Err(error) = &result {\n        call::<()>(ctx, \"scriptReport\", (false, error.to_string(), filename)).catch(ctx)\n    } else {\n        Ok(())\n    };\n    call::<()>(ctx, \"currentScript\", (previous,))?;\n    report.throw(ctx)?;\n    result.throw(ctx)",
+    to:"    call::<()>(ctx, \"currentScript\", (previous,))?;\n    if let Err(error) = &result {\n        call::<()>(ctx, \"scriptReport\", (false, error.to_string(), filename))?;\n    }\n    result.throw(ctx)" },
 ]
