@@ -259,7 +259,7 @@ export const cases = [
     path:"crates/domport-runtime/src/lifecycle/mod.rs",
     defect:"Window load fires while a required non-lazy resource is still outstanding.",
     test:"failed_images_release_load",
-    from:"&& self.graph.borrow().pending().load == 0",
+    from:"            && self.graph.borrow().pending().load == 0\n",
     to:"" },
   { id:"restore-event", suite:"life",
     path:"crates/domport-runtime/src/lifecycle/mod.rs",
