@@ -233,6 +233,13 @@
   function activate(target, time, sendClick) {
     if (['input', 'button', 'select', 'textarea'].includes(target.localName) &&
         port.matches(id(target), ':disabled')) return false
+    return activateCheckable(target, time, sendClick)
+  }
+
+  // Explicit MouseEvent dispatch runs the same activation steps, even on
+  // disabled inputs. Only native taps and HTMLElement.click() skip those.
+  dom.activateCheckable = activateCheckable
+  function activateCheckable(target, time, sendClick) {
     const kind = target.localName === 'input' ? target.type.toLowerCase() : ''
     if (kind !== 'checkbox' && kind !== 'radio') return sendClick()
     const previous = target.checked
@@ -267,7 +274,9 @@
           choice.getRootNode() === target.getRootNode() && choice.form === target.form) {
         choice.checked = true
       }
-    } else if (target.checked !== previous && target.isConnected) {
+    } else if (target.isConnected && (kind === 'checkbox' || (!previous && target.checked))) {
+      // A checkbox click still fires both notifications if its listener
+      // restored the old value. A radio must actually become selected.
       emit(target, new Event('input', { bubbles: true, composed: true }), time)
       emit(target, new Event('change', { bubbles: true }), time)
     }

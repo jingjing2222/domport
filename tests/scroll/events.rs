@@ -624,6 +624,26 @@ fn inherited_disabled_state_is_live_for_scripted_focus_and_click() -> PortResult
 }
 
 #[test]
+fn checkbox_activation_notifies_even_when_a_click_listener_resets_its_value() -> PortResult<()> {
+    let (vm, input) = fixture(include_str!("assets/reset.js"))?;
+    vm.click(input.hit)?;
+    assert_eq!(
+        vm.eval::<String>("takeActivation()")?,
+        "click:1:1|input:0:1|change:0:1"
+    );
+    assert_eq!(
+        vm.eval::<String>("resetCases()")?,
+        concat!(
+            "click:1:0|input:0:1|change:0:1/click:0:0/click:0:0/",
+            "click:1:0|input:0:1|change:0:1//click:1:0|input:0:1|change:0:1/",
+            "false/click:1:0/click:1:0/click:1:0"
+        )
+    );
+    assert!(vm.take_diagnostics().is_empty());
+    Ok(())
+}
+
+#[test]
 fn scripted_checkbox_cancels_mixed_state_and_limits_reentry_to_the_same_control() -> PortResult<()>
 {
     let (vm, _) = fixture(include_str!("assets/disabled.js"))?;
