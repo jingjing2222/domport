@@ -21,7 +21,7 @@ const home = html('Home',
   'if(typeof __dp_domport_haptics_v1_m1==="function"){'+
   'document.getElementById("marker").textContent="Unexpected grant";__dp_domport_haptics_v1_m1()}</script>')
 
-export async function withServer(run, {holdNext=false}={}) {
+export async function withServer(run, {holdNext=false,onSlow}={}) {
   const dir=await mkdtemp(join(tmpdir(),'domport-url-'))
   let server
   try{
@@ -71,7 +71,9 @@ export async function withServer(run, {holdNext=false}={}) {
             return page(html('Next page','<div id="title" style="display:block;width:200px;height:48px;background-color:#ff8800">Next page</div>'))
           case '/submit':return row.method==='POST'&&row.body==='answer=42'&&row.cookie.includes('session=visit')
             ?page(html('Submitted')):page(html('Invalid form'),403)
-          case '/slow':return setTimeout(()=>{if(!res.destroyed)page(html('Stale'))},900)
+          case '/slow':
+            await onSlow?.()
+            return setTimeout(()=>{if(!res.destroyed)page(html('Stale'))},900)
           case '/no-content':res.writeHead(204);return res.end()
           case '/download':res.writeHead(200,{'content-disposition':'attachment; filename="note.html"','content-type':'text/html'});return res.end(html('Download'))
           case '/post-before':
