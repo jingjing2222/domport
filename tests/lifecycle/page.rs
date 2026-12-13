@@ -2382,6 +2382,221 @@ fn child_navigation_fragment_and_owner_replacement_cancel_provisional_loads() ->
     Ok(())
 }
 
+// Two host names for the same loopback fixture give distinct schemeful
+// sites without an external server. Inspect only these synthetic requests.
+fn submit_child_form(
+    cross_site: bool,
+    sandbox: &str,
+    child_headers: &str,
+) -> PortResult<(Fixture, Server, String)> {
+    let mut server = Server::new();
+    let child = if cross_site {
+        server.origin.replace("127.0.0.1", "localhost")
+    } else {
+        server.origin.clone()
+    };
+    let mut f = Fixture::with_headers(
+        &server.url("/parent"),
+        vec![(
+            "Content-Security-Policy".into(),
+            format!("frame-src 'self' {child}; form-action 'none'"),
+        )],
+    )?;
+    f.page
+        .realm
+        .client
+        .set_cookie("test=parent; Path=/; SameSite=Strict")?;
+    assert_eq!(f.page.realm.client.cookie()?, "test=parent");
+    f.feed(&format!(r#"{OBSERVE}<body><iframe {sandbox} referrerpolicy="no-referrer" src="{child}/child"></iframe>"#), true)?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/child"))
+    })?;
+    server.send(
+        "/child",
+        200,
+        &format!("Content-Type: text/html\r\n{child_headers}"),
+        format!(
+            "<form method=post action={}><input name=q value=one></form>",
+            server.url("/save")
+        )
+        .as_bytes(),
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.complete())
+    })?;
+    let vm = f.page.children.values().next().unwrap().page.vm()?;
+    server
+        .expected_posts
+        .insert("/save".into(), b"q=one".to_vec());
+    vm.execute("document.querySelector('form').submit()")?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/save"))
+    })?;
+    Ok((f, server, child))
+}
+
+fn frame_header<'a>(s: &'a Server, path: &str, name: &str) -> Option<&'a str> {
+    let (_, fields) = s.requests.iter().find(|(p, _)| p == path).unwrap();
+    let mut values = fields.lines().filter_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.eq_ignore_ascii_case(name).then_some(value.trim())
+    });
+    let value = values.next();
+    assert!(values.next().is_none(), "duplicate {name}");
+    value
+}
+
+#[test]
+fn child_initiated_form_uses_child_site_but_parent_frame_policy() -> PortResult<()> {
+    let (mut f, mut server, child) = submit_child_form(true, "", "")?;
+    assert_eq!(
+        frame_header(&server, "/save", "origin"),
+        Some(child.as_str())
+    );
+    assert_eq!(frame_header(&server, "/save", "cookie"), None);
+    assert_eq!(
+        frame_header(&server, "/save", "referer"),
+        Some(format!("{child}/").as_str())
+    );
+    server
+        .expected_posts
+        .insert("/finish".into(), b"q=one".to_vec());
+    server.send(
+        "/save",
+        307,
+        "Location: /finish\r\nSet-Cookie: changed=1; Path=/; SameSite=Strict\r\n",
+        &[],
+    );
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/finish"))
+    })?;
+    assert_eq!(
+        frame_header(&server, "/finish", "origin"),
+        Some(child.as_str())
+    );
+    assert_eq!(frame_header(&server, "/finish", "cookie"), None);
+    assert_eq!(f.page.realm.client.cookie()?, "test=parent");
+    server.send(
+        "/finish",
+        200,
+        "Content-Type: text/html\r\nContent-Security-Policy: frame-ancestors 'self'\r\n",
+        b"<button>posted</button>",
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.graph.borrow().pending().load == 0)
+    })?;
+    view(&f.commit()?, "posted");
+    assert!(f.page.take_navigation()?.is_none());
+    Ok(())
+}
+
+#[test]
+fn child_initiated_link_does_not_inherit_top_level_cookie_eligibility() -> PortResult<()> {
+    let (mut f, mut server, child) = submit_child_form(true, "", "")?;
+    server.send("/save", 204, "", &[]);
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.graph.borrow().pending().load == 0)
+    })?;
+    let vm = f.page.children.values().next().unwrap().page.vm()?;
+    vm.execute(&format!("location.href='{}'", server.url("/next")))?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/next"))
+    })?;
+    assert_eq!(frame_header(&server, "/next", "origin"), None);
+    assert_eq!(
+        frame_header(&server, "/next", "referer"),
+        Some(format!("{child}/").as_str())
+    );
+    assert_eq!(frame_header(&server, "/next", "cookie"), None);
+    Ok(())
+}
+
+#[test]
+fn child_initiated_form_preserves_same_site_navigation() -> PortResult<()> {
+    let (_f, server, child) = submit_child_form(false, "", "")?;
+    assert_eq!(
+        frame_header(&server, "/save", "origin"),
+        Some(child.as_str())
+    );
+    assert_eq!(
+        frame_header(&server, "/save", "cookie"),
+        Some("test=parent")
+    );
+    assert_eq!(
+        frame_header(&server, "/save", "referer"),
+        Some(server.url("/child").as_str())
+    );
+    Ok(())
+}
+
+#[test]
+fn child_initiated_form_redacts_opaque_and_private_sources() -> PortResult<()> {
+    for (cross_site, sandbox, headers) in [
+        (false, "sandbox='allow-scripts allow-forms'", ""),
+        (true, "sandbox='allow-scripts allow-forms'", ""),
+        (true, "", "Referrer-Policy: no-referrer\r\n"),
+        (true, "", "Referrer-Policy: same-origin\r\n"),
+    ] {
+        let (_f, server, _) = submit_child_form(cross_site, sandbox, headers)?;
+        assert_eq!(frame_header(&server, "/save", "origin"), Some("null"));
+        assert_eq!(frame_header(&server, "/save", "referer"), None);
+        assert_eq!(frame_header(&server, "/save", "cookie"), None);
+    }
+    Ok(())
+}
+
+#[test]
+fn child_initiated_redirect_checks_both_owners_and_keeps_the_current_page() -> PortResult<()> {
+    // First the child permits both sites but the embedder restricts frames.
+    // Then the embedder permits both and the child restricts form targets.
+    for (cross_site, headers) in [
+        (false, ""),
+        (
+            true,
+            "Content-Security-Policy: form-action http://127.0.0.1:*\r\n",
+        ),
+    ] {
+        let (mut f, mut server, _) = submit_child_form(cross_site, "", headers)?;
+        let original = f.page.children.values().next().unwrap().page.vm()?;
+        let target = server.url("/other").replace("127.0.0.1", "localhost");
+        server.send("/save", 303, &format!("Location: {target}\r\n"), &[]);
+        server.until(|s| {
+            f.drain()?;
+            Ok::<_, PortError>(s.requested("/other") || f.page.graph.borrow().pending().load == 0)
+        })?;
+        assert_eq!(server.requests.len(), 2);
+        assert_eq!(
+            original.eval::<String>("document.querySelector('input').value")?,
+            "one"
+        );
+        assert_eq!(f.page.graph.borrow().pending().load, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn child_initiated_redirect_keeps_the_initiator_across_a_site_change() -> PortResult<()> {
+    let (mut f, mut server, child) = submit_child_form(true, "", "")?;
+    server
+        .expected_posts
+        .insert("/back".into(), b"q=one".to_vec());
+    server.send("/save", 307, &format!("Location: {child}/back\r\n"), &[]);
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/back"))
+    })?;
+    assert_eq!(frame_header(&server, "/back", "origin"), Some("null"));
+    assert_eq!(frame_header(&server, "/back", "cookie"), None);
+    Ok(())
+}
+
 #[test]
 fn child_navigation_form_preserves_post_and_honors_sandbox_and_form_action() -> PortResult<()> {
     let mut server = Server::new();
