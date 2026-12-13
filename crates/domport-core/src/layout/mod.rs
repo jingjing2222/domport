@@ -21,7 +21,7 @@ use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
 };
-pub(crate) use style::control_size;
+pub(crate) use style::{EditorMetrics, control_size, editor_metrics};
 use taffy::{
     TaffyTree,
     geometry::Size,
@@ -187,6 +187,7 @@ impl Engine {
         let mut pending = vec![(root, 0_usize, lang, 1_usize, None::<usize>)];
         let mut depth = 1;
         let mut adjustable = vec![];
+        let mut adjustable_editors = HashMap::new();
         let mut pending_spaces = HashSet::new();
         while let Some((id, parent, language, level, mut fixed_block)) = pending.pop() {
             #[cfg(feature = "engine-probe")]
@@ -225,10 +226,21 @@ impl Engine {
                             width: b.client[0],
                             height: b.client[1],
                         });
+                    let editor = editor_metrics(
+                        node,
+                        css,
+                        locale,
+                        inputs.revision,
+                        inputs.viewport,
+                        inputs.text,
+                    )?;
                     if css.properties().any(|(_, v)| v.starts_with("calc(")) {
                         adjustable.push((plan.len(), basis_index));
+                        if let Some(metrics) = editor {
+                            adjustable_editors.insert(id, metrics);
+                        }
                     }
-                    style::resolve(node, css, basis)?
+                    style::resolve(node, css, basis, editor)?
                 } else {
                     Style {
                         display: Display::Block,
@@ -472,7 +484,12 @@ impl Engine {
                 let id = plan[idx].id;
                 let key = self.keys[&id];
                 let css = tree.css(id).ok_or(PortError::NotFound)?;
-                let mut resolved = style::resolve(&tree.nodes[&id], css, basis)?;
+                let mut resolved = style::resolve(
+                    &tree.nodes[&id],
+                    css,
+                    basis,
+                    adjustable_editors.get(&id).copied(),
+                )?;
                 resolved.position = plan[idx].style.position;
                 if lines.member[idx].is_some() {
                     inline::Lines::prepare(&mut resolved);

@@ -1,5 +1,6 @@
 package dev.domport;
 
+import android.content.res.Resources;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.fonts.Font;
@@ -35,8 +36,8 @@ public final class DomportText {
     static String variations(int weight, boolean italic) {
         return "'wght' " + weight + ", 'ital' " + (italic ? 1 : 0);
     }
-    // StaticLayout requires an integer width. Measure in subpixels and convert
-    // every coordinate back to CSS units, independently of device density.
+    // StaticLayout requires an integer width. Shape in subpixels, retaining
+    // fractional advances even at non-integral display densities.
     private static final float SCALE = 8f;
     private DomportText() {}
 
@@ -89,6 +90,8 @@ public final class DomportText {
     private static final class Paragraph {
         final long revision;
         final int width;
+        final boolean typography;
+        float[] controlMetrics;
         final boolean rtl;
         final TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
         final String text;
@@ -98,14 +101,16 @@ public final class DomportText {
 
         Paragraph(ByteBuffer in) {
             int magic = in.getInt();
-            boolean typography = magic == 0x32545044;
+            typography = magic == 0x32545044;
             if (!typography && magic != 0x31545044) throw new IllegalArgumentException("DPT magic");
             revision = in.getLong();
             float size = in.getFloat();
             float constraint = in.getFloat();
             if (!Float.isFinite(size) || size <= 0 || size > 16384 || !Float.isFinite(constraint)
                     || constraint < 0 || constraint > 1000000) throw new IllegalArgumentException("dimensions");
-            width = Math.max(1, Math.round(constraint * SCALE));
+            // Rounding down a max-content advance can break the final word
+            // onto a second line when Taffy lays out the measured width.
+            width = Math.max(1, (int)Math.ceil(constraint * SCALE));
             int direction = in.getInt();
             if (direction != 0 && direction != 1) throw new IllegalArgumentException("direction");
             rtl = direction == 1;
@@ -130,6 +135,7 @@ public final class DomportText {
             }
             if (previous != chars.length) throw new IllegalArgumentException("incomplete boundaries");
             paint.setTextSize(size * SCALE);
+            if (typography) paint.setLinearText(true);
             Typeface base = typeface(family, (int) (revision >>> 32));
             paint.setTypeface(typography ? styled(base, weight, italic == 1) : base);
             if (typography && Build.VERSION.SDK_INT >= 26)
@@ -170,10 +176,13 @@ public final class DomportText {
             StaticLayout layout = builder.build();
             Bidi bidi = new Bidi(text, rtl ? Bidi.DIRECTION_RIGHT_TO_LEFT : Bidi.DIRECTION_LEFT_TO_RIGHT);
             Writer out = new Writer();
-            out.word(0x314c5044);
+            out.word(typography ? 0x324c5044 : 0x314c5044);
             out.word((int)revision);
             out.word((int)(revision >>> 32));
             out.word(layout.getLineCount());
+            float density = typography ? Resources.getSystem().getDisplayMetrics().density : 1f;
+            Paint.FontMetrics metrics = typography ? paint.getFontMetrics() : null;
+            float top = 0;
             for (int line = 0; line < layout.getLineCount(); line++) {
                 int start = layout.getLineStart(line);
                 int end = layout.getLineEnd(line);
@@ -188,10 +197,31 @@ public final class DomportText {
                 float extent = layout.getLineWidth(line);
                 float x = rtl ? width - extent : layout.getLineLeft(line);
                 out.scalar(x);
-                out.scalar(layout.getLineTop(line));
-                out.scalar(extent);
-                out.scalar(layout.getLineBottom(line) - layout.getLineTop(line));
-                out.scalar(layout.getLineBaseline(line));
+                if (typography) {
+                    // Round the ascender and descender separately in device
+                    // pixels. Keep the platform's increased line spacing for
+                    // a fallback font that reaches outside the primary face.
+                    float ascent = -metrics.ascent;
+                    float descent = metrics.descent;
+                    int up = layout.getLineBaseline(line) - layout.getLineTop(line);
+                    int down = layout.getLineBottom(line) - layout.getLineBaseline(line);
+                    if (up > Math.ceil(ascent)) ascent = up;
+                    if (down > Math.ceil(descent)) descent = down;
+                    float above = Math.max(1, Math.round(ascent * density / SCALE)) * SCALE / density;
+                    float below = Math.max(1, Math.round(descent * density / SCALE)) * SCALE / density;
+                    out.scalar(top);
+                    out.scalar(extent);
+                    out.scalar(above + below);
+                    out.scalar(top + above);
+                    out.scalar(0);
+                    out.scalar(0);
+                    top += above + below;
+                } else {
+                    out.scalar(layout.getLineTop(line));
+                    out.scalar(extent);
+                    out.scalar(layout.getLineBottom(line) - layout.getLineTop(line));
+                    out.scalar(layout.getLineBaseline(line));
+                }
                 out.word(stop - first);
                 Cluster[] row = new Cluster[stop - first];
                 for (int i = 0; i < row.length; i++) row[i] = new Cluster(rtl ? x : x + extent, rtl);
@@ -236,6 +266,10 @@ public final class DomportText {
             }
             out.word(fonts.size());
             for (String name : fonts.keySet()) out.string(name);
+            if (controlMetrics != null) {
+                out.word(0x31435044); // DPC1, em ratios (not CSS coordinates)
+                for (float ratio : controlMetrics) out.word(Float.floatToRawIntBits(ratio));
+            }
             return out.toByteArray();
         }
 
@@ -295,6 +329,11 @@ public final class DomportText {
                 }
                 Cluster c = row[Math.min(low, end - 1) - first];
                 Font font = glyphs.getFont(i);
+                if (p.typography && i == 0 && p.text.equals("0")) {
+                    // Use the face selected for the editor's cached digit
+                    // probe. This requires no separate font lookup or run.
+                    p.controlMetrics = controlMetrics(font.getBuffer(), font.getTtcIndex());
+                }
                 File file = font.getFile();
                 String name = file == null ? "font-" + font.getSourceIdentifier() : file.getName();
                 Integer face = p.fonts.get(name);
@@ -302,5 +341,43 @@ public final class DomportText {
                 c.glyph(glyphs.getGlyphId(i), face);
             }
         }
+    }
+
+    // SFNT table offsets are file-relative, including in a TrueType Collection.
+    // A missing or unusable metric leaves the ordinary digit advance available.
+    static float[] controlMetrics(ByteBuffer source, int faceIndex) {
+        ByteBuffer data = source.duplicate().order(ByteOrder.BIG_ENDIAN);
+        int limit = data.limit();
+        if (limit < 12 || faceIndex < 0) return null;
+        int start = 0;
+        if (data.getInt(0) == 0x74746366) { // ttcf
+            int count = data.getInt(8);
+            if (faceIndex >= count || count > (limit - 12) / 4) return null;
+            start = data.getInt(12 + faceIndex * 4);
+        } else if (faceIndex != 0) return null;
+        if (start < 0 || start > limit - 12) return null;
+        int tables = data.getShort(start + 4) & 0xffff;
+        if (tables == 0 || tables > 512 || tables > (limit - start - 12) / 16) return null;
+        int head = -1, os = -1;
+        for (int i = 0; i < tables; i++) {
+            int entry = start + 12 + i * 16;
+            int tag = data.getInt(entry);
+            int offset = data.getInt(entry + 8);
+            int length = data.getInt(entry + 12);
+            if (offset < 0 || length < 0 || length > limit - offset) return null;
+            if (tag == 0x68656164) { // head
+                if (head >= 0 || length < 44) return null;
+                head = offset;
+            } else if (tag == 0x4f532f32) { // OS/2
+                if (os >= 0 || length < 4) return null;
+                os = offset;
+            }
+        }
+        if (head < 0 || os < 0) return null;
+        int units = data.getShort(head + 18) & 0xffff;
+        int mean = data.getShort(os + 2);
+        int max = data.getShort(head + 40) - data.getShort(head + 36);
+        if (units < 16 || units > 16384 || mean <= 0 || max < mean || max > 64 * units) return null;
+        return new float[] {(float)mean / units, (float)max / units};
     }
 }

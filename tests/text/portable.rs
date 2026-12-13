@@ -407,3 +407,45 @@ fn rtl_and_inherited_language_follow_current_css_and_subtree_parent() -> PortRes
     );
     Ok(())
 }
+
+#[test]
+fn dpc1_is_optional_bounded_and_exclusive_to_styled_metric_replies() -> PortResult<()> {
+    let p = paragraph();
+    let v2 = wire::Request::styled(&p, Default::default())?;
+    let v1 = wire::Request::new(&p)?;
+    let mut good = metrics(9, 1., 2.);
+    let offset = good.len();
+    good.extend(b"DPC1");
+    good.extend(0.55_f32.to_le_bytes());
+    good.extend(2.75_f32.to_le_bytes());
+    assert!(v2.decode(&good).is_ok());
+    assert!(v1.decode(&good).is_err());
+    assert!(v2.decode(&good[..offset]).is_ok());
+    for end in offset + 1..good.len() {
+        assert!(v2.decode(&good[..end]).is_err());
+    }
+    let mut legacy = reply(9);
+    legacy.extend(&good[offset..]);
+    assert!(v1.decode(&legacy).is_err() && v2.decode(&legacy).is_err());
+    for extra in [&good[offset..], &[1][..]] {
+        let mut invalid = good.clone();
+        invalid.extend(extra);
+        assert!(v2.decode(&invalid).is_err());
+    }
+    let mut unknown = good.clone();
+    unknown[offset + 3] = b'2';
+    assert!(v2.decode(&unknown).is_err());
+    for [mean, max] in [
+        [0., 1.],
+        [-1., 1.],
+        [1.5, 1.],
+        [0.5, 65.],
+        [f32::NAN, 1.],
+        [0.5, f32::INFINITY],
+    ] {
+        let mut invalid = good.clone();
+        invalid[offset + 4..].copy_from_slice(&[mean.to_le_bytes(), max.to_le_bytes()].concat());
+        assert!(v2.decode(&invalid).is_err());
+    }
+    Ok(())
+}

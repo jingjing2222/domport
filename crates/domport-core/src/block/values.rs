@@ -69,7 +69,12 @@ pub(super) struct BoxStyle {
 }
 
 impl BoxStyle {
-    pub fn resolve(tree: &Tree, id: NodeId, available: f32) -> Self {
+    pub fn resolve(
+        tree: &Tree,
+        id: NodeId,
+        available: f32,
+        measured: Option<crate::layout::EditorMetrics>,
+    ) -> Self {
         let margin = Edges::resolve(tree, id, "margin", available);
         let mut inset = Edges::resolve(tree, id, "padding", available);
         let border = Edges::resolve(tree, id, "border-width", available);
@@ -80,9 +85,9 @@ impl BoxStyle {
         let border_box = tree
             .style(id, "box-sizing")
             .eq_ignore_ascii_case("border-box");
-        let intrinsic = tree
-            .css(id)
-            .and_then(|css| crate::layout::control_size(&tree.nodes[&id], css));
+        let intrinsic = tree.css(id).and_then(|css| {
+            crate::layout::control_size(&tree.nodes[&id], css, measured, available)
+        });
         let mut width = length(tree.style(id, "width"), available)
             .or_else(|| intrinsic.and_then(|(width, _)| width))
             .unwrap_or_else(|| {

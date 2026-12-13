@@ -1,7 +1,8 @@
 //! Conversion from W02's cascaded longhands to Taffy's CSS model.
 use crate::{
-    contract::{NodeKind, NodeSnapshot, PortError, PortResult},
+    contract::{NodeKind, NodeSnapshot, Paragraph, PortError, PortResult, Viewport},
     style::{ComputedStyle, used_length},
+    text::NativeTextPort,
 };
 use std::collections::BTreeMap;
 use taffy::prelude::{TaffyAuto, TaffyZero};
@@ -10,26 +11,116 @@ use taffy::{
     style::*,
 };
 
+#[derive(Clone, Copy)]
+pub(crate) struct EditorMetrics {
+    columns: f32,
+    line: f32,
+}
+
+fn count(node: &NodeSnapshot, key: &str, default: u16) -> f32 {
+    f32::from(
+        node.attributes
+            .get(key)
+            .and_then(|s| s.trim().parse::<u16>().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(default),
+    )
+}
+
+/// An input's preferred size comes from its typeface, not the current value
+/// or placeholder. All fields in a document share the paragraph cache.
+pub(crate) fn editor_metrics(
+    node: &NodeSnapshot,
+    css: &ComputedStyle,
+    locale: &str,
+    revision: u64,
+    viewport: Viewport,
+    text: &mut NativeTextPort,
+) -> PortResult<Option<EditorMetrics>> {
+    let NodeKind::Element(tag) = &node.kind else {
+        return Ok(None);
+    };
+    if !matches!(tag.as_str(), "input" | "textarea")
+        || !text.supports_typography()
+        || css.font_size() <= 0.
+        || (css.get("width") != "auto" && css.get("height") != "auto")
+    {
+        return Ok(None);
+    }
+    if tag == "input"
+        && node.attributes.get("type").is_some_and(|kind| {
+            matches!(
+                kind.to_ascii_lowercase().as_str(),
+                "hidden"
+                    | "checkbox"
+                    | "radio"
+                    | "submit"
+                    | "button"
+                    | "reset"
+                    | "range"
+                    | "file"
+                    | "image"
+                    | "color"
+            )
+        })
+    {
+        return Ok(None);
+    }
+    let p = Paragraph {
+        text: "0".into(),
+        family: css.get("font-family").into(),
+        size: css.font_size(),
+        width: 1_000_000.,
+        locale: locale.into(),
+        rtl: css.get("direction") == "rtl",
+        font_revision: revision,
+    };
+    let shape = text.layout_styled(&p, css.font_style())?;
+    if shape.font_bounds(0).is_none() {
+        return Ok(None);
+    }
+    let n = count(node, if tag == "textarea" { "cols" } else { "size" }, 20);
+    let columns = if tag == "textarea" {
+        shape.width() * n
+    } else if let Some([average, maximum]) = shape.control_metrics {
+        // Android fields reserve a full glyph box and (size - 1) advances.
+        // Round the font's metrics at the actual pixel density before
+        // converting back to the CSS coordinate system.
+        let pixels = p.size * viewport.scale;
+        let average = average * pixels;
+        ((maximum * pixels).round() + (average.max(average.round()) * (n - 1.)).ceil())
+            / viewport.scale
+    } else {
+        // The WebKit text field includes a pixel on either side of the
+        // requested number of digit advances for caret movement.
+        (shape.width() * n * 64.).ceil() / 64. + 2.
+    };
+    if !columns.is_finite() {
+        return Err(PortError::Invalid);
+    }
+    Ok(Some(EditorMetrics {
+        columns,
+        line: shape.height(),
+    }))
+}
+
 /// Intrinsic dimensions for native controls with no authored size. A text
 /// field's size is in average character widths, textarea rows use line boxes.
 /// Leave buttons free to grow with their labels. Both layout paths use the
 /// same metrics, independent of whether a native view is mounted yet.
-pub(crate) fn control_size(node: &NodeSnapshot, css: &ComputedStyle) -> Option<(Option<f32>, f32)> {
+pub(crate) fn control_size(
+    node: &NodeSnapshot,
+    css: &ComputedStyle,
+    measured: Option<EditorMetrics>,
+    basis: f32,
+) -> Option<(Option<f32>, f32)> {
     let NodeKind::Element(tag) = &node.kind else {
         return None;
     };
     if !matches!(tag.as_str(), "input" | "textarea" | "button" | "select") {
         return None;
     }
-    let count = |key: &str, default: u16| {
-        f32::from(
-            node.attributes
-                .get(key)
-                .and_then(|s| s.trim().parse::<u16>().ok())
-                .filter(|n| *n > 0)
-                .unwrap_or(default),
-        )
-    };
+    let count = |key, default| count(node, key, default);
     let em = css.font_size().max(1.);
     let line = css
         .get("line-height")
@@ -48,14 +139,14 @@ pub(crate) fn control_size(node: &NodeSnapshot, css: &ComputedStyle) -> Option<(
         "border-bottom-width",
     ]
     .into_iter()
-    .filter_map(|name| used_length(css.get(name), em))
+    .filter_map(|name| used_length(css.get(name), basis))
     .sum();
     let row_height = |rows: f32| {
-        if inset == 0. {
+        if inset == 0. && measured.is_none() {
             line * rows + 1.25 * em
         } else {
             let content = if css.get("line-height") == "normal" {
-                1.15 * em
+                measured.map_or(1.15 * em, |m| m.line)
             } else {
                 line
             };
@@ -67,7 +158,24 @@ pub(crate) fn control_size(node: &NodeSnapshot, css: &ComputedStyle) -> Option<(
                 }
         }
     };
-    let columns = |n: f32| (0.5 * n + 1.) * em;
+    let columns = |n: f32| {
+        measured.map_or((0.5 * n + 1.) * em, |m| {
+            m.columns
+                + if css.get("box-sizing") == "border-box" {
+                    [
+                        "padding-left",
+                        "padding-right",
+                        "border-left-width",
+                        "border-right-width",
+                    ]
+                    .into_iter()
+                    .filter_map(|name| used_length(css.get(name), basis))
+                    .sum::<f32>()
+                } else {
+                    0.
+                }
+        })
+    };
     match tag.as_str() {
         "input" => {
             let kind = node.attributes.get("type").map_or("", String::as_str);
@@ -130,6 +238,7 @@ pub(super) fn resolve(
     node: &NodeSnapshot,
     css: &ComputedStyle,
     basis: Size<f32>,
+    measured: Option<EditorMetrics>,
 ) -> PortResult<Style> {
     let get = |name: &str| css.get(name);
     let dimension = |name: &str, axis: f32| {
@@ -280,7 +389,7 @@ pub(super) fn resolve(
         style.grid_auto_flow = get("grid-auto-flow").parse().unwrap_or(GridAutoFlow::Row);
         style.grid_template_areas = areas(get("grid-template-areas"));
     }
-    if let Some((width, height)) = control_size(node, css) {
+    if let Some((width, height)) = control_size(node, css, measured, basis.width) {
         if style.size.width.is_auto()
             && let Some(width) = width
         {

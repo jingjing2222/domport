@@ -514,9 +514,24 @@ pub(super) fn compute<'a>(
         let width = format!("border-{side}-width");
         if style.values.contains_key(&key) {
             if matches!(style.get(&key), "none" | "hidden") {
-                style.values.insert(width, "0px".into());
+                style.values.insert(width.clone(), "0px".into());
             } else {
-                style.values.entry(width).or_insert_with(|| "3px".into());
+                style
+                    .values
+                    .entry(width.clone())
+                    .or_insert_with(|| "3px".into());
+            }
+        }
+        // CSS border widths are snapped to whole device pixels. A positive
+        // hairline remains visible at fractional display densities.
+        if let Some(value) = style.values.get_mut(&width)
+            && let Some(n) = value.strip_suffix("px").and_then(|s| s.parse::<f32>().ok())
+            && n > 0.
+            && viewport.scale > 0.
+        {
+            let pixels = n * viewport.scale;
+            if pixels.is_finite() && pixels.fract() != 0. {
+                *value = format!("{}px", pixels.floor().max(1.) / viewport.scale);
             }
         }
     }

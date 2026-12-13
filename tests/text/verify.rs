@@ -241,7 +241,14 @@ fn main() -> PortResult<()> {
     let overflow = port.layout(&p)?;
     check("oversized graphemes", &p, &overflow)?;
     assert_eq!(overflow.lines.len(), 3);
-    let styled = NativeTextBackend::with_typography(move |bytes| call(&reference, bytes));
+    let android = reference.iter().any(|a| a.ends_with("instrument.sh"));
+    let styled = NativeTextBackend::with_typography(move |bytes| {
+        let reply = call(&reference, bytes)?;
+        if android && bytes.ends_with(b"0\x01\0\0\0\x01\0\0\0") {
+            assert_eq!(&reply[reply.len() - 12..reply.len() - 8], b"DPC1");
+        }
+        Ok(reply)
+    });
     let mut styled_port = styled.port();
     p.width = 640.;
     p.family = "sans-serif".into();
@@ -279,6 +286,28 @@ fn main() -> PortResult<()> {
             assert!(bounds.y <= line.baseline && line.baseline <= bounds.y + bounds.height);
             assert!(bounds.y + bounds.height <= line.frame.y + line.frame.height + 0.001);
         }
+    }
+    if android {
+        p.family = "Arial".into();
+        p.size = 13.333333;
+        p.text = "0".into();
+        let digit = styled_port.layout(&p)?;
+        assert!(digit.font_bounds(0).is_some());
+        for (size, weight) in [(13.333333, 400), (20., 500)] {
+            p.size = size;
+            p.text = "Take one step".into();
+            p.width = 1_000_000.;
+            let face = FontStyle {
+                weight,
+                italic: false,
+            };
+            let natural = styled_port.layout_styled(&p, face)?;
+            p.width = natural.width();
+            assert_eq!(styled_port.layout_styled(&p, face)?.lines.len(), 1);
+            p.width *= 0.6;
+            assert!(styled_port.layout_styled(&p, face)?.lines.len() > 1);
+        }
+        println!("Android intrinsic width, constrained wrap and selected digit face verified");
     }
     println!(
         "PASS real backend UTF-16 clusters, selections, carets, hits, family, font revision and width changes {:?}",

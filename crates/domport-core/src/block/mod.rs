@@ -205,7 +205,19 @@ impl BlockLayout {
                         );
                         continue;
                     }
-                    let style = BoxStyle::resolve(tree, id, available);
+                    let editor = if let Some(css) = tree.css(id) {
+                        layout::editor_metrics(
+                            node,
+                            css,
+                            locale.as_deref().unwrap_or_default(),
+                            font_revision,
+                            viewport,
+                            text,
+                        )?
+                    } else {
+                        None
+                    };
+                    let style = BoxStyle::resolve(tree, id, available, editor);
                     let inner = style.content_width;
                     tasks.push(Task::Finish(id, available, style, locale.clone()));
                     tasks.extend(

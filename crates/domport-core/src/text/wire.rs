@@ -193,12 +193,26 @@ impl Request {
             let name = std::str::from_utf8(data.take(length)?).map_err(|_| PortError::Invalid)?;
             fonts.push(name.into());
         }
+        let control_metrics = if has_metrics && !data.0.is_empty() {
+            if data.take(4)? != b"DPC1" {
+                return Err(PortError::Incompatible);
+            }
+            let mean = data.float()?;
+            let max = data.float()?;
+            if mean <= 0. || max < mean || max > 64. {
+                return Err(PortError::Invalid);
+            }
+            Some([mean, max])
+        } else {
+            None
+        };
         if glyphs.iter().any(|g| g.font as usize >= fonts.len()) || !data.0.is_empty() {
             return Err(PortError::Invalid);
         }
         Ok(ParagraphLayout {
             lines,
             font_extents,
+            control_metrics,
             line_clusters,
             clusters,
             glyphs,

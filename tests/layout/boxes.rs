@@ -1232,3 +1232,103 @@ fn a_transform_claims_fixed_descendants_across_positioned_wrappers() -> PortResu
     approx(doc.bounding_rect(fixed)?, [30., 25., 80., 19.]);
     Ok(())
 }
+
+fn digit_measurement(packet: &[u8], android: bool) -> PortResult<Vec<u8>> {
+    assert_eq!(&packet[..4], b"DPT2");
+    let mut read = 27;
+    for _ in 0..2 {
+        read += 4 + u32::from_le_bytes(packet[read..read + 4].try_into().unwrap()) as usize;
+    }
+    assert_eq!(&packet[read + 4..], b"0\x01\0\0\0\x01\0\0\0");
+    let mut bytes = b"DPL2".to_vec();
+    bytes.extend(&packet[4..12]);
+    let (width, height, baseline) = if android {
+        (7.49f32, 41. / 2.625, 32. / 2.625)
+    } else {
+        (6.993164, 14., 11.)
+    };
+    let f = f32::to_bits;
+    for n in [
+        1u32,
+        0,
+        0,
+        f(width),
+        f(height),
+        f(baseline),
+        0,
+        0,
+        1,
+        0,
+        f(width),
+        0,
+        0,
+        0,
+    ] {
+        bytes.extend(n.to_le_bytes());
+    }
+    if android {
+        bytes.extend(b"DPC1");
+        bytes.extend((1161f32 / 2048.).to_le_bytes());
+        bytes.extend((6013f32 / 2048.).to_le_bytes());
+    }
+    Ok(bytes)
+}
+
+#[test]
+fn dpc1_field_geometry_tracks_font_revision_scale_and_shares_one_digit_measurement()
+-> PortResult<()> {
+    let backend = crate::text::NativeTextBackend::with_typography(|p| digit_measurement(p, true));
+    let mut doc = parse(
+        "<!doctype html><style>input{font:13.333333px Arial; padding:1px 2px;border:2px solid}#b{box-sizing:border-box}#c{width:65px;height:20px;box-sizing:border-box}</style><input id=a><input type=search id=b><input id=c>",
+    )?;
+    doc.set_text_backend(Some(&backend))?;
+    doc.resize(Viewport { scale: 2.625, ..VP })?;
+    let [a, b, c] = ["a", "b", "c"].map(|id| find(&doc, id));
+    for id in [a, b] {
+        let r = doc.frame(id)?;
+        assert!((r.width - 191.80952).abs() < 0.01, "{r:?}");
+        assert!((r.height - 21.42857).abs() < 0.01, "{r:?}");
+    }
+    let r = doc.frame(c)?;
+    assert_eq!([r.width, r.height], [65., 20.]);
+    let calls = doc.text_stats();
+    let stats = doc.layout_stats();
+    assert_eq!(calls.backend_calls, 1);
+    for _ in 0..10 {
+        doc.frame(a)?;
+        doc.frame(b)?;
+    }
+    assert_eq!(doc.layout_stats(), stats);
+    assert_eq!(doc.text_stats(), calls);
+    doc.set_attribute(a, "size", Some("10"))?;
+    assert!((doc.frame(a)?.width - 115.61905).abs() < 0.01);
+    assert_eq!(doc.text_stats().backend_calls, 1);
+    doc.set_font_revision(8)?;
+    doc.frame(a)?;
+    assert_eq!(doc.text_stats().backend_calls, 2);
+    doc.resize(Viewport { scale: 3., ..VP })?;
+    let width = doc.frame(a)?.width;
+    assert!(
+        (width - ((117. + 23. * 9.) / 3. + 8.)).abs() < 0.01,
+        "{width}"
+    );
+    Ok(())
+}
+
+#[test]
+fn dpc1_absence_uses_native_digit_and_preserves_author_overrides() -> PortResult<()> {
+    let backend = crate::text::NativeTextBackend::with_typography(|p| digit_measurement(p, false));
+    let mut doc = parse(
+        "<!doctype html><input id=a style='font:11px system-ui;border:1px solid;padding:2px 5px'>",
+    )?;
+    doc.set_text_backend(Some(&backend))?;
+    let a = find(&doc, "a");
+    let frame = doc.frame(a)?;
+    assert!((frame.width - 153.875).abs() < 0.02, "{frame:?}");
+    assert_eq!(frame.height, 20.);
+    doc.set_style(a, "width", "80px")?;
+    doc.set_style(a, "line-height", "19px")?;
+    let frame = doc.frame(a)?;
+    assert_eq!([frame.width, frame.height], [92., 25.]);
+    Ok(())
+}

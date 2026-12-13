@@ -48,6 +48,8 @@ pub struct ParagraphLayout {
     pub utf16_length: u32,
     line_clusters: Vec<Range<usize>>,
     font_extents: Vec<[f32; 2]>,
+    /// Optional selected-face average advance and horizontal bounds in em.
+    pub(crate) control_metrics: Option<[f32; 2]>,
 }
 impl ParagraphLayout {
     pub fn height(&self) -> f32 {
@@ -263,6 +265,9 @@ impl NativeTextPort {
     }
     pub fn available(&self) -> bool {
         self.measure.as_ref().is_some_and(|m| m.strong_count() != 0)
+    }
+    pub(crate) fn supports_typography(&self) -> bool {
+        self.typography && self.available()
     }
     pub fn clear(&mut self) {
         self.cache.clear();
