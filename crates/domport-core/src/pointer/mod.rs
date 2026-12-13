@@ -5,6 +5,19 @@ use crate::contract::{DocumentPort, NodeId, PortError, PortResult, Revision, Tap
 use crate::dom::Document;
 use std::collections::HashMap;
 
+impl Document {
+    /// Event offsets use the target's padding edge. Apply the target's
+    /// inverse transform first so the border width remains in local pixels.
+    pub fn pointer_offset(&mut self, target: NodeId, x: f32, y: f32) -> PortResult<[f32; 2]> {
+        let Some(inverse) = self.world_transform(target)?.and_then(|m| m.inverse()) else {
+            return Ok([x, y]);
+        };
+        let (local_x, local_y) = inverse.apply(x, y);
+        let [left, top] = self.client_origin(target)?;
+        Ok([local_x - left, local_y - top])
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Phase {
