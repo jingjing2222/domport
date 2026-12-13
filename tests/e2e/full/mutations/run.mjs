@@ -11,13 +11,14 @@ import { parseArgs } from 'node:util'
 import { parseRust,parseNode,parseSwift,parseUIKit,parseJUnit,verdict,select } from './verdict.mjs'
 
 import { batches,checkOnly } from './isolate.mjs'
+import { verifyRollover } from './ime-evidence.mjs'
 
 const root = realpathSync(fileURLToPath(new URL('../../../../',import.meta.url)))
-const {values:{out,group,sha,ids,instruments,isolate,uikit}} = parseArgs({options:{
-  out:{type:'string'},sha:{type:'string'},group:{type:'string'},ids:{type:'string'},instruments:{type:'boolean'},isolate:{type:'boolean'},uikit:{type:'boolean'}
+const {values:{out,group,sha,ids,instruments,isolate,uikit,ime}} = parseArgs({options:{
+  out:{type:'string'},sha:{type:'string'},group:{type:'string'},ids:{type:'string'},instruments:{type:'boolean'},isolate:{type:'boolean'},uikit:{type:'boolean'},ime:{type:'boolean'}
 }})
-assert(!(uikit && instruments), 'Select one catalog at a time')
-const catalog=uikit?'uikit.mjs':instruments?'instruments.mjs':'catalog.mjs'
+assert([uikit,ime,instruments].filter(Boolean).length<=1, 'Select one catalog at a time')
+const catalog=ime?'ime.mjs':uikit?'uikit.mjs':instruments?'instruments.mjs':'catalog.mjs'
 const {cases,suites}=await import('./'+catalog)
 const run = (cwd,cmd,...args)=>execFileSync(cmd,args,{cwd,encoding:'utf8',timeout:180000,maxBuffer:16<<20}).trim()
 const git=(dir,...args)=>run(dir,'git',...args)
@@ -80,7 +81,7 @@ function execute(suite,key) {
   const [cmd,...args]=suite.command
   const junit='platforms/android/host/build/test-results/testDebugUnitTest'
   if (suite.format==='junit') rmSync(join(project,junit),{recursive:true,force:true})
-  const destination = suite.uikit ? {
+  const destination = suite.ime ? {DOMPORT_MUTATION_IME:join(out,key+'-ime')} : suite.uikit ? {
     DOMPORT_MUTATION_SIM: simulator,
     DOMPORT_MUTATION_DERIVED: join(temp,'derived'),
     DOMPORT_MUTATION_RESULT: join(out,key+'.xcresult')
@@ -91,7 +92,14 @@ function execute(suite,key) {
   const log = (result.stdout??'')+'\n'+(result.stderr??'')
   save(key+'.log',log)
   let parsed, native
-  if (suite.uikit) {
+  if (suite.ime) {
+    parsed=parseNode(log)
+    const target=destination.DOMPORT_MUTATION_IME
+    const fixture=hash(readFileSync(join(project,'tests/ime/assets/fixture.js')))
+    const proof=verifyRollover(target,git(project,'rev-parse','HEAD'),fixture)
+    native=proof.record
+    assert.equal(result.status,proof.failed?1:0)
+  } else if (suite.uikit) {
     const data=JSON.parse(run(project,'xcrun','xcresulttool','get','test-results','tests',
       '--path',destination.DOMPORT_MUTATION_RESULT))
     json(key+'-xcresult.json',data)

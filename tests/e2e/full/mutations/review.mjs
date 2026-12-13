@@ -11,10 +11,11 @@ import { parseArgs } from 'node:util'
 import { parseJUnit, parseNode, parseRust, parseSwift, parseUIKit, select, verdict } from './verdict.mjs'
 
 import { batches,checkOnly } from './isolate.mjs'
+import { verifyRollover } from './ime-evidence.mjs'
 
-const {values:{out,sha,progress,instruments,isolate,uikit}}=parseArgs({options:{out:{type:'string'},sha:{type:'string'},progress:{type:'boolean'},instruments:{type:'boolean'},isolate:{type:'boolean'},uikit:{type:'boolean'}}})
-assert(!(uikit && instruments), 'Select one catalog at a time')
-const catalog=uikit?'uikit.mjs':instruments?'instruments.mjs':'catalog.mjs'
+const {values:{out,sha,progress,instruments,isolate,uikit,ime}}=parseArgs({options:{out:{type:'string'},sha:{type:'string'},progress:{type:'boolean'},instruments:{type:'boolean'},isolate:{type:'boolean'},uikit:{type:'boolean'},ime:{type:'boolean'}}})
+assert([uikit,ime,instruments].filter(Boolean).length<=1, 'Select one catalog at a time')
+const catalog=ime?'ime.mjs':uikit?'uikit.mjs':instruments?'instruments.mjs':'catalog.mjs'
 const {cases,suites}=await import('./'+catalog)
 assert(isAbsolute(out) && /^[a-f0-9]{40}$/.test(sha))
 const root=fileURLToPath(new URL('../../../../',import.meta.url))
@@ -32,7 +33,7 @@ function git(args,input) {
   return execFileSync('git',args,{cwd:root,env,input,encoding:'utf8',maxBuffer:16<<20})
 }
 
-function report(suite,key) {
+function report(suite,key,head=sha) {
   const record=json(key)
   assert.deepEqual(record.command,suite.command)
   assert.equal(record.log,key+'.log')
@@ -42,6 +43,14 @@ function report(suite,key) {
   const parsed=suite.uikit ? parseUIKit(log,json(key+'-xcresult'),record.native.simulator)
     : suite.format==='junit'?parseJUnit(json(key+'-junit'),suite.classes):parser(log)
   if (suite.uikit) assert.equal(record.native.digest,hash(JSON.stringify(json(key+'-xcresult'))))
+  if (suite.ime) {
+    const fixture=hash(git(['show',sha+':tests/ime/assets/fixture.js']))
+    const proof=verifyRollover(join(out,key+'-ime'),head,fixture)
+    assert.deepEqual(record.native,proof.record)
+    if (proof.failed) assert.notDeepEqual(proof.actual,proof.expected)
+    else assert.deepEqual(proof.actual,proof.expected)
+    assert.equal(record.exit,proof.failed?1:0)
+  }
   assert.equal(record.complete,parsed.complete)
   assert.deepEqual(record.rows,parsed.rows.map(({name,ok,assertion})=>({name,ok,assertion})))
   assert.equal(record.testFailure,suite.group==='rust'?101:suite.uikit?65:1)
@@ -92,7 +101,14 @@ try {
         assert.equal(row.before,label+'-before')
         assert.equal(row.after,label+'-after')
         checkPatch(test,row)
-        const mutant=report(suite,test.id)
+        const mutant=report(suite,test.id,row.commit)
+        if (suite.ime) {
+          assert.equal(before.native.device,after.native.device)
+          assert.equal(before.native.device,mutant.native.device)
+          assert.equal(before.native.code,after.native.code,'Restored Android bytecode changed')
+          assert.notEqual(before.native.code,mutant.native.code,'APK contains unchanged Android bytecode')
+          assert.notEqual(before.native.apk,mutant.native.apk)
+        }
         checkOnly(mutant,name)
         assert(Date.parse(before.finished)<=Date.parse(mutant.started))
         assert(Date.parse(mutant.finished)<=Date.parse(after.started))
