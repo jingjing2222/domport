@@ -50,6 +50,24 @@ impl Document {
         self.require_element(id)?;
         Ok(self.checked(id))
     }
+    pub fn control_indeterminate(&self, id: NodeId) -> PortResult<bool> {
+        self.require_element(id)?;
+        Ok(self.tree.computed.indeterminate(id))
+    }
+
+    // This IDL state is independent of checkedness and has no reflected
+    // attribute. Invalidate both selector reads and native action leases.
+    pub fn set_control_indeterminate(&mut self, id: NodeId, value: bool) -> PortResult<()> {
+        if self.control_indeterminate(id)? != value {
+            self.tree
+                .computed
+                .set_state(id, "indeterminate", Some(value));
+            self.semantics_version = self.semantics_version.wrapping_add(1);
+            self.render_dirty = true;
+        }
+        Ok(())
+    }
+
     fn assign_checked(&mut self, id: NodeId, value: bool) {
         if self.checked(id) != value {
             self.semantics_version = self.semantics_version.wrapping_add(1);
@@ -192,6 +210,9 @@ impl Document {
     pub fn copy_control_state(&mut self, original: NodeId, clone: NodeId) -> PortResult<()> {
         self.require_element(original)?;
         self.require_element(clone)?;
+        if self.tag_is(original, "input") && self.control_indeterminate(original)? {
+            self.set_control_indeterminate(clone, true)?;
+        }
         if self.tag_is(original, "input") || self.tag_is(original, "option") {
             if let Some(state) = self.tree.computed.control_state(original) {
                 self.assign_checked(clone, state);

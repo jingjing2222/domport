@@ -219,8 +219,6 @@ public enum RuntimeEvent: Sendable {
             catch { reject("input", host: host) }
         case let .processed(generation, sample):
             if generation == host.generation { host.onScrollObservation?(sample) }
-        case let .cachedViews(generation, park, restore):
-            cachedViews = (generation, park, restore)
 #if canImport(DomportRemoteCore)
         case .navigation(let event):
             onNavigation?(event)
