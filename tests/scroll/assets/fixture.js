@@ -11,7 +11,7 @@ const outer = box(document.body, 'width:300px;height:410px;overflow:auto;touch-a
 const sticky = box(outer, 'width:300px;height:44px;position:sticky;top:0;background:#203159')
 const locked = box(outer, 'width:300px;height:76px;touch-action:none;background:#a8dbcf')
 const inner = box(outer, 'width:300px;height:120px;overflow:auto;touch-action:pan-y;background:#eaefd8;visibility:hidden;pointer-events:none')
-const nested = box(inner, 'width:260px;height:490px;background:#f4a261;visibility:visible;pointer-events:auto')
+const nested = box(inner, 'width:520px;height:490px;background:#f4a261;visibility:visible;pointer-events:auto')
 nested.setAttribute('tabindex', '0')
 const card = box(outer, 'position:sticky;top:0;width:96px;height:48px;transform-origin:0 0;transform:translate(60px,0) scale(1.5);background:#1555cf')
 card.setAttribute('tabindex', '0')
@@ -28,16 +28,26 @@ clip.append(card)
 box(outer, 'width:300px;height:44px;position:sticky;top:0;background:#295e73')
 // The visible area spans [10, 90) x [6, 26) within the box. Its content
 // must not cover the border, even when scrolled toward the top left.
-const panel = box(document.body, 'width:100px;height:36px;box-sizing:border-box;border:10px solid #295e73;border-top-width:6px;overflow:auto;background:#295e73')
-box(panel, 'width:185px;height:100px;background:#f4a261')
+const panel = box(document.body, 'width:100px;height:36px;box-sizing:border-box;border:10px solid #295e73;border-top-width:6px;overflow-x:hidden;overflow-y:auto;background:#295e73')
+box(panel, 'width:185px;height:310px;background:#f4a261')
 panel.scrollLeft = 24
 panel.scrollTop = 14
+const edge = box(document.body, 'position:absolute;left:110px;top:454px;width:100px;height:36px;box-sizing:border-box;border:10px solid #295e73;overflow:clip;background:#295e73')
+const edgeChild = box(edge, 'width:185px;height:110px;background:#f4a261')
 const stats = {
   down: 0, capture: 0, moved: 0, released: 0, cancelled: 0, touchCancelled: 0,
-  nestedHits: [], nestedFocus: [],
+  nestedHits: [], nestedFocus: [], edgeDown: [], edgeClicks: [],
+  innerDrift: 0, panelDrift: 0, panelMax: 0,
   innerMax: 0, beforeOuter: null, afterScript: null, clicks: 0, focus: false,
   blockedMs: 0, stickyError: 0, finalPosition: 0, output: 0
 }
+const edgeTarget = event => event.target === edgeChild ? 'child' : event.target === edge ? 'border' : 'other'
+edge.onpointerdown = event => { if (event.isTrusted) stats.edgeDown.push(edgeTarget(event)) }
+edge.onclick = event => { if (event.isTrusted) stats.edgeClicks.push(edgeTarget(event)) }
+panel.addEventListener('scroll', () => {
+  stats.panelMax = Math.max(stats.panelMax, panel.scrollTop)
+  stats.panelDrift = Math.max(stats.panelDrift, Math.abs(panel.scrollLeft - 24))
+})
 let captured
 locked.onpointerdown = event => {
   if (!event.isTrusted || !event.isPrimary || event.pointerType !== 'touch') return
@@ -57,6 +67,7 @@ inner.onlostpointercapture = event => {
 outer.onpointercancel = event => { if (event.isTrusted) stats.cancelled++ }
 outer.ontouchcancel = event => { if (event.isTrusted) stats.touchCancelled++ }
 inner.addEventListener('scroll', () => {
+  stats.innerDrift = Math.max(stats.innerDrift, Math.abs(inner.scrollLeft))
   stats.innerMax = Math.max(stats.innerMax, inner.scrollTop)
   if (stats.clicks === 1) stats.afterScript = inner.scrollTop
 })

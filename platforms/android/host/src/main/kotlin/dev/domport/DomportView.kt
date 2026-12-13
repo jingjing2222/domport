@@ -93,6 +93,16 @@ open class NativeBox @JvmOverloads constructor(
         val bounds = FrameParams(frame)
         if (viewport.parent == null) addView(viewport, bounds) else viewport.layoutParams = bounds
     }
+    // Canvas clipping alone cannot prevent ViewGroup from dispatching to
+    // an oversized child under the border. Keep this contact on the box
+    // itself, without intercepting an in-bounds gesture when it later moves.
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            if (cssClipAxes and 1 != 0 && (event.x < clientEdges.left || event.x >= clientEdges.right)) return true
+            if (cssClipAxes and 2 != 0 && (event.y < clientEdges.top || event.y >= clientEdges.bottom)) return true
+        }
+        return super.onInterceptTouchEvent(event)
+    }
     // An enabled descendant still participates when its parent is skipped.
     override fun onTouchEvent(event: MotionEvent): Boolean = allowsTouches && super.onTouchEvent(event)
     init { clipChildren = false; clipToPadding = false }
