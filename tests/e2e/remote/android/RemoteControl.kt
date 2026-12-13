@@ -257,19 +257,30 @@ class RemoteControl(private val host: DomportView, private val runtime: NativeRu
 
     private fun decorate(page: JSONObject) {
         val nodes = page.getJSONObject("nodes")
+        val window = Rect()
+        host.getWindowVisibleDisplayFrame(window)
+        val insets = host.rootWindowInsets
+        val ready = host.hasWindowFocus() && !host.isLayoutRequested && insets != null &&
+            !insets.isVisible(WindowInsets.Type.ime()) && insets.getInsets(WindowInsets.Type.ime()).bottom == 0
         for (selector in nodes.keys()) {
             val node = nodes.optJSONObject(selector) ?: continue
             val view = host.nativeView(node.getLong("id")) ?: continue
             val box = Rect()
             // Android reports the visible rect in scrolled content coordinates.
             // Screen taps must use the portion inside the view's own viewport.
-            val visible = view.getLocalVisibleRect(box) && run {
+            val local = view.getLocalVisibleRect(box) && run {
                 box.offset(-view.scrollX, -view.scrollY)
                 box.intersect(0, 0, view.width, view.height)
             }
             val position = IntArray(2)
             view.getLocationOnScreen(position)
+            // A child can intersect its scroll parent yet lie under the IME
+            // or window chrome. Use the intersection for physical taps.
+            val visible = local && box.intersect(window.left-position[0],window.top-position[1],
+                window.right-position[0],window.bottom-position[1])
             val native = JSONObject().put("class",view.javaClass.name).put("handle",System.identityHashCode(view))
+                .put("ready",ready && !view.isLayoutRequested)
+                .put("clipped",visible && (box.width()<view.width || box.height()<view.height))
                 .put("attached",view.isAttachedToWindow).put("focused",view.isFocused)
                 .put("x",position[0]).put("y",position[1]).put("w",view.width).put("h",view.height)
                 .put("visible",visible && view.isShown).put("cx",position[0]+box.centerX()).put("cy",position[1]+box.centerY())

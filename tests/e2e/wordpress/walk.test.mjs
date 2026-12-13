@@ -192,6 +192,9 @@ test('logout diagnostics distinguish a rejected document from a matching present
     page:{generation:6,revision:2,complete:true,nodes:{'#reader':{text:secret}}},
     events:[...pending.events,{type:'present',generation:6,cookie:secret}]}
   sample('inspect',matched,'logout')
+  sample('inspect',{...matched,page:{...matched.page,nodes:{
+    '#wp-submit':{native:{...sized,ready:true,clipped:false,cx:secret,cy:568,text:secret}}
+  }}},'second-subscriber')
   for(const label of ['first-login','first-subscriber','second-login','second-subscriber','reload'])
     sample('inspect',{...pending,observedGeneration:secret,observedRevision:secret,elapsedMs:secret},label)
   assert.throws(()=>sample('inspect',pending,'step-2'))
@@ -201,11 +204,12 @@ test('logout diagnostics distinguish a rejected document from a matching present
   assert(!raw.includes(secret))
   const rows=raw.trim().split('\n').map(line=>JSON.parse(line))
   const polls=rows.filter(row=>row.event==='inspect').map(row=>row.probe)
-  assert.equal(polls.length,7)
+  assert.equal(polls.length,8)
   assert.deepEqual(polls[0],{pending:'logout',hostGeneration:6,hostRevision:2,observedGeneration:4,
     observedRevision:9,elapsedMs:231.25,roundTripMs:70.5,mounted:true,presented:false,matched:false})
   assert.deepEqual(polls[1],{...polls[0],observedGeneration:6,observedRevision:2,presented:true,matched:true})
-  for (const poll of polls.slice(2)) {
+  assert.deepEqual(polls[2].submit,{...sized,ready:true,clipped:false,cx:null,cy:568})
+  for (const poll of polls.slice(3)) {
     assert.equal(poll.observedGeneration,null)
     assert.equal(poll.observedRevision,null)
     assert.equal(poll.elapsedMs,null)
@@ -364,3 +368,40 @@ for (const [what,change] of [
     assert.equal(scenario.frames.length,1)
   })
 }
+
+test('Android waits for the same post-edit window and control coordinates before submitting once',async()=>{
+  const calls=[],events=[{type:'present',generation:6}]
+  const sequence=[
+    {x:20,cy:300,ready:false},{x:20,cy:300,ready:true},
+    {x:20,cy:300,ready:false},{x:20,cy:300,ready:true},
+    {x:20,cy:310,ready:true},{x:20,cy:310,ready:true,revision:5},
+    {x:20,cy:310,ready:true,revision:5,handle:12},
+    {x:20,cy:310,ready:true,revision:5,handle:12}
+  ]
+  const device={
+    platform:'android',kind:'native',start:async()=>({kind:'native'}),
+    tap:async(x,y)=>calls.push([x,y,sequence.length]),
+    command:async(op,data)=>{
+      if (op==='open'||op==='dispose')return
+      if (op==='edit') {
+        events.push({type:'edit',generation:6,id:12},{type:'ime-hidden',generation:6,frames:3,height:900})
+        return {events}
+      }
+      assert.equal(op,'inspect')
+      const key=data.query.selectors[0],editor=key==='#user_pass'
+      const sample=editor?{x:20,cy:300,ready:true}:sequence.shift()
+      assert.ok(sample)
+      const {x,cy,ready,revision=4,handle=11}=sample
+      const view={x,y:275,w:100,h:68,cx:70,cy,handle,ready,attached:true,visible:true,focused:editor}
+      const page={generation:6,revision,complete:true,viewCount:2,webViews:0,
+        policy:{realm:'Web',installed:false,grants:0,dispatched:0},
+        nodes:{[key]:{id:editor?12:21,native:view}}}
+      return {events:[...events],generation:6,revision,page}
+    }
+  }
+  const host=await open(device,{url:'https://example.test/'},true)
+  await host.fill('#user_pass','fixture')
+  await host.tap('#wp-submit')
+  assert.deepEqual(calls,[[70,310,0]])
+  await host.close()
+})
