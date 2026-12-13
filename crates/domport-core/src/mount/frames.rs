@@ -67,6 +67,9 @@ impl Scene {
             if source == HOST_ROOT {
                 view.parent = Some(owner);
                 view.props.frame = Some(viewport);
+                // The document viewport bounds its descendants even when
+                // the owner allows overflow and no native scroll plan runs.
+                view.props.clipping = Some(3);
             } else {
                 view.parent = view.parent.map(|parent| child.key(parent))
             }

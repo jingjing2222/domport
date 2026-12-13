@@ -1,13 +1,7 @@
-import { execFileSync } from 'node:child_process'
-import { closeSync, openSync } from 'node:fs'
+import { logged } from '../native.mjs'
 
-// Booting a fresh simulator also performs first-run data migrations. Keep
-// their progress log for diagnostics and wait for services before using it.
-export function boot(device, log) {
-  const fd = openSync(log, 'wx')
-  try {
-    execFileSync('xcrun', ['simctl', 'bootstatus', device, '-b'], {
-      timeout: 300000, stdio: ['ignore', fd, fd]
-    })
-  } finally { closeSync(fd) }
+// Keep the caller's transcript separate when the activation probe and
+// React Native host both need an isolated simulator in one evidence tree.
+export function boot(device, log, run = logged) {
+  run(log, 'xcrun', ['simctl', 'bootstatus', device, '-b'])
 }

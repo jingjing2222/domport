@@ -9,6 +9,22 @@ export function lifecyclePhases(platform) {
   return phases
 }
 
+// Each observation must extend one history in one Activity. A system
+// dialog may steal focus without pausing or destroying the Activity.
+export function verifyAndroidProgress(previous, result, index) {
+  assert.match(result.session, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/)
+  assert.equal(typeof result.focused, 'boolean')
+  assert.equal(result.error, null)
+  if (previous) {
+    assert.equal(result.session, previous.session, 'Lifecycle Activity restarted')
+    assert.deepEqual(result.frames.slice(0, previous.frames.length), previous.frames,
+      'Previously presented frames changed')
+  }
+  assert(result.frames.length <= index + 1, 'Unexpected transition without a tap')
+  assert.deepEqual(result.frames.map(row => row.phase), lifecyclePhases('android').slice(0, result.frames.length))
+  return result.frames.length === index + 1 && result.focused
+}
+
 // Pair the UIKit hit with the event returned after dp_click. A delivered
 // native command alone is insufficient. The independent HTTP trace and the
 // next committed phase still have to prove the trusted DOM action.
