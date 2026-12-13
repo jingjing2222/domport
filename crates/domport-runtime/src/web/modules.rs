@@ -52,13 +52,25 @@ pub(super) struct Graph {
 }
 
 impl Graph {
-    fn resolve(&self, base: &str, name: &str) -> PortResult<String> {
+    fn resolve(&mut self, base: &str, name: &str) -> PortResult<String> {
         // Module::import from a host turn already holds a normalized key.
         // Only actual importer requests participate in import map resolution.
         let base = self.metadata.get(base).map_or(base, String::as_str);
-        if !base.is_empty()
-            && let Some(importer) = absolute(base).ok().or_else(|| self.base.clone())
-            && let Some(url) = self.maps.resolve(&importer, name)?
+        let importer = if base.is_empty() {
+            None
+        } else {
+            absolute(base).ok().or_else(|| self.base.clone())
+        };
+        let target = self.lookup(importer.as_ref(), name)?;
+        if let Some(importer) = importer {
+            self.maps.record(&importer, name);
+        }
+        Ok(target)
+    }
+
+    fn lookup(&self, importer: Option<&Url>, name: &str) -> PortResult<String> {
+        if let Some(importer) = importer
+            && let Some(url) = self.maps.resolve(importer, name)?
         {
             return Ok(url);
         }
@@ -80,10 +92,7 @@ impl Graph {
             return Ok(approved(mapped)?.into());
         }
         if name.starts_with('/') || name.starts_with("./") || name.starts_with("../") {
-            let base = absolute(base)
-                .ok()
-                .or_else(|| self.base.clone())
-                .ok_or(PortError::Syntax)?;
+            let base = importer.or(self.base.as_ref()).ok_or(PortError::Syntax)?;
             return Ok(approved(base.join(name).map_err(|_| PortError::Syntax)?)?.into());
         }
         Ok(absolute(name)?.into())
@@ -146,7 +155,7 @@ impl Resolver for Sources {
             ));
         }
         self.0
-            .borrow()
+            .borrow_mut()
             .resolve(base, name)
             .map_err(|_| Error::new_resolving(base, name))
     }
@@ -285,7 +294,7 @@ impl<D: DocumentPort + 'static> Vm<D> {
     }
     pub fn resolve_module(&self, base: &str, name: &str) -> PortResult<String> {
         self.with_document(|_| Ok(()))?;
-        self.web.modules.0.borrow().resolve(base, name)
+        self.web.modules.0.borrow_mut().resolve(base, name)
     }
     pub fn execute_module(&self, url: &str, source: &str) -> PortResult<Evaluation> {
         let url = absolute(url)?;
