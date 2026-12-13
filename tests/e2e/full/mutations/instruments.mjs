@@ -2053,5 +2053,15 @@ export const cases=[
     defect:"Permit the pre-action event boundary to include events from the previous observed action.",
     test:"session actions need one fresh tap on the same rendered control before a visible answer",
     from:"origin.eventCount>=start && origin.eventCount<eventCount",
-    to:"origin.eventCount>=0 && origin.eventCount<eventCount" }
+    to:"origin.eventCount>=0 && origin.eventCount<eventCount" },
+  { id:"wp-prior-alias", suite:"sessions", path:"tests/e2e/remote/surface.mjs",
+    defect:"Silently mistake the activated button for its requested output while waiting for layout.",
+    test:"a permission button cannot serve as its own output even if it has matching text",
+    from:"assert.notEqual(node.id,config.origin?.control,'Control and response share an identity')",
+    to:"assert(Number.isSafeInteger(node.id))" },
+  { id:"wp-archive-alias", suite:"sessions", path:"tests/e2e/wordpress/verify.mjs",
+    defect:"Credit a response whose node matches the activated button.",
+    test:"session actions need one fresh tap on the same rendered control before a visible answer",
+    from:"assert.notEqual(origin.control,origin.node,'Control and response share an identity')",
+    to:"assert(Number.isSafeInteger(origin.control))" }
 ]
