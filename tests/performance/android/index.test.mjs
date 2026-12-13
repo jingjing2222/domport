@@ -6,6 +6,7 @@ import { mkdtempSync, writeFileSync, rmSync, appendFileSync, readFileSync } from
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { viewportOf, controlGesture, validateSchedule, verifyAndroid } from './index.mjs'
+import { readSceneMemory } from '../../bench-startup/android/control.mjs'
 import { device, focused, processSample } from './control.mjs'
 import { digest, privateSDK } from './build.mjs'
 
@@ -62,6 +63,42 @@ test('viewport rounds only after subtracting both cutouts and insets',()=>{
   const [name,x1,y1,x2,y2,duration]=controlGesture(observed,[8,112,395,692],'scroll')
   assert.deepEqual([name,x1,x2,duration],['swipe',539,539,200])
   assert(y1>y2)
+})
+
+test('scene sampling binds the host and its exact renderer set without saving PIDs',async()=>{
+  const services='ACTIVITY MANAGER SERVICES\n'
+  const renderer=id=>'  * ServiceRecord{a '+key+'/SandboxedProcessService0}\n'+
+    '    app=ProcessRecord{abc '+id+':webview/u0a123}\n'+
+    '    Client AppBindRecord{abc ProcessRecord{abc 431:'+key+'/u0a321}}\n'
+  const sample=async({before=[37],after=[37],truncated=false}={})=>{
+    let n=0
+    const result=await readSceneMemory(script=>{
+      const commands=script.split('\n')
+      assert.equal(commands[0],commands.at(-1))
+      assert(commands[0].includes('/proc/431/cmdline') && commands[0].includes(key))
+      assert.equal(commands.at(-2),'dumpsys activity services '+key+' || exit 13')
+      const ids=n?[431,...before]:[]
+      assert.deepEqual(commands.filter(k=>k.startsWith('dumpsys meminfo ')),
+        ids.map(id=>'dumpsys meminfo --local '+id+' || exit 12'))
+      const seen=n++?after:before
+      const body=ids.map((_,i)=>'TOTAL PSS: '+(100+i)+'\n__DOMPORT_MEMORY_BOUNDARY__\n')
+      if(truncated)body.pop()
+      return body.join('')+services+seen.map(renderer).join('')
+    },key,431,id=>id===37?hash:archive)
+    assert.equal(n,2)
+    return processSample({...result,host:'webview',key:'settled',primed:false})
+  }
+  const row=await sample()
+  assert.equal(row.complete,true)
+  assert.equal(row.self,100*1024)
+  assert.deepEqual(row.children,[101*1024])
+  assert.deepEqual(row.bindingsBefore,[hash])
+  assert.deepEqual(row.bindingsAfter,[hash])
+  assert.equal((await sample({after:[38]})).complete,false)
+  assert.equal((await sample({before:[],after:[]})).complete,false)
+  await assert.rejects(sample({truncated:true}),/Incomplete Android PSS/)
+  await assert.rejects(readSceneMemory(()=>assert.fail(),key+';echo',431,String))
+  await assert.rejects(readSceneMemory(()=>assert.fail(),key,'431; echo',String))
 })
 
 test('fractional physical edges never add a CSS pixel to the common viewport',()=>{

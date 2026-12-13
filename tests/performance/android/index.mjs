@@ -150,7 +150,7 @@ export async function runAndroid(opts) {
             const {key}=data
             assert(['idle','settled'].includes(key)&&!controls[key])
             assert.equal(key==='settled',!!controls.idle)
-            controls[key]=io.memory(pid,trial.host,key,trial.cache==='warm-primed')
+            controls[key]=await io.memory(pid,trial.host,key,trial.cache==='warm-primed')
             return {measurement:controls[key]}
           }
           if(op==='tap'||op==='scroll'){

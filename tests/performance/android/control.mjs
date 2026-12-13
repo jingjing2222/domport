@@ -5,7 +5,7 @@ import { createConnection } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createInterface } from 'node:readline'
 import { applicationId,Unavailable } from '../../e2e/full/devices/identity.mjs'
-import { pss, webChildren } from '../../bench-startup/android/control.mjs'
+import { launcherFocused, openSceneMemory } from '../../bench-startup/android/control.mjs'
 import { withPhysicalApp,inspectDevice } from '../../e2e/full/devices/index.mjs'
 
 const component='dev.domport.performance.MainActivity'
@@ -32,22 +32,19 @@ function bridge(serial,appId) {
     assert(Number.isSafeInteger(pid)&&pid>0)
     if(command('pidof',appId)!==String(pid))throw new Unavailable('The benchmark lost its process')
   }
+  let channel
   return {adb,command,own,
+    close:()=>channel?.close(),
     reset() {
       // This bridge only exists inside an exclusively owned installation
       // whose randomly generated ID was absent before the run.
       assert.match(appId,/^dev\.domport\.performance\.r[a-f0-9]{16,64}$/)
       assert.equal(command('pm','clear',appId),'Success','Could not reset private trial data')
     },
-    memory(pid,host,key,primed) {
-      own(pid)
-      // Never retain package inventories, device identifiers or process lists.
-      const query=()=>webChildren(command('dumpsys','activity','services',appId),appId,pid)
-      const measure=id=>pss(command('dumpsys','meminfo','--local',String(id)))
-      const first=query(),self=measure(pid),children=first?.map(measure)??[]
-      const last=query()
-      own(pid)
-      return processSample({first:first?.map(label),last:last?.map(label),self,children,host,key,primed})
+    async memory(pid,host,key,primed) {
+      channel??=openSceneMemory(serial,appId)
+      const sample=await channel.read(pid,label)
+      return processSample({...sample,host,key,primed})
     },
     input(pid,gesture) {
       own(pid)
@@ -145,8 +142,17 @@ export async function withDevice({physical,sha,serial,appId,nonce,artifact,count
   const connect=async session=>{
     port=io.adb('forward','--no-rebind','tcp:0',endpoint)
     assert.match(port,/^\d+$/)
+    const home=physical && io.command('cmd','package','resolve-activity','--brief','-a',
+      'android.intent.action.MAIN','-c','android.intent.category.HOME')
     await run(async(position,handle)=>{
       if(position>0)io.reset()
+      if(physical){
+        const deadline=performance.now()+4000
+        while(!launcherFocused(io.command('dumpsys','window','displays'),home)){
+          if(performance.now()>=deadline)throw new Unavailable('Home screen unavailable before scene '+position)
+          await delay(200)
+        }
+      }
       await session.launch()
       await receive({port,io,nonce,sha,position,count,handle})
     })
@@ -155,6 +161,7 @@ export async function withDevice({physical,sha,serial,appId,nonce,artifact,count
     if(physical)await withPhysicalApp({platform:'android',appId,sha,artifact,activity:component},connect)
     else await rehearsal(io,appId,artifact,connect)
   } finally {
+    io.close()
     if(/^\d+$/.test(port??'')&&io.adb('forward','--list').split(/\r?\n/).some(s=>
       s===serial+' tcp:'+port+' '+endpoint))io.adb('forward','--remove','tcp:'+port)
   }

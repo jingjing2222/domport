@@ -64,18 +64,16 @@ export function launcherFocused(list,home) {
   return current===pkg+'/'+full || full.startsWith(pkg+'.')&&current===pkg+'/'+full.slice(pkg.length)
 }
 
-// One shell round trip for the host and a second only for its renderers.
-// Keep both process-ownership checks inside each batch. Acquiring a new
+// Keep both ownership checks inside each batch. Acquiring a new
 // transport for each command can exceed the 500 ms collection window.
-export async function readMemory(shell,appId,pid,host,key,primed) {
-  assert.match(appId,/^dev\.domport\.startup\.r[a-f0-9]{16,64}$/)
+function snapshots(shell,appId,pid) {
   assert(Number.isSafeInteger(pid)&&pid>0)
   const marker='__DOMPORT_MEMORY_BOUNDARY__'
   // Admission already proved a unique PID by package name. Check that
   // exact process on both sides of each measurement without enumerating
   // every process again. Only argv[0] is read and nothing is echoed.
   const owner=`IFS= read -r -d '' dp_memory_owner < /proc/${pid}/cmdline && [ "$dp_memory_owner" = "${appId}" ] || exit 11`
-  const snapshot=async ids=>{
+  return async ids=>{
     const script=[owner]
     for (const id of ids) {
       assert(Number.isSafeInteger(id)&&id>0)
@@ -87,6 +85,28 @@ export async function readMemory(shell,appId,pid,host,key,primed) {
     const services=parts.pop()
     return {values:parts.map(pss),ids:webChildren(services,appId,pid)}
   }
+}
+
+// Scene evidence requires two independently observed binding lists bracketing
+// all samples. Never return a raw PID or a service inventory to the archive.
+export async function readSceneMemory(shell,appId,pid,label) {
+  assert.match(appId,/^dev\.domport\.performance\.r[a-f0-9]{16,64}$/)
+  const snapshot=snapshots(shell,appId,pid)
+  const {ids:first}=await snapshot([])
+  const {ids:last,values:[self,...children]}=await snapshot([pid,...(first??[])])
+  return {first:first?.map(label),last:last?.map(label),self,children}
+}
+
+export function openSceneMemory(serial,appId) {
+  assert.match(appId,/^dev\.domport\.performance\.r[a-f0-9]{16,64}$/)
+  const channel=memoryChannel(serial)
+  return {close:channel.close,read:(pid,label)=>readSceneMemory(channel.run,appId,pid,label)}
+}
+
+// Startup samples the host first and needs a second call only for renderers.
+export async function readMemory(shell,appId,pid,host,key,primed) {
+  assert.match(appId,/^dev\.domport\.startup\.r[a-f0-9]{16,64}$/)
+  const snapshot=snapshots(shell,appId,pid)
   const {values:[self],ids}=await snapshot([pid])
   const children=[]
   let complete=self!==null&&ids!==null
@@ -104,7 +124,7 @@ export async function readMemory(shell,appId,pid,host,key,primed) {
 }
 
 // Keep the USB transport open during the run. Only the fixed commands in
-// readMemory enter this channel. The phone supplies no command text.
+// snapshots enter this channel. The phone supplies no command text.
 function memoryChannel(serial) {
   const proc=spawn('adb',['-s',serial,'shell','-T','sh'],{stdio:['pipe','pipe','ignore']})
   const lines=createInterface({input:proc.stdout,crlfDelay:Infinity})
