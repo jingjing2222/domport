@@ -38,6 +38,7 @@ internal class ScrollCoordinator(
     private var startY = 0f
     private var lastX = 0f
     private var lastY = 0f
+    private val dragDistance = DragDistance()
     private var lastTime = 0L
     private var target = 0L
     private var active = 0L
@@ -60,6 +61,7 @@ internal class ScrollCoordinator(
         scrolls.clear()
         host.allowsTouches = true
         applyCssClip(host, 0)
+        host.cssClient = null
         plan = null
         pins = emptyMap()
         ids.clear()
@@ -105,6 +107,7 @@ internal class ScrollCoordinator(
                 val view = views[id]
                 if (view is NativeBox) {
                     applyCssClip(view, 0)
+                    view.cssClient = null
                     view.allowsTouches = true
                 } else if (prior?.rows?.get(id)?.skipHit == true) view?.isClickable = true
                 if (id == active) stop(false)
@@ -118,7 +121,10 @@ internal class ScrollCoordinator(
                 if (row.skipHit || prior?.rows?.get(id)?.skipHit == true) view.isClickable = !row.skipHit
                 continue
             }
-            applyCssClip(view, (row.flags ushr 4) and 3)
+            val axes = (row.flags ushr 4) and 3
+            applyCssClip(view, axes)
+            view.cssClient = if (axes == 0 || view === host) null
+                else CssFrame(row.clientLeft, row.clientTop, row.clientWidth, row.clientHeight)
             view.allowsTouches = !row.skipHit
             if (row.limit(0, density) == 0 && row.limit(1, density) == 0) continue
             val viewport = scrolls.getOrPut(id) { NativeViewport(id, view) }
@@ -182,7 +188,17 @@ internal class ScrollCoordinator(
         publish(active, phase)
     }
 
+    private fun drag(dx: Float, dy: Float) {
+        val view = scrolls[active] ?: return
+        val row = plan?.rows?.get(active) ?: return
+        val horizontal = axis == 0
+        val position = if (horizontal) view.scrollX else view.scrollY
+        val next = dragDistance.advance(position, if (horizontal) dx else dy, row.limit(axis, density))
+        move(if (horizontal) next else view.scrollX, if (horizontal) view.scrollY else next, "drag")
+    }
+
     private fun stop(notify: Boolean) {
+        dragDistance.reset()
         host.removeCallbacks(this)
         scroller.forceFinished(true)
         if (notify && active != 0L) publish(active, "end")
@@ -197,7 +213,7 @@ internal class ScrollCoordinator(
         val deltaY = lastY - event.y
         // A final event can carry displacement that was never represented
         // by a MOVE. Consume it before choosing the native fling velocity.
-        move(view.scrollX + deltaX.roundToInt(), view.scrollY + deltaY.roundToInt(), "drag")
+        drag(deltaX, deltaY)
         val bound = configuration.scaledMaximumFlingVelocity.toFloat()
         tracker.computeCurrentVelocity(1000, bound)
         var speed = if (axis == 0) -tracker.getXVelocity(primary) else -tracker.getYVelocity(primary)
@@ -232,20 +248,29 @@ internal class ScrollCoordinator(
         val insideX = x >= 0 && x < view.width
         val insideY = y >= 0 && y < view.height
         val clip = row?.flags ?: 0
-        if ((!insideX && clip and 16 != 0) || (!insideY && clip and 32 != 0)) return null
-        val viewport = scrolls[id] ?: view
-        val plane = scrolls[id]?.content ?: view
+        val edges = (view as? NativeBox)?.clientEdges
+        val withinX = if (edges == null) insideX else x >= edges.left && x < edges.right
+        val withinY = if (edges == null) insideY else y >= edges.top && y < edges.bottom
+        if ((!withinX && clip and 16 != 0) || (!withinY && clip and 32 != 0)) {
+            return if (insideX && insideY && row?.skipHit != true) id else null
+        }
+        val scroller = scrolls[id]
+        val viewport = scroller ?: view
+        val plane = scroller?.content ?: view
         if (plane is ViewGroup) for (pinned in listOf(true, false)) for (i in plane.childCount - 1 downTo 0) {
             val child = plane.getChildAt(i)
             if ((plan?.rows?.get(ids[child])?.pinned == true) != pinned) continue
-            val point = floatArrayOf(x + viewport.scrollX - child.left, y + viewport.scrollY - child.top)
+            val point = floatArrayOf(x + viewport.scrollX - (scroller?.left ?: 0) - child.left,
+                y + viewport.scrollY - (scroller?.top ?: 0) - child.top)
             if (!child.matrix.isIdentity) {
                 val inverse = Matrix()
                 if (!child.matrix.invert(inverse)) continue
                 inverse.mapPoints(point)
             }
             hit(child, point[0], point[1], down)?.let {
-                if (down && (!insideX || !insideY)) overflowTarget = views[it]
+                if (down && (!insideX || !insideY || (scroller != null && (!withinX || !withinY)))) {
+                    overflowTarget = views[it]
+                }
                 return it
             }
         }
@@ -387,12 +412,14 @@ internal class ScrollCoordinator(
                             finally { cancellation.recycle() }
                         }
                     }
-                    if (intercept) scrolls[active]?.let {
-                        move(it.scrollX + (lastX - x).roundToInt(), it.scrollY + (lastY - y).roundToInt(), "drag")
+                    if (intercept) {
+                        // The first accepted motion includes the distance
+                        // accumulated before the recognizer crossed slop.
+                        drag(lastX - x, lastY - y)
+                        lastX = x
+                        lastY = y
+                        lastTime = event.eventTime
                     }
-                    lastX = x
-                    lastY = y
-                    lastTime = event.eventTime
                 }
                 if (!intercept) for (i in 0 until event.pointerCount) pointer(event, i, 2)
             }

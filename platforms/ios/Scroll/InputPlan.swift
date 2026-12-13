@@ -9,7 +9,7 @@ struct InputPlan: Sendable {
     struct Row: Sendable {
         let view, owner: UInt64
         let flags, action: UInt32
-        let offset, client, extent, lower, upper, start, end: CGPoint
+        let offset, client, extent, lower, upper, start, end, origin: CGPoint
 
         var pinned: Bool { flags & 384 != 0 }
         var skipHit: Bool { flags & 64 != 0 }
@@ -42,22 +42,23 @@ struct InputPlan: Sendable {
                 guard x.isFinite, y.isFinite else { throw MountError.malformed }
                 return CGPoint(x: CGFloat(x), y: CGFloat(y))
             }
-            guard try read(UInt32.self) == 0x31535044 else { throw MountError.malformed }
+            guard try read(UInt32.self) == 0x32535044 else { throw MountError.malformed }
             let count = Int(try read(UInt32.self))
             let surface = try read(UInt64.self)
             let generation = try read(UInt64.self)
             let revision = try read(UInt64.self)
             let through = try read(UInt64.self)
-            guard surface > 0, generation > 0, revision > 0, bytes.count - index == count * 80
+            guard surface > 0, generation > 0, revision > 0, bytes.count - index == count * 88
             else { throw MountError.malformed }
             var rows: [UInt64: Row] = [:]
             for _ in 0..<count {
                 let row = try Row(view: read(UInt64.self), owner: read(UInt64.self),
                                   flags: read(UInt32.self), action: read(UInt32.self),
                                   offset: pair(), client: pair(), extent: pair(), lower: pair(),
-                                  upper: pair(), start: pair(), end: pair())
+                                  upper: pair(), start: pair(), end: pair(), origin: pair())
                 guard row.view > 0, row.view != row.owner, rows[row.view] == nil,
                       row.pinned == (row.owner > 0), row.flags <= 2047, row.action <= 31,
+                      row.origin.x >= 0, row.origin.y >= 0,
                       row.offset.x >= 0, row.offset.y >= 0, row.client.x >= 0, row.client.y >= 0,
                       row.extent.x >= 0, row.extent.y >= 0, row.lower.x <= row.upper.x,
                       row.lower.y <= row.upper.y else { throw MountError.malformed }

@@ -14,7 +14,7 @@ import UIKit
     return nil
 }
 
-@MainActor private final class OverflowBox: UIView {
+@MainActor final class OverflowBox: UIView {
     var clipAxes: UInt8 = 0
     var allowsDirectHit = true
 

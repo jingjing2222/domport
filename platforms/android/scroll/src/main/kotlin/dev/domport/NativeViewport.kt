@@ -3,7 +3,6 @@ package dev.domport
 import android.view.MotionEvent
 import android.view.ViewGroup
 import android.widget.ScrollView
-import kotlin.math.roundToInt
 
 /** ScrollView requires a single child. Keep CSS children on an absolute
  * content plane and preserve all mounted view identities when overflow
@@ -14,8 +13,9 @@ internal class NativeViewport(val node: Long, val owner: NativeBox) : ScrollView
     private var contentHeight = 0
     private var pendingX: Int? = null
     private var pendingY: Int? = null
-    private var clientWidth = -1f
-    private var clientHeight = -1f
+    private var viewportFrame: CssFrame? = null
+    private var rangeX = 0
+    private var rangeY = 0
 
     init {
         // NativeBox owns the individual CSS clipping axes.
@@ -35,22 +35,26 @@ internal class NativeViewport(val node: Long, val owner: NativeBox) : ScrollView
     }
 
     fun resize(row: InputPlan.Row, scale: Float) {
-        val width = (row.clientWidth * scale).roundToInt() + row.limit(0, scale)
-        val height = (row.clientHeight * scale).roundToInt() + row.limit(1, scale)
-        if (width != contentWidth || height != contentHeight) {
-            contentWidth = width
-            contentHeight = height
+        val dx = row.limit(0, scale)
+        val dy = row.limit(1, scale)
+        if (dx != rangeX || dy != rangeY) {
+            rangeX = dx
+            rangeY = dy
             requestLayout()
         }
-        if (clientWidth != row.clientWidth || clientHeight != row.clientHeight) {
-            clientWidth = row.clientWidth
-            clientHeight = row.clientHeight
-            owner.placeViewport(this, clientWidth, clientHeight)
+        val frame = CssFrame(row.clientLeft, row.clientTop, row.clientWidth, row.clientHeight)
+        if (viewportFrame != frame) {
+            viewportFrame = frame
+            content.requestLayout()
+            owner.placeViewport(this, frame)
         }
     }
 
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         super.onMeasure(widthSpec, heightSpec)
+        // The two snapped edges can differ by a pixel from round(width).
+        contentWidth = measuredWidth + rangeX
+        contentHeight = measuredHeight + rangeY
         content.measure(MeasureSpec.makeMeasureSpec(contentWidth, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(contentHeight, MeasureSpec.EXACTLY))
     }

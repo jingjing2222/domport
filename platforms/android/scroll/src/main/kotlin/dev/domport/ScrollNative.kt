@@ -31,6 +31,8 @@ internal class InputPlan private constructor(val surface: Long, val generation: 
     class Row(val view: Long, val owner: Long, val flags: Int, val action: Int, private val data: FloatArray) {
         val clientWidth get() = data[2]
         val clientHeight get() = data[3]
+        val clientLeft get() = data[14]
+        val clientTop get() = data[15]
         val pinned get() = flags and 384 != 0
         val skipHit get() = flags and 64 != 0
         fun offset(axis: Int, density: Float): Int = (data[axis] * density).roundToInt()
@@ -49,25 +51,26 @@ internal class InputPlan private constructor(val surface: Long, val generation: 
     companion object {
         fun decode(bytes: ByteArray): InputPlan {
             val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-            require(bytes.size >= 40 && buffer.int == 0x31535044)
+            require(bytes.size >= 40 && buffer.int == 0x32535044)
             val count = buffer.int
             val surface = buffer.long
             val generation = buffer.long
             val revision = buffer.long
             val through = buffer.long
             require(surface > 0 && generation > 0 && revision > 0 && through >= 0)
-            require(buffer.remaining().toLong() == count * 80L)
+            require(buffer.remaining().toLong() == count * 88L)
             val rows = mutableMapOf<Long, Row>()
             repeat(count) {
                 val view = buffer.long
                 val owner = buffer.long
                 val flags = buffer.int
                 val action = buffer.int
-                val data = FloatArray(14) { buffer.float }
+                val data = FloatArray(16) { buffer.float }
                 val row = Row(view, owner, flags, action, data)
                 require(view > 0 && owner >= 0 && owner != view && row.pinned == (owner != 0L))
                 require(flags in 0..2047 && action in 0..31 && data.all(Float::isFinite))
                 require((0..5).all { data[it] >= 0f } && data[6] <= data[8] && data[7] <= data[9])
+                require(row.clientLeft >= 0f && row.clientTop >= 0f)
                 require(rows.put(view, row) == null)
             }
             return InputPlan(surface, generation, revision, through, rows)
