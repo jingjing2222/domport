@@ -68,3 +68,9 @@ inspect the raw records, any earlier failures and required approvals.
 The three stages use distinct captures. Only W13 uses the acceptance
 branch head. A candidate also records its tested base and PR head. The
 final run uses a new checkout of the actual default branch merge commit.
+
+## Regression test selection
+
+Run the [source mutation checks](mutations/README.md) in a separate checkout.
+Keep the patches, clean controls, failing assertions, raw logs and resulting
+shortlist alongside the full run. The mandatory matrix remains unchanged.
