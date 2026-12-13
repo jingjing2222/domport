@@ -243,6 +243,7 @@
         failure["target"] = descriptor["rect"]
         failure["tap"] = ready
         if let last {
+            if let dom { failure["geometry"] = probe.geometry(dom, reading: last) }
             failure["last"] = last["rect"]
             failure["lastSHA256"] = fingerprint(Data((last["text"] as? String ?? "").utf8))
         }

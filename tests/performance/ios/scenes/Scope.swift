@@ -130,6 +130,45 @@ struct PaintOrigin {
     private(set) var fault = "waiting"
     private(set) var details = JSONRow()
 
+    // Capture layout diagnostics only after the deadline. Never use this
+    // traversal to select a marker, synthesize success or alter the clock.
+    func geometry(_ host: DomportView, reading: JSONRow) -> [JSONRow]? {
+        guard let scope = reading["scope"] as? JSONRow,
+              let info = scope["element"] as? JSONRow, let labels = scope["labels"] as? [JSONRow],
+              let key = info["view"] as? String, let number = UInt64(key),
+              let root = host.mountedView(id: number),
+              info["generation"] as? UInt64 == host.generation,
+              info["revision"] as? UInt64 == host.revision else { return nil }
+        var sources = [ObjectIdentifier: JSONRow]()
+        for label in labels {
+            if let id = label["view"] as? String, let number = UInt64(id),
+               let view = host.mountedView(id: number), let rect = label["rect"],
+               let text = label["text"] as? String {
+                sources[ObjectIdentifier(view)] = ["view": id, "labelRect": rect,
+                                                   "textSHA256": fingerprint(Data(text.utf8))]
+            }
+        }
+        var rows = [JSONRow]()
+        var stack = [(root, -1)]
+        while let (view, parent) = stack.popLast(), rows.count < 256 {
+            let index = rows.count
+            var row = sources[ObjectIdentifier(view)] ?? JSONRow()
+            row["parent"] = parent
+            row["rect"] = rectValues(view.convert(view.bounds, to: host))
+            switch view {
+            case is UIButton: row["kind"] = "button"
+            case is UILabel: row["kind"] = "label"
+            case is UIImageView: row["kind"] = "image"
+            case is UITextInput: row["kind"] = "editor"
+            default:
+                row["kind"] = "box"
+                for child in view.subviews.reversed() { stack.append((child, index)) }
+            }
+            rows.append(row)
+        }
+        return rows
+    }
+
     func read(_ host: DomportView, _ runtime: DomportDocumentRuntime, _ target: JSONRow) async throws -> JSONRow? {
         guard let selector = target["selector"] as? String else { throw ProbeError.protocolError }
         let generation = host.generation, revision = host.revision
