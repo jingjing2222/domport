@@ -25,7 +25,11 @@ export function validate(out, metadata, widths = [[300, 200], [300, 200]]) {
   const trace = readFileSync(join(out, 'trace.jsonl'))
   const rows = readRows(trace)
   assert.ok(!rows.some(e => e.type === 'error'), 'Native load failed')
-  assert.equal(new Set(rows.map(e => e.host)).size, 1, 'Expected one native host')
+  assert.ok(['ios','android'].includes(metadata.platform))
+  assert.equal(rows.at(-1)?.type, 'closed', 'Event after native shutdown')
+  const host = rows[0].host
+  assert.ok(metadata.platform === 'ios' ? typeof host === 'string' && host.length > 0 : Number.isSafeInteger(host))
+  assert.ok(rows.every(e => e.host === host), 'Expected one native host')
   const active = rows.filter(e => e.type !== 'receipt')
   const surface = active[0].surfaceId
   assert.match(surface, /^[1-9]\d*$/)
@@ -37,7 +41,16 @@ export function validate(out, metadata, widths = [[300, 200], [300, 200]]) {
   assert.deepEqual(events('disposed').map(e => e.generation), [2])
   assert.deepEqual(events('closed').map(e => e.status), [0])
   assert.deepEqual(events('removed').map(e => [e.detached, e.children]), [[true, 0]])
-  assert.equal(active.at(-1).type, 'closed')
+  // The trace is serialized by the UI thread. Native timestamps can come
+  // from different producers, so compare delivery order for dependencies.
+  assert.deepEqual(active.slice(-3).map(e => [e.type, e.generation]),
+    [['removed', 2], ['disposed', 2], ['closed', 2]])
+  assert.ok(active.every(e => e.generation === 1 || e.generation === 2))
+  const reload = active.findIndex(e => e.generation === 2)
+  assert.ok(active.slice(reload).every(e => e.generation === 2), 'Late event from a previous document')
+  const precedes = (a, b) => {
+    assert.ok(a && b && active.indexOf(a) < active.indexOf(b), 'Unexpected order of ' + a?.type + ' and ' + b?.type)
+  }
   const proofs = {}
   function screen(name) {
     const bytes = readFileSync(join(out, name + '.png'))
@@ -48,10 +61,12 @@ export function validate(out, metadata, widths = [[300, 200], [300, 200]]) {
   const sequence = []
   let last
   for (const generation of [1,2]) {
+    const loaded = events('loaded', generation)[0]
     const mount = events('mount', generation)[0]
+    assert.equal(active.find(e => e.generation === generation), loaded, 'Events before document load')
     assert.equal(mount.revision, 1)
     const acks = events('ack', generation)
-    assert.ok(acks.length > 0 && acks.every(a => metadata.platform === 'ios' ? a.applied : a.released))
+    assert.ok(acks.length > 0 && acks.every(a => metadata.platform === 'ios' ? a.applied === true : a.released === true))
     sequence.push(['mount', generation])
     if (!metadata.standard) { screen(generation + '-document'); continue }
     const reads = events('width-read', generation)
@@ -65,11 +80,25 @@ export function validate(out, metadata, widths = [[300, 200], [300, 200]]) {
     assert.ok(reads.every(r => r.node === id))
     assert.deepEqual(events('tap', generation).map(e => e.node), [id])
     const tap = events('tap', generation)[0]
-    assert.ok(active.indexOf(frames[0]) < active.indexOf(tap) && active.indexOf(tap) < active.indexOf(reads[1]))
+    const shown = events('presented', generation)
+    assert.deepEqual(shown.map(e => e.revision), [1])
+    precedes(reads[0], mount)
+    precedes(mount, frames[0])
+    precedes(frames[0], shown[0])
+    precedes(shown[0], tap)
+    precedes(tap, reads[1])
+    precedes(reads[1], frames[1])
+    // Acknowledgment and pre-draw are independent. Each must still follow
+    // its own update, and both belong to this document before teardown.
+    for (const [index, ack] of acks.entries()) precedes(reads[index], ack)
     assert.ok(frames[0].identity && frames[0].identity === frames[1].identity)
     for (const [index, frame] of frames.entries()) {
       const width = reads[index].width
       assert.equal(frame.node, id)
+      assert.ok([frame.x, frame.y, frame.scale, frame.width, frame.height,
+        frame.pxWidth, frame.pxHeight].every(Number.isFinite))
+      assert.ok(Math.abs(frame.width * frame.scale - frame.pxWidth) <= 1)
+      assert.ok(Math.abs(frame.height * frame.scale - frame.pxHeight) <= 1)
       assert.ok(frame.scale >= 1 && Math.abs(frame.pxWidth - width * frame.scale) <= 1)
       assert.ok(Math.abs(frame.pxHeight - 48 * frame.scale) <= 1)
       const key = generation + (index === 0 ? '-before' : '-after')
