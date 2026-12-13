@@ -36,9 +36,9 @@ function urlPath(site, path) {
   return url.pathname
 }
 
-// Login, logout and form redirects may finish on the same URL. Wait for
-// both the new main document and its load event, with both listeners
-// armed before the click. Child frames and intermediate 3xx do not count.
+// A prefetched document can commit without a new response at click time.
+// Login and logout can also return to the same URL. Observe the main-frame
+// commit and load separately, then verify the actual path and page content.
 const actions = ['#recent-walks a', '#find-walk button', '#send-note button', '#sign-in', '#wp-submit', '#sign-out']
 async function visit(page, selector) {
   const action = actions.indexOf(selector)
@@ -46,8 +46,8 @@ async function visit(page, selector) {
   const progress = { action, document: false, loaded: false, clicked: false }
   try {
     await Promise.all([
-      page.waitForResponse(response => response.request().isNavigationRequest() &&
-        response.frame() === page.mainFrame() && response.ok()).then(() => { progress.document = true }),
+      page.waitForEvent('framenavigated', frame => frame === page.mainFrame())
+        .then(() => { progress.document = true }),
       page.waitForEvent('load').then(() => { progress.loaded = true }),
       page.locator(selector).first().click().then(() => { progress.clicked = true })
     ])
