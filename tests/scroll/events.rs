@@ -43,6 +43,57 @@ fn fixture(js: &str) -> PortResult<(Vm<Document>, Sample)> {
     ))
 }
 
+const BOUNDARIES: &str = include_str!("assets/boundaries.js");
+
+#[test]
+fn nested_contact_enters_each_ancestor_and_leaves_in_reverse_order() -> PortResult<()> {
+    for (phase, end) in [(Phase::Up, "up"), (Phase::Cancel, "cancel")] {
+        let (vm, mut sample) = fixture(BOUNDARIES)?;
+        sample.hit.view_id = 3;
+        vm.pointer(sample)?;
+        sample.phase = phase;
+        sample.buttons = 0;
+        sample.pressure = 0.;
+        vm.pointer(sample)?;
+        assert_eq!(
+            vm.eval::<String>("boundaryTrace.join('|')")?,
+            format!(
+                "over:child:-|enter:html:-|enter:body:-|enter:panel:-|enter:child:-|down:child:-|{end}:child:-|out:child:-|leave:child:-|leave:panel:-|leave:body:-|leave:html:-"
+            )
+        );
+        assert!(vm.take_diagnostics().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn changing_capture_crosses_only_unshared_element_boundaries() -> PortResult<()> {
+    let (vm, mut sample) = fixture(BOUNDARIES)?;
+    vm.execute("child.onpointerdown = e => peer.setPointerCapture(e.pointerId)")?;
+    sample.hit.view_id = 3;
+    vm.pointer(sample)?;
+    sample.phase = Phase::Move;
+    vm.pointer(sample)?;
+    vm.pointer(sample)?;
+    vm.execute("peer.releasePointerCapture(1)")?;
+    vm.pointer(sample)?;
+    sample.phase = Phase::Up;
+    sample.buttons = 0;
+    sample.pressure = 0.;
+    vm.pointer(sample)?;
+    assert_eq!(
+        vm.eval::<String>("boundaryTrace.join('|')")?,
+        concat!(
+            "over:child:-|enter:html:-|enter:body:-|enter:panel:-|enter:child:-|down:child:-|",
+            "out:child:peer|leave:child:peer|over:peer:child|enter:peer:child|move:peer:-|move:peer:-|",
+            "out:peer:child|leave:peer:child|over:child:peer|enter:child:peer|move:child:-|",
+            "up:child:-|out:child:-|leave:child:-|leave:panel:-|leave:body:-|leave:html:-"
+        )
+    );
+    assert!(vm.take_diagnostics().is_empty());
+    Ok(())
+}
+
 #[test]
 fn capture_retargets_then_cancels_once_without_a_default_click() -> PortResult<()> {
     let (vm, mut sample) = fixture(
