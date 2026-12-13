@@ -16,7 +16,7 @@ import XCTest
             add(tree)
         }
         for (generation, width, smaller, checkpoint) in [(1, 300, 250, "staged-2"), (2, 180, 130, "stable-2")] {
-            XCTAssertTrue(app.staticTexts["Mounted \(generation)"].waitForExistence(timeout: 20), app.debugDescription)
+            XCTAssertTrue(app.staticTexts["Presented \(generation)"].waitForExistence(timeout: 20), app.debugDescription)
             let active = app.buttons["width-\(width)"]
             let status = expectation(for: NSPredicate(format: "value == %@", checkpoint), evaluatedWith: active)
             wait(for: [status], timeout: 25)
