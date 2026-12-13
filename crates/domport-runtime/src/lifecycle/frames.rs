@@ -116,18 +116,16 @@ impl Page {
     fn frame_viewport(&self, node: NodeId) -> PortResult<Viewport> {
         let viewport = self.realm.viewport.get();
         self.stream.vm().with_document(|doc| {
-            let frame = doc.frame(node)?;
-            let dimension = |name: &str, value: f32, fallback: f32| -> PortResult<f32> {
-                let attr = doc
-                    .attribute(node, name)?
-                    .and_then(|v| v.parse::<f32>().ok());
-                Ok(attr
-                    .filter(|v| v.is_finite() && *v > 0.)
-                    .unwrap_or(if value > 0. { value } else { fallback }))
-            };
+            let frame = doc.iframe_box(node)?.unwrap_or_default();
+            // Non-displayed frames can still load; never expose their
+            // provisional viewport as an embedded native scene.
             Ok(Viewport {
-                width: dimension("width", frame.width, 300.)?,
-                height: dimension("height", frame.height, 150.)?,
+                width: if frame.width > 0. { frame.width } else { 300. },
+                height: if frame.height > 0. {
+                    frame.height
+                } else {
+                    150.
+                },
                 scale: viewport.scale,
             })
         })
@@ -359,7 +357,7 @@ impl Page {
             if !doc.is_connected(owner)? {
                 return Err(PortError::Stale);
             }
-            doc.pointer_offset(owner, tap.x, tap.y)
+            doc.iframe_offset(owner, tap.x, tap.y)
         })?;
         tap.x = x;
         tap.y = y;
