@@ -13,11 +13,32 @@ pub enum Dispatch {
     Cancelled(RequestId),
 }
 impl Resources {
+    // A policy can belong to more than one client, each starting at ID 1.
+    // Check the policy before binding, then the immutable queue identity,
+    // including when draining cancellation commands after revocation.
+    pub(super) fn bind_client(&mut self, client: &Client) -> PortResult<()> {
+        let identity = client.identity();
+        if let Some(expected) = &self.connection {
+            if !expected.ptr_eq(&identity) {
+                return Err(if expected.strong_count() == 0 {
+                    PortError::Stale
+                } else {
+                    PortError::Denied
+                });
+            }
+        } else {
+            client.check_policy(self.policy())?;
+            self.connection = Some(identity);
+        }
+        Ok(())
+    }
+
     pub fn submit_to(
         &mut self,
         client: &Client,
         mut observe: impl FnMut(Dispatch),
     ) -> PortResult<bool> {
+        self.bind_client(client)?;
         let mut progress = false;
         for _ in 0..64 {
             let Some(cmd) = self.next_command() else {
@@ -68,15 +89,13 @@ impl Resources {
         mut observe: impl FnMut(RequestId, &ResponsePart),
     ) -> PortResult<bool> {
         self.check()?;
+        self.bind_client(client)?;
         let mut progress = false;
         for _ in 0..64 {
-            let Some((id, part)) = client.poll()? else {
+            let Some((id, part)) = client.poll_resource(|id| self.fetches.accepts(id))? else {
                 break;
             };
             progress = true;
-            if !self.fetches.accepts(id) {
-                continue;
-            }
             observe(id, &part);
             self.receive(self.document(), id, part)?;
         }

@@ -14,6 +14,7 @@ use crate::{
     policy::{DocumentPolicy, Realm, network_url},
     storage::{Areas, Database, scope},
 };
+pub(crate) use cache::allows_reuse;
 use cookies::Jar;
 use exchange::Exchange;
 use std::{
@@ -106,6 +107,7 @@ impl Profile {
         };
         let web = bindings::State::new(policy.id(), source.clone());
         Ok(Client {
+            identity: Rc::new(()),
             web,
             service: service::Manager::default(),
             policy,
@@ -122,6 +124,7 @@ impl Profile {
 }
 
 pub struct Client {
+    identity: Rc<()>,
     web: bindings::State,
     service: service::Manager,
     profile: Profile,
@@ -154,6 +157,11 @@ impl Client {
             client.ancestors.push(self.source.clone());
         }
         Ok(client)
+    }
+    /// Each connection owns an independent request ID space. This token
+    /// remains stable across moves without retaining the network client.
+    pub(crate) fn identity(&self) -> std::rc::Weak<()> {
+        Rc::downgrade(&self.identity)
     }
     pub fn check_policy(&self, policy: &DocumentPolicy) -> PortResult<()> {
         self.policy.callback().check(policy)
@@ -257,6 +265,12 @@ impl Client {
     }
     pub fn poll(&self) -> PortResult<Option<(RequestId, ResponsePart)>> {
         self.poll_matching(|id| !self.web.owns(id))
+    }
+    pub(crate) fn poll_resource(
+        &self,
+        mut owns: impl FnMut(RequestId) -> bool,
+    ) -> PortResult<Option<(RequestId, ResponsePart)>> {
+        self.poll_matching(|id| !self.web.owns(id) && owns(id))
     }
     fn poll_matching(
         &self,

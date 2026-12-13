@@ -537,12 +537,9 @@ impl Fetches {
             data.finished_request = Some(id);
             self.by_request.remove(&id);
         }
-        let no_store = result.as_ref().is_ok_and(|r| {
-            r.header("cache-control").is_some_and(|v| {
-                v.split(',')
-                    .any(|part| part.trim().eq_ignore_ascii_case("no-store"))
-            }) || r.header("vary").is_some_and(|v| v.trim() == "*")
-        });
+        let no_store = result
+            .as_ref()
+            .is_ok_and(|r| !crate::network::allows_reuse(&r.headers));
         if (result.is_err() || data.preload.is_none() || no_store)
             && self.matching.get(&data.key) == Some(&job)
         {

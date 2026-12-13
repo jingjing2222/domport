@@ -160,6 +160,7 @@ enum AssetState {
 }
 
 pub struct Resources {
+    connection: Option<std::rc::Weak<()>>,
     signals: bindings::Signals,
     url: Url,
     base: Url,
@@ -191,6 +192,7 @@ impl Resources {
             return Err(PortError::Denied);
         }
         Ok(Self {
+            connection: None,
             signals: bindings::Signals::default(),
             url: url.clone(),
             base: url,
