@@ -408,6 +408,29 @@ fn radio_activation_uses_explicit_form_owners_during_click_and_rollback() -> Por
 }
 
 #[test]
+fn canceled_radio_click_rechecks_the_inclusive_group_in_its_own_tree() -> PortResult<()> {
+    let (vm, _) = fixture(include_str!("assets/detached.js"))?;
+    for root in ["section", "fragment", "input"] {
+        assert_eq!(
+            vm.eval::<String>(&format!("detachedRollback('{root}')"))?,
+            "true,false,true|false,true,true|true,false,true",
+            "{root}"
+        );
+    }
+    // HTML's legacy canceled activation checks the group again after
+    // dispatch. An old peer that left the group must not be reselected.
+    for edit in ["name", "tree", "target", "form", "type"] {
+        assert_eq!(
+            vm.eval::<String>(&format!("detachedRollback('section','{edit}')"))?,
+            "true,false,true|false,true,true|false,false,true",
+            "{edit}"
+        );
+    }
+    assert!(vm.take_diagnostics().is_empty());
+    Ok(())
+}
+
+#[test]
 fn disabled_fieldset_skips_trusted_click_and_focus_except_in_first_legend() -> PortResult<()> {
     for (parent, enabled) in [("fieldset", false), ("second", false), ("first", true)] {
         let setup = format!(
