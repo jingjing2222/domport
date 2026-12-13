@@ -4,9 +4,11 @@
 mod attributes;
 mod controls;
 mod limits;
+mod style_policy;
 mod tree;
 pub use limits::DomLimits;
 use limits::Usage;
+pub use style_policy::{InlineKind, InlineStyle};
 pub use tree::TextAppend;
 
 use crate::block::{BlockLayout, LayoutStats};
@@ -66,6 +68,7 @@ pub(crate) struct Tree {
     dirty_controls: std::collections::HashSet<NodeId>,
     attribute_order: HashMap<NodeId, Vec<attributes::Entry>>,
     styles: HashMap<NodeId, Declarations>,
+    style_policy: style_policy::StylePolicy,
     computed: StyleEngine,
 }
 
@@ -228,11 +231,40 @@ impl Document {
         self.invalidate(node);
         Ok(request)
     }
+    /// Begin an image selected by the source-set algorithm. The authored
+    /// fallback remains available to script. The slot serial and all source
+    /// attribute mutations guard against late responses after reselection.
+    pub fn begin_selected_image(
+        &mut self,
+        node: NodeId,
+        source: &str,
+        density: f32,
+    ) -> PortResult<ImageRequest> {
+        if !matches!(&self.node_ref(node)?.kind, NodeKind::Element(tag) if tag=="img") {
+            return Err(PortError::Invalid);
+        }
+        // new Image() can start before its node is inserted. Removing a
+        // connected subtree still invalidates every slot in that subtree.
+        let request = self.images.select(self.id, node, source, Some(density))?;
+        self.invalidate(node);
+        Ok(request)
+    }
+    pub fn clear_image(&mut self, node: NodeId) -> PortResult<()> {
+        if !matches!(&self.node_ref(node)?.kind, NodeKind::Element(tag) if tag=="img") {
+            return Err(PortError::Invalid);
+        }
+        self.images.invalidate(node);
+        self.invalidate(node);
+        Ok(())
+    }
+    /// Return the decoded pixel size for quota accounting. Layout uses the
+    /// density-corrected intrinsic size exposed through image_size().
     pub fn finish_image(&mut self, request: &ImageRequest, data: &[u8]) -> PortResult<ImageSize> {
         self.check()?;
         if request.document != self.id
-            || !self.is_connected(request.node)?
-            || self.attribute(request.node, "src")? != Some(request.source.as_str())
+            || (request.density.is_none() && !self.is_connected(request.node)?)
+            || (request.density.is_none()
+                && self.attribute(request.node, "src")? != Some(request.source.as_str()))
         {
             return Err(PortError::Stale);
         }
@@ -255,6 +287,10 @@ impl Document {
         self.node_ref(node)?;
         self.update_layout()?;
         Ok(self.images.intrinsic(node).map(|(_, s)| s))
+    }
+    pub fn loaded_image_size(&self, node: NodeId) -> PortResult<Option<ImageSize>> {
+        self.node_ref(node)?;
+        Ok(self.images.intrinsic(node).map(|(_, size)| size))
     }
     pub fn world_transform(&mut self, node: NodeId) -> PortResult<Option<Affine>> {
         let frame = self.frame(node)?;

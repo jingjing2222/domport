@@ -6,6 +6,7 @@ val accessibilityProbe = providers.gradleProperty("domportAccessibilityProbe").i
 val imeProbe = providers.gradleProperty("domportImeProbe").isPresent
 val scrollProbe = providers.gradleProperty("domportScrollProbe").isPresent
 val bridgeProbe = providers.gradleProperty("domportBridgeProbe").isPresent
+val frameworks = providers.gradleProperty("domportFrameworkFixtures").orNull
 val urlProbe = providers.gradleProperty("domportURLProbe").orNull
 val layoutProbe = providers.gradleProperty("domportLayoutProbe").isPresent
 android {
@@ -17,6 +18,7 @@ android {
             accessibilityProbe -> "dev.domport.accessibilityprobe"
             imeProbe -> "dev.domport.imeprobe"
             scrollProbe -> "dev.domport.scrollprobe"
+            frameworks != null -> "dev.domport.frameworks"
             urlProbe != null -> "dev.domport.urlprobe"
             layoutProbe -> "dev.domport.layoutprobe"
             bridgeProbe -> "dev.domport.bridgeprobe"
@@ -37,19 +39,24 @@ android {
         val provisional = project.providers.gradleProperty("domportProvisional").isPresent
         when {
             accessibilityProbe -> {
-                require(!provisional && !imeProbe && !scrollProbe && !bridgeProbe && !layoutProbe)
+                require(!provisional && !imeProbe && !scrollProbe && !bridgeProbe && !layoutProbe && frameworks == null && urlProbe == null)
                 assets.srcDir("../../tests/accessibility/assets")
                 java.srcDir("../../tests/accessibility/android")
             }
             imeProbe -> {
-                require(!provisional && !scrollProbe && !bridgeProbe && !layoutProbe)
+                require(!provisional && !scrollProbe && !bridgeProbe && !layoutProbe && frameworks == null && urlProbe == null)
                 assets.srcDir("../../tests/ime/assets")
                 java.srcDir("../../tests/ime/android")
             }
             scrollProbe -> {
-                require(!provisional && !bridgeProbe && !layoutProbe && urlProbe == null)
+                require(!provisional && !bridgeProbe && !layoutProbe && urlProbe == null && frameworks == null)
                 assets.srcDir("../../tests/scroll/assets")
                 java.srcDir("../../tests/scroll/android")
+            }
+            frameworks != null -> {
+                require(!provisional && !bridgeProbe && !layoutProbe && urlProbe == null && file(frameworks).isDirectory)
+                assets.srcDir(frameworks)
+                java.srcDir("../../tests/frameworks/android/app")
             }
             urlProbe != null -> {
                 require(!provisional && !bridgeProbe && !layoutProbe && project.hasProperty("domportRemoteTestCA"))

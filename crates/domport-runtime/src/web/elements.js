@@ -160,6 +160,7 @@
     ['button', HTMLButtonElement], ['iframe', HTMLIFrameElement], ['form', HTMLFormElement],
     ['select', HTMLSelectElement], ['option', HTMLOptionElement]
   ])
+  dom.specialize = (name, constructor) => specialized.set(name, constructor)
   Object.assign(globalThis, { SVGElement, DOMTokenList })
   for (const C of specialized.values()) globalThis[C.name] = C
   const explicit = new Map()

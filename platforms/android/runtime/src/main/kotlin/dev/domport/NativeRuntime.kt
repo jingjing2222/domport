@@ -1,7 +1,6 @@
 package dev.domport
 
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.Looper
 import android.view.Choreographer
 import java.lang.ref.WeakReference
@@ -28,8 +27,7 @@ class NativeRuntime(
 ) : DomportRuntime {
     private companion object { val nextId = AtomicLong(1) }
     private val main = Handler(Looper.getMainLooper())
-    private val thread = HandlerThread("Domport-document-" + id)
-    private lateinit var document: Handler
+    private lateinit var document: DocumentQueue
     private var view = WeakReference<DomportView>(null)
     private val stopped = AtomicBoolean(false)
     private val active = AtomicLong(0)
@@ -42,6 +40,7 @@ class NativeRuntime(
     private val revoked = mutableMapOf<ExtensionOperation, Long>()
     // Remaining state belongs exclusively to the document Looper.
     private var trusted = false
+    private var framework = false
     private val retired = mutableMapOf<ExtensionOperation, Long>()
     private var handle = 0L
     private var remote: RemoteNavigation? = null
@@ -62,8 +61,7 @@ class NativeRuntime(
         view = WeakReference(host)
         remoteDirectory = java.io.File(host.context.applicationContext.noBackupFilesDir, "Domport/Remote")
         this.extensions = extensions
-        thread.start()
-        document = Handler(thread.looper)
+        document = DocumentQueue("Domport-document-" + id)
     }
 
     private fun report(type: String, generation: Long, vararg values: Pair<String, Any>) {
@@ -149,6 +147,26 @@ class NativeRuntime(
      * HTML and never evaluate a URL response as a trusted test script. */
     fun loadScriptForTesting(bytes: ByteArray) = load(SCRIPT, bytes.copyOf(), "fixture.js")
 
+    // The test APK adds the SDK entry and JNI symbols. No external API
+    // exposes the document handle or a callback on the document thread.
+    @JvmSynthetic internal fun loadFixture(bytes: ByteArray) {
+        val source = bytes.copyOf()
+        whenReady {
+            val generation = SurfaceNative.frameworkLoad(handle, source)
+            committed(generation, HTML, null)
+            if (generation > 0) framework = true
+        }
+    }
+
+    @JvmSynthetic internal fun inspectFixture(generation: Long, editor: String) = whenReady {
+        if (!framework || active.get() != generation) return@whenReady
+        val result = SurfaceNative.frameworkInspect(handle, generation, editor.toByteArray())
+        if (result == null) error(FAILED, "frameworkInspect")
+        else if (editor.isEmpty()) report("framework", generation,
+            "snapshot" to result.toString(Charsets.UTF_8), "stackSize" to SurfaceNative.frameworkStack())
+        else afterTurn()
+    }
+
     private fun load(kind: Int, bytes: ByteArray, url: String) = whenReady {
         val generation = SurfaceNative.load(handle, kind, bytes, url.toByteArray(Charsets.UTF_8))
         committed(generation, kind, null)
@@ -162,6 +180,7 @@ class NativeRuntime(
         }
         if (!fromRemote) remote?.replaced()
         active.set(generation)
+        framework = false
         pendingMount = false
         val inputStatus = ScrollNative.enable(handle, generation)
         if (inputStatus != OK) { error(inputStatus, "nativeScroll"); return }
@@ -393,7 +412,11 @@ class NativeRuntime(
         val status = SurfaceNative.click(handle, tap.surfaceId, tap.generation, tap.revision,
             tap.viewId, tap.x, tap.y, tap.monotonicNs)
         when (status) {
-            OK -> if (remote?.pollAfterInput() != true) afterTurn()
+            OK -> {
+                if (framework) report("delivery", tap.generation, "ns" to tap.monotonicNs.toString(),
+                    "id" to tap.viewId, "revision" to tap.revision, "x" to tap.x, "y" to tap.y)
+                if (remote?.pollAfterInput() != true) afterTurn()
+            }
             STALE -> report("stale-input", active.get(), "oldGeneration" to tap.generation,
                 "oldRevision" to tap.revision, "status" to status)
             else -> error(status, "click")
@@ -551,7 +574,7 @@ class NativeRuntime(
             val status = if (handle == 0L) OK else SurfaceNative.close(handle)
             handle = 0
             report("closed", active.getAndSet(0), "status" to status)
-            thread.quitSafely()
+            checkNotNull(Looper.myLooper()).quitSafely()
         }
     }
 }

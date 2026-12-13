@@ -99,8 +99,10 @@ export function withSimulator(label, run) {
       'com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro', 'com.apple.CoreSimulator.SimRuntime.iOS-26-5')
     assert.match(device, /^[A-F0-9-]{36}$/i)
     const sim = (cmd, ...args) => xc('simctl', cmd, device, ...args)
-    sim('boot')
-    writeFileSync(join(out, 'boot.log'), sim('bootstatus'))
+    // A fresh hosted device can spend several minutes migrating services
+    // before bootstatus completes. Keep its output even on a failed boot.
+    // Use the existing bounded build-step budget, outside the measured run.
+    logged(join(out, 'boot.log'), root, 'xcrun', ['simctl', 'bootstatus', device, '-b'])
     const xcode = exec('xcodebuild', '-version')
     console.log('iOS Simulator', device, xcode)
     function test(name, required, uiTest) {
