@@ -159,10 +159,25 @@ function verifyHaptics(rows, platform, human) {
   assert(BigInt(by(rows, 'perceived')[0].ns) > BigInt(calls.at(-1).ns))
 }
 
+export function verifyKeyboard(rows) {
+  const confirmations = by(rows, 'software-keyboard')
+  assert.deepEqual(confirmations.map(({ phase, data }) => [phase, data.target, data.language, data.value]), [
+    ['plain', 'baseline', 'ko', 4], ['plain', 'document', 'ko', 4], ['react', 'document', 'ko', 4]
+  ], 'Korean keyboard must complete the reference, plain and controlled fields')
+  let start = 0
+  for (const step of confirmations) {
+    const end = rows.indexOf(step, start)
+    const typed = target(by(rows.slice(start, end), 'keyboard'), step.data.target)
+    assert(typed.every(row => row.phase === step.phase))
+    assert.deepEqual(changes(typed.map(r => r.data.value)), [1, 2, 3, 4], 'Keyboard composition order')
+    start = end + 1
+  }
+}
+
 export function verifySimulator(driver, plan, bytes) {
   const { device, names } = driver.suite
   const pin = runners.ios.simulator
-  assert.equal(plan.mode, 'simulator-auto')
+  assert(['simulator-auto', 'simulator-keyboard'].includes(plan.mode))
   assert.equal(driver.platform, 'ios')
   assert.equal(driver.stage, 'w13')
   for (const key of ['sha', 'nonce', 'digest']) assert.equal(driver[key], plan[key], key)
@@ -173,14 +188,15 @@ export function verifySimulator(driver, plan, bytes) {
   assert.equal(device.osVersion, pin.os)
   assert.equal(device.osBuildNumber, pin.build)
   assert.equal(device.modelName, pin.model)
-  assert.deepEqual(names, ['testSimulatorInteraction()'])
+  if (plan.mode === 'simulator-keyboard') assert.deepEqual(names, ['testSimulatorKeyboard()'])
+  else assert.deepEqual(names, ['testSimulatorInteraction()'])
 }
 
 export function verify(raw, plan, platform) {
   for (const key of ['appId', 'sha', 'mode', 'nonce', 'digest']) assert.equal(raw[key], plan[key], key)
   assert.equal(plan.digest, sha256(JSON.stringify(plan.scripts)))
   const android = raw.mode === 'handset-auto' || raw.mode === 'android-auto'
-  const simulator = raw.mode === 'simulator-auto'
+  const simulator = raw.mode === 'simulator-auto' || raw.mode === 'simulator-keyboard'
   const automated = android || simulator
   assert(['physical','rehearsal'].includes(raw.mode) || (android && platform === 'android') ||
     (simulator && platform === 'ios'))
@@ -201,6 +217,8 @@ export function verify(raw, plan, platform) {
     assert.equal(raw.build, raw.mode === 'android-auto' ? pin.avdImages[0].fingerprint : pin.physical.fingerprint)
     if (raw.mode === 'handset-auto') assert.equal(raw.model, pin.physical.model)
   }
+  if (raw.mode === 'simulator-keyboard') verifyKeyboard(rows)
+  else assert.equal(by(rows, 'software-keyboard').length, 0)
   if (automated) {
     assert.deepEqual([...new Set(rows.map(row => row.phase))], order, 'Missing automated interaction phase')
   }

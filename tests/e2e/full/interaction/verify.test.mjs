@@ -6,7 +6,7 @@ import test from 'node:test'
 import { runners } from '../../../harness/evidence.mjs'
 import { fixtures, plan, source, sha256 } from './assets.mjs'
 import { interaction } from './index.mjs'
-import { verify, verifySimulator } from './verify.mjs'
+import { verify, verifyKeyboard, verifySimulator } from './verify.mjs'
 
 test('staged fixtures include the unmodified haptic entry and linked React renderer', () => {
   const files = fixtures()
@@ -102,6 +102,11 @@ test('simulator interaction binds the XCUITest, exact device, build, plan and na
   const report = { platform: 'ios', stage: 'w13', binary: 'a'.repeat(64), trace: sha256(bytes),
     nonce: p.nonce, sha: p.sha, digest: p.digest, suite: { names: ['testSimulatorInteraction()'], device } }
   verifySimulator(report, p, bytes)
+  const keyboard = { ...p, mode: 'simulator-keyboard' }
+  const realKeys = { ...report, suite: { device, names: ['testSimulatorKeyboard()'] } }
+  verifySimulator(realKeys, keyboard, bytes)
+  assert.throws(() => verifySimulator(report, keyboard, bytes))
+  assert.throws(() => verifySimulator(realKeys, p, bytes))
   for (const change of [
     d => { d.stage = 'candidate' }, d => { d.sha = '5'.repeat(40) },
     d => { d.digest = 'b'.repeat(64) }, d => { d.nonce = 'stale' }, d => { d.binary = '' },
@@ -114,4 +119,22 @@ test('simulator interaction binds the XCUITest, exact device, build, plan and na
     assert.throws(() => verifySimulator(changed, p, bytes), { code: 'ERR_ASSERTION' })
   }
   assert.throws(() => verifySimulator(report, p, Buffer.from('changed')), /capture changed/)
+})
+
+test('Korean software keys must produce three independent ordered compositions before confirmation', () => {
+  const rows = [['plain','baseline'], ['plain','document'], ['react','document']].flatMap(([phase,target]) => [
+    ...[1,2,3,4].map(value => ({ phase, name: 'keyboard', data: { target, value } })),
+    { phase, name: 'software-keyboard', data: { target, value: 4, language: 'ko' } }
+  ])
+  verifyKeyboard(rows)
+  for (const change of [
+    r => { r[4].data.language = 'en' }, r => { r[9].data.target = 'baseline' },
+    r => { r[14].phase = 'plain' }, r => { r[14].data.value = 3 },
+    r => { r[2].data.value = 2 }, r => { r[11].phase = 'plain' },
+    r => { r.splice(9,1) }, r => { r.splice(12,0,r.pop()) }
+  ]) {
+    const changed = structuredClone(rows)
+    change(changed)
+    assert.throws(() => verifyKeyboard(changed), { code: 'ERR_ASSERTION' })
+  }
 })

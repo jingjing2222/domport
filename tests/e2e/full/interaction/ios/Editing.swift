@@ -76,11 +76,20 @@ extension RuntimePlaygroundController {
         status.text = "Tap \(target). Type ㄱ ㅏ ㄱ ㅏ on the Korean keyboard, then tap Check."
         button("Check 가가") { [weak self, weak field] in
             guard let self, let field, field.isFirstResponder, field.text == "가가" else { return }
+            if softwareKeyboard {
+                guard field.textInputMode?.primaryLanguage?.hasPrefix("ko") == true else { return stop("language") }
+                record("software-keyboard", ["target": field === baseline ? "baseline" : "document",
+                                             "language": "ko", "value": 4])
+            }
             begin(field)
         }
         if practice || automated {
             guard field === baseline ? field.becomeFirstResponder() : field.accessibilityActivate() else { return stop("focus") }
-            later(0.25) { [weak self] in self?.exercise(field, 0) }
+            if softwareKeyboard {
+                status.text = "Keyboard " + (field === baseline ? "reference" : phase)
+            } else {
+                later(0.25) { [weak self] in self?.exercise(field, 0) }
+            }
         }
     }
 

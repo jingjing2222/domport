@@ -141,7 +141,7 @@ export async function interaction(context) {
   const { out, sha, stage, platform, mode = 'physical' } = context
   assert(isAbsolute(out) && matrix.platforms.includes(platform) && fullStages.includes(stage))
   const android = mode === 'handset-auto' || mode === 'android-auto'
-  const simulator = mode === 'simulator-auto'
+  const simulator = mode === 'simulator-auto' || mode === 'simulator-keyboard'
   const automated = android || simulator
   assert(['physical', 'rehearsal', 'compile'].includes(mode) ||
     (android && platform === 'android' && stage === 'w13') ||

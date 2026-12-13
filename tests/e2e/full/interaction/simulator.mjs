@@ -9,7 +9,7 @@ import { iosController } from './build.mjs'
 
 const encoded = readFileSync(0)
 const plan = JSON.parse(encoded)
-assert.equal(plan.mode, 'simulator-auto')
+assert(['simulator-auto', 'simulator-keyboard'].includes(plan.mode))
 assert.match(plan.nonce, /^[a-f0-9]{32}$/)
 assert.equal(plan.appId, 'dev.domport.interaction.r' + plan.nonce)
 assert.equal(plan.digest, sha256(JSON.stringify(plan.scripts)))
@@ -27,7 +27,20 @@ withSimulator('interaction', ({ out, sha, stage, platform, sim, project, test })
   writeFileSync(join(target, 'RuntimePlayground.swift'), iosController())
   copyFileSync(join(folder, 'ios/RuntimeUITests.swift'), join(target, 'RuntimeUITests.swift'))
   writeFileSync(join(project, 'contracts/fixtures/render.js'), encoded)
-  const name = 'testSimulatorInteraction'
+  const keyboard = plan.mode === 'simulator-keyboard'
+  if (keyboard) {
+    // Only configure the newly created disposable simulator. The test must
+    // find the Hangul keys and the app must report an active Korean input mode.
+    const layout = 'ko_KR@sw=Korean;hw=Automatic'
+    const read = () => sim('spawn', 'defaults', 'read', 'NSGlobalDomain', 'AppleKeyboards')
+    if (!read().split('"')[1]?.startsWith('ko_KR@sw=Korean;')) {
+      sim('spawn', 'defaults', 'write', 'NSGlobalDomain', 'AppleKeyboards', '-array', layout, 'en_US@sw=QWERTY;hw=Automatic')
+      sim('shutdown')
+      sim('bootstatus', '-b')
+    }
+    assert(read().split('"')[1]?.startsWith('ko_KR@sw=Korean;'), 'Korean two-set keyboard is unavailable')
+  }
+  const name = keyboard ? 'testSimulatorKeyboard' : 'testSimulatorInteraction'
   let suite
   try {
     suite = test('interaction', [name], 'RuntimeUITests/' + name)

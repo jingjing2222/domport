@@ -21,6 +21,7 @@ final class RuntimePlaygroundController: UIViewController, UITextFieldDelegate {
     private var expectedGeneration: UInt64 = 1
     private var practice = false
     private var automated = false
+    private var softwareKeyboard = false
     private var readerStep = 0
     private var closed = false
     private var hits = 0
@@ -59,7 +60,8 @@ final class RuntimePlaygroundController: UIViewController, UITextFieldDelegate {
             precondition(plan["sha"] as? String == Bundle.main.infoDictionary?["DomportBuild"] as? String)
             practice = plan["mode"] as? String == "rehearsal"
 #if targetEnvironment(simulator)
-            automated = plan["mode"] as? String == "simulator-auto"
+            softwareKeyboard = plan["mode"] as? String == "simulator-keyboard"
+            automated = softwareKeyboard || plan["mode"] as? String == "simulator-auto"
             if automated { status.accessibilityIdentifier = "interaction.status" }
 #endif
             host.onError = { [weak self] _ in self?.stop("sdk") }

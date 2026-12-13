@@ -2,7 +2,10 @@
 import XCTest
 
 @MainActor final class RuntimeUITests: XCTestCase {
-    func testSimulatorInteraction() throws {
+    func testSimulatorInteraction() throws { try runInteraction(keyboard: false) }
+    func testSimulatorKeyboard() throws { try runInteraction(keyboard: true) }
+
+    private func runInteraction(keyboard: Bool) throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
@@ -19,6 +22,19 @@ import XCTest
         func drag(_ start: CGFloat, _ end: CGFloat) {
             point(145, start).press(forDuration: 0.03, thenDragTo: point(145, end),
                                     withVelocity: .fast, thenHoldForDuration: 0)
+        }
+        if keyboard {
+            for screen in ["reference", "plain", "react"] {
+                observe("Keyboard " + screen)
+                let keys = app.keyboards.firstMatch
+                XCTAssertTrue(keys.waitForExistence(timeout: 20))
+                for syllable in ["ㄱ", "ㅏ", "ㄱ", "ㅏ"] {
+                    let key = keys.keys[syllable]
+                    XCTAssertTrue(key.waitForExistence(timeout: 6), keys.debugDescription)
+                    key.tap()
+                }
+                app.buttons["Check 가가"].tap()
+            }
         }
         observe("Ready")
         drag(103, 54)
