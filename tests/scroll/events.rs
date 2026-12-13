@@ -116,6 +116,102 @@ fn changing_capture_crosses_only_unshared_element_boundaries() -> PortResult<()>
 }
 
 #[test]
+fn capture_handoffs_recheck_the_pending_target_after_lost_listeners() -> PortResult<()> {
+    for (mode, suffix) in [
+        ("detach", "lost@document|move@h|up@h"),
+        ("replace", "lost@document|got@b+|move@b+|up@b+|lost@b"),
+        ("switch", "lost@a|got@b+|move@b+|up@b+|lost@b"),
+        ("pending", "move@h|up@h"),
+        ("during", "lost@a|move@h|up@h"),
+        ("release", "lost@a|move@h|up@h"),
+    ] {
+        let (vm, mut sample) = fixture(include_str!("assets/capture.js"))?;
+        sample.device = Device::Mouse;
+        vm.pointer(sample)?;
+        sample.phase = Phase::Move;
+        let prefix = if mode == "pending" {
+            ""
+        } else {
+            vm.pointer(sample)?;
+            "got@a+|move@a+|"
+        };
+        vm.execute(&format!("changeCapture('{mode}')"))?;
+        assert_eq!(
+            vm.eval::<String>("capLog.join('|')")?,
+            prefix.trim_end_matches('|'),
+            "unexpected synchronous capture event for {mode}"
+        );
+        vm.pointer(sample)?;
+        sample.phase = Phase::Up;
+        sample.buttons = 0;
+        sample.pressure = 0.;
+        vm.pointer(sample)?;
+        assert_eq!(
+            vm.eval::<String>("capLog.join('|')")?,
+            format!("{prefix}{suffix}"),
+            "{mode}"
+        );
+        assert!(vm.take_diagnostics().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn pen_contact_captures_across_hits_without_sending_legacy_touch_events() -> PortResult<()> {
+    for (device, release, expected) in [
+        (Device::Pen, false, "pen:true|got:a|move:a|up:a|lost:a"),
+        (Device::Pen, true, "pen:true|move:b|up:b"),
+        (Device::Mouse, false, "mouse:false|move:b|up:b"),
+        (
+            Device::Touch,
+            false,
+            "touch:true|start|got:a|move:a|touch|up:a|end|lost:a",
+        ),
+    ] {
+        let (vm, mut input) = fixture(
+            r#"
+            const trace = []
+            const [a, b] = ['a', 'b'].map(id => {
+                const el = document.createElement('div')
+                el.id = id
+                el.style.height = '48px'
+                document.body.append(el)
+                el.ongotpointercapture = () => trace.push('got:' + id)
+                el.onlostpointercapture = () => trace.push('lost:' + id)
+                el.onpointermove = () => trace.push('move:' + id)
+                el.onpointerup = () => trace.push('up:' + id)
+                return el
+            })
+            a.onpointerdown = e => {
+                trace.push(e.pointerType + ':' + a.hasPointerCapture(e.pointerId))
+                if (globalThis.drop) a.releasePointerCapture(e.pointerId)
+            }
+            a.ontouchstart = () => trace.push('start')
+            a.ontouchmove = () => trace.push('touch')
+            a.ontouchend = () => trace.push('end')
+        "#,
+        )?;
+        input.device = device;
+        if release {
+            vm.execute("globalThis.drop = true")?;
+        }
+        vm.pointer(input)?;
+        input.hit.y = 62.;
+        input.hit.view_id = 3;
+        input.phase = Phase::Move;
+        vm.pointer(input)?;
+        input.phase = Phase::Up;
+        input.buttons = 0;
+        input.pressure = 0.;
+        vm.pointer(input)?;
+        assert_eq!(vm.eval::<String>("trace.join('|')")?, expected);
+        assert!(!vm.eval::<bool>("a.hasPointerCapture(1) || b.hasPointerCapture(1)")?);
+        assert!(vm.take_diagnostics().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn capture_retargets_then_cancels_once_without_a_default_click() -> PortResult<()> {
     let (vm, mut sample) = fixture(
         r#"
