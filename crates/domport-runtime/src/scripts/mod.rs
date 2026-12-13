@@ -267,6 +267,38 @@ impl Scripts {
             || !q.modules.imports.is_empty()
             || !self.realm.borrow().dynamic.borrow().is_empty()
     }
+    pub(crate) fn abort_loading(&self) -> PortResult<()> {
+        let vm = self.vm()?;
+        let mut ids = {
+            let mut q = self.queues.borrow_mut();
+            q.jobs.clear();
+            q.deferred_sheets.clear();
+            q.blocked = None;
+            q.parsed = true;
+            q.interactive = true;
+            q.deferred_done = true;
+            q.evaluating.clear();
+            q.promises.clear();
+            q.reports.clear();
+            q.modules.abort_loading()
+        };
+        ids.extend(
+            self.realm
+                .borrow()
+                .dynamic
+                .borrow_mut()
+                .drain(..)
+                .map(|(id, _, _)| id),
+        );
+        // Drop old element roots before any rejection handler can enqueue a new script.
+        vm.turn(|ctx| web::call::<()>(ctx, "abortScripts", ()))?;
+        // Finishing import() rejects the promise and may run author handlers.
+        // Release every queue borrow first and keep the original VM pinned.
+        for id in ids {
+            dynamic::finish(&vm, id, None)?;
+        }
+        Ok(())
+    }
     pub fn close(&self) {
         if self.closed.replace(true) {
             return;

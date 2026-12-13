@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { verifyAndroidProgress, verifyIOSTaps, verifyLifecycle } from './verify.mjs'
+
+// Deliberately independent of the phase list and time checks in the verifier.
+// A queued back/forward operation produces a second presentation on Android.
+function fixture(platform) {
+  const android = platform === 'android'
+  const frames = [
+    ['Before EOF', 1, 2, 1],
+    ['Interactive', 1, 3, 1],
+    ['Ready', 1, 4, 2],
+    ['Styled first', 2, 1, 1],
+    ['Restored', 3, 5, 2],
+    ...(android ? [['Returned', 5, 6, 2]] : [])
+  ].map(([phase, generation, revision, images], i) => ({
+    phase, generation, revision, images, created: [8, 10, 10, 2, 10, 10][i],
+    presentationRevision: [2, 2, 2, 1, 5, 6][i], presentationNs: String(1000 * generation),
+    width: i === 3 ? 123 : 208, height: i === 3 ? 63 : 64,
+    viewports: i === 3 ? 0 : 2, sameViewports: i >= 2 && i !== 3,
+    completeRequest: i < 2 ? 0 : generation, queuedGeneration: i === 5 ? generation : 0,
+    ...(android ? { advance: i < 2 ? 27 : 75, emAdvance: i < 2 ? 28 : 76, density: 2.625 }
+      : { font: i < 2 ? 'TimesNewRomanPSMT' : 'DomportTestSquare' })
+  }))
+  const log = [
+    'request /article', 'request /early.png', 'end /early.png', 'request /square.woff2',
+    'request /hero.png', 'request /delayed.js', 'request /continue', 'open tail',
+    'end /article', 'request /finish', 'open async', 'end /square.woff2', 'end /hero.png',
+    'end /delayed.js', 'request /blocked', 'end /blocked', 'request /parsed.png',
+    'request /held.css', 'styles blocked', 'end /held.css',
+    ...(android ? ['request /bounce', 'end /bounce'] : [])
+  ].map((name, i) => ({ name, ms: i * 5 + (i >= 19 ? 1800 : 0) }))
+  return { frames, log }
+}
+
+function reject(change, platform = 'android') {
+  const { frames, log } = fixture(platform)
+  change(frames, log)
+  assert.throws(() => verifyLifecycle(platform, frames, log), { code: 'ERR_ASSERTION' })
+}
+
+test('requires one focused Android Activity with an append-only sequence before tapping', () => {
+  const { frames } = fixture('android')
+  const one = { session: 'ba3b7030-94a6-4f7e-9bac-f9afb0307021', focused: true, error: null, frames: frames.slice(0, 1) }
+  const two = { ...one, frames: frames.slice(0, 2) }
+  assert.equal(verifyAndroidProgress(null, one, 0), true)
+  assert.equal(verifyAndroidProgress(one, one, 1), false)
+  assert.equal(verifyAndroidProgress(one, { ...two, focused: false }, 1), false)
+  assert.equal(verifyAndroidProgress(one, two, 1), true)
+  for (const override of [
+    { session: 'ba3b7030-94a6-4f7e-9bac-f9afb0307022' }, { focused: 1 }, { error: 'interrupted' },
+    { frames: [] }, { frames: [{ ...frames[0], tapX: 9 }, frames[1]] },
+    { frames: frames.slice(0, 3) }, { frames: [frames[0], frames[2]] }
+  ]) {
+    assert.throws(() => verifyAndroidProgress(one, { ...two, ...override }, 1), { code: 'ERR_ASSERTION' })
+  }
+  assert.throws(() => verifyAndroidProgress(null, { ...one, session: '' }, 0), { code: 'ERR_ASSERTION' })
+})
+
+test('accepts only the complete platform-specific lifecycle', () => {
+  for (const platform of ['android', 'ios']) {
+    const { frames, log } = fixture(platform)
+    assert.deepEqual(verifyLifecycle(platform, frames, log), {
+      frames, streamHeldMs: 40, stylesheetHeldMs: 1805, trace: 'http.json'
+    })
+    reject(rows => { rows[3].phase = 'Restored' }, platform)
+  }
+  reject(rows => { rows.pop() })
+  reject(rows => { rows.push(fixture('android').frames.at(-1)) }, 'ios')
+})
+
+test('requires the queued return to preserve the original views and complete a new request', () => {
+  for (const [key, value] of Object.entries({
+    queuedGeneration: 3, generation: 4, revision: 5, completeRequest: 3,
+    created: 11, images: 1, viewports: 1, sameViewports: false, width: 165,
+    advance: 70, emAdvance: 75
+  })) reject(rows => { rows[5][key] = value })
+  // If only generation changes, the queue comparison also rejects the
+  // sample. Keep all IDs internally consistent to test the actual traversal.
+  reject(rows => Object.assign(rows[5], {
+    generation: 4, queuedGeneration: 4, completeRequest: 4, presentationNs: '4000'
+  }))
+})
+
+test('validates presentation identity and the restored resource set on both platforms', () => {
+  for (const platform of ['android', 'ios']) {
+    for (const [key, value] of Object.entries({
+      generation: 8, created: 13, viewports: 1, sameViewports: false, completeRequest: 0, revision: 4,
+      presentationRevision: 6, presentationNs: '2000', images: 1, width: 207
+    })) reject(rows => { rows[4][key] = value }, platform)
+    reject(rows => { rows[2].presentationNs = '1001' }, platform)
+    reject(rows => { rows[2].presentationRevision = 3 }, platform)
+    reject(rows => { rows[3].height = 61 }, platform)
+    reject(rows => { rows[2].viewports = 3 }, platform)
+  }
+  reject(rows => { rows[4].font = 'TimesNewRomanPSMT' }, 'ios')
+  reject(rows => { rows[4].advance = 76 })
+})
+
+test('rejects a missing or premature return request and mistimed load blockers', () => {
+  reject((_, log) => { log.pop() })
+  reject((_, log) => { log.at(-2).ms = log.at(-3).ms })
+  reject((_, log) => { log.at(-1).ms = 0 })
+  reject((_, log) => { log.push({ ...log.at(-2) }) })
+  reject((_, log) => { log[19].ms = log[18].ms + 1699 })
+  reject((_, log) => { log[5].ms = log[7].ms })
+  reject((_, log) => { log[13].ms = log[10].ms })
+  reject((_, log) => { log.push({ name: 'error timeout', ms: 2200 }) })
+  reject((_, log) => { log.push({ name: 'request /bounce', ms: 2200 }) }, 'ios')
+})
+
+test('pairs all four UIKit hits with document deliveries and presented phases', () => {
+  const { frames } = fixture('ios')
+  const input = frames.slice(0, -1).flatMap(({ phase, generation, revision }, i) => {
+    const tap = { surface: 7, view: 5, generation, revision, ns: String(1100 + i * 500), x: 30, y: 40 }
+    return [{ ...tap, phase, stage: 'recognized', hit: true, inside: true }, { ...tap, stage: 'delivered' }]
+  })
+  verifyIOSTaps(frames, input)
+  function rejectTap(change) {
+    const copy = structuredClone(input)
+    change(copy)
+    assert.throws(() => verifyIOSTaps(frames, copy), { code: 'ERR_ASSERTION' })
+  }
+  rejectTap(rows => rows.pop())
+  rejectTap(rows => rows.push(...input.slice(-2)))
+  rejectTap(rows => { rows[1].stage = 'stale' })
+  rejectTap(rows => { rows[3].view = 6 })
+  rejectTap(rows => { rows[5].ns = '2101' })
+  rejectTap(rows => { rows[0].phase = 'Ready' })
+  rejectTap(rows => { rows[0].stage = 'delivered' })
+  rejectTap(rows => { rows[2].inside = false })
+  rejectTap(rows => { rows[2].hit = false })
+  for (const [key, value] of Object.entries({
+    generation: 2, revision: 2, surface: 8, ns: '1100', view: 1, x: NaN, y: null
+  })) rejectTap(rows => { rows[2][key] = rows[3][key] = value })
+  rejectTap(rows => { rows[0].revision = rows[1].revision = 3 })
+  rejectTap(rows => { rows[0].ns = rows[1].ns = '995' })
+})

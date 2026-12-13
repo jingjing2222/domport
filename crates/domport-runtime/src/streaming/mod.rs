@@ -316,13 +316,19 @@ impl DocumentStream {
             return;
         }
         self.stopped = true;
-        self.body = None;
+        self.abort_input();
         self.markup.clear();
+        self.scripts.cancel(self.document(), self.request);
+    }
+    /// A committed navigation can stop parsing without revoking the page.
+    /// The scheduler must drop its blocked scripts in the same owner turn.
+    pub(crate) fn abort_input(&mut self) {
+        self.body = None;
+        self.markup.discard_input();
         self.loader.cancel(self.document());
         self.waiting = None;
         self.resolution = None;
         self.completed.clear();
-        self.scripts.cancel(self.document(), self.request);
     }
     /// Stage the scheduler's result. It cannot run JS from a network callback.
     pub fn resolve(&mut self, point: InsertionPoint, action: Action) -> PortResult<()> {
