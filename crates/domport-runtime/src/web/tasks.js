@@ -21,6 +21,9 @@
   }
   dom.dispatchHost = (id, type) => {
     const path = id == null ? [globalThis] : id === 0 ? [document] : port.path(id, type).map(wrap)
+    // Release before invoking author code. A listener may start a new
+    // request on the same element, which must keep its own reference.
+    if (id && (type === 'load' || type === 'error')) dom.settleImage?.(id)
     return dispatch(path, new Event(type, { bubbles: type === 'DOMContentLoaded', cancelable: type === 'beforeunload' }), true)
   }
 

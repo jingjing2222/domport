@@ -360,7 +360,13 @@ impl Resources {
         self.check_doc(doc)?;
         self.fetches.close();
         self.notices.clear();
+        // No completion events will run for the discarded or still
+        // undiscovered requests. Retire their JS image roots at VM entry.
+        for node in self.signals.changed() {
+            self.signals.retire(node);
+        }
         for (&node, element) in &mut self.elements {
+            self.signals.retire(node);
             element.abort_loading(doc)?;
             element.publish(node, &self.signals);
         }

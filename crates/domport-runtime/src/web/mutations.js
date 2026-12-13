@@ -146,7 +146,10 @@
     if (!batch) retained.length = 0
     port.retireChanges?.()
   }
-  dom.collect = collect
+  dom.collect = () => {
+    dom.collectImages?.()
+    collect()
+  }
   dom.replace = (target, action) => {
     if (!registered.size) return action()
     const parent = batch
