@@ -16,7 +16,10 @@ nested.setAttribute('tabindex', '0')
 const card = box(outer, 'position:sticky;top:0;width:96px;height:48px;transform-origin:0 0;transform:translate(60px,0) scale(1.5);background:#1555cf')
 card.setAttribute('tabindex', '0')
 const result = box(document.body, 'width:300px;height:44px', 'button')
-for (let i = 0; i < 64; ++i) {
+// An empty scroll container is already at both scroll boundaries. A drag
+// here must not start the underlying list. The next ordinary strip may scroll.
+const shortPanel = box(outer, 'width:300px;height:80px;overflow:auto;overscroll-behavior:contain;background:#c8e4e7')
+for (let i = 1; i < 64; ++i) {
   box(outer, 'width:300px;height:80px;background:' + (i % 2 === 0 ? '#c8e4e7' : '#e7f1f2'))
 }
 // The card extends beyond its parent's right edge. Its lower edge is
@@ -45,11 +48,17 @@ box(rotated, 'width:36px;height:454px;background:#203159')
 const stats = {
   down: 0, capture: 0, moved: 0, released: 0, cancelled: 0, touchCancelled: 0,
   nestedHits: [], nestedFocus: [], edgeDown: [], edgeClicks: [],
-  innerDrift: 0, panelDrift: 0, panelMax: 0, rotatedMax: 0, turnedDown: 0,
+  innerDrift: 0, panelDrift: 0, panelMax: 0, rotatedMax: 0, turnedDown: 0, shortDown: 0, afterShort: null,
   innerMax: 0, beforeOuter: null, afterScript: null, clicks: 0, focus: false,
   blockedMs: 0, stickyError: 0, finalPosition: 0, output: 0
 }
-turnedTarget.onpointerdown = event => { if (event.isTrusted) stats.turnedDown++ }
+shortPanel.onpointerdown = event => { if (event.isTrusted) stats.shortDown++ }
+turnedTarget.onpointerdown = event => {
+  if (event.isTrusted) {
+    stats.afterShort = outer.scrollTop
+    stats.turnedDown++
+  }
+}
 rotated.addEventListener('scroll', () => { stats.rotatedMax = Math.max(stats.rotatedMax, rotated.scrollTop) })
 const edgeTarget = event => event.target === edgeChild ? 'child' : event.target === edge ? 'border' : 'other'
 edge.onpointerdown = event => { if (event.isTrusted) stats.edgeDown.push(edgeTarget(event)) }

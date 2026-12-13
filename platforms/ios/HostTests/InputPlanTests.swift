@@ -74,6 +74,27 @@ struct InputPlanTests {
         return bytes
     }
 
+    @Test func shortPanelsKeepContainmentWithoutAViewport() {
+        func row(_ flags: UInt32, _ extent: CGFloat = 60) -> InputPlan.Row {
+            InputPlan.Row(view: 2, owner: 0, flags: flags, action: 31, offset: .zero,
+                          client: CGPoint(x: 60, y: 60), extent: CGPoint(x: extent, y: extent),
+                          lower: .zero, upper: .zero, start: .zero, end: .zero, origin: .zero)
+        }
+        let short = row(15 | 1024)
+        #expect(short.scrolls == false)
+        #expect(short.route(horizontal: false, delta: -7, offset: .zero) == .contain)
+        #expect(short.route(horizontal: true, delta: -7, offset: .zero) == .chain)
+        #expect(row(512).route(horizontal: true, delta: 1, offset: .zero) == .outside)
+        #expect(row(2 | 1024, 140).route(horizontal: false, delta: -7, offset: .zero) == .contain)
+        let wide = row(15 | 512, 140)
+        #expect(wide.route(horizontal: true, delta: -7, offset: .zero) == .scroll)
+        #expect(wide.route(horizontal: true, delta: 7, offset: .zero) == .contain)
+        let end = CGPoint(x: 80, y: 80)
+        #expect(wide.route(horizontal: true, delta: -7, offset: end) == .contain)
+        #expect(wide.route(horizontal: false, delta: 7, offset: end) == .scroll)
+        #expect(wide.route(horizontal: false, delta: -7, offset: end) == .chain)
+    }
+
     @Test func asymmetricInsetsDoNotChangeTheLogicalRange() throws {
         let plan = try InputPlan.decode(record(10, 6))
         let row = try #require(plan.rows[9])
