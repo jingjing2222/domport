@@ -1,6 +1,9 @@
 //! A single hop never follows redirects, executes script or sees a policy,
 //! cookie store, JS value or callback. Dropping the receiver cancels the hop.
-use crate::contract::{Headers, PortError, PortResult};
+use crate::{
+    contract::{Headers, PortError, PortResult},
+    policy::{Budget, Reservation, Resource},
+};
 use reqwest::{
     Client, Method,
     header::{HeaderName, HeaderValue},
@@ -90,36 +93,65 @@ pub(super) fn client(certificate: Option<&[u8]>) -> PortResult<Client> {
     }
     builder.build().map_err(|_| PortError::Io)
 }
+// Drop the buffer before returning its charge. A cancelled async task can
+// leave an already running blocking read behind, so the worker must own the
+// reservation and return it with the bytes, not leave it on Connection.
+struct VerifiedAsset {
+    bytes: Vec<u8>,
+    _charge: Reservation,
+}
+
 /// Verify bytes on an I/O worker before exposing a single response byte.
 /// Use the same bounded channel, cancellation path, MIME checks and stream
 /// representation as a network response. Never reopen a verified path.
 pub(super) fn local(
     lease: crate::versions::Lease,
     file: crate::versions::Asset,
+    budget: &Budget,
 ) -> PortResult<Connection> {
+    verified_stream(budget, file.size, move || {
+        let bytes = lease.read(&file.path)?;
+        let mut headers = file.headers;
+        headers.push(("content-type".into(), file.mime));
+        headers.push(("content-length".into(), bytes.len().to_string()));
+        Ok((headers, bytes))
+    })
+}
+
+fn verified_stream(
+    budget: &Budget,
+    size: u64,
+    read: impl FnOnce() -> crate::versions::Result<(Headers, Vec<u8>)> + Send + 'static,
+) -> PortResult<Connection> {
+    let charge = budget.reserve(Resource::ResponseBytes, size)?;
     let (sender, receiver) = mpsc::channel(3);
     let sender = Sender(sender);
     let task = runtime()?.spawn(async move {
         let read = tokio::task::spawn_blocking(move || {
-            let bytes = lease.read(&file.path)?;
-            let mut headers = file.headers;
-            headers.push(("content-type".into(), file.mime));
-            headers.push(("content-length".into(), bytes.len().to_string()));
-            Ok::<_, crate::versions::Error>((headers, bytes))
+            read().map(|(headers, bytes)| {
+                (
+                    headers,
+                    VerifiedAsset {
+                        bytes,
+                        _charge: charge,
+                    },
+                )
+            })
         })
         .await;
-        let Ok(Ok((headers, bytes))) = read else {
+        let Ok(Ok((headers, asset))) = read else {
             let _ = sender.send(Event::Failure("local integrity")).await;
             return;
         };
         if sender.send(Event::Head(200, headers)).await.is_err() {
             return;
         }
-        for slice in bytes.chunks(16384) {
+        for slice in asset.bytes.chunks(16384) {
             if sender.send(Event::Bytes(slice.to_vec())).await.is_err() {
                 return;
             }
         }
+        drop(asset);
         let _ = sender.send(Event::End).await;
     });
     Ok(Connection {
@@ -127,6 +159,10 @@ pub(super) fn local(
         task: Some(task),
     })
 }
+#[cfg(test)]
+#[path = "../../../../tests/ota/source/stream.rs"]
+mod local_tests;
+
 pub(super) fn start(
     client: &Client,
     method: &str,

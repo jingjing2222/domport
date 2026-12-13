@@ -50,18 +50,20 @@ async function counter(host) {
   }
 }
 
-async function permissions(host,phase,inspect) {
+export async function permissions(host,phase,inspect) {
   const expected = phase === 'member' ? 'Subscriber notes' : 'Sign in required'
   for (const channel of ['rest','ajax']) {
     const key = '#'+channel
-    await host.tap(key)
+    const tapped = await host.tap(key)
     const label = phase+'-'+channel
     const result = key+'-result'
     await host.read(label,[key,result,'#reader'],p => {
       const view = p.nodes[result]?.native
-      return complete(p,result) && content(p,result) === expected &&
-        view.visible && view.w>0 && view.h>0
-    },{inspect:reply=>inspect?.(reply,label)})
+      const button = p.nodes[key]
+      return p.generation===tapped.generation && button?.id===tapped.node &&
+        button.native?.attached && button.native.visible && button.native.w>0 && button.native.h>0 &&
+        complete(p,result) && content(p,result) === expected && view.w>0 && view.h>0
+    },{reveal:result,inspect:reply=>inspect?.(reply,label)})
   }
 }
 

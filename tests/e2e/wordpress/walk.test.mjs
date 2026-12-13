@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { journal } from './diagnostics.mjs'
-import { exercise } from './walk.mjs'
+import { exercise,permissions } from './walk.mjs'
+import { open } from '../remote/surface.mjs'
 import { verifyResponse } from './verify.mjs'
 
 // A completed document and its presentation event can precede the Android
@@ -290,3 +291,75 @@ test('failed replays retain private, correlated transport and local cache sample
   assert.throws(()=>trace.verify({live:scope,replay}),{code:'EEXIST'})
   trace.finish(false)
 })
+
+// The button can end at the viewport edge while its newly laid-out answer
+// is just below it. Scroll once, then sample again without another action.
+function edgeScenario(t,change=()=>{}) {
+  let now=0
+  t.mock.method(performance,'now',()=>now)
+  const events=[{type:'present',generation:4}],frames=[],ops=[]
+  const result=(id,visible)=>({id,text:'Sign in required',native:{...sized,visible}})
+  const control=(id,cy)=>({id,native:{...sized,cy,cx:100}})
+  const device={
+    platform:'android',kind:'native',start:async()=>({kind:'native'}),
+    tap:async(x,y)=>{
+      const id=y===545?21:25
+      events.push({type:'tap',generation:4,id})
+      ops.push(['tap',id])
+    },
+    command:async(op,data)=>{
+      if(op==='open'||op==='dispose')return
+      if(op==='reveal'){
+        ops.push(['reveal',data.generation,data.node])
+        return
+      }
+      assert.equal(op,'inspect')
+      now+=5000
+      const shown=ops.some(row=>row[0]==='reveal')
+      const page={surface:8,generation:4,revision:events.length,complete:true,address:{path:'/'},
+        policy:{realm:'Web',installed:false,grants:0,dispatched:0},webViews:0,viewCount:5,
+        nodes:{'#rest':control(21,545),'#rest-result':result(22,true),
+          '#ajax':control(25,563),'#ajax-result':result(26,shown),'#reader':{text:'Visitor'}}}
+      if (data.query.selectors.includes('#ajax-result')) change(page,shown,()=>{now+=25000})
+      return {page,events:[...events],generation:page.generation,revision:page.revision}
+    }
+  }
+  async function run(){
+    const host=await open(device,{url:'https://example.test/'},true,frame=>frames.push(frame))
+    try { await permissions(host,'visitor') } finally { await host.close() }
+  }
+  return {events,frames,ops,run}
+}
+
+test('a clipped answer is revealed once and recorded only after a fresh visible inspection',async t=>{
+  const {events,frames,ops,run}=edgeScenario(t)
+  await run()
+  assert.deepEqual(ops,[['tap',21],['tap',25],['reveal',4,26]])
+  assert.deepEqual(frames.map(f=>f.label),['visitor-rest','visitor-ajax'])
+  verifyResponse(frames[0],frames[1],events)
+})
+
+test('a reveal cannot replace the tapped control, response or original deadline',async t=>{
+  const scenario=edgeScenario(t,(page,shown,expire)=>{
+    if (shown) expire()
+  })
+  await assert.rejects(scenario.run(),/Timed out on visitor-ajax/)
+  assert.deepEqual(scenario.ops,[['tap',21],['tap',25],['reveal',4,26]])
+  assert.equal(scenario.frames.length,1)
+})
+
+for (const [what,change] of [
+  ['still clipped',p=>{p.nodes['#ajax-result'].native.visible=false}],
+  ['hidden button',p=>{p.nodes['#ajax'].native.visible=false}],
+  ['changed role',p=>{p.nodes['#ajax-result'].text='Subscriber notes'}],
+  ['different answer',p=>{p.nodes['#ajax-result'].id=27}],
+  ['different control',p=>{p.nodes['#ajax'].id=27}],
+  ['new document',p=>{p.generation++}],
+]) {
+  test('a revealed session frame rejects '+what,async t=>{
+    const scenario=edgeScenario(t,(page,shown)=>{if(shown)change(page)})
+    await assert.rejects(scenario.run(),/Timed out on visitor-ajax/)
+    assert.deepEqual(scenario.ops,[['tap',21],['tap',25],['reveal',4,26]])
+    assert.equal(scenario.frames.length,1)
+  })
+}
