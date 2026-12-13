@@ -98,6 +98,10 @@ await withBuild(async ctx => {
       'dep.js':"sequence.push('dependency');export const label='module'",
       'client.js':client.outputFiles[0].text,
       'api.json':'{"source":"private static file"}',
+      // Bigger than the entire response channel. A stalled document must
+      // keep its exact signed input charged, even before polling any bytes.
+      'charged-a.js':"globalThis.ranA=true;".padEnd(131072, ' '),
+      'charged-b.js':"globalThis.ranB=true;".padEnd(131072, ' '),
       'next.html':'<!doctype html><body><article id="second">pinned next</article><script src="client.js"></script></body>',
       'frame-owner.html':'<!doctype html><body><script src="listener.js"></script><iframe id="embedded" src="frame.html?route=child"></iframe></body>',
       'listener.js':"globalThis.received=[];addEventListener('message',e=>received.push(e.data))",
