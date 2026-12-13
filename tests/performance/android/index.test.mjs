@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { mkdtempSync, writeFileSync, rmSync, appendFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -58,7 +58,12 @@ test('WebView navigation retires abandoned reads and rejects stale pixels',()=>{
   try {
     const file=(src,name)=>fileURLToPath(new URL('src/'+src+'/java/dev/domport/performance/'+name+'.java',import.meta.url))
     execFileSync('javac',['-d',out,file('main','PageRead'),file('test','PageReadTest')])
-    execFileSync('java',['-ea','-cp',out,'dev.domport.performance.PageReadTest'])
+    const jvm=spawnSync('java',['-ea','-cp',out,'dev.domport.performance.PageReadTest'],
+      {encoding:'utf8',timeout:30000})
+    if(jvm.error)throw jvm.error
+    if(jvm.status!==0 && (jvm.status!==1 || !jvm.stderr.includes('java.lang.AssertionError:')))
+      throw new Error('Unexpected PageReadTest failure: '+jvm.stderr)
+    assert.equal(jvm.status,0,jvm.stderr)
   } finally { rmSync(out,{force:true,recursive:true}) }
 })
 

@@ -31,7 +31,8 @@ for (const c of active) {
   if (instruments) {
     assert(['tests/bench-startup/android/control.mjs','tests/bench-startup/verify.mjs',
       'tests/sites/wordpress/gateway.mjs','tests/performance/scenes/verify.mjs',
-      'tests/e2e/full/interaction/verify.mjs','tests/e2e/full/interaction/index.mjs'].includes(c.path))
+      'tests/e2e/full/interaction/verify.mjs','tests/e2e/full/interaction/index.mjs',
+      'tests/performance/android/src/main/java/dev/domport/performance/PageRead.java'].includes(c.path))
   } else {
     assert(/^(?:crates\/[^/]+\/src|packages|examples|platforms)\//.test(c.path))
     assert(!c.path.split('/').some(dir=>['..','.','test','tests','__tests__','androidTest'].includes(dir)))

@@ -9,6 +9,7 @@ export const suites={
   interaction:node('tests/e2e/full/interaction/verify.test.mjs')
 }
 
+const pageRead='tests/performance/android/src/main/java/dev/domport/performance/PageRead.java'
 const controller='tests/bench-startup/android/control.mjs'
 const measure='tests/bench-startup/verify.mjs'
 const proxy='tests/sites/wordpress/gateway.mjs'
@@ -18,6 +19,21 @@ export const cases=[
     test:"scene sampling binds",
     from:"last:last?.map(label)",
     to:"last:first?.map(label)" },
+  { id:"abandoned-read", suite:"scene", path:pageRead,
+    defect:"A missing callback from the previous page prevents reading the destination.",
+    test:"WebView navigation retires",
+    from:"        ++sequence;\n        pending = false;",
+    to:"        ++sequence;" },
+  { id:"late-read", suite:"scene", path:pageRead,
+    defect:"A delayed evaluation consumes the newer page's outstanding query.",
+    test:"WebView navigation retires",
+    from:"!pending || sequence != ticket",
+    to:"!pending" },
+  { id:"stale-window", suite:"scene", path:pageRead,
+    defect:"A previous page's window capture is credited to the new document.",
+    test:"WebView navigation retires",
+    from:"return sequence == ticket;",
+    to:"return sequence >= ticket;" },
   { id:"renderer-substitution", suite:"startup", path:controller,
     defect:"An equally sized renderer list hides that a different process was measured.",
     test:"PSS snapshots bind",
