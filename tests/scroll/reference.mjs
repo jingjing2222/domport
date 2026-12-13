@@ -10,6 +10,7 @@ const captureSource = asset('capture.js')
 const offsetSource = asset('offsets.js')
 const radioSource = asset('radios.js')
 const detachedSource = asset('detached.js')
+const resetSource = asset('reset.js')
 const disabledSource = asset('disabled.js')
 const results = []
 for (const engine of [chromium, webkit]) {
@@ -40,6 +41,18 @@ for (const engine of [chromium, webkit]) {
     assert.deepEqual(selections, [
       [[true, false, true], [false, true, true]],
       [[true, false, true], [true, false, true]]
+    ], engine.name())
+    await page.goto('about:blank')
+    await page.setContent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><body></body>')
+    await page.addScriptTag({ content: resetSource.toString() })
+    await page.touchscreen.tap(18, 19)
+    await page.waitForFunction(() => activation.length >= 3, undefined, { timeout: 5000 })
+    const reset = await page.evaluate(() => [takeActivation(), resetCases()])
+    assert.deepEqual(reset, [
+      'click:1:1|input:0:1|change:0:1',
+      'click:1:0|input:0:1|change:0:1/click:0:0/click:0:0/' +
+      'click:1:0|input:0:1|change:0:1//click:1:0|input:0:1|change:0:1/' +
+      'false/click:1:0/click:1:0/click:1:0'
     ], engine.name())
     await page.goto('about:blank')
     await page.setContent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><body></body>')
@@ -107,7 +120,7 @@ for (const engine of [chromium, webkit]) {
     // Neither gives the disconnected target a new capture.
     assert(!captures.during.includes('got@b'))
     assert(!captures.pending.includes('got@b'))
-    results.push({ engine: engine.name(), version: browser.version(), trace, captures, offsets, selections, detached, regrouped, states })
+    results.push({ engine: engine.name(), version: browser.version(), trace, captures, offsets, selections, reset, detached, regrouped, states })
   } finally {
     await browser.close()
   }
@@ -117,4 +130,5 @@ console.log(JSON.stringify({ source: createHash('sha256').update(source).digest(
   offsets: createHash('sha256').update(offsetSource).digest('hex'),
   radios: createHash('sha256').update(radioSource).digest('hex'),
   detached: createHash('sha256').update(detachedSource).digest('hex'),
+  reset: createHash('sha256').update(resetSource).digest('hex'),
   disabled: createHash('sha256').update(disabledSource).digest('hex'), results }))
