@@ -122,7 +122,9 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
 
     private fun nativeViewports(): JSONArray {
         val viewports = JSONArray()
-        for (id in listOf(2L, 5L)) {
+        // Probe the full mounted node range, including hidden and
+        // transformed viewports. Do not filter by expected scroll IDs.
+        for (id in 1L..count) {
             val owner = host.nativeView(id) as? ViewGroup ?: continue
             val viewport = owner.getChildAt(0) as? ScrollView ?: continue
             if (viewport.isAttachedToWindow && viewport.childCount == 1 && viewport.parent === owner) {
