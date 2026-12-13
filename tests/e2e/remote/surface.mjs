@@ -63,6 +63,7 @@ export async function open(device,site,scripting,record = () => {}) {
         if (config.reveal) {
           const node = page.nodes[config.reveal]
           assert(Number.isSafeInteger(node?.id) && node.id>0)
+          assert.notEqual(node.id,config.origin?.control,'Control and response share an identity')
           const origin = revealed ?? config.origin
           if (origin && (page.generation !== origin.generation || node.id !== origin.node)) {
             await delay(80)

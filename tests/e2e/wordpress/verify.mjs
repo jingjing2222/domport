@@ -102,6 +102,7 @@ export function verifyResponse(previous,frame,events) {
   assert.equal(origin.request,page.request)
   assert.equal(origin.control,control?.id)
   assert.equal(origin.node,answer?.id)
+  assert.notEqual(origin.control,origin.node,'Control and response share an identity')
   assert(origin.revision>=previous.page.revision && origin.revision<page.revision)
   assert(Number.isSafeInteger(origin.eventCount) && origin.eventCount>=start && origin.eventCount<eventCount)
   for (const view of [control?.native,answer?.native]) {
