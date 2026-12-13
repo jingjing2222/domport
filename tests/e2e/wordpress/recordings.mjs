@@ -118,7 +118,7 @@ export function verifyRecording(live,replay,origin) {
   assert.equal(left.size,right.size)
   for (const [route,runs] of left) {
     const actual = right.get(route)
-    assert.equal(actual?.length,runs.length,'Missing immutable session')
+    assert.equal(actual?.length,runs.length,'Missing immutable session for route '+route)
     for (const [i,wanted] of runs.entries()) {
       const found = actual[i]
       assert.equal(found.request,wanted.request,'Immutable session order changed')

@@ -37,7 +37,7 @@ export async function deployment(settings,site,devices) {
             console.log('Observed',name,scripting?'scripts':'document',mode,result.frames.length)
             return result
           },{sessions:true})
-          trace.verify()
+          trace.verify(tape)
           tape.recording = verifyPair(tape,site,scripting,secrets)
           tapes.push(tape)
           screenshots.push(images)

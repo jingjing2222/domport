@@ -85,10 +85,56 @@ test('private diagnostics survive a failed pair without saving DOM or account da
   assert.deepEqual(read()[2].ridge,sized)
   assert.equal(read()[3].ridge.y,null)
   trace.visit('replay')
-  trace.verify()
+  const scope={responses:[],observation:{frames:[]}}
+  trace.verify({live:scope,replay:scope})
   trace.finish(false)
   assert.deepEqual(read().at(-1),{event:'failed',phase:'verification'})
   assert(!readFileSync(path,'utf8').includes(secret))
   assert.equal(statSync(path).mode & 0o077,0)
   assert.throws(()=>journal(settings,args.site,args.device,false),{code:'EEXIST'})
+})
+
+test('failed replays retain private, correlated transport and local cache samples',t=>{
+  const out = mkdtempSync(join(tmpdir(),'domport-traffic-'))
+  t.after(()=>rmSync(out,{recursive:true,force:true}))
+  const site = {key:'classic-blog'}
+  const trace = journal({out,sha:'1'.repeat(40)},site,{kind:'native',platform:'android'},true)
+  const path = join(out,'diagnostics',site.key,'android-native','scripts-traffic.json')
+  const secret = 'private-cookie-and-url'
+  const asset = '/wp-includes/'+secret+'.js'
+  const scope = {
+    responses:[{path:asset+'?'+secret,status:304,bytes:0,headers:secret,body:secret,
+      session:{sent:[2,secret],rest:secret},capture:{route:4,source:2,request:8,variant:9,
+        conditional:true,shareable:true,originSHA256:secret}}],
+    observation:{frames:[{label:'logout',page:{
+      realmGeneration:4,nodes:{text:secret},localResponses:[{path:asset,origin:secret,request:7}],
+      traces:{resources:[{event:'Received',address:{path:asset},destination:'module',request:7,ticket:1},
+        {event:secret,address:{path:'/other'},destination:secret,request:secret,ticket:2}]}
+    }}]}
+  }
+  const replay=structuredClone(scope)
+  replay.responses[0].reused=true
+  replay.observation.frames[0].label=secret
+  trace.verify({live:scope,replay})
+  // This file must be available even if the subsequent verifier throws.
+  const raw=readFileSync(path,'utf8')
+  assert(!raw.includes(secret))
+  assert.equal(statSync(path).mode & 0o077,0)
+  const proof=JSON.parse(raw)
+  const [response] = proof.live.responses
+  assert.deepEqual(response.sent,[2,null])
+  assert.equal(response.conditional,true)
+  assert.equal(response.route,4)
+  assert.equal(response.variant,9)
+  const [frame]=proof.live.frames
+  assert.equal(frame.label,'logout')
+  assert.equal(frame.local[0].asset,response.asset)
+  assert.equal(frame.resources[0].asset,response.asset)
+  assert.equal(frame.resources[0].destination,'module')
+  assert.notEqual(frame.resources[1].asset,response.asset)
+  assert.equal(proof.replay.responses[0].asset,response.asset)
+  assert.equal(proof.replay.responses[0].reused,true)
+  assert.equal(proof.replay.frames[0].label,null)
+  assert.throws(()=>trace.verify({live:scope,replay}),{code:'EEXIST'})
+  trace.finish(false)
 })

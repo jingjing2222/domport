@@ -10,6 +10,40 @@ const rect = view => view ? {
   x:number(view.x), y:number(view.y), w:number(view.w), h:number(view.h)
 } : null
 
+// A path label connects parser tickets and local cache hits to gateway
+// requests, including requests that differ in their query strings. The table
+// is scoped to one pair and discarded. The verifier compares exact routes.
+function traffic({live,replay},scripting) {
+  const paths = new Map()
+  function asset(path) {
+    if (typeof path !== 'string') return null
+    const key = path.split('?')[0]
+    if (!paths.has(key)) paths.set(key,paths.size+1)
+    return paths.get(key)
+  }
+  const permitted = (value,choices) => choices.includes(value) ? value : null
+  function project({responses,observation}) {
+    return {
+      responses:responses.map(({path,capture:c,session,status,bytes,reused})=>({
+        asset:asset(path),source:number(c.source),route:number(c.route),request:number(c.request),
+        variant:number(c.variant),conditional:c.conditional===true,shareable:c.shareable===true,
+        status:number(status),bytes:number(bytes),reused:reused===true,sent:session.sent.map(number)
+      })),
+      frames:observation.frames.map(({label,page})=>({
+        label:permitted(label,labels[Number(scripting)]),generation:number(page.realmGeneration),
+        local:page.localResponses.map(hit=>({asset:asset(hit.path),request:number(hit.request)})),
+        resources:(page.traces?.resources ?? []).map(row=>({
+          asset:asset(row.address?.path),ticket:number(row.ticket),request:number(row.request),
+          destination:permitted(row.destination,['style','script','module','image','iframe','font']),
+          event:permitted(row.event,['Discovered','Requested','Reused','Received','Applied','Failed','Cancelled']),
+          status:number(row.status)
+        }))
+      }))
+    }
+  }
+  return {live:project(live),replay:project(replay)}
+}
+
 // Commit diagnostic samples as the host responds. A later login, verification
 // or replay failure must not discard the native evidence from the first load.
 // Project a fixed set of numeric/boolean fields. Never serialize a native
@@ -39,7 +73,13 @@ export function journal({out,sha},site,device,scripting) {
           ridge:rect(nodes?.['#recent-walks a']?.native),steps:rect(nodes?.['#take-step']?.native)})
       }
     },
-    verify() { phase='verification'; write({event:'verifying'}) },
+    verify(tape) {
+      phase='verification'
+      const name = scripting?'scripts-traffic.json':'document-traffic.json'
+      writeFileSync(join(folder,name),JSON.stringify({sha,scripting,...traffic(tape,scripting)})+'\n',
+        {flag:'wx',mode:0o600})
+      write({event:'verifying'})
+    },
     finish(passed) { write({event:passed?'verified':'failed',phase}) }
   }
 }

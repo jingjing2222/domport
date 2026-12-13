@@ -78,13 +78,13 @@ async function sessions(host,site,account,mode) {
   await login(host,site,account,'first')
   await permissions(host,'member')
   await host.tap('#sign-out')
-  await host.read('logout',homeNodes,p => complete(p,'#sign-in') && content(p,'#reader') === 'Visitor')
+  await host.read('logout',homeNodes,p => complete(p,'#sign-in') && content(p,'#reader') === 'Visitor',{traces:true})
   await permissions(host,'signed-out')
   await login(host,site,account,'second')
   if (mode === 'live') account.expire()
   await permissions(host,'expired')
   await host.open(site.url)
-  await host.read('reload',homeNodes,p => complete(p,'#sign-in') && content(p,'#reader') === 'Visitor')
+  await host.read('reload',homeNodes,p => complete(p,'#sign-in') && content(p,'#reader') === 'Visitor',{traces:true})
   await permissions(host,'after-expiry')
 }
 

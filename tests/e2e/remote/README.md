@@ -55,6 +55,13 @@ be visible without scrolling, within the original launch deadline. Only
 the normal proof files count toward acceptance. A journal with a failed
 or interrupted visit is useful for diagnosis.
 
+Before checking each pair, the harness writes a private traffic summary
+alongside the journal. Numeric labels connect gateway requests to resource
+events and local cache hits, including the logout and post-expiry pages.
+An asset number groups paths without a query for diagnosis. The route and
+session checks still require the full original request. The summary omits
+paths, credentials, response bodies and headers.
+
 Each recorded response has a tape-local source number and separate integer
 labels for its exact route, requesting session and validator variant. Labels
 exist only inside one live/replay pair. The raw URL, payload, login cookies,
