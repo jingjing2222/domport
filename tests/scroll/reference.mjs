@@ -8,6 +8,7 @@ const source = asset('boundaries.js')
 const expected = asset('boundaries.txt').toString().trim()
 const offsetSource = asset('offsets.js')
 const radioSource = asset('radios.js')
+const disabledSource = asset('disabled.js')
 const results = []
 for (const engine of [chromium, webkit]) {
   const browser = await engine.launch({ headless: true })
@@ -38,11 +39,40 @@ for (const engine of [chromium, webkit]) {
       [[true, false, true], [false, true, true]],
       [[true, false, true], [true, false, true]]
     ], engine.name())
-    results.push({ engine: engine.name(), version: browser.version(), trace, offsets, selections })
+    await page.goto('about:blank')
+    await page.setContent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><body></body>')
+    await page.addScriptTag({ content: disabledSource.toString() })
+    const states = await page.evaluate(() => {
+      const values = []
+      function run() {
+        control.focus()
+        control.click()
+        values.push([document.activeElement === control, take()])
+      }
+      second.append(control)
+      run()
+      first.append(control)
+      run()
+      control.blur()
+      control.disabled = true
+      run()
+      control.disabled = fieldset.disabled = false
+      second.append(control)
+      run()
+      return values
+    })
+    assert.deepEqual(states, [
+      [false, 'false/false/true/'],
+      [true, 'true/false/false/click:true:false|input:true:true|change:true:true'],
+      [false, 'true/true/true/'],
+      [true, 'false/false/false/click:false:false|input:false:true|change:false:true']
+    ], engine.name())
+    results.push({ engine: engine.name(), version: browser.version(), trace, offsets, selections, states })
   } finally {
     await browser.close()
   }
 }
 console.log(JSON.stringify({ source: createHash('sha256').update(source).digest('hex'),
   offsets: createHash('sha256').update(offsetSource).digest('hex'),
-  radios: createHash('sha256').update(radioSource).digest('hex'), results }))
+  radios: createHash('sha256').update(radioSource).digest('hex'),
+  disabled: createHash('sha256').update(disabledSource).digest('hex'), results }))

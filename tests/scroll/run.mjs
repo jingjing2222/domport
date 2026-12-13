@@ -27,6 +27,9 @@ const host = execFileSync('cargo', ['test', '--locked', '-p', 'domport-core', '-
   '-p', 'domport-ffi', '--lib', 'pointer::'], { encoding: 'utf8', timeout: 900000 })
 for (const test of ['mobile_fixture_uses_inverse_coordinates_and_reports_native_inertia',
   'short_scroll_containers_retain_per_axis_overscroll_boundaries',
+  'disabled_fieldset_skips_trusted_click_and_focus_except_in_first_legend',
+  'scripted_checkbox_cancels_mixed_state_and_limits_reentry_to_the_same_control',
+  'inherited_disabled_state_is_live_for_scripted_focus_and_click',
   'radio_activation_uses_explicit_form_owners_during_click_and_rollback',
   'offsets_use_the_transformed_targets_padding_edge_even_when_bubbling',
   'nested_contact_enters_each_ancestor_and_leaves_in_reverse_order',

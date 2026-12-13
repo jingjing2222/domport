@@ -140,6 +140,8 @@
     set checked(v) { if (port.setChecked) port.setChecked(id(this), !!v); else this._checked = !!v }
     get defaultValue() { return this.getAttribute('value') ?? '' }
     set defaultValue(v) { this.setAttribute('value', v) }
+    get indeterminate() { return this._indeterminate ?? false }
+    set indeterminate(v) { this._indeterminate = !!v }
     get defaultChecked() { return this.hasAttribute('checked') }
     set defaultChecked(v) { this.toggleAttribute('checked', !!v) }
     setSelectionRange(start, end, direction = 'none') {
@@ -328,7 +330,7 @@
   define(HTMLElement.prototype, {
     get dataset() { return dataset(this) },
     focus() {
-      if (active === this || !this.isConnected || this.disabled) return
+      if (active === this || !this.isConnected || port.matches(id(this), ':disabled')) return
       active?.blur()
       active = this
       port.focus?.(id(this), true)
