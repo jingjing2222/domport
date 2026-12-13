@@ -814,3 +814,44 @@ fn detached_wrappers_retire_the_native_registration_after_collection() -> PortRe
     assert_eq!(listeners()?, 0);
     Ok(())
 }
+
+#[test]
+fn removed_wrappers_live_for_the_record_and_retire_after_delivery() -> PortResult<()> {
+    let vm = page()?;
+    vm.execute(
+        r#"
+        const refs = []
+        const delivered = []
+        function observeRemoval(batched) {
+          const host = document.createElement('div')
+          host.appendChild(document.createTextNode('same')).note = batched ? 'batch' : 'direct'
+          refs.push(new WeakRef(host.firstChild))
+          const observer = new MutationObserver(records => {
+            delivered.push(...records)
+            observer.disconnect()
+          })
+          observer.observe(host, {childList:true})
+          if (batched) host.replaceChildren('same')
+          else host.textContent = 'same'
+        }
+        observeRemoval(false)
+        observeRemoval(true)
+    "#,
+    )?;
+    vm.collect_garbage()?;
+    vm.execute(
+        r#"
+        for (const [i, r] of delivered.entries()) {
+          const old = r.removedNodes[0]
+          trace.push(String(old.note), String(old === refs[i].deref()))
+          check(!old.parentNode && old !== r.addedNodes[0], 'removed child identity')
+        }
+        delivered.length = 0
+    "#,
+    )?;
+    expect(&vm, "direct|true|batch|true")?;
+    vm.collect_garbage()?;
+    vm.collect_garbage()?;
+    assert!(vm.eval::<bool>("refs.every(ref => ref.deref() === undefined)")?);
+    Ok(())
+}
