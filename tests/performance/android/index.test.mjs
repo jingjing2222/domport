@@ -14,7 +14,7 @@ const observed={bounds:[1080,2424],insets:[0,85,0,185],content:[1078,2152],remai
 const viewport={width:411,height:820,scale:2.625}
 const key='dev.domport.performance.r'+('ab'.repeat(16))
 const sha='a'.repeat(40),hash='f'.repeat(64),archive='b'.repeat(64)
-const trial={index:914,cell:4,host:'native',scene:'render',source:'local',cache:'cold-reset',payloadSHA256:hash}
+const trial={index:914,cell:4,hz:60,host:'native',scene:'render',source:'local',cache:'cold-reset',payloadSHA256:hash}
 const schedule={protocol:1,sha,platform:'android',physical:false,stage:'integration',cell:4,viewport,trials:[trial]}
 
 test('the presentation observer is injected only in the private SDK copy',()=>{
@@ -56,6 +56,8 @@ test('WebView blocks local network access and only suppresses the exact unauthor
 test('WebView navigation retires abandoned reads and rejects stale pixels',()=>javaAssertions('PageRead'))
 
 test('Android first content includes the complete child document and generated labels',()=>javaAssertions('ExtraLabels'))
+
+test('Android callback history keeps duplicates, long traces and late delivery separate',()=>javaAssertions('CallbackTimes'))
 
 test('Android window mode follows scene cadence without resizing the viewport',()=>javaAssertions('DisplayModes'))
 
@@ -209,9 +211,11 @@ function receipt(){
     memory:{metric:'pss',idle:sample,settled:sample},display:{method:'PixelCopy.window',
       before:point('5','10',hash),after:point('20','30',archive),change:{before:hash,after:archive}},
     contacts:[{phase:'down',hardwareNs:'12',dispatchNs:'13',x:150,y:24},{phase:'up',hardwareNs:'15',dispatchNs:'16',x:150,y:24}],
-    windowFrames:[{vsyncNs:'12',durationNs:'6',layoutNs:'1',drawNs:'2',swapNs:'1',dropped:0}],
+    windowFrames:[{vsyncNs:'12',adjustedNs:'14',durationNs:'6',layoutNs:'1',drawNs:'2',swapNs:'1',dropped:0}],
     counters:{presentedFrames:1,vsyncs:2},unavailable:[],
-    clock:{periods:['1','0','1'],entry:'1',body:'10',input:'15',inputDispatch:'16',response:'30',settled:'5000000010',settledEnd:'5000000020'}}
+    clock:{periods:['1','0','1'],expectedPeriods:['16666667','16666667','16666667'],
+      cadence:{hz:60,requestedMode:4,frames:['3','4','4','5'],arrivals:['4','6','7','9'],
+        modes:[4,4,9,9],modeMilliHz:[120000,120000,59940,59940]},entry:'1',body:'10',input:'15',inputDispatch:'16',response:'30',settled:'5000000010',settledEnd:'5000000020'}}
   return {row,controls}
 }
 
@@ -378,6 +382,22 @@ test('offline verification binds global indices, input, image change, bounds and
       s=>{s.row.display.after.pixelBounds[2]=500},
       s=>{s.row.counters.presentedFrames=s.row.counters.vsyncs},
       s=>{s.row.windowFrames[0].dropped=1},
+      s=>{s.row.windowFrames[0].adjustedNs='5000000021'},
+      s=>{s.row.clock.cadence.hz=120},
+      s=>{s.row.clock.cadence.requestedMode=-1},
+      s=>{s.row.clock.cadence.arrivals[0]='2'},
+      s=>{s.row.clock.cadence.arrivals[1]='3'},
+      s=>{s.row.clock.cadence.arrivals[2]='5'},
+      s=>{s.row.clock.cadence.arrivals[3]='5000000021'},
+      s=>{s.row.clock.cadence.frames.splice(2,1)},
+      s=>{s.row.clock.cadence.frames[2]='5'},
+      s=>{s.row.clock.cadence.modeMilliHz[1]=0},
+      s=>{s.row.clock.cadence.modes[1]=-1},
+      s=>{s.row.clock.cadence.modes.pop()},
+      s=>{s.row.clock.cadence.arrivals.pop()},
+      s=>{s.row.clock.cadence.modeMilliHz.pop()},
+      s=>{s.row.clock.cadence.frames[1]=4},
+      s=>{s.row.clock.expectedPeriods.pop()},
       s=>{s.controls.idle.bindingsAfter=[archive]},
     ]) {
       const changed=structuredClone(receipt())

@@ -54,6 +54,9 @@ internal class Display(private val activity: Activity, private val root: View, p
     private val pixels = Bitmap.createBitmap(root.width,root.height,Bitmap.Config.ARGB_8888).apply {
         eraseColor(Color.WHITE)
     }
+    private val times = CallbackTimes()
+    private var requestedHz = 0
+    private var requestedMode = 0
     val periods = JSONArray()
     val expectedPeriods = JSONArray()
     var jank = 0
@@ -69,6 +72,7 @@ internal class Display(private val activity: Activity, private val root: View, p
         val ts = data.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
         if (measuring && ts >= begun) {
             windowFrames.put(record("vsyncNs" to ts.toString(), "dropped" to missed,
+                "adjustedNs" to data.getMetric(FrameMetrics.VSYNC_TIMESTAMP).toString(),
                 "durationNs" to data.getMetric(FrameMetrics.TOTAL_DURATION).toString(),
                 "layoutNs" to data.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION).toString(),
                 "drawNs" to data.getMetric(FrameMetrics.DRAW_DURATION).toString(),
@@ -86,6 +90,8 @@ internal class Display(private val activity: Activity, private val root: View, p
             DisplayModes.Mode(mode.modeId, mode.physicalWidth, mode.physicalHeight, mode.refreshRate)
         }.toTypedArray()
         val selected = DisplayModes.preferred(current.physicalWidth, current.physicalHeight, hz, supported)
+        requestedHz = hz
+        requestedMode = selected
         activity.window.attributes = activity.window.attributes.apply {
             preferredDisplayModeId = selected
             preferredRefreshRate = hz.toFloat()
@@ -98,6 +104,23 @@ internal class Display(private val activity: Activity, private val root: View, p
         activity.window.addOnFrameMetricsAvailableListener(metric,handler)
         scheduler.postFrameCallback(this)
     }
+    // Encode after the settled memory sample. Neither the reported mode
+    // nor callback dispatch delay replaces a measured vsync interval.
+    fun cadence(): JSONObject {
+        val frames = JSONArray()
+        val arrivals = JSONArray()
+        val modes = JSONArray()
+        val rates = JSONArray()
+        for (index in 0 until times.size()) {
+            frames.put(times.frame(index).toString())
+            arrivals.put(times.arrival(index).toString())
+            modes.put(times.modeId(index))
+            rates.put(times.modeMilliHz(index))
+        }
+        return record("hz" to requestedHz, "requestedMode" to requestedMode,
+            "frames" to frames, "arrivals" to arrivals, "modes" to modes, "modeMilliHz" to rates)
+    }
+
     fun begin() { last = 0; begun = now(); measuring = true }
     fun stop() { measuring = false }
     fun beginScroll(bounds: RectF) {
@@ -146,13 +169,19 @@ internal class Display(private val activity: Activity, private val root: View, p
 
     override fun doFrame(frameTimeNanos: Long) {
         if (!live) return
-        if (measuring && last > 0) {
-            val period = frameTimeNanos - last
-            val expected = (1e9 / checkNotNull(root.display).refreshRate).roundToInt()
-            periods.put(period.toString())
-            expectedPeriods.put(expected.toString())
-            if (period > expected*1.5) jank++
-            if (period>0L) frames++
+        if (measuring) {
+            val arrival = now()
+            val display = checkNotNull(root.display)
+            val mode = display.mode
+            times.add(frameTimeNanos, arrival, mode.modeId, (mode.refreshRate * 1000f).roundToInt())
+            if (last > 0) {
+                val period = frameTimeNanos - last
+                val expected = (1e9 / display.refreshRate).roundToInt()
+                periods.put(period.toString())
+                expectedPeriods.put(expected.toString())
+                if (period > expected*1.5) jank++
+                if (period>0L) frames++
+            }
         }
         last = frameTimeNanos
         frame?.invoke(frameTimeNanos)

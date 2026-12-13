@@ -571,6 +571,7 @@ internal class Trial(
     private fun complete(reason: String?) {
         if (closed) return
         clock.put("periods",display.periods).put("expectedPeriods",display.expectedPeriods)
+            .put("cadence",display.cadence())
         environment.put("webview",WebView.getCurrentWebViewPackage()?.versionName ?: JSONObject.NULL)
         active?.let { environment.put("content",array(it.width,it.height)) }
         typography.report(environment,unavailable)

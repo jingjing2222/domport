@@ -189,6 +189,34 @@ export async function runAndroid(opts) {
   return {...identity,count,sources:{path:name,sha256:digest(readFileSync(path))}}
 }
 
+// An app's reported refresh rate may differ from its display mode. Retain
+// the original signals independently. The existing frameStats gate alone
+// determines the stratum from all intervals and app-reported periods.
+function checkCadence({clock,trial}) {
+  const {hz,requestedMode,frames,arrivals,modes,modeMilliHz}=clock.cadence
+  assert.equal(hz,trial.hz)
+  assert(Number.isSafeInteger(requestedMode)&&requestedMode>=0)
+  assert.equal(clock.periods.length,clock.expectedPeriods.length)
+  for(const data of [frames,arrivals,modes,modeMilliHz]){
+    assert(Array.isArray(data)&&data.length===clock.periods.length+1,'Unpaired Android callback')
+  }
+  let previous=0n,delivered=0n
+  for(let index=0;index<frames.length;index++){
+    assert.match(frames[index],/^[1-9]\d*$/)
+    assert.match(arrivals[index],/^[1-9]\d*$/)
+    const frame=BigInt(frames[index]),arrival=BigInt(arrivals[index])
+    assert(arrival>=frame&&arrival>=delivered&&arrival<=BigInt(clock.settledEnd),'Invalid callback time')
+    assert(Number.isSafeInteger(modes[index])&&modes[index]>0)
+    assert(Number.isSafeInteger(modeMilliHz[index])&&modeMilliHz[index]>0)
+    if(index>0){
+      assert(frame>=previous)
+      assert.equal((frame-previous).toString(),clock.periods[index-1],'Frame interval disagrees with trace')
+    }
+    previous=frame
+    delivered=arrival
+  }
+}
+
 function corroborate(row,controls,viewport) {
   assert.deepEqual(viewportOf(controls.bounds),viewport)
   assert.deepEqual(row.observed,controls.bounds)
@@ -251,11 +279,14 @@ function corroborate(row,controls,viewport) {
   assert(BigInt(row.clock.inputDispatch)<BigInt(row.clock.response))
   assert(BigInt(row.clock.settled)>=BigInt(row.clock.body)+5_000_000_000n)
   assert(BigInt(row.clock.settledEnd)>=BigInt(row.clock.settled))
+  checkCadence(row)
   assert.equal(row.counters.vsyncs,row.clock.periods.filter(p=>BigInt(p)>0n).length)
   assert.equal(row.counters.presentedFrames,row.windowFrames.length)
   let previous=0n
   for(const frame of row.windowFrames){
     const time=BigInt(frame.vsyncNs)
+    assert.match(frame.adjustedNs,/^[1-9]\d*$/)
+    assert(BigInt(frame.adjustedNs)<=BigInt(row.clock.settledEnd))
     assert(previous<=time&&time<=BigInt(row.clock.settledEnd))
     assert(BigInt(frame.durationNs)>0n&&BigInt(frame.swapNs)>=0n)
     assert(BigInt(frame.layoutNs)>=0n&&BigInt(frame.drawNs)>=0n)
