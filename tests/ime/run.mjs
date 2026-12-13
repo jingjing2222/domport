@@ -5,6 +5,7 @@ import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { verifyRanges } from './reference.mjs'
 import { checkEditorTrace } from './verify.mjs'
 import { withSimulator } from '../../platforms/ios/RuntimeTests/simulator.mjs'
 
@@ -33,10 +34,20 @@ for (const test of ['utf16_replacements_share_w03_grapheme_boundaries',
   'unmark_supersedes_controlled_writes_from_earlier_composition',
   'compound_jongseong_replacement_keeps_utf16_marks_and_paste_selection',
   'queued_native_edit_discards_the_late_controlled_render_before_dispatch',
+  'range_replacement_tracks_utf16_before_control_sanitization',
+  'range_assignment_compares_normalized_values_before_resetting',
+  'range_direction_distinguishes_none_forward_and_backward',
+  'range_queued_native_selection_and_cancel_preserve_the_correct_direction',
+  'range_native_direction_changes_without_replacing_text',
   'paste_default_and_multiline_selection_are_revision_safe']) assert(host.includes(test + ' ... ok'), test)
+
+const references = await verifyRanges()
 
 function verify(trace) {
   writeFileSync(join(out, 'host.log'), host)
+  for (const evidence of references) {
+    writeFileSync(join(out, evidence.engine + '-selection.json'), JSON.stringify(evidence, null, 2) + '\n')
+  }
   writeFileSync(join(out, 'fixture.js'), sourceBytes)
   return checkEditorTrace(trace, { sha, digest, platform })
 }
