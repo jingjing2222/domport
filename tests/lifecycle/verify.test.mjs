@@ -116,12 +116,38 @@ function taps(frames) {
   })
 }
 
+function androidReceipts(data) {
+  data.session = 'ba3b7030-94a6-4f7e-9bac-f9afb0307021'
+  data.sha = '3'.repeat(40)
+  return { samples: data.frames.map((_, i) => ({
+    sha: data.sha, session: data.session, focused: true, error: null,
+    frames: structuredClone(data.frames.slice(0, i + 1))
+  })) }
+}
+
+test('binds all focused Android receipts to the build and final native history', () => {
+  const { frames, log } = fixture('android')
+  const data = { platform: 'android', ...verifyLifecycle('android', frames, log) }
+  const rejectArchive = change => {
+    const copy = structuredClone(data)
+    const native = androidReceipts(copy)
+    change(native.samples, copy)
+    assert.throws(() => verifyLifecycleArchive('android', copy, log, native), { code: 'ERR_ASSERTION' })
+  }
+  rejectArchive(rows => rows.push(...rows.slice(-1)))
+  rejectArchive(rows => { rows[2].sha = '4'.repeat(40) })
+  rejectArchive((_, copy) => { copy.session = 'aa3b7030-94a6-4f7e-9bac-f9afb0307021' })
+  rejectArchive((_, copy) => { copy.frames[0].width = 208.125 })
+  rejectArchive(rows => { rows[3].focused = false })
+  rejectArchive(rows => { rows[1].frames[0].width = 208.125 })
+})
+
 test('binds each archive to its device and both measured HTTP delays', () => {
   for (const platform of ['android', 'ios']) {
     const { frames, log } = fixture(platform)
     const data = { platform, ...verifyLifecycle(platform, frames, log) }
-    const native = platform === 'ios' ? { frames: structuredClone(frames), input: taps(frames) } : undefined
-    if (native) data.input = structuredClone(native.input)
+    const native = platform === 'ios' ? { frames: structuredClone(frames), input: taps(frames) } : androidReceipts(data)
+    if (platform === 'ios') data.input = structuredClone(native.input)
     verifyLifecycleArchive(platform, data, log, native)
     for (const replacement of [
       { platform: 'other' }, { trace: 'another.json' }, { streamHeldMs: 1 }, { stylesheetHeldMs: 1806 }

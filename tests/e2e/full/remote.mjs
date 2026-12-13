@@ -6,7 +6,7 @@ import { dirname,isAbsolute,join,relative,resolve,sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { artifact,digest,fullStages,matrix,runners,validateProof } from '../../harness/evidence.mjs'
 import { colorCount } from '../../sites/plain/frame.mjs'
-import { verifyLifecycleArchive } from '../../lifecycle/verify.mjs'
+import { lifecyclePhases, verifyLifecycleArchive } from '../../lifecycle/verify.mjs'
 import { verifyHTTP,verifyWalk } from '../wordpress/verify.mjs'
 import { marker,scenarios } from '../../ordering/probes.mjs'
 import { check as checkScriptOrder } from '../../script-order/reference.mjs'
@@ -228,10 +228,12 @@ function collectSuite(settings,id) {
       if (platform==='ios') {
         record.frames=attach('frames.json')
         record.input=attach('input.json')
+      } else {
+        record.samples=lifecyclePhases(platform).map((_,i)=>attach('frame-'+i+'.json'))
       }
       verifyLifecycleArchive(platform,data,proofFile(out,record.http),platform==='ios' ? {
         frames:proofFile(out,record.frames),input:proofFile(out,record.input)
-      } : undefined)
+      } : {samples:record.samples.map(ref=>proofFile(out,ref))})
     }
     if (id==='S06') {
       assert.equal(data.role,'desktop-reference')

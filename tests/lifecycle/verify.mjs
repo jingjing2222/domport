@@ -142,6 +142,16 @@ export function verifyLifecycleArchive(platform, data, requests, native) {
     assert.deepEqual(data.frames, native.frames)
     assert.deepEqual(data.input, native.input)
     verifyIOSTaps(data.frames, data.input)
+  } else {
+    assert(native && Array.isArray(native.samples))
+    const { samples } = native
+    assert.equal(samples.length, lifecyclePhases('android').length)
+    for (const [i, sample] of samples.entries()) {
+      assert.equal(sample.sha, data.sha)
+      assert.equal(sample.session, data.session)
+      assert(verifyAndroidProgress(samples[i - 1], sample, i))
+    }
+    assert.deepEqual(samples.at(-1).frames, data.frames)
   }
   const measured = verifyLifecycle(platform, data.frames, requests)
   assert.equal(data.trace, measured.trace)
