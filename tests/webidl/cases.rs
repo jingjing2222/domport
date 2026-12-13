@@ -179,6 +179,33 @@ pub fn events() -> PortResult<()> {
 #[cfg_attr(test, test)]
 pub fn mutations() -> PortResult<()> {
     let vm = page()?;
+    vm.execute(
+        r#"
+      const cssTrace = (() => {
+        const element = document.createElement('div')
+        const delivered = []
+        const observer = new MutationObserver(records => {
+          for (const record of records) {
+            if (record.type !== 'attributes' || record.target !== element ||
+                record.attributeName !== 'style' || record.oldValue !== null) {
+              throw Error('unexpected cssText mutation')
+            }
+            delivered.push('style')
+          }
+        })
+        observer.observe(element, { attributeFilter: ['style'], attributeOldValue: true })
+        Promise.resolve().then(() => delivered.push('before'))
+        element.style.cssText = 'color: red'
+        Promise.resolve().then(() => delivered.push('after'))
+        return delivered
+      })()
+    "#,
+    )?;
+    assert_eq!(
+        vm.eval::<String>("cssTrace.join('|')")?,
+        "before|style|after"
+    );
+    assert!(vm.take_diagnostics().is_empty());
     vm.execute(r#"
       const p = document.body.appendChild(document.createElement('p'))
       const t = p.appendChild(document.createTextNode('a'))
