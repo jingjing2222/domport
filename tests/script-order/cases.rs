@@ -783,9 +783,10 @@ fn later_parser_sheet_holds_the_entire_deferred_list() -> PortResult<()> {
     let early = p.events()?;
     p.respond("held.css", "body{background:#fff}")?;
     assert_eq!(p.events()?, ["A", "M", "DCL", "load"]);
-    assert!(
-        early.is_empty(),
-        "Defer ran before later held CSS {early:?}"
+    assert_eq!(
+        early,
+        Vec::<String>::new(),
+        "defer ran before later held CSS"
     );
     Ok(())
 }
@@ -804,6 +805,115 @@ fn pending_external_keeps_detached_script_identity_and_handlers() -> PortResult<
     assert_eq!(p.events()?, ["DCL", "ran:yes", "loaded:yes", "load"]);
     Ok(())
 }
+#[test]
+fn reentrant_inline_errors_reach_window_before_append_returns() -> PortResult<()> {
+    for source in ["throw Error('inline')", "const = 2"] {
+        let markup = r#"<body><script id="outer">
+  let failed = false
+  window.addEventListener('error', event => {
+    event.preventDefault()
+    failed = true
+    mark('error:' + (document.currentScript?.id ?? '-'))
+    const fallback = document.createElement('script')
+    fallback.text = "mark('fallback')"
+    document.body.appendChild(fallback)
+    Promise.resolve().then(() => mark('error-job'))
+  })
+  const nested = document.createElement('script')
+  nested.id = 'nested'
+  nested.text = SOURCE
+  Promise.resolve().then(() => mark('outer-job'))
+  mark('before')
+  try { document.body.appendChild(nested) } catch (_) { mark('threw-to-caller') }
+  mark('after:' + failed + ':' + document.currentScript.id)
+</script>"#;
+        let p = Page::parse(&markup.replace("SOURCE", &format!("{source:?}")))?;
+        assert_eq!(
+            p.events()?,
+            [
+                "before",
+                "error:nested",
+                "fallback",
+                "after:true:outer",
+                "outer-job",
+                "error-job",
+                "DCL",
+                "load"
+            ],
+            "{source}"
+        );
+        let trace = p.scripts.take_trace();
+        assert_eq!(
+            trace
+                .iter()
+                .filter(|t| matches!(t.stage, Stage::Exception(_)))
+                .count(),
+            1
+        );
+        assert!(p.loaded && p.requests.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn inline_module_graph_errors_distinguish_fetch_from_evaluation() -> PortResult<()> {
+    for (name, status, mime, body, event) in [
+        ("missing", 404, "text/javascript", "", "element:root"),
+        (
+            "middle",
+            200,
+            "text/javascript",
+            "import './nested.mjs'",
+            "element:root",
+        ),
+        (
+            "wrong",
+            200,
+            "text/plain",
+            "export const n=1",
+            "element:root",
+        ),
+        (
+            "syntax",
+            200,
+            "text/javascript",
+            "export const = 1",
+            "window",
+        ),
+        (
+            "throw",
+            200,
+            "text/javascript",
+            "throw new Error('dependency')",
+            "window",
+        ),
+    ] {
+        let mut p = Page::parse(&format!(
+            r#"<script>
+              addEventListener('error',e=>{{if(e.target===window)mark('window')}});
+              document.addEventListener('error',e=>mark('element:'+e.target.id),true);
+              document.addEventListener('load',e=>{{if(e.target.id==='root')mark('unexpected-load')}},true);
+            </script><script type=module id=root>import './{name}.mjs';mark('ran')</script>"#
+        ))?;
+        let path = format!("{name}.mjs");
+        p.deliver(
+            &path,
+            &path,
+            status,
+            vec![("content-type".into(), mime.into())],
+            body,
+        )?;
+        p.drive()?;
+        if name == "middle" {
+            p.deliver("nested.mjs", "nested.mjs", 404, vec![], "")?;
+            p.drive()?;
+        }
+        assert_eq!(p.events()?, [event, "DCL", "load"], "dependency {name}");
+        assert!(p.loaded && p.requests.is_empty());
+    }
+    Ok(())
+}
+
 #[test]
 fn external_module_syntax_is_an_exception_not_a_fetch_failure() -> PortResult<()> {
     let mut p = Page::parse(
@@ -972,6 +1082,48 @@ fn pending_wrapper_character_data_change_prepares_parent_script_once() -> PortRe
             "after:replaceData",
             "textContent",
             "after:textContent",
+            "DCL",
+            "load"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn fragment_insertion_prepares_only_the_new_subtrees() -> PortResult<()> {
+    let p = Page::parse(
+        r#"<body><script>
+      const make=label=>{
+        const script=document.createElement('script')
+        script.text="mark('"+label+"')"
+        return script
+      }
+      const existing=make('moved')
+      existing.type='application/json'
+      document.body.appendChild(existing)
+      existing.type='text/javascript'
+      document.body.appendChild(document.createDocumentFragment())
+      mark('empty')
+      const fragment=document.createDocumentFragment()
+      const nested=document.createElement('section')
+      nested.appendChild(make('nested'))
+      fragment.appendChild(nested)
+      fragment.appendChild(make('direct'))
+      document.body.insertBefore(fragment, existing)
+      mark('inserted')
+      document.body.appendChild(existing)
+      mark('after-move')
+    </script>"#,
+    )?;
+    assert_eq!(
+        p.events()?,
+        [
+            "empty",
+            "nested",
+            "direct",
+            "inserted",
+            "moved",
+            "after-move",
             "DCL",
             "load"
         ]
