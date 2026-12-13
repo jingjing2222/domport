@@ -101,8 +101,10 @@ ANDROID_SERIAL=emulator-5596 node tests/e2e/full/interaction/run.mjs \
 ```
 
 Choose the serial of that AVD. The driver verifies its name, image, display
-and installed IME. It checks the foreground activity, visible keyboard and
-active subtype before each tap. Only Gboard produces the Korean text. Each
+and installed IME. It checks the launcher before installation. Before each tap
+it checks the foreground activity, IME subtype and both visible key shapes.
+The driver reads the test display in memory and retains only two key mask
+digests. The default keyboard theme and unmodified layout are required. Only Gboard produces the Korean text. Each
 field needs four keys (ㄱ, ㅏ, ㄱ, ㅏ), caret offsets 1, 1, 1, 2 and composing
 ranges [0,1], [0,1], [0,1], [0,2]. Both document fields must dispatch
 trusted composition and input events before subsequent automated edits.

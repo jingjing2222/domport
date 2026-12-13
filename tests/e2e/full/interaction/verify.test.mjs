@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { runners } from '../../../harness/evidence.mjs'
 import { fixtures, plan, source, sha256 } from './assets.mjs'
-import { checkFocus, emulatorSerial, verifyGboard, verifyGboardEvents, verifyGboardSteps } from './gboard.mjs'
+import { checkFocus, emulatorSerial, keycaps, verifyGboard, verifyGboardEvents, verifyGboardSteps } from './gboard.mjs'
 import { interaction } from './index.mjs'
 import { verify, verifyAndroidFocus, verifyKeyboard, verifyReplacementEvents, verifySimulator } from './verify.mjs'
 
@@ -190,6 +190,26 @@ const gboardRows = () => [['plain','baseline'], ['plain','document'], ['react','
     } }
   }))
 
+test('Gboard raster inspection reads only the fixed RGBA keycaps', () => {
+  const pixels = Buffer.alloc(16 + 1080 * 2424 * 4, 255)
+  pixels.writeUInt32LE(1080, 0)
+  pixels.writeUInt32LE(2424, 4)
+  pixels.writeUInt32LE(1, 8)
+  const blank = sha256(Buffer.alloc(64 * 76))
+  assert.deepEqual(keycaps(pixels), [blank, blank])
+  pixels[16 + (1740 * 1080 + 379) * 4] = 0
+  const first = keycaps(pixels)
+  assert.notEqual(first[0], blank)
+  assert.equal(first[1], blank)
+  pixels[16 + (500 * 1080 + 379) * 4] = 0
+  assert.deepEqual(keycaps(pixels), first)
+  pixels[16 + (1893 * 1080 + 856) * 4] = 0
+  assert.notEqual(keycaps(pixels)[1], blank)
+  pixels.writeUInt32LE(2, 8)
+  assert.throws(() => keycaps(pixels))
+  assert.throws(() => keycaps(pixels.subarray(0, -1)))
+})
+
 test('Gboard integration checks every two-set transition and both composing syllables', () => {
   verifyGboardSteps(gboardRows())
   for (const change of [
@@ -215,14 +235,16 @@ test('Gboard receipts bind each key and native log to a single application run',
     version: '15.1.08.726012951-preload-arm64-v8a', versionCode: 163542534 }
   const keys = rows.filter(row => row.data.value < 4).map(({ phase, data }, i) => ({
     before: { phase, data, nonce: base.nonce }, focused: base.appId, selected: -1906255757,
-    point: i % 2 === 0 ? [379, 1740] : [856, 1893]
+    point: i % 2 === 0 ? [379, 1740] : [856, 1893],
+    keycaps: ['08b2ae9991ac45af5019cbeb7c0a4f45024b42629a735a06ba9b031f09ff2c30',
+      '7e6a5c71ddfc0d32d854c775ebf3a4d50ac782baf0c2ecb83a3553773be80686']
   }))
   const driver = { ...base, device, keys, trace: sha256(bytes), binary: 'f'.repeat(64) }
   verifyGboard(driver, base, bytes)
   for (const change of [
     d => { d.keys[5].before.nonce = 'new' }, d => { d.keys[6].point = [856, 1893] },
     d => { d.keys[11].focused += 'a' }, d => { d.keys[9].before.data.selection = [2, 2] },
-    d => { d.keys[0].selected = 0 }, d => { d.device.width = 720 },
+    d => { d.keys[10].keycaps.reverse() }, d => { d.keys[0].selected = 0 }, d => { d.device.width = 720 },
     d => { d.trace = '0'.repeat(64) }, d => { d.sha = '1'.repeat(40) }, d => d.keys.pop()
   ]) {
     const altered = structuredClone(driver)

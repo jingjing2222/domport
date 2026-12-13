@@ -444,5 +444,20 @@ export const cases=[
     defect:"An overly broad display match accepts 60.5 Hz before the correct 59.94 Hz mode.",
     test:"Android window mode follows",
     from:"Math.abs(mode.hz - hz) < 0.2f",
-    to:"Math.abs(mode.hz - hz) < 1.0f" }
+    to:"Math.abs(mode.hz - hz) < 1.0f" },
+  { id:"ime-invisible", suite:"interaction", path:"tests/e2e/full/interaction/gboard.mjs",
+    defect:"A keyboard with the wrong glyphs on the calibrated keys is accepted after rotation or relayout.",
+    test:"Gboard receipts bind",
+    from:"assert.deepEqual(driver.keys[i].keycaps, caps)",
+    to:"assert.equal(driver.keys[i].keycaps.length, caps.length)" },
+  { id:"ime-row", suite:"interaction", path:"tests/e2e/full/interaction/gboard.mjs",
+    defect:"Key verification reads the candidate bar one row above the vowel key.",
+    test:"Gboard raster inspection",
+    from:"(y * width + x) * 4",
+    to:"((y - 154) * width + x) * 4" },
+  { id:"ime-packing", suite:"interaction", path:"tests/e2e/full/interaction/gboard.mjs",
+    defect:"An unsupported screenshot packing can be interpreted as 32-bit RGBA.",
+    test:"Gboard raster inspection",
+    from:"assert.equal(pixels.readUInt32LE(8), 1)",
+    to:"assert(pixels.readUInt32LE(8) > 0)" }
 ]
