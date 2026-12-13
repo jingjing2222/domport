@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, X509Certificate } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { get } from 'node:https'
 import { tmpdir } from 'node:os'
@@ -19,6 +19,28 @@ function invoke(program, args, options = {}) {
   return result.stdout.trim()
 }
 
+// OpenSSL timestamps are whole seconds. Publish only once a client one second
+// behind can use the full chain, with a second of validity ahead as well.
+// The actual TLS clients must still verify the unchanged certificates.
+export function publicationDelay(root, leaf, now) {
+  const start = Math.max(root.validFromDate.getTime(), leaf.validFromDate.getTime())
+  const end = Math.min(root.validToDate.getTime(), leaf.validToDate.getTime())
+  assert(start <= now + 1000, 'Fresh origin certificate clock is over one second ahead')
+  const publish = Math.max(now, start + 1000)
+  assert(publish + 1000 < end, 'Expired or expiring private origin certificate')
+  return publish - now
+}
+
+export function prepareOriginClock(ca, cert) {
+  const root = new X509Certificate(ca)
+  const leaf = new X509Certificate(cert)
+  const wait = publicationDelay(root, leaf, Date.now())
+  // This synchronous setup runs before listening or starting any measured
+  // navigation. Wait at most once (<= 2 s), then reject clock drift.
+  if (wait) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait)
+  assert.equal(publicationDelay(root, leaf, Date.now()), 0, 'Origin clock moved during setup')
+}
+
 function certificates(directory) {
   const ssl = (...args) => invoke('openssl', args, { cwd: directory })
   const req = ['req', '-newkey', 'rsa:2048', '-nodes']
@@ -29,7 +51,9 @@ function certificates(directory) {
     'subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n')
   ssl('x509', '-req', '-in', 'site.csr', '-CA', 'ca.pem', '-CAkey', 'root.key',
     '-CAcreateserial', '-days', '1', '-extfile', 'site.ext', '-out', 'server.pem')
-  return readFileSync(join(directory, 'ca.pem'))
+  const ca = readFileSync(join(directory, 'ca.pem'))
+  prepareOriginClock(ca, readFileSync(join(directory, 'server.pem')))
+  return ca
 }
 
 function stack(memoryStorage) {

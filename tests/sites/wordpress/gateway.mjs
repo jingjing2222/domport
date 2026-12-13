@@ -5,6 +5,7 @@ import { createServer, request } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { prepareOriginClock } from '../../harness/wordpress.mjs'
 import { run, sha256 } from './assets.mjs'
 
 // Unique, short-lived CA per test. No key leaves the private directory or process.
@@ -21,7 +22,9 @@ export function certificates() {
       'subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n')
     ssl('x509', '-req', '-in', 'site.csr', '-CA', 'root.pem', '-CAkey', 'root.key',
       '-CAcreateserial', '-days', '1', '-extfile', 'ext', '-out', 'site.pem')
-    return { ca: read('root.pem'), key: read('site.key'), cert: read('site.pem'),
+    const ca = read('root.pem'), cert = read('site.pem')
+    prepareOriginClock(ca, cert)
+    return { ca, key: read('site.key'), cert,
       minVersion: 'TLSv1.2', maxVersion: 'TLSv1.3' }
   } finally {
     rmSync(dir, { recursive: true, force: true })
