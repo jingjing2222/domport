@@ -4,7 +4,8 @@ const node=file=>({group:'node',command:['node','--test','--test-reporter=tap',f
 export const suites={
   scene:node('tests/performance/android/index.test.mjs'),
   startup:node('tests/bench-startup/verify.test.mjs'),
-  gateway:node('tests/e2e/wordpress/recordings.test.mjs')
+  gateway:node('tests/e2e/wordpress/recordings.test.mjs'),
+  warmups:node('tests/performance/scenes/verify.test.mjs')
 }
 
 const controller='tests/bench-startup/android/control.mjs'
@@ -31,6 +32,11 @@ export const cases=[
     test:"display proof requires",
     from:"collected-body<=5_500_000_000n",
     to:"at-body<=5_500_000_000n" },
+  { id:"early-pss", suite:"startup", path:measure,
+    defect:"Only the end of a memory sample is checked, so early timer callbacks pass.",
+    test:"display proof requires",
+    from:"at-body>=5_000_000_000n&&collected-body",
+    to:"collected-body" },
   { id:"variable-clock", suite:"startup", path:measure,
     defect:"One matching interval is enough to classify a changing display as fixed.",
     test:"frame duration requires",
@@ -50,5 +56,10 @@ export const cases=[
     defect:"A replay without session observations serves the static page twice.",
     test:"a delayed static frame",
     from:"staticFile(target.pathname,!!scope.session)",
-    to:"staticFile(target.pathname,true)" }
+    to:"staticFile(target.pathname,true)" },
+  { id:"warmups-approved", suite:"warmups", path:"tests/performance/scenes/verify.mjs",
+    defect:"A rehearsal receives a passing verdict with zero measured rounds.",
+    test:"physical diagnostics preserve",
+    from:"status: 'BLOCKED', warmupsOnly: true",
+    to:"status: 'PASS', warmupsOnly: true" }
 ]

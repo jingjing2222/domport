@@ -30,4 +30,4 @@ Use the shortlist for quick regression checks. Retain all mandatory unit, confor
 
 ## Check the measuring code
 
-Use a second, empty output directory and add `--instruments` to both the runner and reviewer. This separate catalog mutates only the Android measurement driver, startup verifier and WordPress replay gateway. It checks whether their existing tests catch renderer changes, a reused process ID, late memory samples, unstable display timing, percentile errors and replay of an unapproved page. The application score excludes these results. Both catalogs leave the tests and their expected values unchanged.
+Use a second, empty output directory and add `--instruments` to both the runner and reviewer. This separate catalog mutates only the Android measurement driver, startup and scene verifiers and WordPress replay gateway. It checks whether their existing tests catch renderer changes, a reused process ID, early or late memory samples, unstable display timing, percentile errors, incomplete warmups and replay of an unapproved page. The application score excludes these results. Both catalogs leave the tests and their expected values unchanged.

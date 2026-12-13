@@ -30,7 +30,7 @@ for (const c of active) {
   assert(/^[\w-]+$/.test(c.id) && c.test && c.defect && c.from && c.from!==c.to)
   if (instruments) {
     assert(['tests/bench-startup/android/control.mjs','tests/bench-startup/verify.mjs',
-      'tests/sites/wordpress/gateway.mjs'].includes(c.path))
+      'tests/sites/wordpress/gateway.mjs','tests/performance/scenes/verify.mjs'].includes(c.path))
   } else {
     assert(/^(?:crates\/[^/]+\/src|packages|examples|platforms)\//.test(c.path))
     assert(!c.path.split('/').some(dir=>['..','.','test','tests','__tests__','androidTest'].includes(dir)))
