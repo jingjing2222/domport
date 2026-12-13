@@ -125,7 +125,8 @@ test('installer retries only once after archiving a verified prelaunch failure w
     assert.equal(timeline.filter(step => step === 'run').length, 1)
   }
   timeline.length = 0
-  assert.throws(() => runUIOnce({ ...callbacks, fingerprint: () => String(timeline.length) }), assert.AssertionError)
+  assert.throws(() => runUIOnce({ ...callbacks, fingerprint: () => timeline.length ? 'swapped' : 'unchanged' }),
+    /Build products changed during installation/)
   assert.deepEqual(timeline, ['run', 'inspect'])
   timeline.length = 0
   assert.throws(() => runUIOnce({ ...callbacks, execute() { timeline.push('run'); throw first } }), e => e === first)
