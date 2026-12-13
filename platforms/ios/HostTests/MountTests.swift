@@ -140,23 +140,58 @@ private func typographyPacket(_ ops: [Data], base: UInt64 = 0) -> Data {
     return bytes
 }
 
-private func measurementRequest(_ weight: UInt16?, italic: UInt8 = 0) -> Data {
+private func measurementRequest(_ weight: UInt16?, italic: UInt8 = 0, family: String = "system-ui",
+                                size: Float = 20, text: String = "Search walks") -> Data {
     var bytes = Data((weight == nil ? "DPT1" : "DPT2").utf8)
-    bytes += le(UInt64(0)) + le(Float(20).bitPattern) + le(Float(1000).bitPattern) + le(UInt32(0))
+    bytes += le(UInt64(0)) + le(size.bitPattern) + le(Float(1000).bitPattern) + le(UInt32(0))
     if let weight { bytes += le(weight) + Data([italic]) }
-    let text = "Search walks"
-    for item in ["system-ui", "en", text] { bytes += le(UInt32(item.utf8.count)) + Data(item.utf8) }
-    bytes += le(UInt32(text.utf16.count))
-    for offset in 1...text.utf16.count { bytes += le(UInt32(offset)) }
+    for item in [family, "en", text] { bytes += le(UInt32(item.utf8.count)) + Data(item.utf8) }
+    bytes += le(UInt32(text.count))
+    var end: UInt32 = 0
+    for cluster in text {
+        end += UInt32(String(cluster).utf16.count)
+        bytes += le(end)
+    }
     return bytes
 }
 
 private func measuredWidth(_ weight: UInt16) throws -> CGFloat {
     let reply = try DomportText.measure(measurementRequest(weight))
-    #expect(reply.prefix(4) == Data("DPL1".utf8))
+    #expect(reply.prefix(4) == Data("DPL2".utf8))
     let value = reply.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 24, as: UInt32.self) }
     return CGFloat(Float(bitPattern: UInt32(littleEndian: value)))
 }
+
+#if os(iOS)
+@Test func cssFontSpanAndLineMetricsRemainDistinct() throws {
+    func metrics(_ family: String, _ size: Float, _ weight: UInt16, _ text: String) throws -> [Float] {
+        let request = measurementRequest(weight, family: family, size: size, text: text)
+        let bytes = try DomportText.measure(request)
+        try #require(bytes.prefix(4) == Data("DPL2".utf8) && bytes.count >= 44)
+        return [28, 32, 36, 40].map { offset in
+            let bits = bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self) }
+            return Float(bitPattern: UInt32(littleEndian: bits))
+        }
+    }
+    // Mobile WebKit normal line height, baseline, top and bottom insets.
+    // The two fallback faces enlarge different sides of the line box.
+    #expect(try metrics("serif", 16, 400, "Ridge") == [20, 15, 0, 1])
+    #expect(try metrics("Times", 32, 700, "Hill walks") == [38, 30, 1, 1])
+    #expect(try metrics("sans-serif", 16, 400, "Ridge") == [20, 16, 0, 0])
+    #expect(try metrics("Georgia", 16, 400, "가나다") == [20, 15, 0, 1])
+    #expect(try metrics("Georgia", 16, 400, "A語ب") == [24, 16, 1, 4])
+    #expect(try metrics("serif", 16, 400, "A🙂") == [27, 20, 5, 3])
+
+    // Legacy DPT1 callers still receive fractional Core Text bounds and
+    // the unextended cluster count at byte 36.
+    let legacy = try DomportText.measure(measurementRequest(nil, family: "serif", size: 16, text: "Ridge"))
+    #expect(legacy.prefix(4) == Data("DPL1".utf8))
+    let height = legacy.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 28, as: UInt32.self) }
+    let clusters = legacy.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 36, as: UInt32.self) }
+    #expect(abs(Float(bitPattern: UInt32(littleEndian: height)) - 18.3984375) < 0.001)
+    #expect(UInt32(littleEndian: clusters) == 5)
+}
+#endif
 
 private func fontAdvance(_ font: CTFont) -> CGFloat {
     let text = NSAttributedString(string: "Search walks",

@@ -69,7 +69,7 @@ public enum DomportText {
             if css {
                 switch name.lowercased() {
                 case "sans-serif": return CTFontCreateWithName("Helvetica" as CFString, size, nil)
-                case "-webkit-standard": return CTFontCreateWithName("Times New Roman" as CFString, size, nil)
+                case "-webkit-standard", "times": return CTFontCreateWithName("TimesNewRomanPSMT" as CFString, size, nil)
                 case "-apple-system", "blinkmacsystemfont":
                     if let font = CTFontCreateUIFontForLanguage(.system, size, language) { return font }
                 default: break
@@ -152,7 +152,7 @@ public enum DomportText {
         }
     }
     private struct Writer {
-        var data = Data("DPL1".utf8)
+        var data: Data
         mutating func word(_ value: UInt32) {
             var little = value.littleEndian
             withUnsafeBytes(of: &little) { data.append(contentsOf: $0) }
@@ -182,6 +182,26 @@ public enum DomportText {
             indices[name] = index
             names.append(name)
             return index
+        }
+    }
+
+    /// An inline span uses its primary face, while a normal line box must
+    /// accommodate the strut and each actual fallback run. Keep the two
+    /// half-leading values attached to their own face through that union.
+    private struct CSSMetrics {
+        let ascent, descent, above, below: CGFloat
+
+        init(_ font: CTFont) {
+            let leading = ceil(max(0, CTFontGetLeading(font)))
+            let before = floor(leading / 2)
+            // Mobile WebKit reserves an extra 15% em above Helvetica.
+            // Its single-precision factor matters at integral thresholds.
+            let helvetica = CTFontCopyFamilyName(font) as String == "Helvetica"
+            let extra = helvetica ? ceil(CTFontGetSize(font) * CGFloat(Float(0.15))) : 0
+            ascent = ceil(max(0, CTFontGetAscent(font))) + extra
+            descent = ceil(max(0, CTFontGetDescent(font)))
+            above = ascent + before
+            below = descent + leading - before
         }
     }
 
@@ -254,7 +274,8 @@ public enum DomportText {
                 NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraph
             ])
             let typesetter = CTTypesetterCreateWithAttributedString(value)
-            var output = Writer()
+            let strut = typography == nil ? nil : CSSMetrics(font)
+            var output = Writer(data: Data((strut == nil ? "DPL1" : "DPL2").utf8))
             output.word(revision.0)
             output.word(revision.1)
             let lineCountIndex = output.data.count
@@ -283,21 +304,41 @@ public enum DomportText {
                 }
                 var ascent: CGFloat = 0, descent: CGFloat = 0, leading: CGFloat = 0
                 let natural = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
-                ascent = max(ascent, CTFontGetAscent(font))
-                descent = max(descent, CTFontGetDescent(font))
-                let height = ascent + descent + max(0, leading)
+                let runs = CTLineGetGlyphRuns(line) as! [CTRun]
+                let height: CGFloat
+                if let strut {
+                    ascent = strut.above
+                    descent = strut.below
+                    for run in runs {
+                        let attributes = CTRunGetAttributes(run) as NSDictionary
+                        let face = attributes[kCTFontAttributeName] as! CTFont
+                        if face === font { continue }
+                        let metrics = CSSMetrics(face)
+                        ascent = max(ascent, metrics.above)
+                        descent = max(descent, metrics.below)
+                    }
+                    height = ascent + descent
+                } else {
+                    ascent = max(ascent, CTFontGetAscent(font))
+                    descent = max(descent, CTFontGetDescent(font))
+                    height = ascent + descent + max(0, leading)
+                }
                 let x = rtl ? max(0, width-natural) : 0
                 output.scalar(x)
                 output.scalar(y)
                 output.scalar(natural)
                 output.scalar(height)
                 output.scalar(y+ascent)
+                if let strut {
+                    output.scalar(ascent - strut.ascent)
+                    output.scalar(descent - strut.descent)
+                }
                 output.word(UInt32(stop-first))
                 let edge = rtl ? x : x+natural
                 var clusters = (first..<stop).map { i in
                     Cluster(start: i == 0 ? 0 : ends[i-1], end: ends[i], low: edge, high: edge, rtl: rtl)
                 }
-                for run in CTLineGetGlyphRuns(line) as! [CTRun] {
+                for run in runs {
                     map(run, line: line, first: first, x: x, clusters: &clusters, faces: &faces)
                 }
                 for cluster in clusters {

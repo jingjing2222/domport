@@ -344,27 +344,37 @@ pub(super) fn compute<'a>(
         });
     }
 
-    // A UIKit control with a native appearance uses the standard label
-    // color. Removing its appearance or customizing a button's border or
-    // background selects the accent, but only for the UA's enabled default.
-    // An explicit color (including inheritance) or disabled foreground wins.
-    if winners.ua_foreground
-        && winners.values.get("color").is_some_and(|v| v == "#000")
-        && candidates.iter().any(|c| {
-            c.origin == Origin::UserAgent
-                && c.declaration.name == "appearance"
-                && c.declaration.value == "auto"
-        })
-    {
+    // UIKit changes the default padding and minimum height with the
+    // control's appearance. Only supply dimensions absent from the cascade.
+    if candidates.iter().any(|c| {
+        c.origin == Origin::UserAgent
+            && c.declaration.name == "appearance"
+            && c.declaration.value == "auto"
+    }) {
         let plain = ["appearance", "-webkit-appearance"].iter().any(|p| {
             winners
                 .values
                 .get(*p)
                 .is_some_and(|value| value.eq_ignore_ascii_case("none"))
         });
-        let styled =
-            matches!(&node.kind,NodeKind::Element(tag) if tag!="select") && winners.custom_surface;
-        if plain || styled {
+        let button = matches!(&node.kind,NodeKind::Element(tag) if tag=="button" || tag=="input");
+        let custom = plain || (button && winners.custom_surface);
+        if button {
+            for edge in ["padding-left", "padding-right"] {
+                winners
+                    .values
+                    .entry(edge.into())
+                    .or_insert_with(|| if custom { "6px" } else { "1em" }.into());
+            }
+            winners
+                .values
+                .entry("min-height".into())
+                .or_insert_with(|| if custom { "0px" } else { "1.8181818em" }.into());
+        }
+        if custom
+            && winners.ua_foreground
+            && winners.values.get("color").is_some_and(|v| v == "#000")
+        {
             winners.values.insert("color".into(), "#0088ff".into());
         }
     }
