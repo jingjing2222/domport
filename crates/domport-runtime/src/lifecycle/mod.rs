@@ -542,10 +542,10 @@ impl Page {
         }
         Ok(())
     }
-    pub fn click(&mut self, tap: Tap) -> PortResult<bool> {
+    pub fn click(&mut self, mut tap: Tap) -> PortResult<bool> {
         let vm = self.vm()?;
         if let Some((document, node)) = vm.with_document(|doc| doc.frame_target(tap))? {
-            let child = self.child_vm(document)?.ok_or(PortError::Stale)?;
+            let child = self.frame_input(document, &mut tap)?;
             let path = child.with_document(|doc| {
                 if !doc.is_connected(node)? {
                     return Err(PortError::Stale);

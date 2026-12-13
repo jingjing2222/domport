@@ -196,23 +196,61 @@ impl Page {
         }
         Ok(())
     }
-    pub(super) fn child_vm(&self, document: DocumentId) -> PortResult<Option<Rc<Vm<Document>>>> {
-        for (&node, child) in &self.children {
-            if child.page.check().is_err()
-                || !self
-                    .stream
-                    .vm()
-                    .with_document(|doc| doc.is_connected(node))?
-            {
-                continue;
-            }
-            if child.page.identity() == document {
-                return child.page.vm().map(Some);
-            }
-            if let Some(vm) = child.page.child_vm(document)? {
-                return Ok(Some(vm));
-            }
+    // A frame's host root is in its owner's local CSS coordinate system.
+    // Descend through each embedding viewport, including transformed owners.
+    fn contains_document(&self, document: DocumentId) -> bool {
+        self.identity() == document
+            || self
+                .children
+                .values()
+                .any(|child| child.page.check().is_ok() && child.page.contains_document(document))
+    }
+    pub(super) fn frame_input(
+        &self,
+        document: DocumentId,
+        tap: &mut Tap,
+    ) -> PortResult<Rc<Vm<Document>>> {
+        if self.identity() == document {
+            return self.vm();
         }
-        Ok(None)
+        let (&owner, child) = self
+            .children
+            .iter()
+            .find(|(_, child)| child.page.check().is_ok() && child.page.contains_document(document))
+            .ok_or(PortError::Stale)?;
+        let [x, y] = self.vm()?.with_document(|doc| {
+            if !doc.is_connected(owner)? {
+                return Err(PortError::Stale);
+            }
+            doc.pointer_offset(owner, tap.x, tap.y)
+        })?;
+        tap.x = x;
+        tap.y = y;
+        child.page.frame_input(document, tap)
+    }
+
+    pub fn pointer(&self, sample: domport_core::pointer::Sample) -> PortResult<bool> {
+        let vm = self.vm()?;
+        let mut tap = sample.hit;
+        let hit = vm
+            .with_document(|doc| {
+                if tap.generation != doc.presentation_id().generation {
+                    return Err(PortError::Stale);
+                }
+                tap.generation = self.identity().generation;
+                doc.frame_target(tap)
+            })
+            .and_then(|embedded| {
+                if let Some((document, node)) = embedded {
+                    let child = self.frame_input(document, &mut tap)?;
+                    if !child.with_document(|doc| doc.is_connected(node))? {
+                        return Err(PortError::Stale);
+                    }
+                }
+                Ok(embedded)
+            });
+        let mut route = vm.route_pointer(sample, hit, |id| self.contains_document(id))?;
+        let owner = self.frame_input(route.document, &mut route.sample.hit)?;
+        owner.deliver_pointer(route)
     }
 }

@@ -420,6 +420,131 @@ fn replacement_from_a_timer_after_load_invalidates_old_input_and_ack() -> PortRe
 }
 
 #[test]
+fn embedded_native_contacts_use_the_child_viewport_and_stop_at_its_boundary() -> PortResult<()> {
+    use domport_core::pointer::{Device, Phase, Sample};
+    let mut f = Fixture::new(URL)?;
+    f.feed(r#"<!doctype html><body style="margin:0">
+        <script>const outer=[];addEventListener('pointerdown',()=>outer.push('leak'))</script>
+        <iframe id=f style="display:block;margin-left:31px;margin-top:13px;width:120px;height:80px;border:0"
+          srcdoc="&lt;body style='margin:0'&gt;&lt;button&gt;inside&lt;/button&gt;"></iframe>
+        <button>outside</button>"#,true)?;
+    let batch = f.commit()?;
+    let child = f.page.children.values().next().unwrap().page.vm()?;
+    child.execute(r#"const seen=[];
+        for(const name of ['pointerdown','touchstart','pointermove','pointerup','touchend','pointercancel','click'])
+            document.querySelector('button').addEventListener(name,e=>seen.push(
+              e.type.startsWith('touch') ? e.type : [e.type,e.clientX,e.clientY].join(':')))"#)?;
+    let mut tap = click(&batch, view(&batch, "inside"));
+    tap.x = 40.;
+    tap.y = 20.;
+    let event = |phase, dt| Sample {
+        hit: Tap {
+            monotonic_ns: tap.monotonic_ns + dt,
+            ..tap
+        },
+        phase,
+        pointer: 17,
+        device: Device::Touch,
+        pressure: 0.5,
+        width: 2.,
+        height: 2.,
+        buttons: 1,
+    };
+    f.page.pointer(event(Phase::Down, 0))?;
+    assert_eq!(f.page.pointer(event(Phase::Down, 1)), Err(PortError::Stale));
+    f.page.pointer(event(Phase::Move, 2))?;
+    f.page.pointer(event(Phase::Up, 3))?;
+    f.page.click(tap)?;
+    assert_eq!(
+        child.eval::<Vec<String>>("seen.slice()")?,
+        [
+            "pointerdown:9:7",
+            "touchstart",
+            "pointermove:9:7",
+            "pointerup:9:7",
+            "touchend",
+            "click:9:7"
+        ]
+    );
+    assert_eq!(f.page.vm()?.eval::<i32>("outer.length")?, 0);
+    f.page.pointer(event(Phase::Down, 4))?;
+    let mut cancel = event(Phase::Cancel, 5);
+    cancel.hit.view_id = 0;
+    f.page.pointer(cancel)?;
+    assert_eq!(child.eval::<String>("seen.at(-1)")?, "pointercancel:9:7");
+    f.page.pointer(event(Phase::Down, 6))?;
+    f.page
+        .vm()?
+        .execute("document.getElementById('f').remove()")?;
+    f.drain()?;
+    assert_eq!(f.page.pointer(event(Phase::Up, 7)), Err(PortError::Stale));
+    assert_eq!(f.page.pointer(event(Phase::Down, 8)), Err(PortError::Stale));
+    let next = f.commit()?;
+    let mut down = event(Phase::Down, 9);
+    down.hit.view_id = view(&batch, "outside");
+    down.hit.revision = next.revision;
+    f.page.pointer(down)?;
+    assert_eq!(f.page.vm()?.eval::<i32>("outer.length")?, 1);
+    Ok(())
+}
+
+#[test]
+fn nested_pointer_capture_projects_each_frame_before_delivering_the_event() -> PortResult<()> {
+    let mut f = Fixture::new(URL)?;
+    f.feed(r#"<!doctype html><body style="margin:0">
+        <iframe style="display:block;border:0;width:140px;height:90px;margin-left:8px;transform-origin:0 0;transform:scale(2)"
+        srcdoc="&lt;body style='margin:0'&gt;&lt;iframe style='display:block;border:0;margin-top:5px;width:60px;height:40px' srcdoc='&amp;lt;button&amp;gt;deep&amp;lt;/button&amp;gt;'&gt;&lt;/iframe&gt;"></iframe>
+        <button>parent</button>"#,true)?;
+    let batch = f.commit()?;
+    let nested = f
+        .page
+        .children
+        .values()
+        .next()
+        .unwrap()
+        .page
+        .children
+        .values()
+        .next()
+        .unwrap()
+        .page
+        .vm()?;
+    nested.execute(
+        r#"const trace=[]; const b=document.querySelector("button");
+        for (const type of ["pointerdown","pointermove","pointerup"])
+            b.addEventListener(type,e=>trace.push([type,e.clientX,e.clientY].join('/')))"#,
+    )?;
+    use domport_core::pointer::{Device, Phase, Sample};
+    let mut contact = Sample {
+        hit: click(&batch, view(&batch, "deep")),
+        phase: Phase::Down,
+        pointer: 33,
+        device: Device::Touch,
+        pressure: 0.25,
+        width: 1.,
+        height: 1.,
+        buttons: 1,
+    };
+    contact.hit.x = 28.;
+    contact.hit.y = 22.;
+    f.page.pointer(contact)?;
+    contact.hit.view_id = view(&batch, "parent");
+    contact.hit.x = 36.;
+    contact.hit.y = 30.;
+    contact.hit.monotonic_ns += 1;
+    contact.phase = Phase::Move;
+    f.page.pointer(contact)?;
+    contact.hit.monotonic_ns += 1;
+    contact.phase = Phase::Up;
+    f.page.pointer(contact)?;
+    assert_eq!(
+        nested.eval::<Vec<String>>("trace.slice()")?,
+        ["pointerdown/10/6", "pointermove/14/10", "pointerup/14/10"]
+    );
+    Ok(())
+}
+
+#[test]
 fn child_document_origin_visibility_message_and_native_identity_are_scoped() -> PortResult<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let data=STANDARD.encode(r#"<!doctype html><button id=b>child</button><script>
