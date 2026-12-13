@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { gestureTiming } from './gesture.mjs'
+import { gestureTiming, verifyInjection } from './gesture.mjs'
 
 const start = { downMs: 1000, eventMs: 1000, receivedMs: 1004, action: 0, y: 792, history: [] }
 const swipe = () => [structuredClone(start),
@@ -34,5 +34,37 @@ test('a different path, contact, end or malformed coalesced sample cannot certif
     const input = swipe()
     change(input)
     assert.throws(() => gestureTiming(input, 2), assert.AssertionError)
+  }
+})
+
+const injection = () => [[0, 1000, 792], [2, 1030, 792 - 302 * 30 / 105],
+  [2, 1068, 792 - 302 * 68 / 105], [1, 1105, 490]]
+const plan = { from: 792, to: 490, requestedMs: 105 }
+
+test('swipe injection uses original event time across coalesced and delayed deliveries', () => {
+  assert.deepEqual(verifyInjection(injection(), swipe(), plan), { injected: 4, maxGapMs: 38 })
+  const edge = injection()
+  edge[1] = [2, 1028, 792 - 302 * 28 / 105]
+  assert.deepEqual(verifyInjection(edge, swipe(), plan), { injected: 4, maxGapMs: 40 })
+})
+
+test('interrupted, substituted or mistimed injection cannot certify a fling', () => {
+  for (const change of [
+    s => { s.splice(1, 1) },
+    s => { s[2][0] = 1 },
+    s => { s[1][2] += 0.25 },
+    s => { s[1][2] = NaN },
+    s => { s[1] = s[2] },
+    s => { s[1] = [2, 1027, 792 - 302 * 27 / 105] },
+    s => { s[2] = [2, 1068.5, 792 - 302 * 68.5 / 105] },
+    (_, m) => { m[0].eventMs-- },
+    (_, m) => { m[2].eventMs++ },
+    (_, m) => { m[0].y++ },
+    (_, m) => { m[2].y++ },
+    (s, m) => { m[2].eventMs = s[3][1] = 1104 }
+  ]) {
+    const sent = injection(), motion = swipe()
+    change(sent, motion)
+    assert.throws(() => verifyInjection(sent, motion, plan), assert.AssertionError)
   }
 })

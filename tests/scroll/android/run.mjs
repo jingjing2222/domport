@@ -1,10 +1,11 @@
 import { overflowPixels, stickyPixels } from '../pixel.mjs'
 import { androidImage } from '../../harness/evidence.mjs'
 import assert from 'node:assert/strict'
-import { gestureTiming } from './gesture.mjs'
+import { gestureTiming, verifyInjection } from './gesture.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -12,6 +13,7 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
   const serial = process.env.ANDROID_SERIAL
   const apk = 'examples/android/build/outputs/apk/debug/playground-debug.apk'
   const pkg = 'dev.domport.scrollprobe'
+  const driver = 'dev.domport.swipedriver'
   const runner = process.env.RUNNER ?? 'local-arm64'
   const tmp = '/data/local/tmp/domport-scroll-' + process.pid + '.xml'
   const raw = (...args) => execFileSync('adb', ['-s', serial, ...args], { timeout: 60000, maxBuffer: 32 << 20 })
@@ -49,7 +51,7 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
   assert.match(serial ?? '', /^emulator-\d+$/)
   mkdirSync(dirname(out), { recursive: true })
   mkdirSync(out)
-  let installed = false
+  let installed = false, driving = false
   try {
     assert.equal(prop('ro.kernel.qemu'), '1')
     assert.equal(prop('sys.boot_completed'), '1')
@@ -70,8 +72,17 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
     } finally { closeSync(log) }
     const embedded = execFileSync('unzip', ['-p', apk, 'assets/fixture.js'])
     assert(readFileSync(source).equals(embedded))
-    assert(!shell('pm', 'list', 'packages', pkg).split(/\r?\n/).includes('package:' + pkg),
-      'Refusing to overwrite an existing probe')
+    for (const name of [pkg, driver]) {
+      assert(!shell('pm', 'list', 'packages', name).split(/\r?\n/).includes('package:' + name),
+        'Refusing to overwrite an existing probe')
+    }
+    const dir = mkdtempSync(join(tmpdir(), 'domport-swipe-'))
+    try {
+      const sender = join(dir, 'sender.apk')
+      execFileSync('bash', ['tests/scroll/driver/build.sh', sender], { timeout: 120000 })
+      assert.match(adb('install', '-t', sender), /Success/)
+      driving = true
+    } finally { rmSync(dir, { recursive: true, force: true }) }
     assert.match(adb('install', '-t', apk), /Success/)
     installed = true
     save('launch.log', shell('am', 'start', '-W', '-n', pkg + '/dev.domport.example.MainActivity'))
@@ -96,9 +107,18 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
     await phase('Script')
     capture('nested')
     const requestedMs = 105
-    swipe(396, 245, requestedMs)
+    // The shell swipe waits for app dispatch between samples, so UI load
+    // can turn its last move into a pause. Use a separate timed sender.
+    const from = y(396), to = y(245)
+    const report = shell('am', 'instrument', '-w', '-r', '-e', 'x', x(145),
+      '-e', 'from', from, '-e', 'to', to, '-e', 'duration', String(requestedMs), driver + '/.Swipe')
+    save('sender.log', report)
+    assert.match(report, /INSTRUMENTATION_CODE: -1/)
+    const sent = JSON.parse(report.match(/^INSTRUMENTATION_RESULT: samples=(\[.*\])$/m)?.[1])
+    json('injection.json', sent)
     const result = await phase('Finished')
-    const timing = { requestedMs, ...gestureTiming(result.motion, result.density) }
+    const injection = verifyInjection(sent, result.motion, { from: Number(from), to: Number(to), requestedMs })
+    const timing = { requestedMs, ...injection, ...gestureTiming(result.motion, result.density) }
     // Retain timing even when the subsequent inertia assertion fails.
     json('gesture.json', timing)
     capture('final')
@@ -120,9 +140,13 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
     json('result.json', { sha, status: 'FAIL', evidence: 'failure.log' })
     throw error
   } finally {
-    if (installed) {
-      shell('rm', '-f', tmp)
-      assert.match(adb('uninstall', pkg), /Success/)
+    try {
+      if (installed) {
+        shell('rm', '-f', tmp)
+        assert.match(adb('uninstall', pkg), /Success/)
+      }
+    } finally {
+      if (driving) assert.match(adb('uninstall', driver), /Success/)
     }
   }
 }
