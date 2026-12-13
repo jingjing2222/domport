@@ -856,3 +856,28 @@ fn syntax_error_rejects_dynamic_import_in_the_owning_realm() -> PortResult<()> {
     assert_eq!(p.events()?, ["DCL", "load", "SyntaxError"]);
     Ok(())
 }
+
+#[test]
+fn stopping_a_load_releases_pending_detached_scripts_without_dispatching_events() -> PortResult<()>
+{
+    let p = Page::parse(
+        r#"<body><script>(() => {
+        const script=document.createElement("script")
+        script.src="never.js"
+        script.onload=script.onerror=()=>mark("unexpected")
+        globalThis.held=new WeakRef(script)
+        document.body.appendChild(script)
+        script.remove()
+    })()</script>"#,
+    )?;
+    p.vm.collect_garbage()?;
+    assert!(p.vm.eval::<bool>("!!held.deref()")?);
+    p.scripts.abort_loading()?;
+    for _ in 0..3 {
+        p.vm.execute("void 0")?;
+        p.vm.collect_garbage()?;
+    }
+    assert!(p.vm.eval::<bool>("held.deref()===undefined")?);
+    assert_eq!(p.events()?, ["DCL"]);
+    Ok(())
+}
