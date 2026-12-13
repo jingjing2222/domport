@@ -42,7 +42,14 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
     save(step + '.xml', tree)
     assert(tree.includes('package="' + pkg + '"'))
     assert(!tree.includes('WebView'))
-    if (step === 'first') assert((tree.match(/class="android.widget.ScrollView"/g) ?? []).length >= 2)
+    if (step === 'first') {
+      // The nested viewport is visibility:hidden. Its visible descendants
+      // still receive touches. Only the outer viewport is a TalkBack stop.
+      const scrolls = (tree.match(/<node\b[^>]*>/g) ?? []).filter(row => row.includes('class="android.widget.ScrollView"'))
+      assert.equal(scrolls.length, 1)
+      assert(scrolls[0].includes('resource-id="' + pkg + ':id/domport_2"') && scrolls[0].includes('scrollable="true"'))
+      assert(!tree.includes('resource-id="' + pkg + ':id/domport_5"'))
+    }
   }
   assert(isAbsolute(out))
   assert.match(serial ?? '', /^emulator-\d+$/)
@@ -75,6 +82,7 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
     installed = true
     save('launch.log', shell('am', 'start', '-W', '-n', pkg + '/dev.domport.example.MainActivity'))
     const first = await phase('Ready')
+    assert.deepEqual(first.nativeViewports, [2, 5])
     capture('first')
     const x = css => String(Math.round(first.originX + css * first.density))
     const y = css => String(Math.round(first.originY + css * first.density))
@@ -90,6 +98,7 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
     capture('nested')
     swipe(396, 245, 105)
     const result = await phase('Finished')
+    assert.deepEqual(result.nativeViewports, [2, 5])
     capture('final')
     const colors = stickyPixels(join(out, 'first.png'), join(out, 'final.png'),
       first.originX + 120 * first.density, first.originY + 20 * first.density)
