@@ -101,8 +101,11 @@ await withBuild(async ctx => {
     for (const [path,bytes] of Object.entries(files)) await ctx.put(path,bytes)
     const host = {...ctx.host,origin}
     const requires = {format:1,features:[{id:'domport.haptics',major:1,minMinor:0,required:true,methods:[1]}]}
+    // Both the normal and opaque iframe use this exact response. An
+    // explicit script origin keeps CSP from preempting the lease check.
+    const framePolicy = policy.replace("script-src 'self'", 'script-src ' + origin)
     const headers=Object.fromEntries(Object.keys(files).filter(p=>p.endsWith('.html'))
-      .map(p=>[p,[['content-security-policy',policy],['x-content-type-options','nosniff']]]))
+      .map(p=>[p,[['content-security-policy',p==='frame.html'?framePolicy:policy],['x-content-type-options','nosniff']]]))
     release = await ctx.build({host,release:{...ctx.release,origin,requires},headers})
     const bundledPath = join(ctx.directory,'bundled.dpk')
     await writeFile(bundledPath,release.bytes,{flag:'wx'})
