@@ -5,7 +5,7 @@ const rust = (pkg,...target)=>({group:'rust',command:['cargo','test','--offline'
   ...target,'--','--test-threads=1']})
 const swift = (...filters)=>({group:'native',format:'swift',
   command:['swift','test','--package-path','platforms/ios','--jobs','2','--no-parallel','--filter',filters.join('|')]})
-// The Java unit tests exercise the production Kotlin decoder on the JVM.
+// The JVM tests exercise the Kotlin decoder and editor publication order.
 // They never call JNI. Rebuilding the shared library for each mutated Kotlin
 // line risks attributing a native toolchain failure to the wrong test.
 const kotlin = (...classes)=>({group:'native',format:'junit',classes,
@@ -32,6 +32,7 @@ export const suites = {
   recovery: rust("domport-runtime","--test","activation","initialize_first_with_splash"),
   swiftMount: swift("foregroundRequires","typographyRequires","rejectsMalformed","invalidOperationsRollBack","layoutFieldsRequire"),
   kotlinMount: kotlin("dev.domport.LayoutTest","dev.domport.MountTest"),
+  kotlinEditor: kotlin("dev.domport.EditorPublicationTest"),
   releaseStore: rust("domport-runtime","--test","version-store","rollback_approval_binds"),
   leases: rust("domport-runtime","--test","version-store","running_documents_outlive"),
   extensions: rust("domport-runtime","--test","extensions","pending_limit_bounds"),
@@ -477,6 +478,30 @@ export const cases = [
     test:"pending_limit_bounds",
     from:"self.settle(work.call.request, Outcome::Cancelled)",
     to:"self.settle(work.call.request, Outcome::PermissionDenied)" },
+  { id:"editor-immediate", suite:"kotlinEditor",
+    path:"platforms/android/accessibility/src/main/kotlin/dev/domport/EditorPublication.kt",
+    defect:"Save uses an obsolete accessibility sequence while the native field already echoes the edit.",
+    test:"activateWaitsForTheDocumentPublication",
+    from:"if (published == ticket)",
+    to:"if (published <= ticket)" },
+  { id:"editor-overtaken", suite:"kotlinEditor",
+    path:"platforms/android/accessibility/src/main/kotlin/dev/domport/EditorPublication.kt",
+    defect:"A delayed activation saves the next edit, made after the user pressed Save.",
+    test:"anOlderActivationCannotSaveTheNextEdit",
+    from:"if (ticket == submitted)",
+    to:"if (ticket <= submitted)" },
+  { id:"editor-target", suite:"kotlinEditor",
+    path:"platforms/android/accessibility/src/main/kotlin/dev/domport/AccessibilityNative.kt",
+    defect:"A button with a different accessible name inherits the previous button's pending action.",
+    test:"deferredActivationRequiresTheExactUnchanged",
+    from:"frame == other.frame && name == other.name && value == other.value",
+    to:"frame == other.frame && value == other.value" },
+  { id:"editor-disabled", suite:"kotlinEditor",
+    path:"platforms/android/accessibility/src/main/kotlin/dev/domport/AccessibilityNative.kt",
+    defect:"A button disabled before the edit completes still receives the delayed activation.",
+    test:"deferredActivationRequiresTheExactUnchanged",
+    from:"role == other.role && flags == other.flags &&",
+    to:"role == other.role &&" },
   { id:"quota-release", suite:"quota",
     path:"crates/domport-runtime/src/policy/budget.rs",
     defect:"Freeing a reservation only credits one unit and strands the balance for later documents.",
