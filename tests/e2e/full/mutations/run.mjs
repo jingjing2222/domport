@@ -114,7 +114,7 @@ try {
   run(temp,'git','clone','--quiet','--shared','--no-checkout','--no-tags',root,project)
   git(project,'remote','remove','origin')
   git(project,'checkout','--quiet','--detach',sha)
-  if (active.some(c=>suites[c.suite].group==='node'))
+  if (active.some(c=>suites[c.suite].group==='node' || c.suite==='recovery'))
     run(project,'pnpm','install','--offline','--ignore-scripts','--frozen-lockfile')
   for (const key of keys) {
     exercise(key)
