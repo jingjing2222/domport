@@ -1,0 +1,57 @@
+package dev.domport;
+
+import java.util.Locale;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+/** One ordered list for the document shaper and mounted TextView. Only an
+ * unquoted generic family may select the regional sans-serif fallback. */
+final class CssFamilies {
+    private CssFamilies() {}
+
+    static <T> T select(String list, Function<String, T> webFont, Function<String, T> named,
+            T ui, Supplier<T> sans, T serif, T mono) {
+        StringBuilder token = new StringBuilder();
+        char quote = 0;
+        boolean quoted = false;
+        for (int i = 0; i <= list.length(); i++) {
+            char c = i == list.length() ? ',' : list.charAt(i);
+            if (c == '\\' && i + 1 < list.length()) {
+                token.append(list.charAt(++i));
+            } else if (quote != 0) {
+                if (c == quote) quote = 0;
+                else token.append(c);
+            } else if (c == '\'' || c == '"') {
+                quoted = true;
+                quote = c;
+            } else if (c == ',') {
+                String name = token.toString().trim();
+                token.setLength(0);
+                boolean generic = !quoted;
+                quoted = false;
+                if (name.isEmpty()) continue;
+                String key = name.toLowerCase(Locale.ROOT);
+                if (generic) {
+                    switch (key) {
+                        case "sans-serif": return sans.get();
+                        case "system-ui": return ui;
+                        case "serif": return serif;
+                        case "monospace": return mono;
+                    }
+                }
+                T custom = webFont.apply(name);
+                if (custom != null) return custom;
+                switch (key) {
+                    case "arial": case "helvetica": return ui;
+                    case "times": case "times new roman": return serif;
+                    case "courier": case "courier new": return mono;
+                }
+                T face = named.apply(name);
+                if (face != null) return face;
+            } else {
+                token.append(c);
+            }
+        }
+        return ui;
+    }
+}

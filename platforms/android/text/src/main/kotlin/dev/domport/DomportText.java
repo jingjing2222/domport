@@ -29,6 +29,37 @@ public final class DomportText {
     static Typeface systemTypeface(String family) {
         return Paragraph.typeface(family, 0);
     }
+    private static Typeface genericSans() {
+        // Android WebView can resolve generic sans through a Korean primary
+        // family while system-ui and form controls continue to use the UI font.
+        if (Build.VERSION.SDK_INT >= 31 && Locale.getDefault().getLanguage().equals("ko")) {
+            return KoreanSans.FACE;
+        }
+        return Typeface.SANS_SERIF;
+    }
+
+    // Only use the installed face selected by the OS shaper. Do not depend
+    // on private font file names, paths, vendors or a WebView instance.
+    @android.annotation.TargetApi(31)
+    private static final class KoreanSans {
+        static final Typeface FACE = resolve();
+
+        private static Typeface resolve() {
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            paint.setTypeface(Typeface.SANS_SERIF);
+            paint.setTextSize(40);
+            paint.setTextLocale(Locale.KOREAN);
+            PositionedGlyphs sample = TextRunShaper.shapeTextRun("한", 0, 1, 0, 1, 0, 0, false, paint);
+            if (sample.glyphCount() != 1 || sample.getGlyphId(0) == 0) return Typeface.SANS_SERIF;
+            Font selected = sample.getFont(0);
+            Locale locale = selected.getLocaleList().get(0);
+            if (locale == null || !locale.getLanguage().equals("ko")) return Typeface.SANS_SERIF;
+            android.graphics.fonts.FontFamily family =
+                    new android.graphics.fonts.FontFamily.Builder(selected).build();
+            return new Typeface.CustomFallbackBuilder(family).build();
+        }
+    }
+
     static Typeface styled(Typeface face, int weight, boolean italic) {
         if (Build.VERSION.SDK_INT >= 28) return Typeface.create(face, weight, italic);
         return Typeface.create(face, (weight >= 600 ? Typeface.BOLD : 0) | (italic ? Typeface.ITALIC : 0));
@@ -144,21 +175,10 @@ public final class DomportText {
         }
 
         private static Typeface typeface(String family, int scope) {
-            for (String raw : family.split(",")) {
-                String name = raw.trim().replace("\"", "").replace("'", "");
-                Typeface installed = DomportWebFonts.face(scope, name);
-                if (installed != null) return installed;
-                switch (name.toLowerCase(Locale.ROOT)) {
-                    case "system-ui":
-                    case "sans-serif": return Typeface.SANS_SERIF;
-                    case "monospace": return Typeface.MONOSPACE;
-                    case "serif": return Typeface.SERIF;
-                    default:
-                        Typeface face = Typeface.create(name, Typeface.NORMAL);
-                        if (!face.equals(Typeface.DEFAULT)) return face;
-                }
-            }
-            return Typeface.DEFAULT;
+            return CssFamilies.select(family, name -> DomportWebFonts.face(scope, name), name -> {
+                Typeface face = Typeface.create(name, Typeface.NORMAL);
+                return face.equals(Typeface.DEFAULT) ? null : face;
+            }, Typeface.SANS_SERIF, DomportText::genericSans, Typeface.SERIF, Typeface.MONOSPACE);
         }
 
         int cluster(int index) {
