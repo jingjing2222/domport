@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { verifyLifecycle } from './verify.mjs'
+
+// Deliberately independent of the phase list and time checks in the verifier.
+// A queued back/forward operation produces a second presentation on Android.
+function fixture(platform) {
+  const android = platform === 'android'
+  const frames = [
+    ['Before EOF', 1, 2, 1],
+    ['Interactive', 1, 3, 1],
+    ['Ready', 1, 4, 2],
+    ['Styled first', 2, 1, 1],
+    ['Restored', 3, 5, 2],
+    ...(android ? [['Returned', 5, 6, 2]] : [])
+  ].map(([phase, generation, revision, images], i) => ({
+    phase, generation, revision, images, created: [8, 10, 10, 2, 10, 10][i],
+    presentationRevision: [2, 2, 2, 1, 5, 6][i], presentationNs: String(1000 * generation),
+    width: i === 3 ? 123 : 208, height: i === 3 ? 63 : 64,
+    viewports: i === 3 ? 0 : 2, sameViewports: i >= 2 && i !== 3,
+    completeRequest: i < 2 ? 0 : generation, queuedGeneration: i === 5 ? generation : 0,
+    ...(android ? { advance: i < 2 ? 27 : 75, emAdvance: i < 2 ? 28 : 76, density: 2.625 }
+      : { font: i < 2 ? 'TimesNewRomanPSMT' : 'DomportTestSquare' })
+  }))
+  const log = [
+    'request /article', 'request /early.png', 'end /early.png', 'request /square.woff2',
+    'request /hero.png', 'request /delayed.js', 'request /continue', 'open tail',
+    'end /article', 'request /finish', 'open async', 'end /square.woff2', 'end /hero.png',
+    'end /delayed.js', 'request /blocked', 'end /blocked', 'request /parsed.png',
+    'request /held.css', 'styles blocked', 'end /held.css',
+    ...(android ? ['request /bounce', 'end /bounce'] : [])
+  ].map((name, i) => ({ name, ms: i * 5 + (i >= 19 ? 1800 : 0) }))
+  return { frames, log }
+}
+
+function reject(change, platform = 'android') {
+  const { frames, log } = fixture(platform)
+  change(frames, log)
+  assert.throws(() => verifyLifecycle(platform, frames, log), { code: 'ERR_ASSERTION' })
+}
+
+test('accepts only the complete platform-specific lifecycle', () => {
+  for (const platform of ['android', 'ios']) {
+    const { frames, log } = fixture(platform)
+    assert.deepEqual(verifyLifecycle(platform, frames, log), {
+      frames, streamHeldMs: 40, stylesheetHeldMs: 1805, trace: 'http.json'
+    })
+    reject(rows => { rows[3].phase = 'Restored' }, platform)
+  }
+  reject(rows => { rows.pop() })
+  reject(rows => { rows.push(fixture('android').frames.at(-1)) }, 'ios')
+})
+
+test('requires the queued return to preserve the original views and complete a new request', () => {
+  for (const [key, value] of Object.entries({
+    queuedGeneration: 3, generation: 4, revision: 5, completeRequest: 3,
+    created: 11, images: 1, viewports: 1, sameViewports: false, width: 165,
+    advance: 70, emAdvance: 75
+  })) reject(rows => { rows[5][key] = value })
+})
+
+test('validates presentation identity and the restored resource set on both platforms', () => {
+  for (const platform of ['android', 'ios']) {
+    for (const [key, value] of Object.entries({
+      created: 13, viewports: 1, sameViewports: false, completeRequest: 0, revision: 4,
+      presentationRevision: 6, presentationNs: '2000', images: 1, width: 207
+    })) reject(rows => { rows[4][key] = value }, platform)
+    reject(rows => { rows[2].presentationNs = '1001' }, platform)
+    reject(rows => { rows[2].presentationRevision = 3 }, platform)
+    reject(rows => { rows[3].height = 61 }, platform)
+    reject(rows => { rows[2].viewports = 3 }, platform)
+  }
+  reject(rows => { rows[4].font = 'TimesNewRomanPSMT' }, 'ios')
+  reject(rows => { rows[4].advance = 76 })
+})
+
+test('rejects a missing or premature return request and mistimed load blockers', () => {
+  reject((_, log) => { log.pop() })
+  reject((_, log) => { log.at(-2).ms = log.at(-3).ms })
+  reject((_, log) => { log.at(-1).ms = 0 })
+  reject((_, log) => { log.push({ ...log.at(-2) }) })
+  reject((_, log) => { log[19].ms = log[18].ms + 1699 })
+  reject((_, log) => { log[5].ms = log[7].ms })
+  reject((_, log) => { log[13].ms = log[10].ms })
+  reject((_, log) => { log.push({ name: 'error timeout', ms: 2200 }) })
+  reject((_, log) => { log.push({ name: 'request /bounce', ms: 2200 }) }, 'ios')
+})
