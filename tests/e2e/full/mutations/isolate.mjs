@@ -9,6 +9,22 @@ export function assertSource(source,{id,from,to}) {
   const offset=source.indexOf(from)
   assert(offset>=0,'Missing source for '+id)
   assert.equal(source.lastIndexOf(from),offset,'Non-unique source for '+id)
+  // Git checks whole changed lines, including the parts on either side
+  // of the replacement. Leave existing whitespace on unrelated lines alone.
+  const start=offset===0?0:source.lastIndexOf('\n',offset-1)+1
+  const rest=offset+from.length
+  const end=source.indexOf('\n',rest)
+  const lines=source.slice(start,offset)+to+source.slice(rest,end===-1?source.length:end)
+  assert(!/[ \t]+\r?$/m.test(lines),'Trailing whitespace in mutation '+id)
+}
+
+// A patch rejected before the private commit can leave an unstaged
+// edit even though HEAD is unchanged. Restore just the affected file.
+export function restoreSource(git,base,path) {
+  if (git('rev-parse','HEAD')===base) {
+    git('restore','--source='+base,'--staged','--worktree','--',path)
+  }
+  git('checkout','--quiet','--detach',base)
 }
 
 // Use the runner's own selection mechanism. Keep the test file, build

@@ -2,10 +2,54 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { parseNode, parseRust, parseSwift, parseUIKit, parseJUnit, select, verdict } from './verdict.mjs'
 
-import { readFileSync } from 'node:fs'
-import { assertSource,only,batches,checkOnly } from './isolate.mjs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { assertSource,restoreSource,only,batches,checkOnly } from './isolate.mjs'
 import { suites } from './catalog.mjs'
 import { suites as uiSuites } from './uikit.mjs'
+
+test('an abandoned local fault restores only its own file before and after a private commit',t=>{
+  const path='source.txt',shaText='valid\n'
+  const temp=mkdtempSync(join(tmpdir(),'domport-recover-'))
+  t.after(()=>rmSync(temp,{recursive:true,force:true}))
+  const git=(...args)=>execFileSync('git',args,{cwd:temp,encoding:'utf8',timeout:15000}).trim()
+  const put=(file,text)=>writeFileSync(join(temp,file),text)
+  const read=file=>readFileSync(join(temp,file),'utf8')
+  const commit=message=>git('-c','user.name=Domport runner','-c','user.email=runner@localhost',
+    'commit-tree',git('write-tree'),...(!message?[]:['-p',git('rev-parse','HEAD')]),'-m',message||'base')
+  git('init','--quiet')
+  put(path,shaText)
+  put('other.txt','unrelated\n')
+  git('add','--',path,'other.txt')
+  const base=commit('')
+  git('checkout','--quiet','--detach',base)
+  put('other.txt','must remain\n')
+  for(const stage of ['unstaged','staged','committed']){
+    put(path,'mutated\n')
+    if(stage!=='unstaged') git('add','--',path)
+    if(stage==='committed') git('checkout','--quiet','--detach',commit('fault'))
+    restoreSource(git,base,path)
+    assert.equal(git('rev-parse','HEAD'),base)
+    assert.equal(read(path),shaText)
+    assert.equal(git('diff','--cached','--name-only'),'')
+    assert.equal(read('other.txt'),'must remain\n')
+  }
+})
+
+test('preflight rejects trailing blanks introduced at either mutation boundary',()=>{
+  const edit={id:'remove-guard',from:'check() &&',to:''}
+  // The replacement itself contains no whitespace. The preceding space
+  // becomes trailing only when the source and mutation are joined.
+  assert.throws(()=>assertSource('valid && check() &&\n  ready()',edit),/Trailing whitespace.*remove-guard/)
+  assert.throws(()=>assertSource('valid && check() &&\r\n  ready()',edit),/Trailing whitespace/)
+  assert.throws(()=>assertSource('if (check() && value)',{...edit,to:'true && \n  '}),/Trailing whitespace/)
+  assert.throws(()=>assertSource('ready()\tcheck() &&',edit),/Trailing whitespace/)
+  assertSource('valid && check() &&\n  ready()',{...edit,from:' check() &&'})
+  assertSource('valid && check() && ready()',edit)
+  assertSource('untouched \ncheck() && ready()',edit)
+})
 
 test('every declared fault has one unambiguous source location in this checkout', async()=>{
   const row={id:'contact-primary',from:'(target, active.primary)',to:'(target, true)'}

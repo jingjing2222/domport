@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { parseRust,parseNode,parseSwift,parseUIKit,parseJUnit,verdict,select } from './verdict.mjs'
 
-import { assertSource,batches,checkOnly } from './isolate.mjs'
+import { assertSource,restoreSource,batches,checkOnly } from './isolate.mjs'
 import { verifyRollover } from './ime-evidence.mjs'
 
 const root = realpathSync(fileURLToPath(new URL('../../../../',import.meta.url)))
@@ -171,7 +171,7 @@ function exercise(key,{suite,label,name,mutants}) {
         test:test.test,defect:test.defect})
       console.log(id,mutant.exit,mutant.rows.filter(r=>!r.ok).map(r=>r.name).join(','))
     } finally {
-      git(project,'checkout','--quiet','--detach',sha)
+      restoreSource((...args)=>git(project,...args),sha,path)
       assert.equal(hash(readFileSync(file)),hash(original))
     }
   }
