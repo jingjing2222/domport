@@ -90,10 +90,15 @@ function exercise(key) {
     let mutant
     try {
       writeFileSync(file,source)
-      const patch=git(project,'diff','--no-ext-diff','--',path)+'\n'
+      // A trailing blank context line is " \n" in a unified diff. Trimming
+      // command output corrupts that hunk even when the mutant compiled.
+      const patch=execFileSync('git',['diff','--no-ext-diff','--no-textconv','--no-color','--',path],
+        {cwd:project,encoding:'utf8',timeout:180000,maxBuffer:16<<20})
       assert.equal(git(project,'diff','--name-only'),path)
       save(id+'.patch',patch)
-      git(project,'add','--',path)
+      execFileSync('git',['apply','--cached','--whitespace=error','-'],
+        {cwd:project,input:patch,timeout:180000})
+      git(project,'diff','--exit-code','--',path)
       // A private commit gives native and build tooling a truthful source ID.
       const tree=git(project,'write-tree')
       const commit=git(project,'-c','user.name=Domport mutation runner','-c','user.email=mutation@localhost',
