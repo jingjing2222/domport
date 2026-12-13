@@ -115,11 +115,12 @@ test('script review rejects shuffled events, changed assets and inverted HTTP ba
   const events=['loading','config','classic:123px:false:classic.js','classic-microtask','error:missing',
     'recovered','write-start','written','write-end','dynamic-inline:sync','after-dynamic-inline',
     'insert:first.js:false','insert:last.js:false','insert:natural.js:true','interactive','natural',
-    'A:interactive','A-microtask','module:true','B','resumed','DCL','dynamic-A','dynamic-B','complete','load']
+    'A:interactive','A-microtask','inline-module','module:true','external-load','B','resumed','DCL',
+    'dynamic-A','dynamic-B','detached:present:false:true','complete','load']
   const finished=['index.html','between.mjs','classic.js','held.css','missing.js','b.js',
     'last.js','a.js','first.js','natural.js']
   const references=['chromium','webkit'].map((engine,i)=>({engine,version:['160.0.8195.19','27.2'][i],
-    sha256:'7189dd28ea93888880c037e2542467b2dfaaa67bf1eedc6f26f19157b2d6431a',
+    sha256:'2ed2716ed6579a34cfd9774f6175cda7d96c6207b0204cd352a8846ed5f6a301',
     events:[...events],finished:[...finished]}))
   const valid={domport:[...events],references}
   references[1].events.splice(16,0,...references[1].events.splice(15,1))
@@ -129,6 +130,10 @@ test('script review rejects shuffled events, changed assets and inverted HTTP ba
     record=>record.references[0].sha256='0'.repeat(64),
     record=>record.references[1].finished.reverse(),
     record=>record.references[1].finished.push('held.css'),
+    ...['inline-module','external-load','detached:present:false:true'].map(name=>record=>{
+      record.domport=record.domport.filter(e=>e!==name)
+      for(const browser of record.references) browser.events=browser.events.filter(e=>e!==name)
+    }),
     record=>record.domport.reverse()
   ]) {
     const changed=structuredClone(valid)
