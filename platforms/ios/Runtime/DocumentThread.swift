@@ -12,6 +12,8 @@ enum DocumentCommand: Sendable {
     case reply(RuntimeCall, ExtensionResponse)
     case access(UInt64, RuntimeMethod, RuntimeAccess, UInt64)
     case tap(NativeTap)
+    case pointer(NativePointer)
+    case scroll(NativePosition)
     case ack(generation: UInt64, revision: UInt64, applied: Bool)
     case frame
 #if canImport(DomportFrameworkCore)
@@ -28,6 +30,8 @@ enum DocumentOutput: Sendable {
     case trust(DocumentTrust?)
     case request(RuntimeCall)
     case event(RuntimeEvent)
+    case input(InputPlan)
+    case processed(generation: UInt64, ScrollObservation)
 #if canImport(DomportRemoteCore)
     case navigation(DomportNavigation)
 #endif
@@ -46,6 +50,15 @@ final class DocumentInbox: @unchecked Sendable {
         defer { lock.unlock() }
         guard !stopped else { return }
         if case .resize = command, case .resize = commands.last { commands.removeLast() }
+        if case .scroll(let next) = command, !next.finished,
+           case .scroll(let prior) = commands.last, !prior.finished,
+           prior.position.viewId == next.position.viewId,
+           prior.position.generation == next.position.generation,
+           prior.position.revision == next.position.revision { commands.removeLast() }
+        if case .pointer(let next) = command, next.phase == DP_POINTER_MOVE,
+           case .pointer(let prior) = commands.last, prior.phase == DP_POINTER_MOVE,
+           prior.pointer == next.pointer, prior.hit.generation == next.hit.generation,
+           prior.hit.revision == next.hit.revision { commands.removeLast() }
         commands.append(command)
         lock.signal()
     }
@@ -93,6 +106,13 @@ final class DocumentInbox: @unchecked Sendable {
         // Leave headroom for UIKit adapters, DOM and CSS below QuickJS.
         thread.stackSize = 4 * 1024 * 1024
         thread.start()
+    }
+}
+
+private extension NativeTap {
+    var native: DpClick {
+        DpClick(surface_id: surfaceId, generation: generation, revision: revision,
+                view_id: viewId, x: x, y: y, monotonic_ns: monotonicNs)
     }
 }
 
@@ -218,6 +238,25 @@ private struct Session {
             guard status != DP_STALE, check(status, "extensionAccess") else { return }
             accessRevisions[method] = revision
             observeRead()
+        case .pointer(let pointer):
+            let sample = DpPointerSample(hit: pointer.hit.native, pointer: pointer.pointer,
+                                        phase: pointer.phase, device: pointer.device, buttons: pointer.buttons,
+                                        pressure: pointer.pressure, width: pointer.width, height: pointer.height)
+            let status = dp_pointer(handle, sample)
+            guard status != DP_STALE, check(status, "pointer") else { return }
+            observeRead()
+        case .scroll(let value):
+            let tap = value.position
+            let start = DispatchTime.now().uptimeNanoseconds
+            let sample = DpScrollSample(position: tap.native, sequence: value.sequence, finished: value.finished ? 1 : 0)
+            let status = dp_scroll(handle, sample)
+            let duration = DispatchTime.now().uptimeNanoseconds - start
+            guard status != DP_STALE, check(status, "scroll") else { return }
+            deliver(.processed(generation: generation,
+                               ScrollObservation(phase: value.finished ? "processedEnd" : "processed",
+                               viewId: tap.viewId, sequence: value.sequence, monotonicNs: start,
+                               durationNs: duration, x: tap.x, y: tap.y)))
+            observeRead()
         case .tap(let tap):
             let status = dp_click(handle, DpClick(
                 surface_id: tap.surfaceId, generation: tap.generation, revision: tap.revision,
@@ -280,6 +319,7 @@ private struct Session {
         lastRead = 0
         awaitingAck = false
         requestedFrame = false
+        guard check(dp_enable_native_scroll(handle, next), "nativeScroll") else { return }
         deliver(.trust(trust))
         emit(.committed(generation: next))
         observeRead()
@@ -310,11 +350,25 @@ private struct Session {
                         sequence: observation.sequence, width: observation.width))
     }
 
+    func inputPlan() {
+        var buffer = DpBuffer()
+        let status = dp_input_plan(handle, generation, &buffer)
+        guard status != DP_EMPTY, check(status, "inputPlan") else { return }
+        let bytes = buffer.data.map { Data(bytes: $0, count: buffer.len) }
+        guard check(dp_release_buffer(buffer.token), "inputRelease") else { return }
+        guard let bytes, let plan = try? InputPlan.decode(bytes) else {
+            emit(.failed(generation: generation, operation: "inputDecode", status: DP_INVALID))
+            return
+        }
+        deliver(.input(plan))
+    }
+
     mutating func flush() {
         guard generation > 0, !awaitingAck else { return }
         var batch = DpBuffer()
         let status = dp_flush(handle, &batch)
         if status == DP_EMPTY {
+            inputPlan()
             if requestedFrame { emit(.idle(generation: generation)) }
             requestedFrame = false
             return

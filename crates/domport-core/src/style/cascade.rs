@@ -382,12 +382,7 @@ pub(super) fn compute<'a>(
                 _ => value,
             }
         } else if name == "opacity" {
-            let opacity = if let Some(p) = value.strip_suffix('%') {
-                p.parse::<f32>().unwrap_or(100.) / 100.
-            } else {
-                value.parse().unwrap_or(1.)
-            };
-            value = opacity.clamp(0., 1.).to_string();
+            value = super::length::opacity(&value).unwrap_or(1.).to_string();
         } else if name.starts_with("border-") && name.ends_with("-width") {
             value = match value.as_str() {
                 "thin" => "1px".into(),
@@ -405,6 +400,10 @@ pub(super) fn compute<'a>(
                 | "box-sizing"
                 | "overflow-x"
                 | "overflow-y"
+                | "overscroll-behavior-x"
+                | "overscroll-behavior-y"
+                | "touch-action"
+                | "pointer-events"
                 | "visibility"
                 | "flex-direction"
                 | "flex-wrap"

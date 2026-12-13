@@ -7,35 +7,59 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.os.Looper
 import android.util.AttributeSet
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.ScrollView
 import android.widget.TextView
 import java.net.URI
 import java.nio.ByteBuffer
 
-private class FrameParams(var css: CssFrame = CssFrame(0f, 0f, 0f, 0f)) : ViewGroup.LayoutParams(0, 0) {
+private class FrameParams(var css: CssFrame = CssFrame(0f, 0f, 0f, 0f)) : FrameLayout.LayoutParams(0, 0, Gravity.LEFT or Gravity.TOP) {
     var clipping = 0
     var absoluteX = 0f
     var absoluteY = 0f
-    var leftPx = 0
-    var topPx = 0
-    fun align(parent: FrameParams?, scale: Float) {
+    fun measure(child: View, parent: FrameParams?, scale: Float) {
+        val previousX = absoluteX
+        val previousY = absoluteY
         val x = parent?.absoluteX ?: 0f
         val y = parent?.absoluteY ?: 0f
         absoluteX = x + css.x
         absoluteY = y + css.y
         val left = pixel(absoluteX, scale)
         val top = pixel(absoluteY, scale)
-        leftPx = left - pixel(x, scale)
-        topPx = top - pixel(y, scale)
+        leftMargin = left - pixel(x, scale)
+        topMargin = top - pixel(y, scale)
         width = pixel(absoluteX + css.width, scale) - left
         height = pixel(absoluteY + css.height, scale) - top
+        // A fractional origin change can move a descendant by a whole pixel
+        // even when the parent's rounded size and position are unchanged.
+        if (previousX != absoluteX || previousY != absoluteY) child.forceLayout()
+        child.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+    }
+}
+
+/** An explicit SCROLL has one mounted child. The platform's unspecified
+ * height would discard the CSS extent of that child. Keep FrameLayout's
+ * native placement and scroll handling, and measure both mounted edges. */
+private class MountedScrollView(context: Context) : ScrollView(context) {
+    init { clipToPadding = false }
+
+    override fun measureChildWithMargins(child: View, widthSpec: Int, widthUsed: Int,
+                                         heightSpec: Int, heightUsed: Int) {
+        val frame = child.layoutParams as FrameParams
+        frame.measure(child, layoutParams as FrameParams, resources.displayMetrics.density)
+        // ScrollView counts padding, but ignores child margins when clamping
+        // its range. Reserve the signed inset at the far edge so FrameLayout
+        // still places the child at its CSS margin, including negative origins.
+        if (paddingBottom != frame.topMargin) setPadding(0, 0, 0, frame.topMargin)
     }
 }
 
@@ -64,7 +88,34 @@ open class NativeBox @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
 ) : ViewGroup(context, attrs) {
+    internal var allowsTouches = true
+    internal fun placeViewport(viewport: ScrollView, frame: CssFrame) {
+        val bounds = FrameParams(frame)
+        if (viewport.parent == null) addView(viewport, bounds) else viewport.layoutParams = bounds
+    }
+    // Canvas clipping alone cannot prevent ViewGroup from dispatching to
+    // an oversized child under the border. Keep this contact on the box
+    // itself, without intercepting an in-bounds gesture when it later moves.
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            if (cssClipAxes and 1 != 0 && (event.x < clientEdges.left || event.x >= clientEdges.right)) return true
+            if (cssClipAxes and 2 != 0 && (event.y < clientEdges.top || event.y >= clientEdges.bottom)) return true
+        }
+        return super.onInterceptTouchEvent(event)
+    }
+    // An enabled descendant still participates when its parent is skipped.
+    override fun onTouchEvent(event: MotionEvent): Boolean = allowsTouches && super.onTouchEvent(event)
     init { clipChildren = false; clipToPadding = false }
+    internal var cssClient: CssFrame? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                requestLayout()
+                invalidate()
+            }
+        }
+    // Only descendants are clipped. The owner still paints its full box.
+    internal val clientEdges = Rect()
     internal var cssClipAxes: Int = 0
         set(value) {
             if (field != value) {
@@ -82,8 +133,10 @@ open class NativeBox @JvmOverloads constructor(
             val x = cssClipAxes and 1 != 0
             val y = cssClipAxes and 2 != 0
             canvas.clipRect(
-                if (x) scrollX else -CLIP_LIMIT, if (y) scrollY else -CLIP_LIMIT,
-                if (x) scrollX + width else CLIP_LIMIT, if (y) scrollY + height else CLIP_LIMIT
+                if (x) scrollX + clientEdges.left else -CLIP_LIMIT,
+                if (y) scrollY + clientEdges.top else -CLIP_LIMIT,
+                if (x) scrollX + clientEdges.right else CLIP_LIMIT,
+                if (y) scrollY + clientEdges.bottom else CLIP_LIMIT
             )
             super.dispatchDraw(canvas)
         } finally {
@@ -94,22 +147,35 @@ open class NativeBox @JvmOverloads constructor(
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         setMeasuredDimension(resolveSize(suggestedMinimumWidth, widthSpec), resolveSize(suggestedMinimumHeight, heightSpec))
         val scale = resources.displayMetrics.density
+        val owner = layoutParams as? FrameParams ?: (parent as? NativeViewport)?.owner?.layoutParams as? FrameParams
+        val client = cssClient
+        if (client == null) {
+            clientEdges.set(0, 0, measuredWidth, measuredHeight)
+        } else {
+            val x = owner?.absoluteX ?: 0f
+            val y = owner?.absoluteY ?: 0f
+            val start = x + client.x
+            val top = y + client.y
+            clientEdges.set(pixel(start, scale) - pixel(x, scale), pixel(top, scale) - pixel(y, scale),
+                pixel(start + client.width, scale) - pixel(x, scale),
+                pixel(top + client.height, scale) - pixel(y, scale))
+        }
         for (i in 0 until childCount) {
             val child = getChildAt(i)
             val params = child.layoutParams as FrameParams
-            val x = params.absoluteX
-            val y = params.absoluteY
-            params.align(layoutParams as? FrameParams, scale)
-            if (x != params.absoluteX || y != params.absoluteY) child.forceLayout()
-            child.measure(MeasureSpec.makeMeasureSpec(params.width, MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(params.height, MeasureSpec.EXACTLY))
+            params.measure(child, owner, scale)
         }
     }
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         for (i in 0 until childCount) {
             val child = getChildAt(i)
             val p = child.layoutParams as FrameParams
-            child.layout(p.leftPx, p.topPx, p.leftPx + p.width, p.topPx + p.height)
+            // A viewport changes the clip origin, not the CSS coordinates
+            // used to measure the descendants on its content plane.
+            val viewport = parent as? NativeViewport
+            val x = p.leftMargin - (viewport?.left ?: 0)
+            val y = p.topMargin - (viewport?.top ?: 0)
+            child.layout(x, y, x + p.width, y + p.height)
             if (p.clipping != 0 && child !is NativeBox) applyCssClip(child, p.clipping)
         }
     }
@@ -129,6 +195,12 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     var viewProvider: NativeViewProvider? = null
     var onTap: ((NativeTap) -> Unit)? = null
     var onApplied: ((HostEvent) -> Unit)? = null
+    var onScrollObservation: ((ScrollObservation) -> Unit)? = null
+    private var scroll: ScrollCoordinator? = null
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean =
+        scroll?.dispatch(event) { super.dispatchTouchEvent(it) } ?: super.dispatchTouchEvent(event)
+    internal fun installInput(plan: InputPlan) = scroll?.apply(plan)
     override var onFirstMount: ((HostEvent) -> Unit)? = null
     override var onFirstContentPresented: ((HostEvent) -> Unit)? = null
     override var onError: ((HostFailure) -> Unit)? = null
@@ -145,6 +217,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         mainThread()
         check(!disposed && runtime == null)
         runtime = port
+        if (port is NativeRuntime) scroll = ScrollCoordinator(this, port, views)
         extensions = providers
         port.attach(this, providers)
         viewport?.let(port::resize)
@@ -163,6 +236,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         presented = false
     }
     private fun clearViews() {
+        scroll?.clear()
         tree?.let { extensions?.close(it.generation) }
         views.values.forEach { view ->
             // The surface survives document replacement. Android may already
@@ -185,7 +259,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             ViewKind.IMAGE -> ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_XY }
             ViewKind.EDITOR -> EditText(context)
             ViewKind.BUTTON -> Button(context)
-            ViewKind.SCROLL -> ScrollView(context)
+            ViewKind.SCROLL -> MountedScrollView(context)
         }
         require(view.parent == null && view !== this)
         if (op.kind == ViewKind.BOX || op.kind == ViewKind.SCROLL) require(view is ViewGroup)
@@ -247,9 +321,6 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             val density = resources.displayMetrics.density
             p.width = pixel(frame.x + frame.width, density) - pixel(frame.x, density)
             p.height = pixel(frame.y + frame.height, density) - pixel(frame.y, density)
-            if (view.parent is ScrollView) {
-                view.layoutParams = view.layoutParams.apply { width = p.width; height = p.height }
-            }
             view.requestLayout()
         }
         props.rgba?.let { view.setBackgroundColor(Integer.rotateRight(it, 8)) }
@@ -275,6 +346,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             if (viewProvider != null) require(view !in views.values && view !in fresh.values)
             fresh[op.id] = view
         }
+        scroll?.beforeMount()
         for (op in batch.ops) {
             val id = op.id
             when (op) {
@@ -288,9 +360,9 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
                 is Op.Insert -> {
                     val view = views.getValue(id)
                     if (op.move) (view.parent as ViewGroup).removeView(view)
-                    val parent = views.getValue(op.parent) as ViewGroup
+                    val parent = scroll?.container(op.parent) ?: views.getValue(op.parent) as ViewGroup
                     val p = params.getValue(id)
-                    parent.addView(view, op.index, if (parent is ScrollView) android.widget.FrameLayout.LayoutParams(p.width, p.height) else p)
+                    parent.addView(view, op.index, p)
                 }
                 is Op.Remove -> {
                     val view = views.getValue(id)
@@ -307,6 +379,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             }
         }
         transaction.commit()
+        scroll?.afterMount()
         val event = HostEvent(surfaceId, generation, revision, System.nanoTime())
         if (batch.base == 0L) onFirstMount?.invoke(event)
         onApplied?.invoke(event)
@@ -361,6 +434,8 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         extensions = null
         viewProvider = null
         onTap = null
+        onScrollObservation = null
+        scroll = null
         onApplied = null
         onFirstMount = null
         onFirstContentPresented = null

@@ -11,15 +11,25 @@ function probe(...argv) {
   } catch { return '' }
 }
 
+// On a cold hosted machine the first simctl invocation starts CoreSimulator.
+// Only retry discovery. A successful query must still return one available
+// runtime with both the pinned OS and build on the same record.
+export function hasPinnedSimulator(read = () => probe('xcrun', 'simctl', 'list', 'runtimes', '--json')) {
+  const pin = runners.ios.simulator
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { runtimes } = JSON.parse(read() || '{}')
+    if (runtimes?.some(r => r.isAvailable === true &&
+      r.version === pin.os && r.buildversion === pin.build)) return true
+  }
+  return false
+}
+
 export function inspect(platform) {
   if (platform === 'ios') {
     const sdk = probe('xcrun', '--sdk', 'iphoneos', '--show-sdk-version')
     const xcode = probe('xcodebuild', '-version').split('\n')[0]
     if (!sdk || !xcode) throw new Blocked('Xcode or iOS SDK unavailable')
-    const runtimes = JSON.parse(probe('xcrun', 'simctl', 'list', 'runtimes', '--json') || '{}')
-    const pin = runners.ios.simulator
-    const configured = runtimes.runtimes?.some(r => r.isAvailable &&
-      r.version === pin.os && r.buildversion === pin.build) ?? false
+    const configured = hasPinnedSimulator()
     const devices = JSON.parse(probe('xcrun', 'xcdevice', 'list', '--timeout', '2') || '[]')
     const physical = devices.some(d => !d.simulator && d.available &&
       d.platform === 'com.apple.platform.iphoneos' && d.modelName === runners.ios.physical.model &&
