@@ -1,0 +1,39 @@
+import Foundation
+import Testing
+@testable import Domport
+
+struct InputPlanTests {
+    private func record(_ x: Float, _ y: Float) -> Data {
+        var bytes = Data("DPS2".utf8)
+        func write<T: FixedWidthInteger>(_ value: T) {
+            withUnsafeBytes(of: value.littleEndian) { bytes.append(contentsOf: $0) }
+        }
+        write(UInt32(1))
+        for value: UInt64 in [1, 2, 3, 4, 9, 0] { write(value) }
+        write(UInt32(63))
+        write(UInt32(31))
+        for value: Float in [3, 4, 80, 62, 120, 100, -2, -3, 4, 5, -10, -9, 15, 18, x, y] {
+            write(value.bitPattern)
+        }
+        return bytes
+    }
+
+    @Test func asymmetricInsetsDoNotChangeTheLogicalRange() throws {
+        let plan = try InputPlan.decode(record(10, 6))
+        let row = try #require(plan.rows[9])
+        #expect(row.origin == CGPoint(x: 10, y: 6))
+        #expect(row.client == CGPoint(x: 80, y: 62))
+        #expect(row.offset == CGPoint(x: 3, y: 4))
+        #expect(row.maxX == 40)
+        #expect(row.maxY == 38)
+    }
+
+    @Test func badInsetsAndPartialPlansAreRejected() {
+        var legacy = record(10, 6)
+        legacy[3] = 0x31
+        for bytes in [record(-1, 6), record(10, -1), record(.nan, 6),
+                      Data(record(10, 6).prefix(120)), legacy] {
+            #expect(throws: MountError.self) { try InputPlan.decode(bytes) }
+        }
+    }
+}
