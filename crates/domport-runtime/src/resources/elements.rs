@@ -466,13 +466,12 @@ impl Resources {
     pub(crate) fn navigate_frame(
         &mut self,
         node: NodeId,
-        current: DocumentId,
+        client: &crate::network::Client,
         nav: &crate::navigation::Navigation,
     ) -> PortResult<Ticket> {
         self.check()?;
-        if self.children.get(&node).map(|p| p.id()) != Some(current) {
-            return Err(PortError::Stale);
-        }
+        let policy = self.children.get(&node).ok_or(PortError::Stale)?;
+        let initiator = client.frame_initiator(policy, nav.form)?;
         let element = self.elements.get_mut(&node).ok_or(PortError::Stale)?;
         if !matches!(element.plan.kind, Kind::Frame) {
             return Err(PortError::Stale);
@@ -506,7 +505,7 @@ impl Resources {
         // A reload, a POST and two distinct browsing contexts must not
         // consume the same completed network job.
         opts.cache = "no-store".into();
-        let ticket = self.fetches.navigate_frame(res, opts)?;
+        let ticket = self.fetches.navigate_frame(res, opts, initiator)?;
         self.fetches.associate(ticket, node);
         if let State::Frame { ticket: old, .. } = element.state {
             self.fetches.release(old, Some(Phase::Cancelled));
