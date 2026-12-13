@@ -209,33 +209,52 @@
       if (completed.suppress) return false
       if (completed.target.isConnected) target = completed.target
     }
-    if (target.disabled && ['input', 'button', 'select', 'textarea'].includes(target.localName)) return false
-    const activation = target.localName === 'input' && ['checkbox', 'radio'].includes(target.type)
-    const previous = activation && target.checked
+    return activate(target, time, () =>
+      click(id(target) === nodes[0] ? nodes : port.path(id(target), 'click'), x, y, time))
+  }
+
+  // Keep the script click untrusted and suppress recursion for this element
+  // only. An explicit dispatchEvent remains independent of click().
+  const clicking = new WeakSet()
+  define(HTMLElement.prototype, {
+    click() {
+      if (clicking.has(this)) return
+      clicking.add(this)
+      try {
+        const event = new MouseEvent('click', { bubbles: true, cancelable: true, composed: true })
+        activate(this, event.timeStamp, () => dispatch(path(this, 'click'), event, false))
+      } finally { clicking.delete(this) }
+    }
+  })
+
+  function activate(target, time, sendClick) {
+    if (['input', 'button', 'select', 'textarea'].includes(target.localName) &&
+        port.matches(id(target), ':disabled')) return false
+    const kind = target.localName === 'input' ? target.type.toLowerCase() : ''
+    if (kind !== 'checkbox' && kind !== 'radio') return sendClick()
+    const previous = target.checked
+    const mixed = target.indeterminate
     const changed = []
-    if (activation) {
-      if (target.type === 'radio' && target.name && !previous) {
-        const form = target.form
-        for (const other of document.querySelectorAll('input')) {
-          if (other !== target && other.type === 'radio' && other.name === target.name &&
-              other.checked && other.form === form) {
-            // The checked setter clears the group atomically. Remember
-            // selected members for cancellation, including external controls.
-            changed.push(other)
-          }
+    if (kind === 'radio' && target.name && !previous) {
+      const form = target.form
+      for (const other of document.querySelectorAll('input')) {
+        if (other !== target && other.type.toLowerCase() === 'radio' && other.name === target.name &&
+            other.checked && other.form === form) {
+          // The setter clears the group. Keep its previous choice for rollback.
+          changed.push(other)
         }
       }
-      target.checked = target.type === 'radio' || !previous
     }
-    const allowed = click(id(target) === nodes[0] ? nodes : port.path(id(target), 'click'), x, y, time)
-    if (activation) {
-      if (!allowed) {
-        target.checked = previous
-        for (const old of changed) old.checked = true
-      } else if (target.checked !== previous && target.isConnected) {
-        emit(target, new Event('input', { bubbles: true, composed: true }), time)
-        emit(target, new Event('change', { bubbles: true }), time)
-      }
+    if (kind === 'checkbox') target.indeterminate = false
+    target.checked = kind === 'radio' || !previous
+    const allowed = sendClick()
+    if (!allowed) {
+      target.checked = previous
+      if (kind === 'checkbox') target.indeterminate = mixed
+      for (const old of changed) old.checked = true
+    } else if (target.checked !== previous && target.isConnected) {
+      emit(target, new Event('input', { bubbles: true, composed: true }), time)
+      emit(target, new Event('change', { bubbles: true }), time)
     }
     return allowed
   }
