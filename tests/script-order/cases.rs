@@ -783,10 +783,7 @@ fn later_parser_sheet_holds_the_entire_deferred_list() -> PortResult<()> {
     let early = p.events()?;
     p.respond("held.css", "body{background:#fff}")?;
     assert_eq!(p.events()?, ["A", "M", "DCL", "load"]);
-    assert!(
-        early.is_empty(),
-        "Defer ran before later held CSS {early:?}"
-    );
+    assert_eq!(early, Vec::<String>::new(), "defer ran before later held CSS");
     Ok(())
 }
 #[test]
@@ -1056,6 +1053,48 @@ fn pending_wrapper_character_data_change_prepares_parent_script_once() -> PortRe
             "after:replaceData",
             "textContent",
             "after:textContent",
+            "DCL",
+            "load"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn fragment_insertion_prepares_only_the_new_subtrees() -> PortResult<()> {
+    let p = Page::parse(
+        r#"<body><script>
+      const make=label=>{
+        const script=document.createElement('script')
+        script.text="mark('"+label+"')"
+        return script
+      }
+      const existing=make('moved')
+      existing.type='application/json'
+      document.body.appendChild(existing)
+      existing.type='text/javascript'
+      document.body.appendChild(document.createDocumentFragment())
+      mark('empty')
+      const fragment=document.createDocumentFragment()
+      const nested=document.createElement('section')
+      nested.appendChild(make('nested'))
+      fragment.appendChild(nested)
+      fragment.appendChild(make('direct'))
+      document.body.insertBefore(fragment, existing)
+      mark('inserted')
+      document.body.appendChild(existing)
+      mark('after-move')
+    </script>"#,
+    )?;
+    assert_eq!(
+        p.events()?,
+        [
+            "empty",
+            "nested",
+            "direct",
+            "inserted",
+            "moved",
+            "after-move",
             "DCL",
             "load"
         ]
