@@ -62,7 +62,7 @@ test('requires the queued return to preserve the original views and complete a n
 test('validates presentation identity and the restored resource set on both platforms', () => {
   for (const platform of ['android', 'ios']) {
     for (const [key, value] of Object.entries({
-      created: 13, viewports: 1, sameViewports: false, completeRequest: 0, revision: 4,
+      generation: 8, created: 13, viewports: 1, sameViewports: false, completeRequest: 0, revision: 4,
       presentationRevision: 6, presentationNs: '2000', images: 1, width: 207
     })) reject(rows => { rows[4][key] = value }, platform)
     reject(rows => { rows[2].presentationNs = '1001' }, platform)
