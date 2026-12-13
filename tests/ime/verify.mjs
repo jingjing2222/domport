@@ -7,21 +7,28 @@ export function checkEditorTrace(trace, { sha, digest, platform }) {
   assert.equal(trace.phase, 'Finished')
   assert.equal(trace.generation, 1)
   assert(trace.automated && trace.same)
-  assert.equal(trace.native, '한가ab')
+  const prefix = '한가ab👩🏽‍💻'
+  const joined = prefix + '닭', split = prefix + '달가', pasted = prefix + '달🇰🇷'
+  assert.equal(trace.native, pasted)
   assert.equal(trace.area, 'A나\nZ')
   const steps = ['initial', 'initial jamo', 'vowel', 'final', 'resyllabify', 'commit',
-    'middle', 'delete', 'paste', 'end', 'rapid']
+    'middle', 'delete', 'paste', 'end', 'rapid',
+    'emoji prefix', 'compound final', 'split final', 'compound commit', 'replace vowel', 'flag paste']
   assert.deepEqual(trace.baseline.map(row => row.step), steps)
   assert.deepEqual(trace.baseline.map(row => row.value),
-    ['', 'ㄱ', '가', '각', '가가', '가가', '가가', '가', '한가', '한가', '한가ab'])
+    ['', 'ㄱ', '가', '각', '가가', '가가', '가가', '가', '한가', '한가', '한가ab',
+      prefix, joined, split, split, split, pasted])
   assert.deepEqual(trace.hosted, trace.baseline, 'UITextInput or InputConnection diverged from the local OS baseline')
   for (const [i, row] of trace.hosted.entries()) {
     if (i > 0 && i <= 4) assert(row.marked[0] >= 0 && row.marked[1] === row.value.length)
+    else if (i === 12 || i === 13) assert.deepEqual(row.marked, [11, i], row.step)
     else assert.deepEqual(row.marked, [-1, -1])
   }
   assert.deepEqual(trace.hosted[6].selection, [1, 1])
   assert.deepEqual(trace.hosted[7].selection, [0, 0])
   assert.deepEqual(trace.hosted[10].selection, [4, 4])
+  assert.deepEqual(trace.hosted.slice(11).map(row => row.selection),
+    [[11, 11], [12, 12], [13, 13], [13, 13], [12, 13], [16, 16]])
   assert(trace.events.length > 12 && trace.events.every(event => event.main))
   assert(trace.events.some(event => event.phase === 'stale' && event.view === 2 && event.sequence > 0))
   const submitted = trace.events.filter(event => event.phase === 'submitted')
@@ -34,17 +41,27 @@ export function checkEditorTrace(trace, { sha, digest, platform }) {
   assert(result.lagMs >= 125)
   const input = result.events.filter(event => event.target === 'input')
   const values = input.filter(event => event.type === 'input')
-  const marked = trace.baseline.slice(1, 5)
-  assert.deepEqual(values.map(event => event.value), [...marked.map(row => row.value), '가', '한가', '한가a', '한가ab'])
+  const marked = trace.baseline.filter(row => row.marked[0] !== -1)
+  assert.deepEqual(values.map(event => event.value), [
+    ...marked.slice(0, 4).map(row => row.value), '가', '한가', '한가a', '한가ab', prefix, joined, split, pasted
+  ])
   assert.deepEqual(input.filter(event => event.type === 'compositionupdate').map(event => event.data),
     marked.map(row => row.value.slice(...row.marked)))
-  assert.equal(input.filter(event => event.type === 'compositionstart').length, 1)
-  assert.equal(input.filter(event => event.type === 'compositionend').length, 1)
-  assert.equal(input.filter(event => event.type === 'paste').length, 1)
+  assert.equal(input.filter(event => event.type === 'compositionstart').length, 2)
+  assert.equal(input.filter(event => event.type === 'compositionend').length, 2)
+  assert.equal(input.filter(event => event.type === 'paste').length, 2)
   assert.deepEqual(values.slice(0, 4).map(e => e.composing), [true, true, true, true])
   assert(values.slice(0, 4).every(e => e.inputType === 'insertCompositionText' && !e.cancelable))
   const before = input.filter(event => event.type === 'beforeinput')
-  assert.deepEqual(before.map(event => event.value), ['', 'ㄱ', '가', '각', '가가', '가', '한가', '한가a', '한가ab'])
+  assert.deepEqual(before.map(event => event.value),
+    ['', 'ㄱ', '가', '각', '가가', '가', '한가', '한가a', '한가ab', prefix, joined, split, pasted])
+  assert.deepEqual(values.slice(8).map(e => [e.data, e.start, e.end, e.composing, e.inputType]), [
+    ['👩🏽‍💻', 11, 11, false, 'insertText'],
+    ['닭', 12, 12, true, 'insertCompositionText'],
+    ['달가', 13, 13, true, 'insertCompositionText'],
+    ['🇰🇷', 16, 16, false, 'insertFromPaste']
+  ])
+  assert.deepEqual([before[11].start, before[11].end, before[11].data], [12, 13, '🇰🇷'])
   assert.equal(values[7].data, 'b')
   assert.equal(values[4].inputType, 'deleteContentBackward')
   assert.equal(values[5].inputType, 'insertFromPaste')
