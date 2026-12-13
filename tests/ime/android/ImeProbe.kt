@@ -9,6 +9,7 @@ import android.view.ContentInfo
 import android.view.ViewGroup
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.widget.EditText
 import android.widget.TextView
 import dev.domport.DomportView
@@ -122,6 +123,36 @@ private class ImeProbe(val activity: Activity, val host: DomportView, val status
             BaseInputConnection.getComposingSpanEnd(field.text))))
         .put("ns", System.nanoTime().toString())
 
+    private val rollover = JSONObject()
+
+    // A keyboard may deliver work from the previous connection after the
+    // same EditText has already issued its replacement. Exercise both stale
+    // and live paths in the same UI turn, before any JS echo can repair it.
+    private fun rotateConnection(field: EditText, old: InputConnection): Boolean {
+        fun snapshot(): JSONObject = manualState(field).apply {
+            remove("ns")
+            put("submitted", lastSent)
+        }
+        val before = snapshot()
+        val opened = old.beginBatchEdit() && old.beginBatchEdit()
+        val current = field.onCreateInputConnection(EditorInfo()) ?: return false
+        val active = current.beginBatchEdit()
+        val ended = old.endBatchEdit()
+        val began = old.beginBatchEdit()
+        val inserted = old.commitText("!", 1)
+        val exposed = !old.getTextBeforeCursor(1, 0).isNullOrEmpty()
+        old.closeConnection()
+        old.closeConnection()
+        val after = snapshot()
+        val text = current.getTextBeforeCursor(1, 0)?.toString()
+        current.endBatchEdit()
+        rollover.put("before", before).put("after", after)
+            .put("opened", opened).put("active", active).put("current", text)
+            .put("retired", JSONArray(listOf(ended, began, inserted, exposed)))
+        return opened && active && !ended && !began && !inserted && !exposed &&
+            text == "닭" && before.toString() == after.toString()
+    }
+
     private val operations = listOf("initial", "initial jamo", "vowel", "final", "resyllabify", "commit",
         "middle", "delete", "paste", "end", "rapid",
         "emoji prefix", "compound final", "split final", "compound commit", "replace vowel", "flag paste")
@@ -160,7 +191,7 @@ private class ImeProbe(val activity: Activity, val host: DomportView, val status
             9 -> input.commitText("a", 1) && input.commitText("b", 1)
             // 👩🏽‍💻 is a single cluster occupying seven UTF-16 positions.
             10 -> input.commitText("👩🏽‍💻", 1)
-            11 -> input.setComposingText("닭", 1)
+            11 -> input.setComposingText("닭", 1) && (plain || rotateConnection(field, input))
             12 -> input.setComposingText("달가", 1)
             13 -> input.finishComposingText()
             14 -> input.setSelection(12, 13)
@@ -198,6 +229,7 @@ private class ImeProbe(val activity: Activity, val host: DomportView, val status
         val origin = IntArray(2).also { host.getLocationOnScreen(it) }
         val trace = JSONObject().put("sha", activity.getString(dev.domport.R.string.domport_build_sha))
             .put("digest", digest).put("phase", phase).put("events", events).put("automated", automated)
+            .put("rollover", rollover)
             .put("baseline", baseline).put("hosted", hosted).put("output", output).put("error", failure)
             .put("generation", host.generation).put("revision", host.revision)
             .put("same", first != null && host.nativeView(2) === first && host.nativeView(3) === second)

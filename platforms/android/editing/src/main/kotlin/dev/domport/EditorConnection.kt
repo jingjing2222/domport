@@ -7,7 +7,57 @@ import android.view.inputmethod.InputConnectionWrapper
 import android.view.inputmethod.TextAttribute
 
 internal open class EditorConnection(target: InputConnection,
-    protected val field: DomportEditText, protected val token: Long) : InputConnectionWrapper(target, false) {
+    protected val field: DomportEditText, protected val token: Long) : InputConnectionWrapper(target, true) {
+    private var batches = 0
+    private var retired = false
+
+    // Only this wrapper can sever the forwarding path. An IME must not be
+    // able to point an expired wrapper at the new editable.
+    final override fun setTarget(target: InputConnection?) {
+        throw SecurityException("The editor owns its input connection")
+    }
+
+    override fun beginBatchEdit(): Boolean {
+        if (retired || !super.beginBatchEdit()) return false
+        batches++
+        return true
+    }
+
+    override fun endBatchEdit(): Boolean {
+        if (retired || batches == 0) return false
+        batches--
+        return super.endBatchEdit()
+    }
+
+    fun retire() {
+        if (retired) return
+        retired = true
+        try {
+            // Balance the old connection's nesting before a successor is
+            // issued. Closing the old EditableInputConnection here would
+            // finish the composition shared with the successor.
+            while (batches > 0) {
+                batches--
+                super.endBatchEdit()
+            }
+        } finally {
+            super.setTarget(RetiredInputConnection)
+        }
+    }
+
+    override fun closeConnection() {
+        if (retired) return
+        try {
+            field.transaction(token, EditIntent.COMPOSITION) {
+                batches = 0
+                super.closeConnection()
+                true
+            }
+        } finally {
+            field.connectionClosed(this)
+        }
+    }
+
     protected fun insertion(value: CharSequence?): EditIntent =
         if (value?.toString() == "\n") EditIntent.LINE_BREAK else EditIntent.INSERT
 

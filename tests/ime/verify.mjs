@@ -9,6 +9,17 @@ export function checkEditorTrace(trace, { sha, digest, platform }) {
   assert(trace.automated && trace.same)
   const prefix = '한가ab👩🏽‍💻'
   const joined = prefix + '닭', split = prefix + '달가', pasted = prefix + '달🇰🇷'
+  if (platform === 'android') {
+    const proof = trace.rollover
+    assert.equal(proof.opened, true)
+    assert.equal(proof.active, true)
+    assert.equal(proof.current, '닭')
+    assert.deepEqual(proof.retired, [false, false, false, false])
+    assert(Number.isSafeInteger(proof.before.submitted) && proof.before.submitted > 0)
+    assert.deepEqual(proof.before, { value: joined, selection: [12, 12], marked: [11, 12],
+      submitted: proof.before.submitted })
+    assert.deepEqual(proof.after, proof.before)
+  }
   assert.equal(trace.native, pasted)
   assert.equal(trace.area, 'A나\nZ')
   const steps = ['initial', 'initial jamo', 'vowel', 'final', 'resyllabify', 'commit',
