@@ -353,13 +353,11 @@ pub(super) fn valid(name: &str, value: &str) -> bool {
                 "auto" | "hidden" | "scroll" | "visible" | "clip" | "overlay"
             )
         }),
-        "opacity" | "flex-grow" | "flex-shrink" => {
+        "opacity" => super::length::opacity(value).is_some(),
+        "flex-grow" | "flex-shrink" => {
             let mut p = Parser::new(value);
-            matches!(p.next(),Ok(Token::Number{value,..}) if value.is_finite() && (*value>=0.||name=="opacity"))
+            matches!(p.next(), Ok(Token::Number { value, .. }) if value.is_finite() && *value >= 0.)
                 && p.is_exhausted()
-                || (name == "opacity"
-                    && lower.ends_with('%')
-                    && lower[..lower.len() - 1].parse::<f32>().is_ok())
                 || lower.starts_with("calc(")
         }
         "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height"

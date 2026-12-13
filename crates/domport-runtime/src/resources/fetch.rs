@@ -149,6 +149,7 @@ struct User {
 }
 struct Job {
     key: Key,
+    variant: Option<Rc<crate::network::Variant>>,
     request: Option<RequestId>,
     finished_request: Option<RequestId>,
     consumers: usize,
@@ -162,6 +163,7 @@ pub(super) struct Fetches {
     born: Instant,
     sequence: u64,
     epoch: u64,
+    pub(super) reuse_module_preloads: bool,
     next: u64,
     jobs: HashMap<Ticket, Job>,
     matching: HashMap<Key, Ticket>,
@@ -178,6 +180,7 @@ impl Fetches {
             born: Instant::now(),
             sequence: 0,
             epoch: 0,
+            reuse_module_preloads: false,
             next: 0,
             jobs: HashMap::new(),
             matching: HashMap::new(),
@@ -192,6 +195,7 @@ impl Fetches {
         self.policy.require_live()?;
         self.epoch = self.epoch.checked_add(1).ok_or(PortError::Quota)?;
         self.matching.clear();
+        self.reuse_module_preloads = false;
         Ok(())
     }
     pub fn trace(&self) -> impl Iterator<Item = &Trace> {
@@ -337,6 +341,26 @@ impl Fetches {
         }
         self.enqueue(res, options, None)
     }
+    fn matching_job(&self, key: &Key, speculative: bool) -> Option<Ticket> {
+        if let Some(&ticket) = self.matching.get(key) {
+            return Some(ticket);
+        }
+        // The network client checks the parser-created preload itself. A
+        // matching import can consume that one preload, never the reverse.
+        // Keep the real parser flag on network requests, even on a miss.
+        if !self.reuse_module_preloads
+            || speculative
+            || key.destination != "module"
+            || key.options.parser_inserted
+        {
+            return None;
+        }
+        let mut preload = key.clone();
+        preload.options.parser_inserted = true;
+        let &ticket = self.matching.get(&preload)?;
+        self.jobs.get(&ticket)?.preload?;
+        Some(ticket)
+    }
     fn enqueue(
         &mut self,
         mut res: Resource,
@@ -360,13 +384,18 @@ impl Fetches {
         let ticket = self.next.checked_add(1).ok_or(PortError::Quota)?;
         self.next = ticket;
         let share = !matches!(options.cache.as_str(), "reload" | "no-store" | "no-cache")
-            && !res
-                .request
-                .headers
-                .iter()
-                .any(|(name, _)| name.eq_ignore_ascii_case("range"));
+            && crate::network::can_share_request(&res.request.headers);
         let job = if share {
-            self.matching.get(&key).copied().unwrap_or(ticket)
+            self.matching_job(&key, res.speculative)
+                .filter(|job| {
+                    self.jobs.get(job).is_some_and(|entry| {
+                        entry
+                            .variant
+                            .as_ref()
+                            .is_none_or(|variant| variant.current())
+                    })
+                })
+                .unwrap_or(ticket)
         } else {
             ticket
         };
@@ -394,7 +423,7 @@ impl Fetches {
             if !speculative {
                 existing.preload = None;
                 if existing.result.is_some() {
-                    self.matching.remove(&key);
+                    self.matching.remove(&existing.key);
                 }
             }
             self.record(ticket, Phase::Reused { from, preload });
@@ -406,6 +435,7 @@ impl Fetches {
                 ticket,
                 Job {
                     key,
+                    variant: None,
                     request: None,
                     finished_request: None,
                     consumers: 1,
@@ -438,6 +468,11 @@ impl Fetches {
             return Some(cmd);
         }
         None
+    }
+    pub(super) fn bind_variant(&mut self, job: Ticket, variant: Rc<crate::network::Variant>) {
+        if let Some(data) = self.jobs.get_mut(&job) {
+            data.variant = Some(variant);
+        }
     }
     pub fn started(&mut self, job: Ticket, id: PortResult<RequestId>) -> PortResult<()> {
         let Some(data) = self.jobs.get_mut(&job) else {
@@ -549,12 +584,9 @@ impl Fetches {
             data.finished_request = Some(id);
             self.by_request.remove(&id);
         }
-        let no_store = result.as_ref().is_ok_and(|r| {
-            r.header("cache-control").is_some_and(|v| {
-                v.split(',')
-                    .any(|part| part.trim().eq_ignore_ascii_case("no-store"))
-            }) || r.header("vary").is_some_and(|v| v.trim() == "*")
-        });
+        let no_store = result
+            .as_ref()
+            .is_ok_and(|r| !crate::network::allows_reuse(&r.headers));
         if (result.is_err() || data.preload.is_none() || no_store)
             && self.matching.get(&data.key) == Some(&job)
         {
