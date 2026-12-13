@@ -784,7 +784,10 @@ fn late_font_falls_back_to_valid_source_and_registry_survives_only_cached_lifeti
         Ok::<_, PortError>(!seen.borrow().is_empty() && f.page.complete())
     })?;
     assert_eq!(seen.borrow().len(), 1);
-    let mut late = f.commit()?;
+    let font_patch = f.render()?;
+    assert!(font_patch.is_some());
+    let mut late = font_patch.unwrap();
+    f.page.ack(late.generation, late.revision, true)?;
     assert!(
         late.ops
             .iter()
@@ -797,10 +800,8 @@ fn late_font_falls_back_to_valid_source_and_registry_survives_only_cached_lifeti
             _ => None,
         })
     };
-    assert!(
-        update("generic first").is_none(),
-        "a definite generic cannot be replaced by a later web font"
-    );
+    // A definite generic cannot be replaced by a later web font.
+    assert!(update("generic first").is_none());
     assert!(update("UI first").is_none());
     let local = update("installed first").expect("platform-dependent family order");
     assert_eq!(local.revision, before.revision + 1);
