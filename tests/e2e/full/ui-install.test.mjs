@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { xcodeProof } from '../render/xcode.mjs'
 import { runners } from '../../harness/evidence.mjs'
 import { checkInstallFailure, checkUITest, productFingerprint, runUIOnce } from '../../../platforms/ios/RuntimeTests/ui-install.mjs'
 
@@ -152,4 +153,82 @@ test('installer fingerprint binds the test plan and both application binaries at
     writeFileSync(file, 'A')
     assert.equal(productFingerprint(path), original)
   }
+})
+
+const renderMeta = { sha: 'a'.repeat(40), runner: 'simulator' }
+const standard = { name: 'standard', method: 'testStandard' }
+
+function renderArchive() {
+  const common = ['xcodebuild', 'DOMPORT_BUILD_SHA=' + renderMeta.sha, 'DOMPORT_RUNNER=simulator',
+    '-only-testing:DomportUITests/' + method, '-destination', 'platform=iOS Simulator,id=' + deviceId,
+    '-derivedDataPath', '/build/ui']
+  const log = (args, status) => JSON.stringify([...common, ...args]) + '\n** TEST ' + status + ' SUCCEEDED **\n'
+  const { summary, tests } = report(true)
+  return {
+    'standard.build.log': log(['build-for-testing'], 'BUILD'),
+    'standard.log': log(['-resultBundlePath', '/out/standard.xcresult', 'test-without-building'], 'EXECUTE'),
+    'standard.xcresult.tests.json': JSON.stringify(tests),
+    'standard.xcresult.summary.json': JSON.stringify(summary)
+  }
+}
+
+function inspectRender(files, cases = [standard]) {
+  return xcodeProof(path => Buffer.from(files[path]), renderMeta, cases)
+}
+
+test('render records the build, execution, summary and individual UI test', () => {
+  const files = renderArchive()
+  const hashes = inspectRender(files)
+  assert.deepEqual(hashes.map(r => r.path).sort(), Object.keys(files).map(path => 'native/' + path).sort())
+  assert.equal(new Set(hashes.map(r => r.sha256)).size, 4)
+  files['standard.log'] += 'additional diagnostic\n'
+  assert.notDeepEqual(inspectRender(files), hashes)
+})
+
+test('render requires exactly one successful build and one successful execution', () => {
+  for (const [path, phase] of [['standard.log', 'EXECUTE'], ['standard.build.log', 'BUILD']]) {
+    for (const change of [s => s.replace('SUCCEEDED', 'FAILED'), s => s.replace(phase, 'OTHER'),
+      s => s.replace('** TEST', 'quoted ** TEST'), s => s + '** TEST ' + phase + ' SUCCEEDED **\n',
+      s => s + '** TEST ' + phase + ' FAILED **\n', s => s.split('\n')[0]]) {
+      const files = renderArchive()
+      files[path] = change(files[path])
+      assert.throws(() => inspectRender(files), assert.AssertionError)
+    }
+  }
+})
+
+test('render binds both commands to the same build, destination and method', () => {
+  for (const [from, to, both] of [
+    ['build-for-testing', 'build', false], ['test-without-building', 'test', false],
+    ['standard.xcresult', 'variant.xcresult', false], ['-resultBundlePath', '-other', false],
+    ['/build/ui', '/other/ui', false], [deviceId, placeholder, true],
+    [renderMeta.sha, 'b'.repeat(40), true], ['DOMPORT_RUNNER=simulator', 'DOMPORT_RUNNER=other', true],
+    ['testStandard', 'testVariant', true], ['"xcodebuild"', '"xcodebuild","-destination","unrelated"', true],
+    ['"xcodebuild"', '"xcodebuild","-only-testing:other"', true], ['"xcodebuild"', '"other"', true]
+  ]) {
+    const files = renderArchive()
+    for (const path of ['standard.log', 'standard.build.log']) {
+      if (both || (from === 'build-for-testing') === (path === 'standard.build.log'))
+        files[path] = files[path].replace(from, to)
+    }
+    assert.throws(() => inspectRender(files), assert.AssertionError, from)
+  }
+})
+
+test('render rejects inconsistent xcresults and changes of simulator between cases', () => {
+  for (const [path, from, to] of [
+    ['standard.xcresult.tests.json', 'testStandard', 'testOther'],
+    ['standard.xcresult.summary.json', '"failedTests":0', '"failedTests":1']
+  ]) {
+    const files = renderArchive()
+    files[path] = files[path].replaceAll(from, to)
+    assert.throws(() => inspectRender(files), assert.AssertionError)
+  }
+  const one = renderArchive()
+  const second = Object.fromEntries(Object.entries(one).map(([path, body]) =>
+    [path.replace('standard', 'variant'), body.replaceAll('standard.xcresult', 'variant.xcresult')]))
+  const cases = [standard, { ...standard, name: 'variant' }]
+  assert.equal(inspectRender({ ...one, ...second }, cases).length, 8)
+  for (const key of Object.keys(second)) second[key] = second[key].replaceAll(deviceId, placeholder)
+  assert.throws(() => inspectRender({ ...one, ...second }, cases), assert.AssertionError)
 })

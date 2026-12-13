@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { androidImage, artifact, digest, fixtures, matrix, validateObservation, validateProof, validateRender } from '../../harness/evidence.mjs'
 import { cases, fixture, input, json, layouts, point } from './files.mjs'
 import { box, measure } from './pixels.mjs'
+import { xcodeProof } from './xcode.mjs'
 
 const blue = [0,0,255]
 const red = [255,0,0]
@@ -99,7 +100,6 @@ function verifyCase(read,meta,packets,config) {
     for(const fn of ['create','load','last_width_read','flush','flush_with_language','ack','click','close','release_buffer']) {
       assert.ok(symbols.includes('_dp_'+fn))
     }
-    assert.match(read(name+'.log').toString(),/TEST SUCCEEDED/)
   } else {
     assert.equal(install.installed,meta.apk)
     assert.match(meta.apk,/^[a-f0-9]{64}$/)
@@ -231,7 +231,8 @@ export function inspect(read,expected) {
   const packets=probe(read,meta)
   const runs=cases.map(config=>verifyCase(read,meta,packets,config))
   assert.notEqual(runs[0].identity.bundleSha256,runs[1].identity.bundleSha256)
-  return {meta,runs}
+  const xcode=meta.platform==='ios'?xcodeProof(read,meta,cases):[]
+  return {meta,runs,xcode}
 }
 
 function negatives(read, expected) {
@@ -255,6 +256,10 @@ function negatives(read, expected) {
   trace('missing idle',rows=>rows.splice(9,1))
   trace('missing shutdown',rows=>rows.pop())
   invalid('changed input','render.js',read('variant.js'))
+  if(expected.platform==='ios') {
+    invalid('build without execution','standard.log',read('standard.build.log'))
+    invalid('unrelated test result','variant.xcresult.tests.json',read('standard.xcresult.tests.json'))
+  }
   invalid('missing probe','probe.log',Buffer.alloc(0))
   invalid('wrong transaction','standard-updated.bin',read('standard-first.bin'))
   for(const magic of ['DPM1','DPM2']) {
@@ -285,7 +290,7 @@ const summary=({name,identity,frames})=>({name,js:identity.bundleSha256,frames:f
 
 export function record(out, expected, command) {
   const read=file=>artifact(out,'native/'+file)
-  const {runs,meta}=inspect(read,expected)
+  const {runs,meta,xcode}=inspect(read,expected)
   const [standard,variant]=runs
   const rejected=negatives(read,expected)
   const ref=path=>({path,sha256:digest(artifact(out,path))})
@@ -299,7 +304,7 @@ export function record(out, expected, command) {
   }))
   const evidence=write('observations.json',{...expected,runtime:meta.runtime,installs:meta.installs,
     probe:native('probe.log'),probeBuild:native('probe-build.log'),native:native('observations.json'),
-    captures,rejected,common:runs.map(summary)})
+    captures,xcode,rejected,common:runs.map(summary)})
   const criteria={}
   for(const {id} of matrix.criteria.filter(row=>row.check==='render')) {
     const select=run=>run.events.filter(event=>coverage[id].includes(event.type)).map(event=>event.sequence)
@@ -328,10 +333,11 @@ export function compare(ios,android,sha) {
     const expected={sha,platform,stage:proof.stage}
     assert.equal(validateProof(out,proof,{...expected,check:'render'}),fixtures['render.js'])
     const read=file=>artifact(out,'native/'+file)
-    const {runs}=inspect(read,expected)
+    const {runs,xcode}=inspect(read,expected)
     const detail=artifact(out,proof.evidence.path)
     assert.equal(digest(detail),proof.evidence.sha256)
     const observed=JSON.parse(detail)
+    assert.deepEqual(observed.xcode,xcode)
     for(const capture of observed.captures) {
       const files=[capture.trace,...capture.disposed,...capture.frames.flatMap(f=>[f.hierarchy,f.packet,f.screenshot])]
       for(const file of files) assert.equal(digest(artifact(out,file.path)),file.sha256)
