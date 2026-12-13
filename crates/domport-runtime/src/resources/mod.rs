@@ -549,8 +549,21 @@ impl Resources {
         ticket: Ticket,
         id: DocumentId,
     ) -> PortResult<DocumentPolicy> {
+        let child = self.prepare_child(node, ticket, id, None)?;
+        self.commit_child(node, child.clone());
+        Ok(child)
+    }
+    pub(crate) fn prepare_child(
+        &self,
+        node: NodeId,
+        ticket: Ticket,
+        id: DocumentId,
+        previous: Option<DocumentId>,
+    ) -> PortResult<DocumentPolicy> {
         let info = self.frame_info(node, ticket)?;
-        if self.children.contains_key(&node) || self.children.values().any(|p| p.id() == id) {
+        if self.children.get(&node).map(|p| p.id()) != previous
+            || self.children.values().any(|p| p.id() == id)
+        {
             return Err(PortError::Busy);
         }
         let policy = self.policy();
@@ -562,8 +575,12 @@ impl Resources {
             FrameOrigin::Inherited => policy.child(id, &policy.principal().origin)?,
             FrameOrigin::Response => policy.child(id, info.base.as_str())?,
         };
-        self.children.insert(node, child.clone());
         Ok(child)
+    }
+    pub(crate) fn commit_child(&mut self, node: NodeId, child: DocumentPolicy) {
+        if let Some(old) = self.children.insert(node, child) {
+            old.close();
+        }
     }
     fn retire_child(&mut self, node: NodeId) {
         if let Some(child) = self.children.remove(&node) {

@@ -398,6 +398,7 @@ impl Page {
             vm.turn(|ctx| web::call::<()>(ctx, "fontLoading", (loading,)))?;
             progress = true;
         }
+        progress |= self.pending_child_navigations()?;
         if self.notice()? {
             return Ok(true);
         }
@@ -440,6 +441,9 @@ impl Page {
         };
         match notice {
             Notice::Element { node, result } => {
+                if result.is_err() {
+                    self.clear_failed_navigation(node);
+                }
                 let vm = self.vm()?;
                 if matches!(&result,Err(Failure::Network(reason)) if reason.starts_with("CSP:style-src"))
                 {
@@ -471,9 +475,7 @@ impl Page {
             }
             Notice::Frame { node, ticket } => {
                 if let Err(error) = self.open_child(node, ticket) {
-                    self.graph
-                        .borrow_mut()
-                        .finish_frame(node, ticket, Err(error.into()))?
+                    self.reject_child(node, ticket, error)?
                 }
             }
             Notice::FrameDetached { node, document } => self.detach_child(node, document)?,
@@ -518,7 +520,7 @@ impl Page {
             && self.submitted.is_none()
             && self.realm.client.pending() == 0
             && !self.stream.replacement_pending()
-            && self.children.values().all(|child| child.page.cacheable())
+            && self.children.values().all(Child::cacheable)
     }
     pub fn restore(&mut self, monotonic_ns: u64) -> PortResult<()> {
         self.restore_into(monotonic_ns, self.realm.viewport.get())
@@ -563,10 +565,10 @@ impl Page {
         }
         Ok(())
     }
-    pub fn click(&mut self, tap: Tap) -> PortResult<bool> {
+    pub fn click(&mut self, mut tap: Tap) -> PortResult<bool> {
         let vm = self.vm()?;
         if let Some((document, node)) = vm.with_document(|doc| doc.frame_target(tap))? {
-            let child = self.child_vm(document)?.ok_or(PortError::Stale)?;
+            let child = self.frame_input(document, &mut tap)?;
             let path = child.with_document(|doc| {
                 if !doc.is_connected(node)? {
                     return Err(PortError::Stale);

@@ -788,6 +788,131 @@ fn attached_frame_requires_an_active_same_origin_document() -> PortResult<()> {
 }
 
 #[test]
+fn embedded_native_contacts_use_the_child_viewport_and_stop_at_its_boundary() -> PortResult<()> {
+    use domport_core::pointer::{Device, Phase, Sample};
+    let mut f = Fixture::new(URL)?;
+    f.feed(r#"<!doctype html><body style="margin:0">
+        <script>const outer=[];addEventListener('pointerdown',()=>outer.push('leak'))</script>
+        <iframe id=f style="display:block;margin-left:31px;margin-top:13px;width:120px;height:80px;border:0"
+          srcdoc="&lt;body style='margin:0'&gt;&lt;button&gt;inside&lt;/button&gt;"></iframe>
+        <button>outside</button>"#,true)?;
+    let batch = f.commit()?;
+    let child = f.page.children.values().next().unwrap().page.vm()?;
+    child.execute(r#"const seen=[];
+        for(const name of ['pointerdown','touchstart','pointermove','pointerup','touchend','pointercancel','click'])
+            document.querySelector('button').addEventListener(name,e=>seen.push(
+              e.type.startsWith('touch') ? e.type : [e.type,e.clientX,e.clientY].join(':')))"#)?;
+    let mut tap = click(&batch, view(&batch, "inside"));
+    tap.x = 40.;
+    tap.y = 20.;
+    let event = |phase, dt| Sample {
+        hit: Tap {
+            monotonic_ns: tap.monotonic_ns + dt,
+            ..tap
+        },
+        phase,
+        pointer: 17,
+        device: Device::Touch,
+        pressure: 0.5,
+        width: 2.,
+        height: 2.,
+        buttons: 1,
+    };
+    f.page.pointer(event(Phase::Down, 0))?;
+    assert_eq!(f.page.pointer(event(Phase::Down, 1)), Err(PortError::Stale));
+    f.page.pointer(event(Phase::Move, 2))?;
+    f.page.pointer(event(Phase::Up, 3))?;
+    f.page.click(tap)?;
+    assert_eq!(
+        child.eval::<Vec<String>>("seen.slice()")?,
+        [
+            "pointerdown:9:7",
+            "touchstart",
+            "pointermove:9:7",
+            "pointerup:9:7",
+            "touchend",
+            "click:9:7"
+        ]
+    );
+    assert_eq!(f.page.vm()?.eval::<i32>("outer.length")?, 0);
+    f.page.pointer(event(Phase::Down, 4))?;
+    let mut cancel = event(Phase::Cancel, 5);
+    cancel.hit.view_id = 0;
+    f.page.pointer(cancel)?;
+    assert_eq!(child.eval::<String>("seen.at(-1)")?, "pointercancel:9:7");
+    f.page.pointer(event(Phase::Down, 6))?;
+    f.page
+        .vm()?
+        .execute("document.getElementById('f').remove()")?;
+    f.drain()?;
+    assert_eq!(f.page.pointer(event(Phase::Up, 7)), Err(PortError::Stale));
+    assert_eq!(f.page.pointer(event(Phase::Down, 8)), Err(PortError::Stale));
+    let next = f.commit()?;
+    let mut down = event(Phase::Down, 9);
+    down.hit.view_id = view(&batch, "outside");
+    down.hit.revision = next.revision;
+    f.page.pointer(down)?;
+    assert_eq!(f.page.vm()?.eval::<i32>("outer.length")?, 1);
+    Ok(())
+}
+
+#[test]
+fn nested_pointer_capture_projects_each_frame_before_delivering_the_event() -> PortResult<()> {
+    let mut f = Fixture::new(URL)?;
+    f.feed(r#"<!doctype html><body style="margin:0">
+        <iframe style="display:block;border:0;width:140px;height:90px;margin-left:8px;transform-origin:0 0;transform:scale(2)"
+        srcdoc="&lt;body style='margin:0'&gt;&lt;iframe style='display:block;border:0;margin-top:5px;width:60px;height:40px' srcdoc='&amp;lt;button&amp;gt;deep&amp;lt;/button&amp;gt;'&gt;&lt;/iframe&gt;"></iframe>
+        <button>parent</button>"#,true)?;
+    let batch = f.commit()?;
+    let nested = f
+        .page
+        .children
+        .values()
+        .next()
+        .unwrap()
+        .page
+        .children
+        .values()
+        .next()
+        .unwrap()
+        .page
+        .vm()?;
+    nested.execute(
+        r#"const trace=[]; const b=document.querySelector("button");
+        for (const type of ["pointerdown","pointermove","pointerup"])
+            b.addEventListener(type,e=>trace.push([type,e.clientX,e.clientY].join('/')))"#,
+    )?;
+    use domport_core::pointer::{Device, Phase, Sample};
+    let mut contact = Sample {
+        hit: click(&batch, view(&batch, "deep")),
+        phase: Phase::Down,
+        pointer: 33,
+        device: Device::Touch,
+        pressure: 0.25,
+        width: 1.,
+        height: 1.,
+        buttons: 1,
+    };
+    contact.hit.x = 28.;
+    contact.hit.y = 22.;
+    f.page.pointer(contact)?;
+    contact.hit.view_id = view(&batch, "parent");
+    contact.hit.x = 36.;
+    contact.hit.y = 30.;
+    contact.hit.monotonic_ns += 1;
+    contact.phase = Phase::Move;
+    f.page.pointer(contact)?;
+    contact.hit.monotonic_ns += 1;
+    contact.phase = Phase::Up;
+    f.page.pointer(contact)?;
+    assert_eq!(
+        nested.eval::<Vec<String>>("trace.slice()")?,
+        ["pointerdown/10/6", "pointermove/14/10", "pointerup/14/10"]
+    );
+    Ok(())
+}
+
+#[test]
 fn child_document_origin_visibility_message_and_native_identity_are_scoped() -> PortResult<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let data=STANDARD.encode(r#"<!doctype html><button id=b>child</button><script>
@@ -1988,6 +2113,339 @@ fn deferred_script_waits_for_a_later_stylesheet_and_dcl_can_add_a_load_blocker()
             "show:false"
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn child_navigation_replaces_only_its_realm_and_preserves_the_iframe_source() -> PortResult<()> {
+    let mut server = Server::new();
+    let owner = server.url("/index.html");
+    let mut f = Fixture::new(&owner)?;
+    f.feed(
+        &format!(
+            r#"{OBSERVE}<body><button>keep</button><iframe id=f src="/a"></iframe>
+        <script>const frame=document.getElementById('f');frame.onload=()=>mark('frame')</script>"#
+        ),
+        true,
+    )?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/a"))
+    })?;
+    server.send(
+        "/a",
+        200,
+        "Content-Type: text/html\r\n",
+        b"<!doctype html><button>A</button>",
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.complete())
+    })?;
+    let first = f.commit()?;
+    let top = f.page.vm()?;
+    let old = f.page.children.values().next().unwrap().page.vm()?;
+    let old_id = old.identity();
+    old.execute("location.href='/wrong';location.href='/b'")?;
+    f.drain()?;
+    assert!(f.page.take_navigation()?.is_none());
+    assert!(
+        f.page
+            .children
+            .values()
+            .next()
+            .unwrap()
+            .page
+            .take_navigation()?
+            .is_none(),
+        "a navigation issued by the child must not remain queued"
+    );
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/b"))
+    })?;
+    assert!(!server.requested("/wrong"));
+    assert_eq!(
+        old.eval::<String>("document.querySelector('button').textContent")?,
+        "A"
+    );
+    assert!(f.render()?.is_none());
+    server.send(
+        "/b",
+        200,
+        "Content-Type: text/html\r\n",
+        b"<!doctype html><button>B</button>",
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.log()?.iter().filter(|s| *s == "frame").count() == 2)
+    })?;
+    let child = f.page.children.values().next().unwrap().page.vm()?;
+    assert_ne!(old_id, child.identity());
+    assert_eq!(old.execute("1"), Err(PortError::Closed));
+    assert_eq!(child.eval::<String>("location.href")?, server.url("/b"));
+    assert_eq!(top.eval::<String>("location.href")?, owner);
+    assert_eq!(top.eval::<String>("frame.getAttribute('src')")?, "/a");
+    assert!(Rc::ptr_eq(&top, &f.page.vm()?));
+    assert!(f.page.take_navigation()?.is_none());
+    assert_eq!(
+        f.log()?,
+        [
+            "loading",
+            "interactive",
+            "DCL",
+            "frame",
+            "complete",
+            "load",
+            "show:false",
+            "frame"
+        ]
+    );
+    assert_eq!(
+        f.page.click(click(&first, view(&first, "A"))),
+        Err(PortError::Stale)
+    );
+    let changed = f.commit()?;
+    view(&changed, "B");
+    assert!(
+        !changed
+            .ops
+            .iter()
+            .any(|op| matches!(op, MountOp::Destroy{id} if *id==view(&first,"keep")))
+    );
+    f.drain()?;
+    assert!(f.render()?.is_none());
+    assert_eq!(server.requests.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn child_navigation_during_parsing_keeps_the_parent_load_blocker() -> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/index"))?;
+    f.feed(
+        &format!(
+            r#"{OBSERVE}<body><iframe id=f src="a"></iframe>
+        <script>document.getElementById('f').onload=()=>mark('frame')</script>"#
+        ),
+        true,
+    )?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/a"))
+    })?;
+    server.send(
+        "/a",
+        200,
+        "Content-Type: text/html\r\n",
+        b"<!doctype html><script>location.replace('/b')</script>",
+    );
+    server.until(|s| {
+        f.drain()?;
+        assert!(!f.page.complete());
+        Ok::<_, PortError>(s.requested("/b"))
+    })?;
+    assert_eq!(f.log()?, ["loading", "interactive", "DCL"]);
+    server.send(
+        "/b",
+        200,
+        "Content-Type: text/html\r\n",
+        b"<!doctype html><button>final</button>",
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.complete())
+    })?;
+    assert_eq!(
+        f.log()?,
+        [
+            "loading",
+            "interactive",
+            "DCL",
+            "frame",
+            "complete",
+            "load",
+            "show:false"
+        ]
+    );
+    view(&f.commit()?, "final");
+    Ok(())
+}
+
+#[test]
+fn child_navigation_noncommits_leave_the_old_page_and_http_errors_can_render() -> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/index"))?;
+    f.feed(
+        &format!(
+            r#"{OBSERVE}<body><iframe id=f srcdoc="&lt;button&gt;original&lt;/button&gt;"></iframe>
+        <script>const frame=document.getElementById('f');frame.onload=()=>mark('frame')</script>"#
+        ),
+        true,
+    )?;
+    let original = f.page.children.values().next().unwrap().page.vm()?;
+    let first = f.commit()?;
+    view(&first, "original");
+    let log = f.log()?;
+    for (path, status, headers, body) in [
+        ("/empty", 204, "", b"".as_slice()),
+        ("/reset", 205, "", b"".as_slice()),
+        (
+            "/save",
+            200,
+            "Content-Type: text/html\r\nContent-Disposition: attachment; filename=note.html\r\n",
+            b"<button>download</button>".as_slice(),
+        ),
+    ] {
+        original.execute(&format!("location.href='{path}'"))?;
+        server.until(|s| {
+            f.drain()?;
+            Ok::<_, PortError>(s.requested(path))
+        })?;
+        server.send(path, status, headers, body);
+        server.until(|_| {
+            f.drain()?;
+            Ok::<_, PortError>(f.page.graph.borrow().pending().load == 0)
+        })?;
+        assert_eq!(f.log()?, log, "must not commit {status} {path}");
+        assert_eq!(
+            original.eval::<String>("document.querySelector('button').textContent")?,
+            "original"
+        );
+        assert!(f.render()?.is_none());
+    }
+    original.execute("location.assign('/missing')")?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/missing"))
+    })?;
+    server.send(
+        "/missing",
+        404,
+        "Content-Type: text/html\r\n",
+        b"<!doctype html><button>not found</button>",
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.graph.borrow().pending().load == 0)
+    })?;
+    let current = f.page.children.values().next().unwrap().page.vm()?;
+    assert_eq!(current.eval::<String>("location.pathname")?, "/missing");
+    assert_eq!(f.log()?.len(), log.len() + 1);
+    assert_eq!(original.execute("1"), Err(PortError::Closed));
+    view(&f.commit()?, "not found");
+    Ok(())
+}
+
+#[test]
+fn child_navigation_fragment_and_owner_replacement_cancel_provisional_loads() -> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/index"))?;
+    f.feed(
+        &format!(
+            r#"{OBSERVE}<body><iframe id=f srcdoc="&lt;button&gt;original&lt;/button&gt;"></iframe>
+        <script>const frame=document.getElementById('f');frame.onload=()=>mark('frame')</script>"#
+        ),
+        true,
+    )?;
+    let child = f.page.children.values().next().unwrap().page.vm()?;
+    let first = f.commit()?;
+    view(&first, "original");
+    let baseline = f.log()?;
+    child.execute("location.href='/first'")?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/first"))
+    })?;
+    child.execute("location.hash='local'")?;
+    f.drain()?;
+    assert_eq!(child.eval::<String>("location.hash")?, "#local");
+    assert_eq!(f.page.graph.borrow().pending().load, 0);
+    assert_eq!(f.log()?, baseline);
+    child.execute("location.href='/second'")?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/second"))
+    })?;
+    f.page
+        .vm()?
+        .execute("frame.srcdoc='<button>owner</button>'")?;
+    f.drain()?;
+    assert_eq!(child.execute("1"), Err(PortError::Closed));
+    assert_eq!(f.page.graph.borrow().pending().load, 0);
+    assert_eq!(f.log()?.len(), baseline.len() + 1);
+    view(&f.commit()?, "owner");
+    Ok(())
+}
+
+#[test]
+fn child_navigation_form_preserves_post_and_honors_sandbox_and_form_action() -> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/index"))?;
+    let form = "<form method=post action=/save><input name=q value='a b'></form>";
+    f.feed(
+        &format!(
+            r#"{OBSERVE}<body>
+        <iframe sandbox="allow-scripts" srcdoc="{form}"></iframe>
+        <iframe src="/restricted"></iframe>
+        <iframe srcdoc="{form}"></iframe>"#
+        ),
+        true,
+    )?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/restricted"))
+    })?;
+    server.send(
+        "/restricted",
+        200,
+        "Content-Type: text/html\r\nContent-Security-Policy: form-action 'none'\r\n",
+        form.as_bytes(),
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.complete())
+    })?;
+    let children = f
+        .page
+        .children
+        .values()
+        .map(|c| c.page.vm())
+        .collect::<PortResult<Vec<_>>>()?;
+    assert_eq!(children.len(), 3);
+    for child in &children[..2] {
+        child.execute("document.querySelector('form').submit()")?;
+        f.drain()?;
+        assert_eq!(f.page.graph.borrow().pending().load, 0);
+        assert!(f.page.take_navigation()?.is_none());
+        assert_eq!(
+            child.eval::<String>("document.querySelector('input').value")?,
+            "a b"
+        );
+    }
+    server
+        .expected_posts
+        .insert("/save".into(), b"q=a+b".to_vec());
+    children[2].execute("document.querySelector('form').submit()")?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/save"))
+    })?;
+    assert!(server.expected_posts.is_empty());
+    assert_eq!(server.requests.len(), 2);
+    server.send(
+        "/save",
+        200,
+        "Content-Type: text/html\r\n",
+        b"<!doctype html><button>posted</button>",
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.graph.borrow().pending().load == 0)
+    })?;
+    assert_eq!(children[2].execute("1"), Err(PortError::Closed));
+    assert!(f.page.take_navigation()?.is_none());
+    view(&f.commit()?, "posted");
     Ok(())
 }
 

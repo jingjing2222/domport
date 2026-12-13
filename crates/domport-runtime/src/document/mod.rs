@@ -376,6 +376,12 @@ impl Surface {
         fixture.snapshot(&active.vm)
     }
 
+    pub fn pointer(&self, sample: domport_core::pointer::Sample) -> PortResult<bool> {
+        if let Some(page) = self.remote.borrow_mut().page_mut() {
+            return page.pointer(sample);
+        }
+        self.vm()?.pointer(sample)
+    }
     pub fn click(&self, tap: Tap) -> PortResult<bool> {
         if self.remote.borrow().installed().is_some_and(|b| b.failed()) {
             return Err(PortError::Stale);
