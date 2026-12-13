@@ -159,11 +159,31 @@ function verifyHaptics(rows, platform, human) {
   assert(BigInt(by(rows, 'perceived')[0].ns) > BigInt(calls.at(-1).ns))
 }
 
+export function verifySimulator(driver, plan, bytes) {
+  const { device, names } = driver.suite
+  const pin = runners.ios.simulator
+  assert.equal(plan.mode, 'simulator-auto')
+  assert.equal(driver.platform, 'ios')
+  assert.equal(driver.stage, 'w13')
+  for (const key of ['sha', 'nonce', 'digest']) assert.equal(driver[key], plan[key], key)
+  assert.equal(driver.trace, sha256(bytes), 'Simulator capture changed')
+  assert.match(driver.binary, /^[a-f0-9]{64}$/)
+  assert.equal(device.platform, 'iOS Simulator')
+  assert.equal(device.architecture, 'arm64')
+  assert.equal(device.osVersion, pin.os)
+  assert.equal(device.osBuildNumber, pin.build)
+  assert.equal(device.modelName, pin.model)
+  assert.deepEqual(names, ['testSimulatorInteraction()'])
+}
+
 export function verify(raw, plan, platform) {
   for (const key of ['appId', 'sha', 'mode', 'nonce', 'digest']) assert.equal(raw[key], plan[key], key)
   assert.equal(plan.digest, sha256(JSON.stringify(plan.scripts)))
-  const automated = raw.mode === 'handset-auto' || raw.mode === 'android-auto'
-  assert(['physical','rehearsal'].includes(raw.mode) || (automated && platform === 'android'))
+  const android = raw.mode === 'handset-auto' || raw.mode === 'android-auto'
+  const simulator = raw.mode === 'simulator-auto'
+  const automated = android || simulator
+  assert(['physical','rehearsal'].includes(raw.mode) || (android && platform === 'android') ||
+    (simulator && platform === 'ios'))
   const human = raw.mode === 'physical'
   assert.equal(raw.reason, human ? 'complete' : (automated ? 'automated' : 'rehearsal'))
   const { rows } = raw
@@ -171,11 +191,20 @@ export function verify(raw, plan, platform) {
     assert(!rows.some(row => ['execution-complete', 'confirmed', 'perceived'].includes(row.name)),
       'Automated captures cannot include operator confirmation')
   }
-  if (automated) {
+  if (simulator) {
+    assert.equal(raw.simulated, true, 'Expected an iOS simulator')
+    assert(raw.build.includes(runners.ios.simulator.build), 'Unexpected simulator build')
+    assert.equal(by(rows, 'generated-gesture').length, 0)
+  }
+  if (android) {
     const pin = runners.android
     assert.equal(raw.build, raw.mode === 'android-auto' ? pin.avdImages[0].fingerprint : pin.physical.fingerprint)
     if (raw.mode === 'handset-auto') assert.equal(raw.model, pin.physical.model)
+  }
+  if (automated) {
     assert.deepEqual([...new Set(rows.map(row => row.phase))], order, 'Missing automated interaction phase')
+  }
+  if (android) {
     const gestures = by(rows, 'generated-gesture').map(({phase, data}) => {
       assert.equal(phase, 'scroll')
       assert(Number.isSafeInteger(data.maxDelayMs) && data.maxDelayMs >= 0)

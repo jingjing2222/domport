@@ -78,7 +78,7 @@ extension RuntimePlaygroundController {
             guard let self, let field, field.isFirstResponder, field.text == "가가" else { return }
             begin(field)
         }
-        if practice {
+        if practice || automated {
             guard field === baseline ? field.becomeFirstResponder() : field.accessibilityActivate() else { return stop("focus") }
             later(0.25) { [weak self] in self?.exercise(field, 0) }
         }

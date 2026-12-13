@@ -75,3 +75,9 @@ diagnostic has `automation.status` equal to `PASS`. The primary result remains
 `UNEXECUTED` with exit code 2. An assertion failure exits with code 1. Attribution
 to a real keyboard, perceived haptics and screen reader use needs the full
 operator review above.
+
+## Simulator interaction
+
+Run `node tests/e2e/full/interaction/run.mjs --mode simulator-auto --platform ios --stage w13 --sha "$(git rev-parse HEAD)" --out "$NEW_DIRECTORY"` on the pinned Mac with an absolute, unused output directory. The runner creates a temporary iPhone 17 Pro simulator and checks its OS build and test identity using the Xcode result bundle. It deletes that simulator after the run.
+
+The test uses marked text on the UIKit reference field, the plain document and controlled React. XCUITest then performs the nested scroll gestures and taps the feedback button. The app invokes the native accessibility actions on the original UIKit elements before and after flattening. The resulting trace must pass the same editor, scroll, accessibility and extension checks as the physical run, except for human observations. The status file records the driver and native trace separately. A passing diagnostic still exits 2 with `UNEXECUTED` for physical interaction. It never confirms a keyboard session, felt vibration or VoiceOver use.

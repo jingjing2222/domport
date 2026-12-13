@@ -20,6 +20,8 @@ final class RuntimePlaygroundController: UIViewController, UITextFieldDelegate {
     private var phase = "plain"
     private var expectedGeneration: UInt64 = 1
     private var practice = false
+    private var automated = false
+    private var readerStep = 0
     private var closed = false
     private var hits = 0
     private var taps: [UInt64] = []
@@ -56,6 +58,10 @@ final class RuntimePlaygroundController: UIViewController, UITextFieldDelegate {
             precondition(plan["appId"] as? String == Bundle.main.bundleIdentifier)
             precondition(plan["sha"] as? String == Bundle.main.infoDictionary?["DomportBuild"] as? String)
             practice = plan["mode"] as? String == "rehearsal"
+#if targetEnvironment(simulator)
+            automated = plan["mode"] as? String == "simulator-auto"
+            if automated { status.accessibilityIdentifier = "interaction.status" }
+#endif
             host.onError = { [weak self] _ in self?.stop("sdk") }
             host.onTap = { [weak self] tap in if self?.phase == "scroll" { self?.taps.append(tap.viewId) } }
             host.onScrollObservation = { [weak self] event in self?.scroll(event) }
@@ -81,7 +87,12 @@ final class RuntimePlaygroundController: UIViewController, UITextFieldDelegate {
         alternate.frame = CGRect(x: 12 + width / 2, y: y + 72, width: width / 2, height: 48)
         baseline.frame = CGRect(x: 12, y: y + 120, width: width, height: 48)
         let top = y + (baseline.isHidden ? 124 : 178)
-        host.frame = CGRect(x: 12, y: top, width: width, height: min(490, view.bounds.height - top - 12))
+        if automated && (phase == "scroll" || phase == "feedback") {
+            // The existing nested-scroll fixture has a fixed CSS viewport.
+            host.frame = CGRect(x: 16, y: 125, width: 320, height: 490)
+        } else {
+            host.frame = CGRect(x: 12, y: top, width: width, height: min(490, view.bounds.height - top - 12))
+        }
     }
 
     private func button(_ label: String, _ handler: @escaping () -> Void) {
@@ -110,7 +121,7 @@ final class RuntimePlaygroundController: UIViewController, UITextFieldDelegate {
         primary.isHidden = true
         alternate.isHidden = true
         baseline.isHidden = true
-        status.text = reason == "complete" || reason == "rehearsal" ? "Recorded" : "Stopped " + reason
+        status.text = ["complete", "rehearsal", "automated"].contains(reason) ? "Recorded" : "Stopped " + reason
 #if targetEnvironment(simulator)
         let simulated = true
 #else
@@ -135,6 +146,7 @@ final class RuntimePlaygroundController: UIViewController, UITextFieldDelegate {
         guard !closed else { return }
         expectedGeneration = host.generation + 1
         phase = name
+        if automated { view.setNeedsLayout() }
         primary.isHidden = true
         alternate.isHidden = true
         proceed = nil
@@ -150,12 +162,20 @@ final class RuntimePlaygroundController: UIViewController, UITextFieldDelegate {
                 sent = 0
                 reporting = false
             case "scroll":
-                status.text = "Drag green once. Flick orange up, wait, tap orange twice, then tap blue. Finally flick the stripes up."
+                if automated {
+                    view.endEditing(true)
+                    status.text = "Preparing scroll"
+                    view.layoutIfNeeded()
+                } else {
+                    status.text = "Drag green once. Flick orange up, wait, tap orange twice, then tap blue. Finally flick the stripes up."
+                }
             case "reader":
-                guard UIAccessibility.isVoiceOverRunning else { return stop("reader-unavailable") }
-                status.text = "With VoiceOver, find Your name, enter 7, activate Save reader and then Save again."
+                guard automated || UIAccessibility.isVoiceOverRunning else { return stop("reader-unavailable") }
+                status.text = automated ? "Checking accessibility" :
+                    "With VoiceOver, find Your name, enter 7, activate Save reader and then Save again."
             case "feedback":
-                status.text = "Tap Check extensions once, then report whether you felt a vibration."
+                status.text = automated ? "Preparing feedback" :
+                    "Tap Check extensions once, then report whether you felt a vibration."
                 try runtime.loadTrustedTestApp(script: bytes, requirements: Data(scripts["requirements"]!.utf8),
                                                identity: identity)
                 return
@@ -174,9 +194,18 @@ final class RuntimePlaygroundController: UIViewController, UITextFieldDelegate {
         case "scroll": scrollMounted()
         case "reader": later(0) { [weak self] in self?.snapshot() }
         case "feedback":
+            if automated, hits == 0, (host.mountedView(id: 2) as? UIButton)?.currentTitle == "Check extensions" {
+                status.text = "Feedback"
+            }
             if hits == 2, alternate.isHidden, let text = (host.mountedView(id: 2) as? UIButton)?.currentTitle,
                text.contains(" · ") {
+                if automated && status.text == "Feedback recorded" { return }
                 record("haptic-result", ["statuses": text.components(separatedBy: " · ")])
+                if automated {
+                    status.text = "Feedback recorded"
+                    later(0) { [weak self] in self?.load("reader") }
+                    return
+                }
                 status.text = "Did you feel a vibration during the selection test?"
                 alternate.isHidden = false
                 button("Felt vibration") { [weak self] in self?.answer(true) }
@@ -185,13 +214,18 @@ final class RuntimePlaygroundController: UIViewController, UITextFieldDelegate {
         }
     }
     private func answer(_ felt: Bool) {
-        guard phase == "feedback", hits == 2 else { return }
+        guard !automated, phase == "feedback", hits == 2 else { return }
         record("perceived", ["felt": felt])
         load("reader")
     }
 
     private func scroll(_ event: ScrollObservation) {
         guard phase == "scroll" else { return }
+        if automated {
+            if event.phase == "plan" && status.text == "Preparing scroll" { status.text = "Ready" }
+            if event.viewId == 5 && event.phase == "processedEnd" && status.text == "Ready" { status.text = "Nested" }
+            if event.viewId == 5 && event.phase == "script" { status.text = "Script" }
+        }
         record("scroll", ["operation": event.phase, "view": event.viewId, "sequence": event.sequence,
                           "time": String(event.monotonicNs), "duration": String(event.durationNs), "y": event.y])
     }

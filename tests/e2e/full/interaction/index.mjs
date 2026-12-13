@@ -7,10 +7,10 @@ import { artifact, fullStages, matrix, validateProof } from '../../../harness/ev
 import { inspectDevice, withPhysicalApp } from '../devices/index.mjs'
 import { Unavailable } from '../devices/identity.mjs'
 import { launcherFocused } from '../../../bench-startup/android/control.mjs'
-import { fixtures, plan, root, sha256 } from './assets.mjs'
+import { fixtures, folder, plan, root, sha256 } from './assets.mjs'
 import { build } from './build.mjs'
 import { rehearsal } from './rehearsal.mjs'
-import { verify } from './verify.mjs'
+import { verify, verifySimulator } from './verify.mjs'
 
 const links = {
   momentum: ['scroll', 'frame', 'scrolled'], pointer: ['scroll', 'scrolled'],
@@ -123,12 +123,29 @@ function checkHome() {
 
 // This entry returns exactly one primary matrix cell. Verification of the
 // native capture precedes the generic evidence checks and file hashing.
+function runSimulator(out, inputs) {
+  const dir = join(out, 'interaction/simulator')
+  execFileSync(process.execPath, [join(folder, 'simulator.mjs'), '--out', dir,
+    '--sha', inputs.sha, '--platform', 'ios', '--stage', 'w13'], {
+    cwd: root, input: JSON.stringify(inputs), timeout: 45 * 60 * 1000, stdio: ['pipe', 'ignore', 'ignore']
+  })
+  const file = 'interaction/simulator/observations.json'
+  const bytes = artifact(out, file)
+  const data = JSON.parse(bytes)
+  const raw = artifact(dir, 'interaction.json')
+  verifySimulator(data, inputs, raw)
+  return { raw: JSON.parse(raw), binary: data.binary, driver: { path: file, sha256: sha256(bytes) } }
+}
+
 export async function interaction(context) {
   const { out, sha, stage, platform, mode = 'physical' } = context
   assert(isAbsolute(out) && matrix.platforms.includes(platform) && fullStages.includes(stage))
-  const automated = mode === 'handset-auto' || mode === 'android-auto'
+  const android = mode === 'handset-auto' || mode === 'android-auto'
+  const simulator = mode === 'simulator-auto'
+  const automated = android || simulator
   assert(['physical', 'rehearsal', 'compile'].includes(mode) ||
-    (automated && platform === 'android' && stage === 'w13'), 'Automatic Android interaction is limited to W13')
+    (android && platform === 'android' && stage === 'w13') ||
+    (simulator && platform === 'ios' && stage === 'w13'), 'Automatic interaction is limited to W13 on its own platform')
   mkdirSync(out, { recursive: true })
   mkdirSync(join(out, 'interaction'))
   const work = mkdtempSync(join(tmpdir(), 'domport-interaction-'))
@@ -144,13 +161,14 @@ export async function interaction(context) {
       clean(sha)
       if (mode === 'handset-auto') checkHome()
     }
-    if (mode === 'android-auto') clean(sha)
+    if (mode === 'android-auto' || simulator) clean(sha)
     const inputs = plan(sha, mode)
-    const built = build({ platform, plan: inputs, work, simulator: mode === 'rehearsal', unsigned: mode === 'compile' })
+    const built = simulator ? runSimulator(out, inputs) :
+      build({ platform, plan: inputs, work, simulator: mode === 'rehearsal', unsigned: mode === 'compile' })
     const { binary } = built
     if (mode === 'compile') return result('UNEXECUTED', 'Build only', { binary })
     if (automated) {
-      const raw = mode === 'android-auto' ? await rehearsal({ platform, plan: inputs, ...built }) :
+      const raw = simulator ? built.raw : mode === 'android-auto' ? await rehearsal({ platform, plan: inputs, ...built }) :
         await withPhysicalApp({ platform, sha, ...built, appId: inputs.appId }, async session => {
           clean(sha)
           checkHome()
@@ -159,15 +177,16 @@ export async function interaction(context) {
         })
       clean(sha)
       const native = report(out, 'automated.json', raw)
+      const references = simulator ? { native, driver: built.driver } : { native }
       try {
         verify(raw, inputs, platform)
       } catch {
-        return result('FAIL', 'Automatic Android interaction assertions failed', {
-          binary, automation: { status: 'FAIL', native }
+        return result('FAIL', 'Automatic interaction assertions failed', {
+          binary, automation: { status: 'FAIL', ...references }
         })
       }
-      return result('UNEXECUTED', 'Automation cannot confirm keyboard use, felt feedback or TalkBack use', {
-        binary, automation: { status: 'PASS', native }
+      return result('UNEXECUTED', 'Automation cannot confirm keyboard use, felt feedback or screen-reader use', {
+        binary, automation: { status: 'PASS', ...references }
       })
     }
     if (mode === 'rehearsal') {

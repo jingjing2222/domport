@@ -3,9 +3,10 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { fixtures, plan, source } from './assets.mjs'
+import { runners } from '../../../harness/evidence.mjs'
+import { fixtures, plan, source, sha256 } from './assets.mjs'
 import { interaction } from './index.mjs'
-import { verify } from './verify.mjs'
+import { verify, verifySimulator } from './verify.mjs'
 
 test('staged fixtures include the unmodified haptic entry and linked React renderer', () => {
   const files = fixtures()
@@ -71,4 +72,46 @@ test('automatic input rejects every human claim and the wrong device record', ()
     assert.throws(() => verify({ ...raw, reason: 'complete' }, expected, 'android'), /automated/)
     assert.throws(() => verify(raw, { ...expected, mode: 'physical' }, 'android'), /mode/)
   }
+})
+
+test('automatic iOS interaction cannot run on a handset or in a release stage', async () => {
+  const out = mkdtempSync(join(tmpdir(), 'interaction-simulator-'))
+  const request = { out, sha: 'd'.repeat(40), platform: 'ios', stage: 'w13', mode: 'simulator-auto' }
+  try {
+    for (const stage of ['candidate', 'main']) {
+      await assert.rejects(interaction({ ...request, stage }), /limited to W13/)
+    }
+    await assert.rejects(interaction({ ...request, platform: 'android' }), /limited to W13/)
+    const raw = { ...plan(request.sha, request.mode), reason: 'automated', rows: [], simulated: false }
+    assert.throws(() => verify(raw, raw, 'ios'), /Expected an iOS simulator/)
+    const simulated = { ...raw, simulated: true, build: 'wrong' }
+    assert.throws(() => verify(simulated, raw, 'ios'), /Unexpected simulator build/)
+    assert.throws(() => verify(simulated, raw, 'android'), { code: 'ERR_ASSERTION' })
+    for (const name of ['confirmed', 'perceived', 'execution-complete']) {
+      assert.throws(() => verify({ ...simulated, rows: [{ name }] }, raw, 'ios'), /operator confirmation/)
+    }
+  } finally { rmSync(out, { recursive: true, force: true }) }
+})
+
+test('simulator interaction binds the XCUITest, exact device, build, plan and native trace', () => {
+  const p = plan('4'.repeat(40), 'simulator-auto')
+  const bytes = Buffer.from('schema check')
+  const pin = runners.ios.simulator
+  const device = { platform: 'iOS Simulator', architecture: 'arm64', osVersion: pin.os,
+    osBuildNumber: pin.build, modelName: pin.model }
+  const report = { platform: 'ios', stage: 'w13', binary: 'a'.repeat(64), trace: sha256(bytes),
+    nonce: p.nonce, sha: p.sha, digest: p.digest, suite: { names: ['testSimulatorInteraction()'], device } }
+  verifySimulator(report, p, bytes)
+  for (const change of [
+    d => { d.stage = 'candidate' }, d => { d.sha = '5'.repeat(40) },
+    d => { d.digest = 'b'.repeat(64) }, d => { d.nonce = 'stale' }, d => { d.binary = '' },
+    d => { d.suite.names = [] }, d => { d.suite.names.push('another()') },
+    d => { d.suite.device.platform = 'iOS' }, d => { d.suite.device.architecture = 'x86_64' },
+    d => { d.suite.device.modelName = 'other' }, d => { d.suite.device.osBuildNumber = 'different' }
+  ]) {
+    const changed = structuredClone(report)
+    change(changed)
+    assert.throws(() => verifySimulator(changed, p, bytes), { code: 'ERR_ASSERTION' })
+  }
+  assert.throws(() => verifySimulator(report, p, Buffer.from('changed')), /capture changed/)
 })

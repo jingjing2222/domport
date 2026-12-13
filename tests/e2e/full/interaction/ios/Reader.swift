@@ -4,7 +4,43 @@ extension RuntimePlaygroundController {
         guard phase == "reader" else { return }
         record("access", ["operation": value.phase, "node": value.node,
                           "action": value.action, "screenReader": UIAccessibility.isVoiceOverRunning])
-        if value.phase == "installed" { snapshot() }
+        if value.phase == "installed" {
+            snapshot()
+            if automated { later(0) { [weak self] in self?.driveReader() } }
+        }
+    }
+
+    // Exercise the real UIKit elements without enabling or claiming VoiceOver.
+    // Advance only when the next editor/accessibility publication has arrived.
+    private func driveReader() {
+        guard automated, !closed, phase == "reader", stage > 0,
+              let items = host.accessibilityElements as? [NSObject],
+              let field = items.first(where: { $0.accessibilityLabel == "Your name" }) as? UITextField,
+              let target = original else { return }
+        switch readerStep {
+        case 0:
+            guard let disabled = items.first(where: { $0.accessibilityLabel == "Unavailable" }),
+                  !disabled.accessibilityActivate() else { return stop("disabled-action") }
+            readerStep = 1
+            field.accessibilityElementDidBecomeFocused()
+            guard field.accessibilityActivate() else { return stop("access-focus") }
+        case 1:
+            guard field.isFirstResponder else { return }
+            readerStep = 2
+            field.insertText("7")
+        case 2:
+            guard field.text == "7", field.accessibilityValue == "7" else { return }
+            readerStep = 3
+            field.accessibilityElementDidLoseFocus()
+            target.accessibilityElementDidBecomeFocused()
+            guard target.accessibilityActivate() else { return stop("access-first") }
+        case 3:
+            guard stage == 2 else { return }
+            readerStep = 4
+            guard target.accessibilityActivate() else { return stop("access-second") }
+        default:
+            if stage == 3 { stop("automated") }
+        }
     }
 
     private func snapshot() {
@@ -36,6 +72,10 @@ extension RuntimePlaygroundController {
                              "same": target === original, "hasView": host.mountedView(id: 5) != nil,
                              "focused": host.accessibilityFocusedNode ?? 0, "revision": host.revision])
         stage += 1
+        if automated {
+            later(0) { [weak self] in self?.driveReader() }
+            return
+        }
         if stage == 3 {
             status.text = "Confirm you used VoiceOver to find the field, enter 7 and save twice."
             button("I used VoiceOver") { [weak self] in

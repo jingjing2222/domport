@@ -5,6 +5,11 @@ import { basename, join } from 'node:path'
 import { folder, root, sha256 } from './assets.mjs'
 import { iosSigning } from '../devices/index.mjs'
 
+export function iosController() {
+  return ['RuntimePlayground', 'Editing', 'Reader']
+    .map(file => readFileSync(join(folder, 'ios', file + '.swift'), 'utf8')).join('\n')
+}
+
 // Build in private scratch. Signing arguments, provisioning files and all
 // compiler logs remain local and are never part of an interaction proof.
 export function build({ platform, plan, work, simulator = false, unsigned = false }) {
@@ -38,8 +43,7 @@ export function build({ platform, plan, work, simulator = false, unsigned = fals
     cpSync(join(root, path), join(work, path), { recursive: true, filter: file =>
       !['.build', '.swiftpm', 'xcuserdata', 'DomportCore.xcframework'].includes(basename(file)) })
   }
-  const swift = ['RuntimePlayground', 'Editing', 'Reader']
-    .map(file => readFileSync(join(folder, 'ios', file + '.swift'), 'utf8')).join('\n')
+  const swift = iosController()
   writeFileSync(join(work, 'platforms/ios/RuntimeTests/App/RuntimePlayground.swift'), swift)
   writeFileSync(join(work, 'contracts/fixtures/render.js'), encoded)
   local(root, 'platforms/ios/Runtime/build-xcframework.sh',
