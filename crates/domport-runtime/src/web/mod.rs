@@ -2,6 +2,7 @@
 //! The host supplies monotonic time and rendering opportunities separately.
 mod document;
 mod modules;
+mod timeline;
 mod workers;
 pub(crate) use workers::Packet;
 
@@ -17,16 +18,20 @@ use std::{
 };
 
 pub use modules::Execution;
+pub(crate) use timeline::Timeline;
 
 pub(crate) struct State {
     pub(crate) metadata: document::Metadata,
     pub(crate) input: RefCell<crate::pointer::InputState>,
+    pub(crate) forms: Rc<RefCell<domport_core::forms::Editors>>,
+    pub(crate) accessibility: RefCell<domport_core::accessibility::Tree>,
     pub(crate) resource_signals: crate::resources::bindings::Signals,
     pub(crate) script_signals: crate::scripts::Signals,
     modules: modules::Sources,
     resources: crate::policy::Budget,
     now: Cell<u64>,
     host_offset: Cell<u64>,
+    pub(crate) timeline: std::cell::OnceCell<Rc<Timeline>>,
     jobs: Rc<Cell<usize>>,
 }
 
@@ -44,12 +49,15 @@ impl State {
         Self {
             metadata: document::Metadata::default(),
             input: RefCell::default(),
+            forms: Rc::default(),
+            accessibility: RefCell::default(),
             resource_signals: Default::default(),
             script_signals: Default::default(),
             modules,
             resources,
             now: Cell::new(0),
             host_offset: Cell::new(0),
+            timeline: Default::default(),
             jobs,
         }
     }
@@ -66,6 +74,7 @@ pub(crate) fn install<'js>(
     doc: Rc<dyn Any>,
 ) -> JsResult<Function<'js>> {
     if let Ok(doc) = doc.downcast::<RefCell<Document>>() {
+        crate::forms::install(ctx, &port, &doc, &state.forms)?;
         crate::scripts::install(ctx, &port, &state.script_signals, doc.clone())?;
         crate::resources::bindings::install(ctx, &port, &state.resource_signals, doc.clone())?;
         document::install(ctx, &port, doc, &state.metadata)?;
@@ -74,7 +83,9 @@ pub(crate) fn install<'js>(
     modules::install(ctx)?;
     for source in [
         include_str!("nodes.js"),
+        include_str!("traversal.js"),
         include_str!("elements.js"),
+        include_str!("attributes.js"),
         include_str!("../resources/elements.js"),
         include_str!("style.js"),
         include_str!("mutations.js"),
@@ -82,6 +93,8 @@ pub(crate) fn install<'js>(
         include_str!("../scripts/elements.js"),
         include_str!("workers.js"),
         include_str!("../pointer/input.js"),
+        include_str!("../forms/editing.js"),
+        include_str!("../accessibility/actions.js"),
         include_str!("../lifecycle/install.js"),
     ] {
         let install: Function = ctx.eval(source)?;
@@ -179,6 +192,9 @@ impl<D: DocumentPort + 'static> Vm<D> {
         let changed = self.web.now.get() != elapsed_ns;
         let time = self.advance(elapsed_ns)?;
         self.web.host_offset.set(offset);
+        if let Some(clock) = self.web.timeline.get() {
+            clock.tick(host_ns);
+        }
         if !changed {
             return Ok(());
         }
@@ -188,6 +204,9 @@ impl<D: DocumentPort + 'static> Vm<D> {
     /// Native input arrives on the same host uptime clock as frame ticks.
     /// Expose its original sample instant on this realm's paused timeline.
     pub(crate) fn event_timestamp_ms(&self, host_ns: u64) -> f64 {
+        if let Some(clock) = self.web.timeline.get() {
+            return clock.event_ms(host_ns);
+        }
         host_ns.saturating_sub(self.web.host_offset.get()) as f64 / 1e6
     }
 

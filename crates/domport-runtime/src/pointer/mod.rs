@@ -26,11 +26,23 @@ impl Vm<Document> {
                 .input
                 .try_borrow_mut()
                 .map_err(|_| PortError::Busy)?;
+            let mut editors = self
+                .web
+                .forms
+                .try_borrow_mut()
+                .map_err(|_| PortError::Busy)?;
+            let mut tree = self
+                .web
+                .accessibility
+                .try_borrow_mut()
+                .map_err(|_| PortError::Busy)?;
             doc.resume_presentation(generation)?;
             *input = InputState {
                 native: input.native,
                 ..InputState::default()
             };
+            editors.resume_presentation();
+            *tree = Default::default();
             Ok(())
         })
     }
@@ -85,7 +97,12 @@ impl Vm<Document> {
             web::call::<bool>(
                 ctx,
                 "nativeScroll",
-                (target, root, finished, position.monotonic_ns as f64 / 1e6),
+                (
+                    target,
+                    root,
+                    finished,
+                    self.event_timestamp_ms(position.monotonic_ns),
+                ),
             )
         })?;
         Ok(())
@@ -154,7 +171,7 @@ impl Vm<Document> {
                         sample.width as f64,
                         sample.height as f64,
                         sample.buttons as f64,
-                        hit.monotonic_ns as f64 / 1e6,
+                        self.event_timestamp_ms(hit.monotonic_ns),
                     ],
                 ),
             )

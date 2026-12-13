@@ -73,6 +73,25 @@ import UIKit
     public var onTap: ((NativeTap) -> Void)?
     public var onScrollObservation: ((ScrollObservation) -> Void)?
     private var scroll: ScrollCoordinator?
+    private var editors: EditorCoordinator?
+    private var semantics: AccessibilityCoordinator?
+    public var onAccessibilityObservation: ((AccessibilityObservation) -> Void)?
+    public var accessibilityFocusedNode: UInt64? { semantics?.focused }
+    func installAccessibility(_ plan: AccessibilityPlan) { semantics?.apply(plan) }
+    func externalAccessibilityElements() -> [NSObject] {
+        views.keys.sorted().compactMap { id in
+            guard let view = views[id], view.isAccessibilityElement,
+                  let key = view.accessibilityIdentifier, !key.hasPrefix("domport.node.") else { return nil }
+            return view
+        }
+    }
+    public var onEditorObservation: ((EditorObservation) -> Void)?
+
+    public func nativeEditor(id: UInt64) -> UIView? {
+        (mountedView(id: id) as? EditorBox)?.input
+    }
+    func installEditors(_ plan: EditorPlan) throws { try editors?.apply(plan) }
+
     private var allowsDirectHit = true
 
     // A child may override inherited pointer-events or visibility.
@@ -129,6 +148,10 @@ import UIKit
         self.extensions = extensions
         super.init(frame: .zero)
         if let port = runtime as? any NativeInputPort { scroll = ScrollCoordinator(host: self, port: port) }
+        if let port = runtime as? any NativeEditorPort { editors = EditorCoordinator(host: self, port: port) }
+        if let port = runtime as? any NativeAccessibilityPort {
+            semantics = AccessibilityCoordinator(host: self, port: port)
+        }
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         tap.delegate = self
         tap.cancelsTouchesInView = false
@@ -167,6 +190,7 @@ import UIKit
         let incoming = restore == 0 ? nil : parked
         parked = nil
         if park != 0 {
+            for case let editor as EditorBox in views.values { editor.retirePresentation() }
             endEditing(true)
             let viewports = scroll?.park()
             let roots = subviews.filter { ids[ObjectIdentifier($0)] != nil || $0 === viewports?.root }
@@ -194,6 +218,8 @@ import UIKit
 
     private func clearDocument() {
         touchTarget = nil
+        semantics?.clear()
+        editors?.clear()
         scroll?.clear()
         for view in views.values { view.removeFromSuperview() }
         views.removeAll()
@@ -216,6 +242,10 @@ import UIKit
         onTap = nil
         onScrollObservation = nil
         scroll = nil
+        onEditorObservation = nil
+        editors = nil
+        semantics = nil
+        onAccessibilityObservation = nil
         onFirstMount = nil
         onFirstContentPresented = nil
         onError = nil
@@ -301,7 +331,7 @@ import UIKit
             label.numberOfLines = 0
             view = label
         case .image: view = UIImageView()
-        case .editor: view = UITextField()
+        case .editor: view = editors == nil ? UITextField() : EditorBox()
         case .button: view = UIButton(type: .custom)
         case .scroll: view = UIScrollView()
         }
@@ -338,6 +368,7 @@ import UIKit
             case let label as UILabel: label.text = text
             case let button as UIButton: button.setTitle(text, for: .normal)
             case let editor as UITextField: editor.text = text
+            case is EditorBox: break // Only acknowledged editor commands may set live text.
             default: view.accessibilityLabel = text
             }
         }

@@ -23,7 +23,7 @@ public enum RuntimeEvent: Sendable {
 
 /// A single-use adapter for one surface. The document thread starts when the
 /// first real viewport arrives. No synchronous UI-to-document wait is needed.
-@MainActor public final class DomportDocumentRuntime: DomportRuntime, NativeInputPort {
+@MainActor public final class DomportDocumentRuntime: DomportRuntime, NativeInputPort, NativeEditorPort, NativeAccessibilityPort {
     public var onEvent: ((RuntimeEvent) -> Void)?
     private let presentation = BodyPresentation()
     private var cachedViews: (generation: UInt64, park: UInt64, restore: UInt64)?
@@ -175,6 +175,12 @@ public enum RuntimeEvent: Sendable {
     func sendPointer(_ pointer: NativePointer) {
         if !disposed { inbox.send(.pointer(pointer)) }
     }
+    func sendAccessibility(_ request: AccessibilityRequest) {
+        if !disposed { inbox.send(.accessibility(request)) }
+    }
+    func sendEdit(_ edit: NativeEdit) {
+        if !disposed { inbox.send(.edit(edit)) }
+    }
     func sendPosition(_ position: NativePosition) {
         if !disposed { inbox.send(.scroll(position)) }
     }
@@ -199,6 +205,10 @@ public enum RuntimeEvent: Sendable {
         }
         guard !disposed, let host, !host.isDisposed else { return }
         switch output {
+        case .accessibility(let plan): host.installAccessibility(plan)
+        case .editors(let plan):
+            do { try host.installEditors(plan) }
+            catch { reject("editors", host: host) }
 #if canImport(DomportAppCore) && canImport(DomportRemoteCore)
         case .registrationFailed(let name): apps?.failed(name)
 #endif
@@ -209,6 +219,8 @@ public enum RuntimeEvent: Sendable {
             catch { reject("input", host: host) }
         case let .processed(generation, sample):
             if generation == host.generation { host.onScrollObservation?(sample) }
+        case let .cachedViews(generation, park, restore):
+            cachedViews = (generation, park, restore)
 #if canImport(DomportRemoteCore)
         case .navigation(let event):
             onNavigation?(event)

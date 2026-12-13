@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, X509Certificate } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { get } from 'node:https'
 import { tmpdir } from 'node:os'
@@ -19,6 +19,28 @@ function invoke(program, args, options = {}) {
   return result.stdout.trim()
 }
 
+// OpenSSL timestamps are whole seconds. Publish only once a client one second
+// behind can use the full chain, with a second of validity ahead as well.
+// The actual TLS clients must still verify the unchanged certificates.
+export function publicationDelay(root, leaf, now) {
+  const start = Math.max(root.validFromDate.getTime(), leaf.validFromDate.getTime())
+  const end = Math.min(root.validToDate.getTime(), leaf.validToDate.getTime())
+  assert(start <= now + 1000, 'Fresh origin certificate clock is over one second ahead')
+  const publish = Math.max(now, start + 1000)
+  assert(publish + 1000 < end, 'Expired or expiring private origin certificate')
+  return publish - now
+}
+
+export function prepareOriginClock(ca, cert) {
+  const root = new X509Certificate(ca)
+  const leaf = new X509Certificate(cert)
+  const wait = publicationDelay(root, leaf, Date.now())
+  // This synchronous setup runs before listening or starting any measured
+  // navigation. Wait at most once (<= 2 s), then reject clock drift.
+  if (wait) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait)
+  assert.equal(publicationDelay(root, leaf, Date.now()), 0, 'Origin clock moved during setup')
+}
+
 function certificates(directory) {
   const ssl = (...args) => invoke('openssl', args, { cwd: directory })
   const req = ['req', '-newkey', 'rsa:2048', '-nodes']
@@ -29,10 +51,12 @@ function certificates(directory) {
     'subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n')
   ssl('x509', '-req', '-in', 'site.csr', '-CA', 'ca.pem', '-CAkey', 'root.key',
     '-CAcreateserial', '-days', '1', '-extfile', 'site.ext', '-out', 'server.pem')
-  return readFileSync(join(directory, 'ca.pem'))
+  const ca = readFileSync(join(directory, 'ca.pem'))
+  prepareOriginClock(ca, readFileSync(join(directory, 'server.pem')))
+  return ca
 }
 
-function stack() {
+function stack(memoryStorage) {
   const credentials = {
     WORDPRESS_DB_HOST: 'db', WORDPRESS_DB_NAME: 'domport', WORDPRESS_DB_USER: 'domport',
     WORDPRESS_DB_PASSWORD: randomBytes(24).toString('hex'),
@@ -41,10 +65,16 @@ function stack() {
   const content = { environment: credentials, volumes: ['site:/var/www/html'], networks: ['data'] }
   return {
     networks: { data: { internal: true }, front: {} },
-    volumes: { site: {} },
+    // The Linux Docker daemon mounts the shared site once, across both the
+    // server and CLI. A new project owns every mount. Removing it destroys the
+    // data. No host paths, global Docker settings or unrelated volumes change.
+    volumes: { site: memoryStorage ? {
+      driver: 'local', driver_opts: { type: 'tmpfs', device: 'tmpfs', o: 'size=256m,uid=33,gid=33,mode=0755' }
+    } : {} },
     services: {
       db: {
         image: pin.db, networks: ['data'],
+        ...(memoryStorage && { tmpfs: ['/var/lib/mysql:rw,size=512m'] }),
         environment: { MARIADB_DATABASE: 'domport', MARIADB_USER: 'domport',
           MARIADB_PASSWORD: credentials.WORDPRESS_DB_PASSWORD,
           MARIADB_ROOT_PASSWORD: randomBytes(24).toString('hex') },
@@ -52,6 +82,7 @@ function stack() {
           interval: '2s', timeout: '5s', retries: 40 }
       },
       site: {
+        ...(memoryStorage && { tmpfs: ['/tmp:rw,size=64m,mode=1777'] }),
         image: pin.server, ...content, depends_on: { db: { condition: 'service_healthy' } },
         healthcheck: { test: ['CMD', 'php', '-r', 'exit(is_file("wp-config.php") ? 0 : 1);'],
           interval: '2s', timeout: '5s', retries: 40 }
@@ -84,7 +115,7 @@ function request(url, ca) {
 /** A short-lived HTTPS installation for a harness check or a controlled S06 run.
  * Keep cookies, CA keys, generated credentials and raw Docker output out of artifacts.
  */
-export async function withWordPress(use) {
+export async function withWordPress(use, { memoryStorage = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'domport-wp-'))
   const project = 'domport' + randomBytes(8).toString('hex')
   const compose = (args, input) => invoke('docker',
@@ -99,7 +130,7 @@ export async function withWordPress(use) {
       'location / { proxy_pass http://site:80; proxy_set_header Host $http_host;',
       'proxy_set_header X-Forwarded-Proto https; proxy_redirect off; } }'
     ].join('\n'))
-    writeFileSync(join(dir, 'site.json'), JSON.stringify(stack()), { mode: 0o600 })
+    writeFileSync(join(dir, 'site.json'), JSON.stringify(stack(memoryStorage)), { mode: 0o600 })
     started = true
     compose(['up', '--wait', '--wait-timeout', '120', '--detach'])
     const address = compose(['port', 'proxy', '443'])

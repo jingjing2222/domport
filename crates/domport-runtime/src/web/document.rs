@@ -43,6 +43,46 @@ impl Metadata {
     }
 }
 
+// HTML hyperlink components follow the URL Standard setters, including
+// default-port removal and percent encoding. An invalid href stays literal.
+fn hyperlink(base: String, raw: String, key: String, value: Option<String>) -> Option<String> {
+    use url::{Url, quirks::*};
+    let base = Url::parse(&base).ok();
+    let mut url = Url::options().base_url(base.as_ref()).parse(&raw).ok()?;
+    if let Some(value) = value {
+        match key.as_str() {
+            "protocol" => set_protocol(&mut url, &value).ok()?,
+            "host" => set_host(&mut url, &value).ok()?,
+            "hostname" => set_hostname(&mut url, &value).ok()?,
+            "port" => set_port(&mut url, &value).ok()?,
+            "username" => set_username(&mut url, &value).ok()?,
+            "password" => set_password(&mut url, &value).ok()?,
+            "pathname" => set_pathname(&mut url, &value),
+            "search" => set_search(&mut url, &value),
+            "hash" => set_hash(&mut url, &value),
+            _ => return None,
+        }
+        return Some(url.into());
+    }
+    Some(
+        match key.as_str() {
+            "href" => href(&url),
+            "protocol" => protocol(&url),
+            "host" => host(&url),
+            "hostname" => hostname(&url),
+            "port" => port(&url),
+            "username" => username(&url),
+            "password" => password(&url),
+            "pathname" => pathname(&url),
+            "search" => search(&url),
+            "hash" => hash(&url),
+            "origin" => return Some(origin(&url)),
+            _ => return None,
+        }
+        .into(),
+    )
+}
+
 pub(super) fn install<'js>(
     ctx: &Ctx<'js>,
     port: &Object<'js>,
@@ -92,6 +132,10 @@ pub(super) fn install<'js>(
         .select_index(id, index));
     bind!("comment", |d, value: String| d.create_comment(&value));
     bind!("fragment", |d| d.create_fragment());
+    port.set("hyperlink", Function::new(ctx.clone(), hyperlink)?)?;
+    bind!("inertDocument", |d| d.create_inert_document());
+    bind!("nodeDocument", |d, id: u64| d.node_document(id));
+    bind!("adopt", |d, owner: u64, id: u64| d.adopt_node(owner, id));
     bind!("query", |d, id: u64, selector: String| d
         .query_selector(id, &selector));
     bind!("queryAll", |d, id: u64, selector: String| d

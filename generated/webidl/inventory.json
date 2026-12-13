@@ -195,6 +195,37 @@
         "namespaceURI",
         "prefix",
         "localName",
+        "name",
+        "value",
+        "ownerElement",
+        "specified"
+      ],
+      "name": "Attr",
+      "operations": [],
+      "parent": "Node"
+    },
+    {
+      "attributes": [
+        "length"
+      ],
+      "name": "NamedNodeMap",
+      "operations": [
+        "item",
+        "getNamedItem",
+        "getNamedItemNS",
+        "setNamedItem",
+        "setNamedItemNS",
+        "removeNamedItem",
+        "removeNamedItemNS"
+      ],
+      "parent": null
+    },
+    {
+      "attributes": [
+        "attributes",
+        "namespaceURI",
+        "prefix",
+        "localName",
         "tagName",
         "id",
         "className",
@@ -208,6 +239,11 @@
       ],
       "name": "Element",
       "operations": [
+        "getAttributeNode",
+        "getAttributeNodeNS",
+        "setAttributeNode",
+        "setAttributeNodeNS",
+        "removeAttributeNode",
         "getAttribute",
         "getAttributeNS",
         "getAttributeNames",
@@ -279,7 +315,35 @@
       "parent": "Node"
     },
     {
+      "attributes": [],
+      "name": "DOMImplementation",
+      "operations": [
+        "createHTMLDocument"
+      ],
+      "parent": null
+    },
+    {
       "attributes": [
+        "root",
+        "whatToShow",
+        "filter",
+        "currentNode"
+      ],
+      "name": "TreeWalker",
+      "operations": [
+        "parentNode",
+        "firstChild",
+        "lastChild",
+        "previousSibling",
+        "nextSibling",
+        "previousNode",
+        "nextNode"
+      ],
+      "parent": null
+    },
+    {
+      "attributes": [
+        "implementation",
         "documentElement",
         "head",
         "body",
@@ -294,6 +358,9 @@
       ],
       "name": "Document",
       "operations": [
+        "createAttribute",
+        "createAttributeNS",
+        "createTreeWalker",
         "createElement",
         "createElementNS",
         "createTextNode",
@@ -304,6 +371,7 @@
         "getElementsByTagName",
         "getElementsByClassName",
         "importNode",
+        "adoptNode",
         "prepend",
         "append",
         "replaceChildren",
@@ -398,6 +466,6 @@
       "parent": "EventTarget"
     }
   ],
-  "sha256": "1b09d0f0b980cfa5b285b2bb6cbd931504fb178d98cba1307b4102592f133166",
+  "sha256": "b20dc7d5143dea204fe3719f85dc1361dbbf38edf1ac58aa49a0c73791995981",
   "source": "packages/codegen/src/webidl/dom.webidl"
 }

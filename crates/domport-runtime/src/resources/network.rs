@@ -82,6 +82,13 @@ impl Resources {
         client: &Client,
         mut observe: impl FnMut(RequestId, &ResponsePart),
     ) -> PortResult<bool> {
+        self.receive_timed(client, |id, part, _| observe(id, part))
+    }
+    pub(crate) fn receive_timed(
+        &mut self,
+        client: &Client,
+        mut observe: impl FnMut(RequestId, &ResponsePart, std::time::Instant),
+    ) -> PortResult<bool> {
         self.check()?;
         self.bind_client(client)?;
         let mut progress = false;
@@ -90,7 +97,7 @@ impl Resources {
                 break;
             };
             progress = true;
-            observe(delivery.id, &delivery.part);
+            observe(delivery.id, &delivery.part, delivery.received);
             self.fetches
                 .deliver(self.document(), delivery.id, delivery.part, delivery.frame)?;
         }

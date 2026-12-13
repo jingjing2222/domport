@@ -143,6 +143,7 @@ impl Page {
             assets: Default::default(),
         });
         let realm = Rc::new(Realm {
+            time_origin: Default::default(),
             fonts: fonts::Fonts::new()?,
             retired: Default::default(),
             endpoint: Endpoint::new(policy.clone(), None),
@@ -489,6 +490,7 @@ impl Page {
         }
         if persisted {
             self.stream.vm().suspend(true)?;
+            self.realm.time_origin.freeze(std::time::Instant::now());
             self.clock.frozen = true;
         } else {
             self.close()
@@ -516,6 +518,7 @@ impl Page {
         }
         let time = self.clock.advance(monotonic_ns)?;
         self.stream.vm().suspend(false)?;
+        self.realm.time_origin.resume(std::time::Instant::now());
         self.clock.frozen = false;
         self.stream.vm().set_task_clock(monotonic_ns, time)?;
         // A cached page may have missed a rotation. Make the new viewport

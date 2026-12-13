@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "title": "Field notes",
+  "posts": [
+    {
+      "slug": "ridge-path",
+      "title": "Ridge path",
+      "text": "Kestrels followed the ridge. 능선을 걷다.",
+      "detail": "The marked path crosses a low stone wall.",
+      "date": "2025-04-02 12:00:00"
+    },
+    {
+      "slug": "coast-path",
+      "title": "Coast path",
+      "text": "On the coast we counted tide pools.",
+      "detail": "Return before the tide covers the sand.",
+      "date": "2025-04-01 12:00:00"
+    }
+  ]
+}

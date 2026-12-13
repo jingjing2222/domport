@@ -86,11 +86,24 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
         save()
     }
 
+    private fun nativeViewports(): JSONArray {
+        val viewports = JSONArray()
+        for (id in listOf(2L, 5L)) {
+            val owner = host.nativeView(id) as? ViewGroup ?: continue
+            val viewport = owner.getChildAt(0) as? ScrollView ?: continue
+            if (viewport.isAttachedToWindow && viewport.childCount == 1 && viewport.parent === owner) {
+                viewports.put(id)
+            }
+        }
+        return viewports
+    }
+
     private fun save() {
         val (x, y) = origin(host)
         val data = JSONObject().put("sha", activity.getString(dev.domport.R.string.domport_build_sha))
             .put("digest", digest).put("phase", phase).put("events", trace).put("frames", frames)
             .put("taps", taps).put("creationCount", count).put("output", output).put("error", failure)
+            .put("nativeViewports", nativeViewports())
             .put("revision", host.revision).put("generation", host.generation)
             .put("same", initial != null && host.nativeView(2) === initial)
             .put("originX", x).put("originY", y).put("density", density)

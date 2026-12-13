@@ -1,6 +1,6 @@
 use super::*;
 use crate::resources::Dispatch;
-use std::{collections::HashMap, time::Instant};
+use std::collections::HashMap;
 use url::Url;
 
 struct Record {
@@ -8,25 +8,15 @@ struct Record {
     initiator: &'static str,
     start: f64,
     head: f64,
-    transferred: u64,
+    decoded: u64,
+    local: bool,
     details: bool,
 }
+#[derive(Default)]
 pub(super) struct Requests {
-    born: Instant,
     pending: HashMap<RequestId, Record>,
 }
-impl Default for Requests {
-    fn default() -> Self {
-        Self {
-            born: Instant::now(),
-            pending: HashMap::new(),
-        }
-    }
-}
 impl Requests {
-    fn now(&self) -> f64 {
-        self.born.elapsed().as_secs_f64() * 1000.
-    }
     pub fn submit(&mut self, realm: &Realm, graph: &mut Resources) -> PortResult<bool> {
         graph.submit_to(&realm.client, |event| match event {
             Dispatch::Started {
@@ -46,9 +36,10 @@ impl Requests {
                         "image" => "img",
                         _ => "other",
                     },
-                    start: self.now(),
+                    start: realm.time_origin.now_ms(),
                     head: 0.,
-                    transferred: 0,
+                    decoded: 0,
+                    local: false,
                     details: false,
                 };
                 self.pending.insert(id, timing);
@@ -65,38 +56,48 @@ impl Requests {
         vm: &Vm<Document>,
     ) -> PortResult<bool> {
         let mut finished = Vec::new();
-        let progress = graph.borrow_mut().receive_from(&realm.client, |id, part| {
-            let Some(record) = self.pending.get_mut(&id) else {
-                return;
-            };
-            let mut publish = None;
-            match part {
-                ResponsePart::Head {
-                    headers, final_url, ..
-                } => {
-                    record.head = self.born.elapsed().as_secs_f64() * 1000.;
-                    let origin = realm.policy.principal().origin.as_str();
-                    record.details = (origin != "null"
-                        && [&record.url, final_url].iter().all(|raw| {
-                            Url::parse(raw)
-                                .is_ok_and(|url| url.origin().ascii_serialization() == origin)
-                        }))
-                        || headers.iter().any(|(k, v)| {
-                            k.eq_ignore_ascii_case("timing-allow-origin")
-                                && v.split(',')
-                                    .any(|v| matches!(v.trim(), "*") || v.trim() == origin)
-                        });
+        let progress = graph
+            .borrow_mut()
+            .receive_timed(&realm.client, |id, part, received| {
+                let Some(record) = self.pending.get_mut(&id) else {
+                    return;
+                };
+                let arrived = realm
+                    .time_origin
+                    .at_ms(received)
+                    .max(record.start)
+                    .max(record.head);
+                let mut publish = None;
+                match part {
+                    ResponsePart::Head {
+                        headers, final_url, ..
+                    } => {
+                        record.head = arrived;
+                        record.local = realm.client.locally_served(id);
+                        let origin = realm.policy.principal().origin.as_str();
+                        record.details = (origin != "null"
+                            && [&record.url, final_url].iter().all(|raw| {
+                                Url::parse(raw)
+                                    .is_ok_and(|url| url.origin().ascii_serialization() == origin)
+                            }))
+                            || headers.iter().any(|(k, v)| {
+                                k.eq_ignore_ascii_case("timing-allow-origin")
+                                    && v.split(',')
+                                        .any(|v| matches!(v.trim(), "*") || v.trim() == origin)
+                            });
+                    }
+                    ResponsePart::Bytes(data) => record.decoded += data.len() as u64,
+                    ResponsePart::End | ResponsePart::Failed(_) => {
+                        publish = self.pending.remove(&id)
+                    }
+                    ResponsePart::Cancelled => {
+                        self.pending.remove(&id);
+                    }
                 }
-                ResponsePart::Bytes(data) => record.transferred += data.len() as u64,
-                ResponsePart::End | ResponsePart::Failed(_) => publish = self.pending.remove(&id),
-                ResponsePart::Cancelled => {
-                    self.pending.remove(&id);
+                if let Some(record) = publish {
+                    finished.push((record, arrived))
                 }
-            }
-            if let Some(record) = publish {
-                finished.push((record, self.now()))
-            }
-        })?;
+            })?;
         for (r, end) in finished {
             vm.turn(|ctx| {
                 web::call::<()>(
@@ -108,8 +109,8 @@ impl Requests {
                         r.start,
                         r.head,
                         end,
-                        r.transferred,
-                        r.details,
+                        r.decoded,
+                        r.details.then_some(r.local),
                     ),
                 )
             })?;

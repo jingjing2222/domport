@@ -1,0 +1,180 @@
+//! Ordinary GET form, tested through real navigation and the host's input ports.
+use domport_core::accessibility::{Request, action};
+use domport_runtime::{
+    contract::*,
+    document::Surface,
+    remote::{Kind, Settings},
+};
+use std::{
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
+    thread,
+    time::{Duration, Instant},
+};
+
+fn round_trip(scripting: bool, assistive: bool) -> PortResult<()> {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", server.local_addr().unwrap());
+    let thread = thread::spawn(move || {
+        let mut routes = Vec::new();
+        for body in [
+            r#"<!doctype html><meta charset=utf-8><body><form method=get action=/save>
+            <input name=title value=Hill aria-label=Title>
+            <input type=hidden name=token value=T>
+            <input type=button name=unused value=Other>
+            <input type=reset>
+            <input disabled type=submit name=ignored value=Disabled>
+            <input type=SuBmIt name=send value="Send note">
+            <input type=submit name=alternate>
+            <script>document.querySelector('form').addEventListener('submit',event=>{
+              document.querySelector('[name=token]').value=event.submitter.value
+            })</script></form>"#,
+            "<!doctype html><body>Saved",
+        ] {
+            let (mut peer, _) = server.accept().unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(&peer);
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            routes.push(request.split(' ').nth(1).unwrap().to_owned());
+            while !request.trim().is_empty() {
+                request.clear();
+                assert!(reader.read_line(&mut request).unwrap() > 0);
+            }
+            write!(peer,"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+        }
+        routes
+    });
+    let mut surface = Surface::new(
+        7,
+        Viewport {
+            width: 400.,
+            height: 680.,
+            scale: 2.,
+        },
+    )?;
+    let mut settings = Settings::ephemeral()?;
+    settings.scripting = scripting;
+    surface.configure_remote(settings)?;
+    let epoch = Instant::now();
+    let tick = |surface: &mut Surface| -> PortResult<()> {
+        let start = Instant::now();
+        loop {
+            let event = surface.remote_step(epoch.elapsed().as_nanos() as u64)?;
+            if event.kind == Kind::Complete {
+                return Ok(());
+            }
+            assert!(
+                matches!(event.kind, Kind::None | Kind::Start | Kind::Commit),
+                "{event:?}"
+            );
+            assert!(
+                start.elapsed() < Duration::from_secs(8),
+                "navigation stalled"
+            );
+            if !event.work {
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+    };
+    surface.load_url(&(origin + "/"))?;
+    tick(&mut surface)?;
+    let batch = surface.flush()?.expect("first mount");
+    surface.ack(batch.generation, batch.revision, true)?;
+    let vm = surface.vm()?;
+    let node = |name: &str| {
+        vm.with_document(|doc| {
+            let id = doc
+                .query_selector(doc.document_node(), &format!("[name={name}]"))?
+                .unwrap();
+            Ok((id, doc.applied_view(id)?))
+        })
+    };
+    let (submit, view) = node("send")?;
+    let view = view.unwrap();
+    assert_eq!(node("token")?.1, None);
+    let mut labels = vec![];
+    for op in &batch.ops {
+        if let MountOp::Create {
+            id,
+            view: kind,
+            initial,
+        } = op
+        {
+            if *kind == ViewKind::Button {
+                labels.push(initial.text.as_deref().unwrap());
+                assert!(initial.frame.unwrap().height > 0.);
+            }
+            if *id == view {
+                assert_eq!(*kind, ViewKind::Button);
+            }
+        }
+    }
+    assert_eq!(
+        labels,
+        ["Other", "Reset", "Disabled", "Send note", "Submit"]
+    );
+    let editors = vm.editor_plan(Ok)?.unwrap();
+    assert_eq!(&editors[..4], b"DPE1");
+    assert_eq!(u32::from_le_bytes(editors[4..8].try_into().unwrap()), 1);
+    assert_eq!(
+        u64::from_le_bytes(editors[32..40].try_into().unwrap()),
+        node("title")?.1.unwrap()
+    );
+    let semantics = vm.accessibility_plan(Ok)?.unwrap();
+    assert_eq!(&semantics[..4], b"DPA1");
+    let activate = |id| {
+        vm.accessibility_action(Request {
+            document: vm.identity(),
+            revision: batch.revision,
+            sequence: u64::from_le_bytes(semantics[32..40].try_into().unwrap()),
+            node: id,
+            action: action::ACTIVATE,
+            monotonic_ns: 1_000_000,
+        })
+    };
+    let click = |surface: &Surface, id| {
+        surface.click(Tap {
+            surface_id: batch.surface_id,
+            generation: batch.generation,
+            revision: batch.revision,
+            view_id: id,
+            x: 1.,
+            y: 1.,
+            monotonic_ns: 2_000_000,
+        })
+    };
+    let (disabled, ignored) = node("ignored")?;
+    assert_eq!(activate(disabled), Err(PortError::Denied));
+    click(&surface, ignored.unwrap())?;
+    click(&surface, node("unused")?.1.unwrap())?;
+    assert_eq!(
+        surface.remote_step(epoch.elapsed().as_nanos() as u64)?.kind,
+        Kind::None
+    );
+    if assistive {
+        activate(submit)?;
+    } else {
+        click(&surface, view)?;
+    }
+    tick(&mut surface)?;
+    let token = if scripting { "Send+note" } else { "T" };
+    assert_eq!(
+        thread.join().unwrap(),
+        [
+            "/".to_owned(),
+            format!("/save?title=Hill&token={token}&send=Send+note")
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn buttons_and_keyboard_fields_remain_distinct_in_both_script_modes() -> PortResult<()> {
+    for scripting in [false, true] {
+        for assistive in [false, true] {
+            round_trip(scripting, assistive)?;
+        }
+    }
+    Ok(())
+}
