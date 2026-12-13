@@ -2,6 +2,14 @@ import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 
+// Failed top-level loads preserve the previous visible document. Its
+// complete flag cannot satisfy an observation for the failed navigation.
+export function checkNavigation(row) {
+  if (row.type!=='navigation' || row.kind!==7) return
+  const id = value=>Number.isSafeInteger(value) && value>=0 ? value : '?'
+  throw new Error('Navigation failed (request '+id(row.request)+', document '+id(row.document)+', HTTP '+id(row.http)+')')
+}
+
 export async function open(device,site,scripting,record = () => {}) {
   const {command,kind,platform} = device
   const profile = randomBytes(12).toString('hex')
@@ -18,6 +26,7 @@ export async function open(device,site,scripting,record = () => {}) {
     const {page} = reply
     for (const row of reply.events.slice(events.length)) {
       events.push(row)
+      checkNavigation(row)
       if (row.type === 'error') throw new Error('Native surface failure '+row.code)
     }
     if (!page) return
