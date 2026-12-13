@@ -163,6 +163,7 @@ pub struct Resources {
     connection: Option<crate::network::Queue>,
     signals: bindings::Signals,
     url: Url,
+    inherited_base: Option<Url>,
     base: Url,
     fetches: Fetches,
     closed: bool,
@@ -195,6 +196,7 @@ impl Resources {
             connection: None,
             signals: bindings::Signals::default(),
             url: url.clone(),
+            inherited_base: None,
             base: url,
             fetches: Fetches::new(policy),
             closed: false,
@@ -218,6 +220,10 @@ impl Resources {
     ) -> PortResult<Self> {
         let mut graph = Self::new(policy, url)?;
         graph.bind_client(client)?;
+        if let Some(base) = &client.srcdoc_base {
+            graph.inherited_base = Some(base.clone());
+            graph.base.clone_from(base);
+        }
         graph.fetches.reuse_module_preloads = client.module_preload_matches_import();
         Ok(graph)
     }

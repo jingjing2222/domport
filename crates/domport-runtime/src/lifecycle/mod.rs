@@ -167,7 +167,7 @@ impl Page {
         let stream = DocumentStream::with_scripts(
             next.vm,
             next.request,
-            &realm.url,
+            graph.borrow().base().as_str(),
             &realm.headers,
             Limits::default(),
             scripts.clone(),
