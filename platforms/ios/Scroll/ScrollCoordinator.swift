@@ -72,6 +72,30 @@ import UIKit
 
     func container(_ id: UInt64) -> UIView? { scrolls[id] }
 
+    struct Parked {
+        fileprivate let containers: [UInt64: ViewportScroll]
+        @MainActor var root: UIView? { containers[1] }
+    }
+
+    // Keep scroll view identities with their document. In particular, the
+    // root scroller is a wrapper and has no mount ID of its own.
+    func park() -> Parked {
+        beforeMount()
+        for scroller in scrolls.values {
+            scroller.delegate = nil
+            if scroller.isDecelerating { scroller.setContentOffset(scroller.contentOffset, animated: false) }
+        }
+        let saved = Parked(containers: scrolls)
+        scrolls.removeAll()
+        installing = false
+        return saved
+    }
+
+    func restore(_ saved: Parked) {
+        scrolls = saved.containers
+        for scroller in scrolls.values { scroller.delegate = self }
+    }
+
     func clear() {
         gesture.clear()
         for scroller in scrolls.values {

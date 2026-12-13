@@ -11,6 +11,8 @@ final class RuntimePlaygroundController: UIViewController {
     private var original: UIButton?
     private var originalText: UILabel?
     private var oldGeneration: UInt64?
+    private var planned: UInt64?
+    private var readyViewports: [UIScrollView] = []
     private var failure: String?
     private var phases: [String] = []
     private var completed: [UInt64: UInt64] = [:]
@@ -40,6 +42,11 @@ final class RuntimePlaygroundController: UIViewController {
             host.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
         ])
         host.onError = { [weak self] error in self?.fail(error.code) }
+        host.onScrollObservation = { [weak self] observation in
+            guard let self, observation.phase == "plan" else { return }
+            planned = host.generation
+            inspect()
+        }
         host.onFirstContentPresented = { [weak self] event in
             guard let self else { return }
             guard event.generation == host.generation,
@@ -54,6 +61,7 @@ final class RuntimePlaygroundController: UIViewController {
             if completed.updateValue(event.request, forKey: event.generation) != nil {
                 fail("duplicate completion")
             }
+            inspect()
         }
         runtime.onEvent = { [weak self] event in
             if case .acknowledged(_, _, true) = event { self?.inspect() }
@@ -113,20 +121,23 @@ final class RuntimePlaygroundController: UIViewController {
         }
         guard let frame = presented[host.generation], phases.last != title else { return }
         guard phases.count < names.count, names[phases.count] == title else { fail("wrong transition"); return }
+        if (title == "Ready" || title == "Restored") && planned != host.generation { return }
         phases.append(title)
         button.isAccessibilityElement = true
         button.accessibilityIdentifier = "lifecycle.advance"
         button.accessibilityTraits = .button
         button.accessibilityLabel = title
-        var viewports = 0
+        var viewports: [UIScrollView] = []
         var ancestor = button.superview
         while let parent = ancestor, parent !== host {
-            if parent is UIScrollView { viewports += 1 }
+            if let scroll = parent as? UIScrollView { viewports.append(scroll) }
             ancestor = parent.superview
         }
+        if title == "Ready" { readyViewports = viewports }
         let record: [String: Any] = ["phase": title, "generation": host.generation, "revision": host.revision,
             "width": button.bounds.width, "height": button.bounds.height, "images": images.count,
-            "viewports": viewports, "completeRequest": completed[host.generation] ?? 0,
+            "viewports": viewports.count, "sameViewports": viewports.elementsEqual(readyViewports, by: { $0 === $1 }),
+            "completeRequest": completed[host.generation] ?? 0,
             "presentationRevision": frame.revision, "presentationNs": String(frame.monotonicNs),
             "font": line?.font.fontName ?? "", "created": host.creationCount]
         observations.append(record)
