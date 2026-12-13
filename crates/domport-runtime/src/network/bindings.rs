@@ -318,7 +318,7 @@ impl Client {
                     speculative: false,
                     blockers: Blockers::default(),
                 };
-                let ok = Exchange::new(self, r, Options::default())?.beacon();
+                let ok = Exchange::new(self, r, Options::default(), None)?.beacon();
                 if ok {
                     self.web.keepalive.set(n)
                 }
