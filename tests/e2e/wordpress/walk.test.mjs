@@ -540,6 +540,7 @@ test('one reveal preserves the original target and deadline before a tap',async 
         }
         assert.equal(op,'inspect')
         const revealed=calls.length>0
+        assert(!(revealed && change==='late'),'Inspection started after reveal deadline')
         if (revealed && (change==='hidden'||change==='detached')) now+=3000
         const visible=revealed && change!=='hidden'
         const generation=visible&&change==='generation'?4:3
