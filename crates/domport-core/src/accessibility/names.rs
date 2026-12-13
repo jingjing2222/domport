@@ -33,6 +33,7 @@ pub(super) fn normalize(value: &str) -> String {
 pub(super) struct Names {
     pub hidden: HashSet<NodeId>,
     pub invisible: HashSet<NodeId>,
+    pub boundaries: HashSet<NodeId>,
     by_id: HashMap<String, NodeId>,
     labels: HashMap<NodeId, Vec<NodeId>>,
 }
@@ -72,8 +73,15 @@ impl Names {
         let include_hidden =
             referenced && (self.hidden.contains(&root) || self.invisible.contains(&root));
         let mut result = String::new();
-        let mut stack = vec![root];
-        while let Some(id) = stack.pop() {
+        let mut space = false;
+        // A closing marker contributes a gap after the entire box. Plain
+        // inline descendants concatenate even when they split a single word.
+        let mut stack = vec![(root, false)];
+        'walk: while let Some((id, closing)) = stack.pop() {
+            if closing {
+                space = true;
+                continue;
+            }
             if !include_hidden && self.hidden.contains(&id) {
                 continue;
             }
@@ -84,10 +92,18 @@ impl Names {
             ) {
                 continue;
             }
+            let boundary = id != root
+                && (self.boundaries.contains(&id)
+                    || self.hidden.contains(&id)
+                    || tag(node) == "br");
+            if boundary {
+                space = true;
+                stack.push((id, true));
+            }
             // Visibility can be reset by descendants. Ignore the hidden
             // node's own label and text while continuing into its children.
             if !include_hidden && self.invisible.contains(&id) {
-                stack.extend(node.children.iter().rev().copied());
+                stack.extend(node.children.iter().rev().map(|&child| (child, false)));
                 continue;
             }
             let text = match &node.kind {
@@ -95,21 +111,32 @@ impl Names {
                 _ if id != root && !attr(node, "aria-label").is_empty() => attr(node, "aria-label"),
                 _ if tag(node) == "img" => attr(node, "alt"),
                 _ => {
-                    stack.extend(node.children.iter().rev().copied());
+                    stack.extend(node.children.iter().rev().map(|&child| (child, false)));
                     continue;
                 }
             };
-            if !text.is_empty() {
-                if !result.is_empty() {
+            // Replacements such as image alternatives form their own text
+            // alternative. Collapse literal whitespace across text nodes.
+            let replacement = !matches!(node.kind, NodeKind::Text(_)) && !text.is_empty();
+            space |= replacement;
+            for ch in text.chars() {
+                if ch.is_whitespace() {
+                    space = true;
+                    continue;
+                }
+                let gap = space && !result.is_empty();
+                if result.len() + usize::from(gap) + ch.len_utf8() > 4096 {
+                    break 'walk;
+                }
+                if gap {
                     result.push(' ');
                 }
-                result.push_str(&normalize(text));
-                if result.len() >= 4096 {
-                    break;
-                }
+                space = false;
+                result.push(ch);
             }
+            space |= replacement;
         }
-        Ok(normalize(&result))
+        Ok(result)
     }
 
     fn references(&self, doc: &Document, node: &NodeSnapshot, key: &str) -> PortResult<String> {

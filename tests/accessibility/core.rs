@@ -316,3 +316,55 @@ fn explicit_references_follow_hidden_state_of_each_referenced_root() -> PortResu
     check(&mut doc, "×", "A")?;
     Ok(())
 }
+
+#[test]
+fn inline_name_fragments_keep_only_authored_spaces_and_box_boundaries() -> PortResult<()> {
+    let mut doc = document()?;
+    let mut tree = Tree::default();
+    let mut editors = Editors::default();
+    let body = doc.body()?;
+    let button = element(&mut doc, body, "button", &[])?;
+    let first = doc.create_text("파일")?;
+    doc.append_child(button, first)?;
+    let span = element(&mut doc, button, "span", &[])?;
+    let part = doc.create_text("삭제")?;
+    doc.append_child(span, part)?;
+    let last = doc.create_text("중")?;
+    doc.append_child(button, last)?;
+    let mut check = |doc: &mut Document, name: &str| -> PortResult<()> {
+        flush(doc)?;
+        tree.snapshot(doc, &mut editors, Ok)?;
+        let row = tree
+            .entries
+            .iter()
+            .find(|item| item.node == button)
+            .unwrap();
+        assert_eq!(row.name, name);
+        Ok(())
+    };
+    check(&mut doc, "파일삭제중")?;
+    doc.set_style(span, "display", "block")?;
+    check(&mut doc, "파일 삭제 중")?;
+    doc.set_style(span, "display", "inline-block")?;
+    check(&mut doc, "파일 삭제 중")?;
+    doc.set_style(span, "display", "contents")?;
+    check(&mut doc, "파일 삭제 중")?;
+    doc.set_style(span, "display", "inline")?;
+    doc.set_attribute(span, "hidden", Some(""))?;
+    check(&mut doc, "파일중")?;
+    doc.set_attribute(span, "hidden", None)?;
+    doc.set_attribute(span, "aria-label", Some("정리"))?;
+    check(&mut doc, "파일 정리 중")?;
+    doc.set_attribute(span, "aria-label", None)?;
+    doc.set_text(first, "파일  \n")?;
+    check(&mut doc, "파일 삭제중")?;
+    doc.set_text(first, "파일")?;
+    doc.set_text(part, "삭제\t")?;
+    check(&mut doc, "파일삭제 중")?;
+    doc.set_text(part, "삭제")?;
+    element(&mut doc, button, "br", &[])?;
+    let tail = doc.create_text("대기")?;
+    doc.append_child(button, tail)?;
+    check(&mut doc, "파일삭제중 대기")?;
+    Ok(())
+}
