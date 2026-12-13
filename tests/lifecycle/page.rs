@@ -1864,3 +1864,170 @@ fn static_import_consumes_modulepreload_before_or_after_its_completion() -> Port
     }
     Ok(())
 }
+
+#[test]
+fn first_render_uses_the_live_tree_after_parser_and_animation_callbacks() -> PortResult<()> {
+    let mut f = Fixture::new(URL)?;
+    f.feed(
+        r#"<!doctype html><body><section id=hidden><button>hidden</button></section>
+        <button id=button>removed</button>
+        <script>
+          document.getElementById('hidden').style.display='none'
+          const action=document.getElementById('button')
+          action.textContent='intermediate'
+          requestAnimationFrame(()=>action.textContent='ready')
+        </script>"#,
+        false,
+    )?;
+    let first = f.commit()?;
+    let id = view(&first, "ready");
+    assert!(!f.page.stream.stats().source_ended);
+    for op in &first.ops {
+        if let MountOp::Create { initial, .. } = op {
+            assert!(!matches!(
+                initial.text.as_deref(),
+                Some("removed" | "intermediate" | "hidden")
+            ));
+        }
+    }
+    assert!(f.render()?.is_none());
+    f.feed("<script>action.textContent='later'</script>", true)?;
+    let next = f.commit()?;
+    assert!(
+        next.ops
+            .iter()
+            .any(|op| matches!(op, MountOp::Update { id: current, .. } if *current == id))
+    );
+    assert!(
+        next.ops
+            .iter()
+            .all(|op| !matches!(op, MountOp::Create { .. }))
+    );
+    Ok(())
+}
+
+#[test]
+fn deferred_script_waits_for_a_later_stylesheet_and_dcl_can_add_a_load_blocker() -> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/index.html"))?;
+    f.feed(
+        &format!(
+            r#"{OBSERVE}<script>
+          document.addEventListener('DOMContentLoaded',()=>Promise.resolve().then(()=>{{
+            const image=document.createElement('img')
+            image.onload=()=>mark('image')
+            image.src='dcl.png'
+            document.body.appendChild(image)
+            mark('checkpoint')
+          }}))
+        </script><script defer src="deferred.js"></script>
+        <link rel=stylesheet href=style.css><body><button>ready</button>"#
+        ),
+        true,
+    )?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/style.css") && s.requested("/deferred.js"))
+    })?;
+    server.send(
+        "/deferred.js",
+        200,
+        "Content-Type: text/javascript\r\n",
+        b"mark('defer:'+document.readyState)",
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.realm.client.pending() == 1)
+    })?;
+    assert_eq!(f.log()?, ["loading", "interactive"]);
+    assert!(f.render()?.is_none());
+    server.send(
+        "/style.css",
+        200,
+        "Content-Type: text/css\r\n",
+        b"button{width:123px}",
+    );
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/dcl.png"))
+    })?;
+    assert_eq!(
+        f.log()?,
+        [
+            "loading",
+            "interactive",
+            "defer:interactive",
+            "DCL",
+            "checkpoint"
+        ]
+    );
+    assert!(!f.page.complete());
+    let first = f.commit()?;
+    view(&first, "ready");
+    server.send("/dcl.png", 200, "Content-Type: image/png\r\n", PIXEL);
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.complete())
+    })?;
+    assert_eq!(
+        f.log()?,
+        [
+            "loading",
+            "interactive",
+            "defer:interactive",
+            "DCL",
+            "checkpoint",
+            "image",
+            "complete",
+            "load",
+            "show:false"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn replacing_a_pending_iframe_releases_only_the_retired_document() -> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/index.html"))?;
+    f.feed(
+        &format!(r#"{OBSERVE}<body><iframe id=child src="old.html"></iframe>
+        <script>const frame=document.getElementById('child');frame.onload=()=>mark('frame')</script>"#),
+        true,
+    )?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/old.html"))
+    })?;
+    assert_eq!(f.log()?, ["loading", "interactive", "DCL"]);
+    f.page
+        .vm()?
+        .execute("frame.srcdoc='<button>new child</button><img src=new.png>'")?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/new.png"))
+    })?;
+    assert_eq!(f.log()?, ["loading", "interactive", "DCL"]);
+    assert!(!f.page.complete());
+    server.send("/new.png", 200, "Content-Type: image/png\r\n", PIXEL);
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.complete())
+    })?;
+    assert!(server.requested("/old.html"));
+    assert_eq!(
+        f.log()?,
+        [
+            "loading",
+            "interactive",
+            "DCL",
+            "frame",
+            "complete",
+            "load",
+            "show:false"
+        ]
+    );
+    assert_eq!(f.page.children.len(), 1);
+    view(&f.commit()?, "new child");
+    Ok(())
+}
