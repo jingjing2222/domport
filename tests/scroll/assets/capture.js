@@ -27,3 +27,9 @@ for (const type of ['gotpointercapture', 'lostpointercapture', 'pointermove', 'p
     capLog.push(kind + '@' + name + (active ? '+' : ''))
   })
 }
+function duringGain(mode) {
+  a.addEventListener('gotpointercapture', () => {
+    if (mode === 'release') a.releasePointerCapture(contactId)
+    if (mode === 'transfer') b.setPointerCapture(contactId)
+  }, { once: true })
+}

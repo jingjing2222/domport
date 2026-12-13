@@ -2,6 +2,9 @@ package dev.domport.example
 
 import android.app.Activity
 import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.Window
 import android.view.Choreographer
 import android.view.View
 import android.view.ViewGroup
@@ -40,7 +43,29 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
     private val main get() = Looper.myLooper() == Looper.getMainLooper()
     private fun origin(view: View) = IntArray(2).also { view.getLocationOnScreen(it) }
 
+    // Only observe the final test gesture. MotionEvent timestamps use
+    // uptime, which lets us separate delivery lag from gaps in the swipe.
+    private val windowCallback = requireNotNull(activity.window.callback)
+    private var motion = JSONArray()
+    private val observer = object : Window.Callback by windowCallback {
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            if (phase == "Script" && !stopped) {
+                val received = SystemClock.uptimeMillis()
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) motion = JSONArray()
+                val history = JSONArray()
+                for (i in 0 until event.historySize) {
+                    history.put(JSONArray(listOf(event.getHistoricalEventTime(i), event.getHistoricalY(i))))
+                }
+                motion.put(JSONObject().put("action", event.actionMasked).put("receivedMs", received)
+                    .put("downMs", event.downTime).put("eventMs", event.eventTime)
+                    .put("y", event.y).put("history", history))
+            }
+            return windowCallback.dispatchTouchEvent(event)
+        }
+    }
+
     override fun start() {
+        activity.window.callback = observer
         status.text = phase
         host.attach(runtime)
         host.onError = { failure = it.code; setPhase("Failed") }
@@ -122,7 +147,7 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
     private fun save() {
         val (x, y) = origin(host)
         val data = JSONObject().put("sha", activity.getString(dev.domport.R.string.domport_build_sha))
-            .put("digest", digest).put("phase", phase).put("events", trace).put("frames", frames)
+            .put("digest", digest).put("phase", phase).put("events", trace).put("frames", frames).put("motion", motion)
             .put("taps", taps).put("creationCount", count).put("output", output).put("error", failure)
             .put("nativeViewports", nativeViewports())
             .put("revision", host.revision).put("generation", host.generation)
@@ -136,6 +161,7 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
 
     override fun finish() {
         stopped = true
+        if (activity.window.callback === observer) activity.window.callback = windowCallback
         Choreographer.getInstance().removeFrameCallback(this)
     }
 }

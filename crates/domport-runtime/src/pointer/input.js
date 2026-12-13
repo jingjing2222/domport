@@ -139,8 +139,10 @@
     }
     const next = contact.pending
     if (next && next !== old) pointer(contact, next, 'gotpointercapture')
-    contact.captured = contact.pending
-    boundaries(contact, contact.captured ?? hit)
+    // A request from gotpointercapture changes hasPointerCapture now,
+    // but must first pass through loss/gain on the following sample.
+    contact.captured = next
+    boundaries(contact, next ?? hit)
   }
   function touch(contact, phase) {
     const init = contact.init
