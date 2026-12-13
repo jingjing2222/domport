@@ -298,6 +298,20 @@ class NativeRuntime(
         } catch (_: RuntimeException) { complete(ExtensionResponse.Failed("domport.native_call")) }
     }
 
+    private val editorPublication = EditorPublication()
+
+    // Queue behind the native edits, then behind their main-looper plan
+    // installations. The original target is checked again before dispatch.
+    internal fun afterEditorPublication(generation: Long, action: () -> Unit) {
+        editorPublication.afterEdits({ ready ->
+            whenReady {
+                if (!pendingMount && generation == active.get()) main.post {
+                    if (!stopped.get() && generation == active.get()) ready()
+                }
+            }
+        }, action)
+    }
+
     internal fun accessibility(request: AccessibilityRequest) {
         positionSlot = null
         moveSlot = null
@@ -322,6 +336,7 @@ class NativeRuntime(
     }
 
     internal fun edit(sample: NativeEdit) {
+        editorPublication.edited()
         positionSlot = null
         moveSlot = null
         whenReady {

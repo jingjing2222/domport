@@ -274,9 +274,16 @@ internal class DomportAccessibility(private val host: DomportView, private val r
             }
         }
         if (!row.permits(code)) return false
-        runtime.accessibility(AccessibilityRequest(snapshot.surface, snapshot.generation,
-            snapshot.revision, snapshot.sequence, row.node, System.nanoTime(), code))
-        observe("action", virtualViewId, code)
+        val time = System.nanoTime()
+        runtime.afterEditorPublication(snapshot.generation) dispatch@{
+            val current = plan ?: return@dispatch
+            if (current.surface != snapshot.surface || current.generation != snapshot.generation ||
+                current.revision != snapshot.revision || current.generation != host.generation ||
+                current.revision != host.revision || !row.sameTarget(rows[virtualViewId])) return@dispatch
+            runtime.accessibility(AccessibilityRequest(current.surface, current.generation,
+                current.revision, current.sequence, row.node, time, code))
+            observe("action", virtualViewId, code)
+        }
         return true
     }
 
