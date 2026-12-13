@@ -101,7 +101,6 @@ final class RuntimePlaygroundController: UIViewController {
             guard let view = host.mountedView(id: id) else { return fail("No view for \(key) \(id)") }
             if initial[key] == nil {
                 initial[key] = view
-                if key != "note" { view.accessibilityIdentifier = key }
             }
             guard initial[key] === view, view.isDescendant(of: host) else { return fail("Replaced \(key)") }
             let rect = view.convert(view.bounds, to: host)
@@ -116,7 +115,6 @@ final class RuntimePlaygroundController: UIViewController {
               note.isDescendant(of: box) else { return fail("Missing native form controls") }
         if initialField == nil {
             initialField = note
-            note.accessibilityIdentifier = "note"
         }
         guard initialField === note else { return fail("Replaced live editor") }
         if report == nil {
