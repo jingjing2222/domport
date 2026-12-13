@@ -783,7 +783,11 @@ fn later_parser_sheet_holds_the_entire_deferred_list() -> PortResult<()> {
     let early = p.events()?;
     p.respond("held.css", "body{background:#fff}")?;
     assert_eq!(p.events()?, ["A", "M", "DCL", "load"]);
-    assert_eq!(early, Vec::<String>::new(), "defer ran before later held CSS");
+    assert_eq!(
+        early,
+        Vec::<String>::new(),
+        "defer ran before later held CSS"
+    );
     Ok(())
 }
 #[test]
