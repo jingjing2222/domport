@@ -40,11 +40,11 @@ export async function runFrameworks(provider) {
         for (const name of names) {
           traces[name] = JSON.parse(readFileSync(join(out,'receipts',name+'.json')))
           checkNative(traces[name], fixtures[name], observations)
-          for (const {phase} of [...traces[name].records, {phase:'closed'}]) {
+          for (const {phase, snapshot} of [...traces[name].records, {phase:'closed'}]) {
             const prefix = name+'-'+phase+'-hierarchy_'
             const hits = files.filter(file => file.suggestedHumanReadableName.startsWith(prefix))
             assert.equal(hits.length, 1, 'Missing XCTest hierarchy '+prefix)
-            checkHierarchy('ios',name,phase,readFileSync(join(archive,hits[0].exportedFileName),'utf8'))
+            checkHierarchy('ios',name,phase,readFileSync(join(archive,hits[0].exportedFileName),'utf8'),snapshot?.nodes)
           }
         }
         return { suite, traces, references:'references/references.json' }
