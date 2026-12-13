@@ -143,12 +143,15 @@ private class LifecycleProbe(val activity: Activity, val host: DomportView, val 
         val frame = presented[host.generation] ?: return
         if (records.length() > 0 && records.getJSONObject(records.length()-1).getString("phase") == label) return
         check(phases[records.length()] == label)
+        val viewports = generateSequence(button.parent) { it.parent }
+            .takeWhile { it !== host }.count { it is android.widget.ScrollView }
         val pos = IntArray(2)
         button.getLocationOnScreen(pos)
         check(button.isShown)
         records.put(JSONObject().put("phase", label).put("generation", host.generation).put("revision", host.revision)
             .put("width",width).put("height",height).put("images", images).put("advance",advance).put("created",host.creationCount)
             .put("emAdvance", emAdvance).put("density", density)
+            .put("viewports", viewports)
             .put("completeRequest", completed[host.generation] ?: 0L).put("queuedGeneration", queuedGeneration)
             .put("presentationRevision", frame.revision).put("presentationNs", frame.monotonicNs.toString())
             .put("tapX",pos[0]+button.width/2).put("tapY",pos[1]+button.height/2))
