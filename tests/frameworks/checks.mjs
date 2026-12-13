@@ -85,6 +85,19 @@ export function checkSnapshots(snapshots, fixture, observations) {
   }
 }
 
+// The simulator records native edit callbacks while server HTML is still
+// active. Checking just the last value would hide a lost key or lost focus.
+export function checkKeyboardProgress(trace, fixture) {
+  const reports = trace.events.filter(row => ['prefix','typed'].includes(row.event))
+  const expected = []
+  if (fixture.mode === 'hydrate') {
+    for (let i=0; i<=typedValue.length; ++i)
+      expected.push({event:'prefix', editor:typedValue.slice(0,i), focused:true})
+    expected.push({event:'typed', editor:typedValue, focused:true})
+  }
+  assert.deepEqual(reports,expected,'Unexpected iOS typing sequence before hydration')
+}
+
 export function checkNative(trace, fixture, observations) {
   const { records, events, name, phase, uiThread, documentThread, stackSize } = trace
   const hydrate = fixture.mode === 'hydrate'

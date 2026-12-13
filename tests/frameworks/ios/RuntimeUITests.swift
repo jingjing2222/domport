@@ -14,10 +14,14 @@ import UIKit
                 format: "identifier BEGINSWITH 'domport.node.' AND label BEGINSWITH 'Count '")).firstMatch
             let note = app.textFields.matching(NSPredicate(
                 format: "identifier BEGINSWITH 'domport.node.' AND label == 'Note'")).firstMatch
-            func check(_ label: String) {
+            func observe(_ label: String) {
                 let ready = expectation(for: NSPredicate(format: "label == %@ OR label BEGINSWITH 'failed'", label),
                                         evaluatedWith: status)
                 wait(for: [ready], timeout: 20)
+                XCTAssertEqual(status.label, label, app.debugDescription)
+            }
+            func check(_ label: String) {
+                observe(label)
                 let shot = XCTAttachment(screenshot: app.screenshot())
                 shot.name = "\(name)-\(label)"
                 shot.lifetime = .keepAlways
@@ -26,14 +30,16 @@ import UIKit
                 trace.name = "\(name)-\(label)-hierarchy"
                 trace.lifetime = .keepAlways
                 add(trace)
-                XCTAssertEqual(status.label, label, app.debugDescription)
                 XCTAssertFalse(app.webViews.firstMatch.exists, "Unexpected web view")
             }
             if name.hasSuffix("-hydrate") {
                 check("server")
                 XCTAssertTrue(note.isHittable, app.debugDescription)
                 note.tap()
-                note.typeText("preserved")
+                for (index, key) in "preserved".enumerated() {
+                    observe("typing\(index)")
+                    note.typeText(String(key))
+                }
             }
             for count in 0...2 {
                 if count > 0 { action.tap() }
