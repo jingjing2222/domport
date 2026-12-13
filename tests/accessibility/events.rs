@@ -181,10 +181,8 @@ fn indeterminate_checkbox_crosses_the_dom_and_wire_and_restores_after_cancellati
         })?;
         vm.editor_plan(Ok)?;
         let bytes = vm.accessibility_plan(Ok)?;
-        assert!(
-            bytes.is_some(),
-            "accessibility state must invalidate the previous snapshot"
-        );
+        // A change in accessibility state must invalidate the old snapshot.
+        assert!(bytes.is_some());
         let bytes = bytes.unwrap();
         assert_eq!(&bytes[..4], b"DPA1");
         assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 1);
