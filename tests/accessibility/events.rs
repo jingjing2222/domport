@@ -100,3 +100,96 @@ fn assistive_dispatch_uses_logical_targets_focus_adjustments_and_cancelable_defa
     assert!(vm.take_diagnostics().is_empty());
     Ok(())
 }
+
+#[test]
+fn indeterminate_checkbox_crosses_the_dom_and_wire_and_restores_after_cancellation()
+-> PortResult<()> {
+    use domport_core::accessibility::state;
+    let id = DocumentId {
+        surface: 19,
+        generation: 11,
+    };
+    let vm = Vm::new(Document::new(
+        id,
+        Viewport {
+            width: 320.,
+            height: 640.,
+            scale: 2.,
+        },
+    )?)?;
+    vm.execute(r#"
+        const box=document.createElement('input')
+        box.type='checkbox'
+        box.style.cssText='display:block;width:36px;height:36px'
+        box.setAttribute('aria-label','Alerts')
+        box.setAttribute('aria-checked','true')
+        box.checked=true
+        document.body.append(box)
+        const historyOfChecks=[]
+        const readCheck=(el=box)=>[el.checked,el.indeterminate,el.matches(':indeterminate'),el.hasAttribute('indeterminate')].join('/')
+        for(const kind of ['click','input','change'])
+          box.addEventListener(kind,()=>historyOfChecks.push(kind+'='+readCheck()))
+    "#)?;
+    let plan = || -> PortResult<(Request, u32)> {
+        let revision = vm.with_document(|doc| {
+            if let Some(batch) = doc.flush()? {
+                doc.ack(11, batch.revision, true)?;
+            }
+            Ok(doc.applied_revision())
+        })?;
+        vm.editor_plan(Ok)?;
+        let bytes = vm.accessibility_plan(Ok)?;
+        assert!(
+            bytes.is_some(),
+            "accessibility state must invalidate the previous snapshot"
+        );
+        let bytes = bytes.unwrap();
+        assert_eq!(&bytes[..4], b"DPA1");
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 1);
+        let request = Request {
+            document: id,
+            revision,
+            sequence: u64::from_le_bytes(bytes[32..40].try_into().unwrap()),
+            node: u64::from_le_bytes(bytes[40..48].try_into().unwrap()),
+            action: action::ACTIVATE,
+            monotonic_ns: 80,
+        };
+        let flags = u32::from_le_bytes(bytes[60..64].try_into().unwrap());
+        Ok((request, flags & (state::CHECKED | state::MIXED)))
+    };
+    let (old, initial) = plan()?;
+    assert_eq!(initial, state::CHECKED);
+    vm.execute("box.indeterminate=true")?;
+    assert_eq!(vm.accessibility_action(old), Err(PortError::Stale));
+    let (mixed, flags) = plan()?;
+    assert_eq!(flags, state::MIXED);
+    assert_eq!(vm.eval::<String>("readCheck()")?, "true/true/true/false");
+    assert_eq!(
+        vm.eval::<String>("readCheck(box.cloneNode())")?,
+        "true/true/true/false"
+    );
+    vm.execute("box.indeterminate=true")?;
+    assert!(vm.accessibility_plan(Ok)?.is_none());
+    vm.execute("box.addEventListener('click',e=>e.preventDefault(),{once:true})")?;
+    vm.accessibility_action(mixed)?;
+    assert_eq!(
+        vm.eval::<String>("historyOfChecks.join()")?,
+        "click=false/false/false/false"
+    );
+    assert_eq!(vm.eval::<String>("readCheck()")?, "true/true/true/false");
+    let (again, restored) = plan()?;
+    assert_eq!(restored, state::MIXED);
+    vm.accessibility_action(again)?;
+    assert_eq!(
+        vm.eval::<String>("historyOfChecks.slice(1).join()")?,
+        "click=false/false/false/false,input=false/false/false/false,change=false/false/false/false"
+    );
+    let (_, final_state) = plan()?;
+    assert_eq!(final_state, 0);
+    vm.execute("box.indeterminate=true; box.type='text'")?;
+    assert_eq!(vm.eval::<String>("readCheck()")?, "false/true/false/false");
+    vm.execute("box.type='checkbox'")?;
+    assert_eq!(vm.eval::<String>("readCheck()")?, "false/true/true/false");
+    assert!(vm.take_diagnostics().is_empty());
+    Ok(())
+}

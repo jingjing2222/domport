@@ -494,6 +494,12 @@ impl Element for DomElement<'_> {
                 }
                 self.attr(attr).is_some()
             }
+            "indeterminate" if self.tag == "input" => {
+                self.attr("type")
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("checkbox"))
+                    && self.state("indeterminate") == Some(true)
+            }
+            "indeterminate" if self.tag == "progress" => self.attr("value").is_none(),
             "read-only" | "read-write" => {
                 let editable = if matches!(self.tag, "input" | "textarea") {
                     self.attr("readonly").is_none() && !self.disabled()

@@ -28,6 +28,10 @@ const host = execFileSync('cargo', ['test', '--locked', '-p', 'domport-core', '-
 for (const test of ['logical_order_and_actions_survive_view_flattening',
   'explicit_labels_descriptions_dynamic_checks_and_secure_redaction',
   'fieldset_first_legend_preserves_only_eligible_accessibility_actions',
+  'native_checkedness_and_role_specific_mixed_states_do_not_conflict',
+  'aria_disabled_override_does_not_enable_a_disabled_html_control',
+  'indeterminate_checkbox_crosses_the_dom_and_wire_and_restores_after_cancellation',
+  'indeterminate_selector_updates_without_fabricating_a_content_attribute',
   'only_current_leased_semantics_accept_actions',
   'assistive_dispatch_uses_logical_targets_focus_adjustments_and_cancelable_defaults']) {
   assert(host.includes(test + ' ... ok'), test)
