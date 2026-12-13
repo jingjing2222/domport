@@ -991,6 +991,15 @@ fn completed_module_preload_must_be_reusable_and_may_only_be_consumed_once() -> 
             );
             assert!(graph.next_command().is_none());
             graph.complete(ticket, Ok(()));
+            // A parser-created request uses the original preload's exact key,
+            // even if the first consumer was a dynamic import. Neither form
+            // may read the retained result after the preload was consumed.
+            let parsed = graph.module_dependency(&url, "dep.js", &attrs, true, true)?;
+            assert!(graph.outcome(parsed).is_none());
+            assert!(matches!(
+                graph.next_command(),
+                Some(Command::Start { options, .. }) if options.parser_inserted
+            ));
             graph.module_dependency(&url, "dep.js", &attrs, true, false)?;
         } else {
             assert!(graph.outcome(ticket).is_none());
