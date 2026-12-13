@@ -148,7 +148,7 @@ struct User {
 }
 struct Job {
     key: Key,
-    variant: Option<crate::network::Variant>,
+    variant: Option<Rc<crate::network::Variant>>,
     request: Option<RequestId>,
     finished_request: Option<RequestId>,
     consumers: usize,
@@ -373,7 +373,7 @@ impl Fetches {
                         entry
                             .variant
                             .as_ref()
-                            .is_none_or(crate::network::Variant::current)
+                            .is_none_or(|variant| variant.current())
                     })
                 })
                 .unwrap_or(ticket)
@@ -450,7 +450,7 @@ impl Fetches {
         }
         None
     }
-    pub(super) fn bind_variant(&mut self, job: Ticket, variant: crate::network::Variant) {
+    pub(super) fn bind_variant(&mut self, job: Ticket, variant: Rc<crate::network::Variant>) {
         if let Some(data) = self.jobs.get_mut(&job) {
             data.variant = Some(variant);
         }

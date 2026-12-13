@@ -210,14 +210,14 @@ impl Client {
         &self,
         r: Resource,
         options: Options,
-    ) -> PortResult<(RequestId, Variant)> {
+    ) -> PortResult<(RequestId, Rc<Variant>)> {
         self.enqueue_exchange(r, options, |exchange| exchange.variant(self))
     }
     fn enqueue_exchange<T>(
         &self,
         mut r: Resource,
         options: Options,
-        snapshot: impl FnOnce(&Exchange) -> T,
+        snapshot: impl FnOnce(&mut Exchange) -> T,
     ) -> PortResult<(RequestId, T)> {
         self.policy.require_live()?;
         if r.request.document != self.policy.id() {
@@ -241,8 +241,8 @@ impl Client {
             return Err(PortError::Busy);
         }
         let id = r.request.id;
-        let exchange = Exchange::new(self, r, options)?;
-        let context = snapshot(&exchange);
+        let mut exchange = Exchange::new(self, r, options)?;
+        let context = snapshot(&mut exchange);
         queue.push_back(exchange);
         Ok((id, context))
     }

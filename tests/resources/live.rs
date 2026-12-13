@@ -485,3 +485,101 @@ fn cookie_change_cannot_reuse_a_preload_from_a_different_cache_variant() -> Port
     );
     Ok(())
 }
+
+#[test]
+fn redirected_preloads_compare_only_credentials_sent_on_each_hop() -> PortResult<()> {
+    for (redirect_policy, final_cookie, reusable) in [
+        ("", "unrelated=1; HttpOnly; Path=/other/", true),
+        ("", "secret=2; HttpOnly; Path=/private/", false),
+        (
+            "Cache-Control: no-store\r\n",
+            "other=3; Path=/other/",
+            false,
+        ),
+    ] {
+        let mut server = Server::new();
+        let url = server.url("/story");
+        let mut page = Page::at(&url, "<body></body>")?;
+        let client = Client::new(page.graph.policy().clone(), &url, vec![])?;
+        let base = page.graph.base().clone();
+        let attrs = Attributes::new();
+        let preload = page
+            .graph
+            .preload(&base, "/redirect.js", &attrs, "script")?;
+        server.until(|s| {
+            transmit(&mut page, &client)?;
+            Ok::<_, PortError>(s.requested("/redirect.js"))
+        })?;
+        server.send(
+            "/redirect.js",
+            302,
+            &format!("Location: /private/app.js\r\n{redirect_policy}"),
+            b"",
+        );
+        server.until(|s| {
+            transmit(&mut page, &client)?;
+            Ok::<_, PortError>(s.requested("/private/app.js"))
+        })?;
+        server.send(
+            "/private/app.js",
+            200,
+            &format!(
+                "Content-Type: text/javascript\r\nVary: Cookie\r\nSet-Cookie: {final_cookie}\r\n"
+            ),
+            b"guest",
+        );
+        server.until(|_| {
+            transmit(&mut page, &client)?;
+            Ok::<_, PortError>(page.graph.outcome(preload).is_some())
+        })?;
+        assert_eq!(
+            page.graph.outcome(preload).unwrap().unwrap().bytes(),
+            b"guest"
+        );
+        assert_eq!(client.cookie()?, "");
+        let ticket = page
+            .graph
+            .script(&base, "/redirect.js", &attrs, false, Queue::Blocking)?;
+        assert_eq!(
+            page.graph.outcome(ticket).is_some(),
+            reusable,
+            "{redirect_policy} {final_cookie}"
+        );
+        if !reusable {
+            server.until(|s| {
+                transmit(&mut page, &client)?;
+                Ok::<_, PortError>(s.requested("/redirect.js"))
+            })?;
+            server.send("/redirect.js", 302, "Location: /private/app.js\r\n", b"");
+            server.until(|s| {
+                transmit(&mut page, &client)?;
+                Ok::<_, PortError>(s.requested("/private/app.js"))
+            })?;
+            assert_eq!(
+                server
+                    .requests
+                    .last()
+                    .unwrap()
+                    .1
+                    .to_ascii_lowercase()
+                    .contains("cookie: secret=2"),
+                final_cookie.starts_with("secret=")
+            );
+            server.send(
+                "/private/app.js",
+                200,
+                "Content-Type: text/javascript\r\n",
+                b"fresh",
+            );
+            server.until(|_| {
+                transmit(&mut page, &client)?;
+                Ok::<_, PortError>(page.graph.outcome(ticket).is_some())
+            })?;
+            assert_eq!(
+                page.graph.outcome(ticket).unwrap().unwrap().bytes(),
+                b"fresh"
+            );
+        }
+    }
+    Ok(())
+}
