@@ -224,3 +224,37 @@ test('both certificate dates bound publication even if only one clock is ahead o
     assert.throws(() => delay(cert(1000, 3000)), /expiring/)
   }
 })
+
+test('a replayed form requires the original content type as well as the submitted bytes', async () => {
+  const crypto = certificates()
+  const form = 'application/x-www-form-urlencoded'
+  let hits = 0
+  const server = createServer(crypto, (req, res) => {
+    hits++
+    req.resume()
+    res.writeHead(req.headers['content-type'] === form ? 303 : 415).end()
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  try {
+    const url = 'https://127.0.0.1:' + server.address().port
+    await withGateway({ url, ca: crypto.ca }, async ({ origin, ca, pair }) => {
+      const submit = type => exchange(origin + '/wp-admin/admin-post.php', ca, {
+        method: 'POST', headers: type === undefined ? {} : { 'Content-Type': type }
+      }, 'note=private-form-value')
+      const valid = await pair(async () => (await submit(form)).status)
+      assert.equal(valid.live.observation, 303)
+      assert.deepEqual(valid.live, valid.replay)
+      checkSecrets(valid, ['private-form-value'])
+      for (const type of [undefined, 'text/plain', 'application/json', 'multipart/form-data; boundary=unused']) {
+        const before = hits
+        await assert.rejects(pair(async mode => (await submit(mode === 'live' ? form : type)).status),
+          /Unrecorded replay/)
+        assert.equal(hits, before + 1)
+      }
+    })
+  } finally {
+    server.closeAllConnections()
+    await new Promise(resolve => server.close(resolve))
+  }
+})
