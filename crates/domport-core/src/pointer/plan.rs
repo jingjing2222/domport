@@ -2,7 +2,7 @@
 //! gesture permissions and clamp constraints, never DOM or selector strings.
 use super::{AUTO, touch_action};
 use crate::{contract::*, dom::Document, style::ComputedStyle};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub const OVERFLOW_X: u32 = 1;
 pub const PAN_ALLOWED_X: u32 = 4;
@@ -40,6 +40,20 @@ impl Version {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct Projection<'a> {
+    translated: Option<&'a HashMap<NodeId, NodeId>>,
+    blocked: bool,
+}
+impl Projection<'_> {
+    fn view(self, doc: &Document, node: NodeId) -> PortResult<Option<NodeId>> {
+        match self.translated {
+            Some(map) => Ok(map.get(&node).copied()),
+            None => doc.applied_view(node),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Plan {
     pub bytes: Vec<u8>,
@@ -49,12 +63,32 @@ pub struct Plan {
 impl Plan {
     pub fn prepare(doc: &mut Document, sequence: u64) -> PortResult<Self> {
         let mut plan = Self::default();
-        let id = doc.identity();
+        let id = doc.presentation_id();
         plan.bytes.extend(*b"DPS2");
         plan.bytes.extend(0u32.to_le_bytes());
         for value in [id.surface, id.generation, doc.applied_revision(), sequence] {
             plan.bytes.extend(value.to_le_bytes());
         }
+        plan.append(doc, Projection::default())?;
+        Ok(plan)
+    }
+
+    pub fn append_frame(
+        &mut self,
+        doc: &mut Document,
+        views: &HashMap<NodeId, NodeId>,
+        blocked: bool,
+    ) -> PortResult<()> {
+        self.append(
+            doc,
+            Projection {
+                translated: Some(views),
+                blocked,
+            },
+        )
+    }
+
+    fn append(&mut self, doc: &mut Document, projection: Projection<'_>) -> PortResult<()> {
         if let Ok(body) = doc.body() {
             let ids: Vec<_> = doc
                 .subtree(body)?
@@ -65,24 +99,24 @@ impl Plan {
                 })
                 .collect();
             for (node, text_parent) in ids {
-                let Some(view) = doc.applied_view(node)? else {
+                let Some(view) = projection.view(doc, node)? else {
                     continue;
                 };
                 if let Some(parent) = text_parent {
                     // A label has no CSS of its own. Preserve the parent's
                     // inherited rule without disabling its entire subtree.
                     let style = doc.computed_style(parent)?;
-                    if skips_hit(style) {
-                        plan.row(view, 0, SKIP_HIT, AUTO, [0.; 6], [0.; 10])?;
+                    if projection.blocked || skips_hit(style) {
+                        self.row(view, 0, SKIP_HIT, AUTO, [0.; 6], [0.; 10])?;
                     }
                 } else {
-                    plan.push(doc, node, view, node == body)?;
+                    self.push(doc, node, view, node == body, projection)?;
                 }
             }
         }
-        let count = u32::try_from((plan.bytes.len() - 40) / 88).map_err(|_| PortError::Quota)?;
-        plan.bytes[4..8].copy_from_slice(&count.to_le_bytes());
-        Ok(plan)
+        let count = u32::try_from((self.bytes.len() - 40) / 88).map_err(|_| PortError::Quota)?;
+        self.bytes[4..8].copy_from_slice(&count.to_le_bytes());
+        Ok(())
     }
 
     fn push(
@@ -91,6 +125,7 @@ impl Plan {
         node: NodeId,
         view: NodeId,
         root: bool,
+        projection: Projection<'_>,
     ) -> PortResult<()> {
         let clip = doc.clip_axes(node)?;
         let fixed = doc.is_viewport_fixed(node)?;
@@ -126,7 +161,7 @@ impl Plan {
                 flags |= CLIP_X << axis;
             }
         }
-        if skips_hit(style) {
+        if projection.blocked || skips_hit(style) {
             flags |= SKIP_HIT;
         }
         let sticky = style.get("position") == "sticky";
@@ -139,7 +174,7 @@ impl Plan {
         constraints[8..].copy_from_slice(&doc.client_origin(node)?);
         if fixed
             && let Some(parent) = doc.layout_parent(node)?
-            && let Some(id) = doc.applied_view(parent)?
+            && let Some(id) = projection.view(doc, parent)?
         {
             owner = id;
             flags |= FIXED;
@@ -147,7 +182,7 @@ impl Plan {
             && let Some(insets) = doc.sticky_insets(node)?
             && let Some(parent) = doc.layout_parent(node)?
             && let Some(scroller) = doc.scroll_ancestor(node)?
-            && let Some(id) = doc.applied_view(scroller)?
+            && let Some(id) = projection.view(doc, scroller)?
         {
             flags |= STICKY;
             owner = id;

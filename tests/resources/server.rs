@@ -12,6 +12,7 @@ pub struct Server {
     pub origin: String,
     pub requests: Vec<(String, String)>,
     pub sent: Vec<String>,
+    pub expected_posts: HashMap<String, Vec<u8>>,
     held: HashMap<String, TcpStream>,
 }
 impl Server {
@@ -24,6 +25,7 @@ impl Server {
             origin,
             requests: vec![],
             sent: vec![],
+            expected_posts: HashMap::new(),
             held: Default::default(),
         }
     }
@@ -44,7 +46,7 @@ impl Server {
             let mut input = BufReader::new(&stream);
             let mut line = String::new();
             input.read_line(&mut line).unwrap();
-            assert!(line.starts_with("GET "), "unexpected request {line:?}");
+            let method = line.split_ascii_whitespace().next().unwrap().to_owned();
             let path = line.split_ascii_whitespace().nth(1).unwrap().to_owned();
             let mut headers = String::new();
             loop {
@@ -55,6 +57,23 @@ impl Server {
                 }
                 headers.push_str(&line);
             }
+            if let Some(expected) = self.expected_posts.remove(&path) {
+                use std::io::Read;
+                assert_eq!(method, "POST");
+                let fields = headers.to_ascii_lowercase();
+                assert!(
+                    fields
+                        .lines()
+                        .any(|h| h == "content-type: application/x-www-form-urlencoded")
+                );
+                let length = format!("content-length: {}", expected.len());
+                assert!(fields.lines().any(|h| h == length));
+                let mut bytes = vec![0; expected.len()];
+                input.read_exact(&mut bytes).unwrap();
+                assert_eq!(bytes, expected);
+            } else {
+                assert_eq!(method, "GET", "unexpected request to {path}");
+            }
             self.requests.push((path.clone(), headers));
             assert!(
                 self.held.insert(path.clone(), stream).is_none(),
@@ -64,6 +83,14 @@ impl Server {
     }
     pub fn requested(&self, path: &str) -> bool {
         self.held.contains_key(path)
+    }
+    /// Deliver the headers and a prefix but retain the socket. Closing
+    /// the socket would signal EOF and release the document parser.
+    pub fn open_html(&mut self, path: &str, bytes: &[u8]) {
+        let stream = self.held.get_mut(path).unwrap();
+        stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html; charset=utf-8\r\n\r\n").unwrap();
+        stream.write_all(bytes).unwrap();
+        stream.flush().unwrap();
     }
     pub fn send(&mut self, path: &str, status: u16, headers: &str, body: &[u8]) {
         let mut stream = self

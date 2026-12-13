@@ -78,7 +78,7 @@ impl Surface {
         self.current
             .as_ref()
             .map(|d| d.vm.identity().generation)
-            .or_else(|| self.remote.borrow().page().map(|p| p.identity().generation))
+            .or_else(|| self.remote.borrow().page().map(Page::presentation))
     }
     pub fn policy(&self) -> PortResult<DocumentPolicy> {
         let policy = if let Some(doc) = &self.current {
@@ -134,6 +134,14 @@ impl Surface {
         self.remote.get_mut().page_mut()
     }
     pub fn remote_step(&mut self, now: u64) -> PortResult<Observation> {
+        self.remote_step_with_cache(now, false)
+    }
+    pub fn remote_step_with_cache(&mut self, now: u64, cache: bool) -> PortResult<Observation> {
+        let remote = self.remote.get_mut();
+        if remote.cache_enabled && !cache {
+            return Err(PortError::Incompatible);
+        }
+        remote.cache_enabled = cache;
         let event = self
             .remote
             .get_mut()
@@ -162,6 +170,16 @@ impl Surface {
         }
         self.remote.get_mut().images = Some(backend.clone());
         self.images = Some(backend);
+        Ok(())
+    }
+    pub fn set_asset_backend(
+        &mut self,
+        backend: crate::lifecycle::AssetHandlers,
+    ) -> PortResult<()> {
+        if self.generation().is_some() || self.remote.get_mut().assets.is_some() {
+            return Err(PortError::Busy);
+        }
+        self.remote.get_mut().assets = Some(backend);
         Ok(())
     }
     pub fn layout_enabled(&self) -> bool {
@@ -313,6 +331,27 @@ impl Surface {
         fixture.snapshot(&active.vm)
     }
 
+    pub fn input_plan<T>(
+        &self,
+        transfer: impl FnOnce(Vec<u8>) -> PortResult<T>,
+    ) -> PortResult<Option<T>> {
+        if let Some(page) = self.remote.borrow_mut().page_mut() {
+            return page.input_plan(transfer);
+        }
+        self.vm()?.input_plan(transfer)
+    }
+    pub fn native_scroll(&self, position: Tap, sequence: u64, finished: bool) -> PortResult<()> {
+        if let Some(page) = self.remote.borrow_mut().page_mut() {
+            return page.native_scroll(position, sequence, finished);
+        }
+        self.vm()?.native_scroll(position, sequence, finished)
+    }
+    pub fn pointer(&self, sample: domport_core::pointer::Sample) -> PortResult<bool> {
+        if let Some(page) = self.remote.borrow_mut().page_mut() {
+            return page.pointer(sample);
+        }
+        self.vm()?.pointer(sample)
+    }
     pub fn click(&self, tap: Tap) -> PortResult<bool> {
         if let Some(page) = self.remote.borrow_mut().page_mut() {
             return page.click(tap);

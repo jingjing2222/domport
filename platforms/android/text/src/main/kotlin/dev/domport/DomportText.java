@@ -25,6 +25,14 @@ import java.util.Locale;
 
 /** Called by the document thread. Never touches a View, Window or Looper. */
 public final class DomportText {
+    static Typeface registeredTypeface(String family, int scope) {
+        String registered = CssFamilies.registeredName(family);
+        if (registered == null || DomportWebFonts.face(scope, registered) == null) return null;
+        return Paragraph.typeface(family, scope);
+    }
+    static Typeface systemTypeface(String family) {
+        return Paragraph.typeface(family, 0);
+    }
     // StaticLayout requires an integer width. Measure in subpixels and convert
     // every coordinate back to CSS units, independently of device density.
     private static final float SCALE = 8f;
@@ -112,24 +120,15 @@ public final class DomportText {
             }
             if (previous != chars.length) throw new IllegalArgumentException("incomplete boundaries");
             paint.setTextSize(size * SCALE);
-            paint.setTypeface(typeface(family));
+            paint.setTypeface(typeface(family, (int) (revision >>> 32)));
             if (!locale.isEmpty()) paint.setTextLocale(Locale.forLanguageTag(locale));
         }
 
-        private static Typeface typeface(String family) {
-            for (String raw : family.split(",")) {
-                String name = raw.trim().replace("\"", "").replace("'", "");
-                switch (name.toLowerCase(Locale.ROOT)) {
-                    case "system-ui":
-                    case "sans-serif": return Typeface.SANS_SERIF;
-                    case "monospace": return Typeface.MONOSPACE;
-                    case "serif": return Typeface.SERIF;
-                    default:
-                        Typeface face = Typeface.create(name, Typeface.NORMAL);
-                        if (!face.equals(Typeface.DEFAULT)) return face;
-                }
-            }
-            return Typeface.DEFAULT;
+        private static Typeface typeface(String family, int scope) {
+            return CssFamilies.select(family, name -> DomportWebFonts.face(scope, name), name -> {
+                Typeface face = Typeface.create(name, Typeface.NORMAL);
+                return face.equals(Typeface.DEFAULT) ? null : face;
+            }, Typeface.SANS_SERIF, () -> Typeface.SANS_SERIF, Typeface.SERIF, Typeface.MONOSPACE);
         }
 
         int cluster(int index) {

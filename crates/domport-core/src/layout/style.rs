@@ -67,7 +67,7 @@ pub(crate) fn control_size(node: &NodeSnapshot, css: &ComputedStyle) -> Option<(
 }
 
 pub(super) fn needs_boxes(node: &NodeSnapshot, css: &ComputedStyle) -> bool {
-    matches!(&node.kind,NodeKind::Element(name) if name=="img")
+    matches!(&node.kind,NodeKind::Element(name) if name=="img" || name=="iframe")
         || matches!(
             css.get("display"),
             "flex"
@@ -267,7 +267,8 @@ pub(super) fn resolve(
             }
         }
     }
-    if matches!(&node.kind,NodeKind::Element(tag) if tag=="img") {
+    let iframe = matches!(&node.kind,NodeKind::Element(tag) if tag=="iframe");
+    if iframe || matches!(&node.kind,NodeKind::Element(tag) if tag=="img") {
         style.item_is_replaced = true;
         style.item_is_compressible_replaced = true;
         for (name, value) in [
@@ -282,6 +283,9 @@ pub(super) fn resolve(
                     .filter(|n| n.is_finite() && *n >= 0.)
             {
                 *value = Dimension::length(n);
+            }
+            if iframe && value.is_auto() {
+                *value = Dimension::length(if name == "width" { 300. } else { 150. });
             }
         }
     }

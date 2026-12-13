@@ -180,7 +180,11 @@ impl<A: DomAccess> TreeSink for Sink<A> {
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> Handle {
         let id = self.apply(|doc| {
             let id = doc.allocate_element(&name.local, &name.ns, true)?;
-            doc.parser_attributes(id, flags.had_duplicate_attributes, &*name.local == "style");
+            doc.parser_attributes(
+                id,
+                flags.had_duplicate_attributes,
+                matches!(&*name.local, "style" | "link"),
+            );
             let added = add_attrs(doc, id, attrs);
             doc.end_parser_attributes();
             added?;

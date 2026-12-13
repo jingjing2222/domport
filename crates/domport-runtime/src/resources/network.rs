@@ -56,6 +56,7 @@ impl Resources {
                             duplicate_attributes: options.duplicate_attributes,
                             ..Default::default()
                         },
+                        self.fetches.take_initiator(job),
                     );
                     let id = started.map(|(id, variant)| {
                         self.fetches.bind_variant(job, variant);

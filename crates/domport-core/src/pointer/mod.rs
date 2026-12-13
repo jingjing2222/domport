@@ -1,7 +1,7 @@
 //! Document-scoped input routing. Event delivery runs only after releasing
 //! the DOM borrow. Native hit coordinates are always in viewport CSS pixels.
 pub mod plan;
-use crate::contract::{DocumentPort, NodeId, PortError, PortResult, Revision, Tap};
+use crate::contract::{DocumentId, DocumentPort, NodeId, PortError, PortResult, Revision, Tap};
 use crate::dom::Document;
 use std::collections::HashMap;
 
@@ -50,6 +50,7 @@ pub struct Sample {
 #[derive(Debug, Clone, Copy)]
 pub struct Dispatch {
     pub sample: Sample,
+    pub document: DocumentId,
     pub target: NodeId,
     pub primary: bool,
 }
@@ -57,6 +58,7 @@ pub struct Dispatch {
 #[derive(Debug, Clone, Copy)]
 struct Contact {
     device: Device,
+    document: DocumentId,
     target: NodeId,
     primary: bool,
     revision: Revision,
@@ -69,7 +71,22 @@ pub struct Router {
 }
 
 impl Router {
-    pub fn route(&mut self, document: &Document, mut sample: Sample) -> PortResult<Dispatch> {
+    pub fn route(&mut self, document: &Document, sample: Sample) -> PortResult<Dispatch> {
+        self.route_composite(document, sample, Ok(None))
+    }
+
+    pub fn retain_documents(&mut self, mut live: impl FnMut(DocumentId) -> bool) {
+        self.active.retain(|_, contact| live(contact.document));
+    }
+
+    /// The outer scene owns revisions and pointer IDs, including for child
+    /// documents. An invalid hit can still retire a completed contact.
+    pub fn route_composite(
+        &mut self,
+        document: &Document,
+        mut sample: Sample,
+        embedded: PortResult<Option<(DocumentId, NodeId)>>,
+    ) -> PortResult<Dispatch> {
         let hit = sample.hit;
         let id = document.identity();
         if hit.surface_id != id.surface || hit.generation != id.generation {
@@ -88,7 +105,12 @@ impl Router {
         {
             return Err(PortError::Invalid);
         }
-        let (target, primary) = match sample.phase {
+        let resolve = || match embedded? {
+            Some((owner, target)) if owner.surface == id.surface => Ok((owner, target)),
+            Some(_) => Err(PortError::Stale),
+            None => Ok((id, document.click(hit)?.target)),
+        };
+        let (owner, target, primary) = match sample.phase {
             Phase::Down => {
                 if self.active.contains_key(&sample.pointer) {
                     return Err(PortError::Stale);
@@ -96,20 +118,21 @@ impl Router {
                 if self.active.len() >= 64 {
                     return Err(PortError::Quota);
                 }
-                let target = document.click(hit)?.target;
+                let (owner, target) = resolve()?;
                 // Primary never transfers to a second finger already on screen.
                 let primary = !self.active.values().any(|p| p.device == sample.device);
                 self.active.insert(
                     sample.pointer,
                     Contact {
                         device: sample.device,
+                        document: owner,
                         target,
                         primary,
                         revision: hit.revision,
                         monotonic_ns: hit.monotonic_ns,
                     },
                 );
-                (target, primary)
+                (owner, target, primary)
             }
             phase => {
                 let active = self
@@ -125,8 +148,11 @@ impl Router {
                 let target = if phase == Phase::Cancel {
                     active.target
                 } else {
-                    match document.click(hit) {
-                        Ok(path) => path.target,
+                    match resolve() {
+                        Ok((owner, target)) if owner == active.document => target,
+                        // The receiving realm owns capture and the JS contact.
+                        // Never deliver a move or release to an unrelated realm.
+                        Ok(_) => active.target,
                         // A listener can remove the hit view before the queued
                         // up reaches the VM. Native has already ended contact.
                         // Retire it without activating the missing target.
@@ -150,11 +176,12 @@ impl Router {
                 } else {
                     self.active.remove(&sample.pointer);
                 }
-                (target, active.primary)
+                (active.document, target, active.primary)
             }
         };
         Ok(Dispatch {
             sample,
+            document: owner,
             target,
             primary,
         })

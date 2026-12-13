@@ -14,6 +14,8 @@ public struct DomportNavigation: Sendable {
     public let kind: Kind
     public let httpStatus: Int
     public let url: String
+    let park: UInt64
+    let restore: UInt64
 }
 
 enum RemoteCommand: Sendable {
@@ -86,7 +88,8 @@ struct RemoteNavigation {
     mutating func step(_ handle: DpHandle) -> (Int32, DomportNavigation?) {
         wake = nil
         var raw = DpRemoteEvent()
-        let result = dp_remote_step(handle, DispatchTime.now().uptimeNanoseconds, &raw)
+        var views = DpCachedViews()
+        let result = dp_remote_step_with_cache(handle, DispatchTime.now().uptimeNanoseconds, &raw, &views)
         guard result == DP_OK else { return (result, nil) }
         var url = ""
         if raw.url.token != 0 {
@@ -110,7 +113,8 @@ struct RemoteNavigation {
             if kind != .start && kind != .commit { activeRequest = nil }
         }
         return (DP_OK, DomportNavigation(request: raw.request, generation: raw.generation, kind: kind,
-                                         httpStatus: Int(raw.http_status), url: url))
+                                         httpStatus: Int(raw.http_status), url: url,
+                                         park: views.park, restore: views.restore))
     }
 }
 #endif
