@@ -124,6 +124,7 @@ public final class DomportText {
         final boolean typography;
         float[] controlMetrics;
         final boolean rtl;
+        final Paint.FontMetrics strut;
         final TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
         final String text;
         final char[] chars;
@@ -172,6 +173,18 @@ public final class DomportText {
             if (typography && Build.VERSION.SDK_INT >= 26)
                 paint.setFontVariationSettings(variations(weight, italic == 1));
             if (!locale.isEmpty()) paint.setTextLocale(Locale.forLanguageTag(locale));
+            // On a Korean system the generic sans glyphs may come from an
+            // installed regional face. Keep their advances, weights and glyphs,
+            // but take the normal line strut from Android's default sans.
+            if (typography && base != Typeface.SANS_SERIF && base == genericSans()) {
+                TextPaint reference = new TextPaint(paint);
+                reference.setTypeface(styled(Typeface.SANS_SERIF, weight, italic == 1));
+                if (Build.VERSION.SDK_INT >= 26)
+                    reference.setFontVariationSettings(variations(weight, italic == 1));
+                strut = reference.getFontMetrics();
+            } else {
+                strut = null;
+            }
         }
 
         private static Typeface typeface(String family, int scope) {
@@ -202,6 +215,7 @@ public final class DomportText {
             out.word(layout.getLineCount());
             float density = typography ? Resources.getSystem().getDisplayMetrics().density : 1f;
             Paint.FontMetrics metrics = typography ? paint.getFontMetrics() : null;
+            Paint.FontMetrics lineFont = strut == null ? metrics : strut;
             float top = 0;
             for (int line = 0; line < layout.getLineCount(); line++) {
                 int start = layout.getLineStart(line);
@@ -221,14 +235,10 @@ public final class DomportText {
                     // Round the ascender and descender separately in device
                     // pixels. Keep the platform's increased line spacing for
                     // a fallback font that reaches outside the primary face.
-                    float ascent = -metrics.ascent;
-                    float descent = metrics.descent;
                     int up = layout.getLineBaseline(line) - layout.getLineTop(line);
                     int down = layout.getLineBottom(line) - layout.getLineBaseline(line);
-                    if (up > Math.ceil(ascent)) ascent = up;
-                    if (down > Math.ceil(descent)) descent = down;
-                    float above = Math.max(1, Math.round(ascent * density / SCALE)) * SCALE / density;
-                    float below = Math.max(1, Math.round(descent * density / SCALE)) * SCALE / density;
+                    float above = CssLineMetrics.side(-lineFont.ascent, -metrics.ascent, up, SCALE, density);
+                    float below = CssLineMetrics.side(lineFont.descent, metrics.descent, down, SCALE, density);
                     out.scalar(top);
                     out.scalar(extent);
                     out.scalar(above + below);
