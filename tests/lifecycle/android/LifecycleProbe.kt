@@ -23,6 +23,8 @@ private class LifecycleProbe(val activity: Activity, val host: DomportView, val 
     override val title = "Document lifecycle"
     private val runtime = NativeRuntime()
     private val records = JSONArray()
+    private val session = java.util.UUID.randomUUID().toString()
+    private val focusListener = ViewTreeObserver.OnWindowFocusChangeListener { if (!disposed) save() }
     private val density = host.resources.displayMetrics.density
     private val phases = listOf("Before EOF", "Interactive", "Ready", "Styled first", "Restored", "Returned")
     private val completed = mutableMapOf<Long, Long>()
@@ -39,6 +41,7 @@ private class LifecycleProbe(val activity: Activity, val host: DomportView, val 
 
     private fun save() {
         val result = JSONObject().put("sha", activity.getString(dev.domport.R.string.domport_build_sha))
+            .put("session", session).put("focused", host.hasWindowFocus())
             .put("error", failure ?: JSONObject.NULL).put("frames", records).put("pending", pending ?: JSONObject.NULL)
         val file = File(activity.filesDir, "lifecycle.json")
         val temp = File(activity.filesDir, "lifecycle.tmp")
@@ -78,6 +81,7 @@ private class LifecycleProbe(val activity: Activity, val host: DomportView, val 
         }
         host.attach(runtime)
         host.viewTreeObserver.addOnPreDrawListener(this)
+        host.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
         val config = JSONObject(activity.assets.open("lifecycle.json").bufferedReader().use { it.readText() })
         val directory = File(activity.filesDir, "profile").apply { mkdirs() }
         runtime.configureRemote(directory.absolutePath, "reader", config.getString("ca").toByteArray(), true)
@@ -172,7 +176,10 @@ private class LifecycleProbe(val activity: Activity, val host: DomportView, val 
     override fun finish() {
         if (disposed) return
         disposed = true
-        if (host.viewTreeObserver.isAlive) host.viewTreeObserver.removeOnPreDrawListener(this)
+        if (host.viewTreeObserver.isAlive) {
+            host.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
+            host.viewTreeObserver.removeOnPreDrawListener(this)
+        }
         host.dispose()
     }
 }
