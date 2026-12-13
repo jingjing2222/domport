@@ -12,6 +12,7 @@ final class RuntimePlaygroundController: UIViewController {
     private let close = UIButton(type: .system)
     private var fixture = ""
     private var initial: [String: UIView] = [:]
+    private var initialField: UITextField?
     private var records: [Row] = []
     private var events: [Row] = []
     private var released = false
@@ -79,7 +80,8 @@ final class RuntimePlaygroundController: UIViewController {
             case .staleTap(_): fail("Stale tap")
             case .closed(let status):
                 guard status == 0, host.isDisposed,
-                      initial.values.allSatisfy({ !$0.isDescendant(of: host) }) else {
+                      initial.values.allSatisfy({ !$0.isDescendant(of: host) }),
+                      initialField?.isDescendant(of: host) == false else {
                     return fail("Incomplete disposal")
                 }
                 events.append(["event": "closed", "status": status])
@@ -99,16 +101,24 @@ final class RuntimePlaygroundController: UIViewController {
             guard let view = host.mountedView(id: id) else { return fail("No view for \(key) \(id)") }
             if initial[key] == nil {
                 initial[key] = view
-                view.accessibilityIdentifier = key
+                if key != "note" { view.accessibilityIdentifier = key }
             }
             guard initial[key] === view, view.isDescendant(of: host) else { return fail("Replaced \(key)") }
             let rect = view.convert(view.bounds, to: host)
             native[key] = ["id": id, "object": String(describing: ObjectIdentifier(view)),
                            "x": rect.minX, "y": rect.minY, "width": rect.width, "height": rect.height]
         }
-        guard initial["action"] is UIButton, let note = initial["note"] as? UITextField else {
-            return fail("Missing native form controls")
+        // The editor box participates in layout. Its live text field owns
+        // focus and the typed value. Both must survive hydration and updates.
+        let noteID = (nodes["note"]!["id"] as! NSNumber).uint64Value
+        guard initial["action"] is UIButton, let box = initial["note"],
+              let note = host.nativeEditor(id: noteID) as? UITextField,
+              note.isDescendant(of: box) else { return fail("Missing native form controls") }
+        if initialField == nil {
+            initialField = note
+            note.accessibilityIdentifier = "note"
         }
+        guard initialField === note else { return fail("Replaced live editor") }
         if report == nil {
             note.autocapitalizationType = .none
             note.autocorrectionType = .no
