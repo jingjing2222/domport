@@ -219,7 +219,9 @@ export async function withGateway(upstream, use, port = 0) {
       // Keep the original validators in memory only, beside the private tape.
       const validators = [req.headers['if-none-match'], req.headers['if-modified-since']]
       const conditional = validators.some(value => value !== undefined)
-      const key = JSON.stringify([req.method, req.url, sha256(payload), auth, validators])
+      // WordPress decodes identical bytes differently depending on the
+      // request media type and parameters. Keep these private to the pair.
+      const key = JSON.stringify([req.method, req.url, req.headers['content-type'], sha256(payload), auth, validators])
       let response
       let reused = false
       if (scope?.mode === 'replay') {
