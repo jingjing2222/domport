@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { json, logged } from './files.mjs'
-import { compare, record } from './verify.mjs'
+import { compare, record, replay } from './verify.mjs'
 
 const root=fileURLToPath(new URL('../../../',import.meta.url))
 process.chdir(root)
@@ -32,6 +32,7 @@ if(ios||android) {
     logged(join(out,'execution.log'),process.execPath,args)
     const result=record(out,{platform,stage,sha},['node',...args].join(' '))
     json(join(out,'result.json'),result)
+    replay(out,{platform,stage,sha})
     console.log(platform,sha,result)
   } catch(error) {
     writeFileSync(join(out,'failure.log'),error.stack+'\n')

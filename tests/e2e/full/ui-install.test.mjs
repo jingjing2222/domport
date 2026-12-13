@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { invocation, verifyRecorded } from '../render/report.mjs'
 import { xcodeProof } from '../render/xcode.mjs'
 import { runners } from '../../harness/evidence.mjs'
 import { checkInstallFailure, checkUITest, productFingerprint, runUIOnce } from '../../../platforms/ios/RuntimeTests/ui-install.mjs'
@@ -232,4 +233,45 @@ test('render rejects inconsistent xcresults and changes of simulator between cas
   assert.equal(inspectRender({ ...one, ...second }, cases).length, 8)
   for (const key of Object.keys(second)) second[key] = second[key].replaceAll(deviceId, placeholder)
   assert.throws(() => inspectRender({ ...one, ...second }, cases), assert.AssertionError)
+})
+
+test('render replay reconstructs the exact command even when a run directory moves', () => {
+  const sha = 'a'.repeat(40)
+  const expected = { platform: 'android', stage: 'integration', sha }
+  const args = ['/tools/node', 'tests/e2e/render/android.mjs', '--stage', expected.stage,
+    '--platform', expected.platform, '--sha', sha, '--out', '/old/run path/native']
+  const read = (command, key = expected) => invocation(Buffer.from(JSON.stringify(command) + '\nlog\n'), key)
+  assert.equal(read(args), ['node', ...args.slice(1)].join(' '))
+  for (const [index, value] of [[0, '/tools/other'], [1, 'tests/e2e/render/ios.mjs'],
+    [3, 'candidate'], [5, 'ios'], [7, 'b'.repeat(40)], [9, 'native'], [9, '/old/run path/other']]) {
+    assert.throws(() => read(args.with(index, value)), assert.AssertionError)
+  }
+  assert.throws(() => read([...args, '--out', args[9]]), assert.AssertionError)
+  assert.throws(() => read(args.with(3, 'other'), { ...expected, stage: 'other' }), assert.AssertionError)
+})
+
+test('render replay requires every original frame, criterion and attachment after rehashing', () => {
+  const report = { captures: ['standard', 'variant'].map(name => ({
+    name, frames: ['first', 'updated', 'reloaded'].map(step => ({
+      step, packet: { path: name + '-' + step + '.bin', sha256: 'f'.repeat(64) }
+    }))
+  })), rejected: ['wrong pixels'], common: [300, 200, 300] }
+  const check = (actual, expected = report) => verifyRecorded('observations.json',
+    Buffer.from(JSON.stringify(actual, null, 2) + '\n'), expected)
+  check(structuredClone(report))
+  for (const change of [
+    r => r.captures.pop(), r => r.captures.reverse(), r => r.captures[1].frames.shift(),
+    r => r.captures[1].frames.reverse(), r => r.captures[0].frames[1].packet.path = 'other.bin',
+    r => r.captures[0].frames[1].packet.sha256 = '0'.repeat(64),
+    r => r.rejected.splice(0), r => r.common[1] = 300
+  ]) {
+    const copy = structuredClone(report)
+    change(copy)
+    assert.throws(() => check(copy), assert.AssertionError)
+  }
+  const criterion = { assertions: 2, observations: [1, 3], variant: { observations: [4, 6] } }
+  check(criterion, criterion)
+  for (const change of [{ assertions: 1 }, { observations: [3, 1] }, { variant: { observations: [4] } }]) {
+    assert.throws(() => check({ ...criterion, ...change }, criterion), assert.AssertionError)
+  }
 })

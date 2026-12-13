@@ -44,7 +44,7 @@ for (const c of active) {
       'tests/scroll/android/gesture.mjs',
       'tests/scroll/android/stops.mjs',
       'tests/url/hosts/markers.mjs',
-      'platforms/ios/RuntimeTests/ui-install.mjs','tests/e2e/render/xcode.mjs',
+      'platforms/ios/RuntimeTests/ui-install.mjs','tests/e2e/render/xcode.mjs','tests/e2e/render/report.mjs',
       'tests/e2e/full/receipts.mjs',
       'tests/e2e/full/remote.mjs',
       'tests/e2e/remote/surface.mjs',

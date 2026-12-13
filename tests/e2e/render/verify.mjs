@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
+import { invocation, verifyRecorded } from './report.mjs'
 import { androidImage, artifact, digest, fixtures, matrix, validateObservation, validateProof, validateRender } from '../../harness/evidence.mjs'
 import { cases, fixture, input, json, layouts, point } from './files.mjs'
 import { box, measure } from './pixels.mjs'
@@ -288,14 +289,16 @@ const coverage = {
 const summary=({name,identity,frames})=>({name,js:identity.bundleSha256,frames:frames.map(
   ({generation,revision,width,height,color,transaction})=>({generation,revision,width,height,color,transaction}))})
 
-export function record(out, expected, command) {
+// Use the native artifacts to derive the entire report. On replay, verify
+// the contents of every expected file before using its digest downstream.
+function derive(out,expected,command,publish) {
   const read=file=>artifact(out,'native/'+file)
   const {runs,meta,xcode}=inspect(read,expected)
   const [standard,variant]=runs
   const rejected=negatives(read,expected)
   const ref=path=>({path,sha256:digest(artifact(out,path))})
   const native=file=>ref('native/'+file)
-  const write=(file,data)=>{json(join(out,file),data);return ref(file)}
+  const write=(file,data)=>{publish(file,data);return ref(file)}
   const captures=runs.map(({name,frames,ext,identity})=>({
     name,identity, trace:native(name+'-trace.json'), frames:frames.map(frame=>({
       ...frame, packet:native(name+'-'+frame.step+'.bin'), screenshot:native(name+'-'+frame.step+'.png'),
@@ -321,7 +324,21 @@ export function record(out, expected, command) {
     criteria,evidence}
   assert.equal(validateProof(out,proof,{...expected,check:'render'}),fixtures['render.js'])
   write('proof.json',proof)
-  return {sha:expected.sha,status:'PASS',evidence:'proof.json',negativeChecks:rejected.length}
+  const result={sha:expected.sha,status:'PASS',evidence:'proof.json',negativeChecks:rejected.length}
+  return {result,runs}
+}
+
+export function record(out,expected,command) {
+  assert.equal(command,invocation(artifact(out,'execution.log'),expected))
+  return derive(out,expected,command,(file,data)=>json(join(out,file),data)).result
+}
+
+export function replay(out,expected) {
+  const command=invocation(artifact(out,'execution.log'),expected)
+  const verify=(file,data)=>verifyRecorded(file,artifact(out,file),data)
+  const {result,runs}=derive(out,expected,command,verify)
+  verify('result.json',result)
+  return runs
 }
 
 export function compare(ios,android,sha) {
@@ -332,18 +349,8 @@ export function compare(ios,android,sha) {
     const platform=i?'android':'ios'
     const expected={sha,platform,stage:proof.stage}
     assert.equal(validateProof(out,proof,{...expected,check:'render'}),fixtures['render.js'])
-    const read=file=>artifact(out,'native/'+file)
-    const {runs,xcode}=inspect(read,expected)
-    const detail=artifact(out,proof.evidence.path)
-    assert.equal(digest(detail),proof.evidence.sha256)
-    const observed=JSON.parse(detail)
-    assert.deepEqual(observed.xcode,xcode)
-    for(const capture of observed.captures) {
-      const files=[capture.trace,...capture.disposed,...capture.frames.flatMap(f=>[f.hierarchy,f.packet,f.screenshot])]
-      for(const file of files) assert.equal(digest(artifact(out,file.path)),file.sha256)
-    }
-    assert.deepEqual(runs.map(summary),observed.common)
-    return {stage:proof.stage,platform,smoke:proof.smoke,proof:digest(artifact(out,data.evidence)),common:observed.common,
+    const runs=replay(out,expected)
+    return {stage:proof.stage,platform,smoke:proof.smoke,proof:digest(artifact(out,data.evidence)),common:runs.map(summary),
       pixels:runs.map(run=>run.frames.map(frame=>frame.painted.width))}
   })
   assert.equal(results[0].stage,results[1].stage)
