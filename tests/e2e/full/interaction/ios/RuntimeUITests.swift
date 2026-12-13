@@ -41,6 +41,16 @@ import XCTest
                         XCTAssertTrue(intro.waitForNonExistence(timeout: 10))
                     }
                 }
+                // The first-use view may leave QWERTY active even though
+                // the two-set layout is first in the simulator preferences.
+                let hangul = keys.keys["ㄱ"]
+                let switcher = app.buttons.matching(NSPredicate(
+                    format: "label IN %@", ["Next keyboard", "다음 키보드"])).firstMatch
+                for _ in 0..<3 {
+                    if hangul.waitForExistence(timeout: 2) { break }
+                    XCTAssertTrue(switcher.isHittable, app.debugDescription)
+                    switcher.tap()
+                }
                 for (index, syllable) in ["ㄱ", "ㅏ", "ㄱ", "ㅏ"].enumerated() {
                     let key = keys.keys[syllable]
                     XCTAssertTrue(key.waitForExistence(timeout: 6), keys.debugDescription)
