@@ -52,8 +52,13 @@ final class RuntimePlaygroundController: UIViewController {
     private func inspect() {
         guard failure == nil else { return }
         if let message = host.subviews.first as? UILabel { fail(message.text ?? "script error"); return }
-        guard host.subviews.count >= 3 else { fail("missing roots"); return }
-        let flex = host.subviews[0], grid = host.subviews[1]
+        // A height change can move the three existing boxes into or out
+        // of a native root scroll view. Keep testing the original target.
+        let viewport = host.subviews.first as? UIScrollView
+        let roots = viewport?.subviews ?? host.subviews
+        guard viewport == nil || host.subviews.count == 1,
+              roots.count >= 3 else { fail("missing roots"); return }
+        let flex = roots[0], grid = roots[1]
         guard flex.subviews.count == 3, grid.subviews.count == 2,
               let image = grid.subviews[0] as? UIImageView,
               let bitmap = image.image?.cgImage,
@@ -69,7 +74,7 @@ final class RuntimePlaygroundController: UIViewController {
         target.accessibilityLabel = "Change image"
         let landscape = host.bounds.width > host.bounds.height
         let tapped = target.bounds.width > 70
-        let stage = host.subviews[2]
+        let stage = roots[2]
         guard let panel = stage.subviews.first, let paint = panel.subviews.first,
               !panel.clipsToBounds, let mask = panel.layer.mask else {
             fail("missing overflow mask"); return

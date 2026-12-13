@@ -10,6 +10,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
+import android.widget.ScrollView
 import android.widget.TextView
 import dev.domport.*
 import java.io.File
@@ -68,8 +69,16 @@ private class LayoutProbe(val activity: Activity, val host: DomportView, val sta
     private fun inspect() {
         val message = host.getChildAt(0) as? TextView
         if (message != null) { fail(message.text.toString()); return }
-        val flex = host.getChildAt(0) as ViewGroup
-        val grid = host.getChildAt(1) as ViewGroup
+        // On a short landscape viewport the root overflows. ScrollView
+        // owns one content plane, with the same mounted children inside.
+        val viewport = host.getChildAt(0) as? ScrollView
+        val roots = if (viewport == null) host else {
+            check(host.childCount == 1 && viewport.childCount == 1)
+            viewport.getChildAt(0) as ViewGroup
+        }
+        check(roots.childCount == 3) { "expected flex, grid and clip stage, found ${roots.childCount}" }
+        val flex = roots.getChildAt(0) as ViewGroup
+        val grid = roots.getChildAt(1) as ViewGroup
         check(flex.childCount == 3 && grid.childCount == 2)
         val first = flex.getChildAt(0)
         val target = flex.getChildAt(1)
@@ -82,7 +91,8 @@ private class LayoutProbe(val activity: Activity, val host: DomportView, val sta
         val line = block.getChildAt(0) as TextView
         val landscape = host.width > host.height
         val tapped = taps > 0
-        val stage = host.getChildAt(2) as ViewGroup
+        val stage = roots.getChildAt(2) as ViewGroup
+        check((stage.bottom > host.height) == (viewport != null)) { "root viewport does not match overflow" }
         val sample = Bitmap.createBitmap(stage.width, stage.height, Bitmap.Config.ARGB_8888)
         try {
             stage.draw(Canvas(sample))
@@ -111,7 +121,8 @@ private class LayoutProbe(val activity: Activity, val host: DomportView, val sta
         flex.getLocationOnScreen(pos)
         val frame = JSONObject().put("orientation", mode).put("tapped", tapped)
             .put("generation", host.generation).put("revision", host.revision)
-            .put("width", host.width / density).put("height", host.height / density)
+            .put("rootScroll", viewport != null).put("contentBottom", stage.bottom)
+            .put("viewportHeight", host.height).put("width", host.width / density).put("height", host.height / density)
             .put("geometry", JSONArray(css)).put("lineHeight", line.height / density)
             .put("imageWidth", bitmap.width).put("imageHeight", bitmap.height)
             .put("tapX", pos[0] + bounds.left + 0.82f * bounds.width())
