@@ -3265,12 +3265,14 @@ fn child_navigation_form_preserves_post_and_honors_sandbox_and_form_action() -> 
         // The network client also enforces form-action. It can reject a
         // wrongly queued request before this pump returns, hiding a transient
         // load blocker. A rejected submit must never allocate a parent job.
-        assert!(
-            !f.page
+        assert_eq!(
+            f.page
                 .graph
                 .borrow()
                 .trace()
-                .any(|row| row.url.ends_with("/save")),
+                .filter(|row| row.url.ends_with("/save"))
+                .count(),
+            0,
             "blocked form entered the parent frame resource graph"
         );
         assert!(f.page.take_navigation()?.is_none());
