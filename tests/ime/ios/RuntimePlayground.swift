@@ -128,8 +128,11 @@ final class RuntimePlaygroundController: UIViewController, UITextFieldDelegate {
             return
         }
         let operations = ["initial", "initial jamo", "vowel", "final", "resyllabify", "commit",
-                          "middle", "delete", "paste", "end", "rapid"]
-        if step == 8 && field.text != "한가" && retries > 0 {
+                          "middle", "delete", "paste", "end", "rapid",
+                          "emoji prefix", "compound final", "split final", "compound commit", "replace vowel", "flag paste"]
+        let pastePending = (step == 8 && field.text != "한가") ||
+            (step == 16 && field.text != "한가ab👩🏽‍💻달🇰🇷")
+        if pastePending && retries > 0 {
             after(0.02) { [weak self] in self?.run(field, step: step, retries: retries - 1) }
             return
         }
@@ -157,7 +160,19 @@ final class RuntimePlaygroundController: UIViewController, UITextFieldDelegate {
         case 9:
             field.insertText("a")
             field.insertText("b")
-        case 10:
+        case 10: field.insertText("👩🏽‍💻")
+        case 11, 12:
+            let syllables = step == 11 ? "닭" : "달가"
+            field.setMarkedText(syllables, selectedRange: NSRange(location: syllables.utf16.count, length: 0))
+        case 13: field.unmarkText()
+        case 14:
+            guard let start = field.position(from: field.beginningOfDocument, offset: 12),
+                  let end = field.position(from: start, offset: 1),
+                  let range = field.textRange(from: start, to: end)
+            else { fail("missing resyllabified range"); return }
+            field.selectedTextRange = range
+        case 15: field.paste(itemProviders: [NSItemProvider(object: "🇰🇷" as NSString)])
+        case 16:
             guard !plain else {
                 reference.resignFirstResponder()
                 reference.removeFromSuperview()
@@ -167,7 +182,7 @@ final class RuntimePlaygroundController: UIViewController, UITextFieldDelegate {
             }
             field.insertText("!")
         default:
-            guard field.text == "한가ab" else { fail("cancelable beforeinput"); return }
+            guard field.text == "한가ab👩🏽‍💻달🇰🇷" else { fail("cancelable beforeinput"); return }
             setPhase("Next")
             return
         }

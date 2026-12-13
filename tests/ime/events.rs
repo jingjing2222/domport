@@ -96,6 +96,67 @@ fn korean_recomposition_preserves_value_and_composition_event_order() -> PortRes
 }
 
 #[test]
+fn compound_jongseong_replacement_keeps_utf16_marks_and_paste_selection() -> PortResult<()> {
+    let (vm, mut edit) = fixture()?;
+    vm.execute(
+        r#"
+        const ranges = []
+        for (const name of ['input', 'beforeinput']) {
+            el.addEventListener(name, event => {
+                ranges.push([name, el.selectionStart, el.selectionEnd, event.data, event.inputType])
+                if (name === 'input' && event.data === '닭') {
+                    el.value = 'obsolete'
+                    el.setSelectionRange(0, 0)
+                }
+            })
+        }
+        "#,
+    )?;
+    vm.edit(edit.clone())?;
+    let prefix = "한가ab👩🏽‍💻";
+    assert_eq!(prefix.encode_utf16().count(), 11);
+    for (intent, tail, selection, marked) in [
+        (Intent::Insert, "", 11..11, None),
+        (Intent::Composition, "닭", 12..12, Some(11..12)),
+        (Intent::Composition, "달가", 13..13, Some(11..13)),
+        (Intent::Composition, "달가", 13..13, None),
+        (Intent::Selection, "달가", 12..13, None),
+        (Intent::Paste, "달🇰🇷", 16..16, None),
+    ] {
+        edit.sequence += 1;
+        edit.intent = intent;
+        edit.text = Snapshot {
+            value: format!("{prefix}{tail}"),
+            selection,
+            marked,
+            backward: false,
+        };
+        vm.edit(edit.clone())?;
+    }
+    assert_eq!(vm.eval::<String>("el.value")?, "한가ab👩🏽‍💻달🇰🇷");
+    assert_eq!(
+        vm.eval::<String>(
+            "events.filter(e=>e[0].startsWith('composition')).map(e=>e[0]+':'+e[2]).join('|')"
+        )?,
+        "compositionstart:|compositionupdate:닭|compositionupdate:달가|compositionend:달가"
+    );
+    assert_eq!(
+        vm.eval::<String>("ranges.slice(2).map(e=>e.join(':')).join('|')")?,
+        concat!(
+            "beforeinput:11:11:닭:insertCompositionText|input:12:12:닭:insertCompositionText|",
+            "beforeinput:12:12:달가:insertCompositionText|input:13:13:달가:insertCompositionText|",
+            "beforeinput:12:13:🇰🇷:insertFromPaste|input:16:16:🇰🇷:insertFromPaste"
+        )
+    );
+    assert_eq!(vm.edit(edit), Err(PortError::Stale));
+    assert!(vm.eval::<bool>(
+        "ranges.length === 8 && el.selectionStart === 16 && el.selectionEnd === 16"
+    )?);
+    assert!(vm.take_diagnostics().is_empty());
+    Ok(())
+}
+
+#[test]
 fn paste_default_and_multiline_selection_are_revision_safe() -> PortResult<()> {
     let (vm, mut edit) = fixture()?;
     vm.execute(r#"

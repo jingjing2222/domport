@@ -28,7 +28,7 @@ for (const target of [field, area]) {
       }
       if (name !== 'input') return
       const value = target.value
-      if (event.isComposing && value === '각') {
+      if (event.isComposing && (value === '각' || value.endsWith('닭'))) {
         // A controlled redraw must not take ownership of active IME spans.
         target.value = 'older render'
         target.setSelectionRange(0, 0)
