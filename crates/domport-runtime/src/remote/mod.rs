@@ -142,14 +142,17 @@ fn header<'a>(h: &'a Headers, k: &str) -> Option<&'a str> {
         .find(|(name, _)| name.eq_ignore_ascii_case(k))
         .map(|(_, v)| v.as_str())
 }
-pub(crate) fn displayable(headers: &Headers) -> bool {
-    if header(headers, "content-disposition").is_some_and(|v| {
+pub(crate) fn attachment(headers: &Headers) -> bool {
+    header(headers, "content-disposition").is_some_and(|v| {
         v.split(';')
             .next()
             .unwrap_or("")
             .trim()
             .eq_ignore_ascii_case("attachment")
-    }) {
+    })
+}
+fn displayable(headers: &Headers) -> bool {
+    if attachment(headers) {
         return false;
     }
     let mime = header(headers, "content-type")
