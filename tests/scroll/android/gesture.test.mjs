@@ -68,13 +68,21 @@ test('interrupted, substituted or mistimed injection cannot certify a fling', ()
     s => { s[1][2] += 0.25 },
     s => { s[1][2] = NaN },
     s => { s[1] = s[2] },
+    // Duplicate a real moving sample without altering the stationary contact.
+    s => { s.splice(3, 0, [...s[2]]) },
     s => { s[2] = [2, 1027, 792 - 302 * 27 / 105] },
     s => { s[3] = [2, 1068.5, 792 - 302 * 68.5 / 105] },
     (_, m) => { m[0].eventMs-- },
     (_, m) => { m[2].eventMs++ },
     (_, m) => { m[0].y++ },
     (_, m) => { m[2].y++ },
-    (s, m) => { m[2].eventMs = s[4][1] = 1104 }
+    (s, m) => { m[2].eventMs = s[4][1] = 1104 },
+    // Recompute the reported position too. Otherwise the trajectory check
+    // alone catches this report even when the timing check is off by one.
+    (s, m) => {
+      m[2].eventMs = s[4][1] = 1104
+      s[4][2] = 792 - 302 * 104 / 105
+    }
   ]) {
     const sent = injection(), motion = deliveries()
     change(sent, motion)
