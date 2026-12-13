@@ -10,6 +10,7 @@ final class RuntimePlaygroundController: UIViewController {
     private lazy var host = DomportView(surfaceId: 7, runtime: runtime)
     private let status = UILabel()
     private var rows: [[String: Any]] = []
+    private var panelStarted = false
     private var frames: [[String: Any]] = []
     private var taps: [UInt64] = []
     private var initial: UIView?
@@ -111,7 +112,9 @@ final class RuntimePlaygroundController: UIViewController {
             hitChecks = pinnedHits()
             setPhase("Ready")
         }
-        if event.viewId == 5 && event.phase == "processedEnd" && phase == "Ready" { setPhase("Nested") }
+        if event.viewId == 75 && event.phase == "drag" { panelStarted = true }
+        if event.viewId == 75 && panelStarted && event.phase == "processedEnd" { setPhase("Panel") }
+        if event.viewId == 5 && event.phase == "processedEnd" && phase == "Panel" { setPhase("Nested") }
         if event.viewId == 5 && event.phase == "script" { setPhase("Script") }
         if event.phase == "processedEnd" || event.phase == "plan" { save() }
     }

@@ -57,6 +57,11 @@ test('requires the queued return to preserve the original views and complete a n
     created: 11, images: 1, viewports: 1, sameViewports: false, width: 165,
     advance: 70, emAdvance: 75
   })) reject(rows => { rows[5][key] = value })
+  // If only generation changes, the queue comparison also rejects the
+  // sample. Keep all IDs internally consistent to test the actual traversal.
+  reject(rows => Object.assign(rows[5], {
+    generation: 4, queuedGeneration: 4, completeRequest: 4, presentationNs: '4000'
+  }))
 })
 
 test('validates presentation identity and the restored resource set on both platforms', () => {
