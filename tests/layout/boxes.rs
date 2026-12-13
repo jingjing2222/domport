@@ -1383,6 +1383,50 @@ fn dpc1_absence_uses_native_digit_and_preserves_author_overrides() -> PortResult
     Ok(())
 }
 
+#[test]
+fn control_line_height_keeps_webkit_layout_units_and_single_line_font_minimum() -> PortResult<()> {
+    use crate::text::{LineProfile, NativeTextBackend};
+    for (profile, search, narrow, area, fractional) in [
+        (LineProfile::WebKit, 56.59375, 40., 28.6875, 51.625),
+        (LineProfile::Fractional, 56.6, 27.8, 28.7, 51.650017),
+    ] {
+        let backend = NativeTextBackend::with_profile(|p| digit_measurement(p, false), profile);
+        let mut doc = parse(
+            "<!doctype html><input id=term type=search><textarea id=note rows=2></textarea>",
+        )?;
+        doc.set_text_backend(Some(&backend))?;
+        let input = find(&doc, "term");
+        let note = find(&doc, "note");
+        for id in [input, note] {
+            doc.set_style(id, "display", "block")?;
+            doc.set_style(id, "box-sizing", "border-box")?;
+            doc.set_style(id, "border", "1px solid black")?;
+            doc.set_style(id, "padding", "12px 10px")?;
+            doc.set_style(id, "font-size", "18px")?;
+        }
+        let height = |doc: &mut Document, id, value, expected: f32| -> PortResult<()> {
+            doc.set_style(id, "line-height", value)?;
+            let actual = doc.frame(id)?.height;
+            assert!(
+                (actual - expected).abs() < 0.001,
+                "{id} at {value}: {actual} expected {expected}"
+            );
+            Ok(())
+        };
+        for display in ["grid", "block"] {
+            doc.set_style(doc.body()?, "display", display)?;
+            doc.set_style(input, "font-size", "18px")?;
+            height(&mut doc, input, "1.7", search)?;
+            height(&mut doc, input, "0.1", narrow)?;
+            height(&mut doc, input, "normal", 40.)?;
+            height(&mut doc, note, "1.35px", area)?;
+            doc.set_style(input, "font-size", "18.32144px")?;
+            height(&mut doc, input, "1.4", fractional)?;
+        }
+    }
+    Ok(())
+}
+
 fn mixed_metrics(packet: &[u8]) -> PortResult<Vec<u8>> {
     assert_eq!(&packet[..4], b"DPT2");
     let size = f32::from_le_bytes(packet[12..16].try_into().unwrap());

@@ -12,21 +12,37 @@ use taffy::{
 };
 
 impl LineProfile {
-    /// Resolve only the line box. Normal leading comes from the shaped font.
-    /// WK rounds down after resolving the CSS length, before device scaling.
-    pub(super) fn line_height(self, css: &ComputedStyle) -> Option<f32> {
+    fn resolved_height(css: &ComputedStyle, em: f32) -> Option<f32> {
         let raw = css.get("line-height");
-        let em = css.font_size();
-        let height = raw
-            .parse::<f32>()
+        raw.parse::<f32>()
             .ok()
             .map(|n| n * em)
             .or_else(|| used_length(raw, em))
-            .filter(|n| n.is_finite() && *n >= 0.)?;
+            .filter(|n| n.is_finite() && *n >= 0.)
+    }
+
+    /// Resolve only the line box. Normal leading comes from the shaped font.
+    /// WK rounds down after resolving the CSS length, before device scaling.
+    pub(super) fn line_height(self, css: &ComputedStyle) -> Option<f32> {
+        let height = Self::resolved_height(css, css.font_size())?;
         Some(match self {
             Self::WebKit => height.floor(),
             Self::Fractional => height,
         })
+    }
+
+    // WebKit form controls use fractional layout units even when an ordinary
+    // inline line box is integral. A unitless multiplier uses the font size
+    // in those units. An already resolved CSS length is quantized just once.
+    fn control_height(self, css: &ComputedStyle, minimum: f32) -> Option<f32> {
+        match self {
+            Self::Fractional => self.line_height(css),
+            Self::WebKit => {
+                let unit = |n: f32| (n * 64.).floor() / 64.;
+                let line = Self::resolved_height(css, unit(css.font_size()))?;
+                Some(unit(line).max(minimum))
+            }
+        }
     }
 }
 
@@ -144,7 +160,12 @@ pub(crate) fn control_size(
     }
     let count = |key, default| count(node, key, default);
     let em = css.font_size().max(1.);
-    let line = profile.line_height(css).unwrap_or(1.25 * em);
+    let minimum = if tag == "input" {
+        measured.map_or(0., |m| m.line)
+    } else {
+        0.
+    };
+    let line = profile.control_height(css, minimum).unwrap_or(1.25 * em);
     // Styled controls already specify their own chrome. Applying the host
     // fallback a second time makes a content-box input grow by two paddings.
     let inset: f32 = [
