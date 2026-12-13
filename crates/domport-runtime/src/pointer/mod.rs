@@ -134,19 +134,41 @@ impl Vm<Document> {
 
     /// Whether the event was accepted for its default action. Scrolling itself
     /// is negotiated by touch-action on the UI thread, never by a sync reply.
-    pub fn pointer(&self, mut sample: Sample) -> PortResult<bool> {
-        let route = self.with_document(|doc| {
+    pub fn pointer(&self, sample: Sample) -> PortResult<bool> {
+        let route = self.route_pointer(sample, Ok(None), |_| true)?;
+        self.deliver_pointer(route)
+    }
+
+    pub(crate) fn route_pointer(
+        &self,
+        mut sample: Sample,
+        embedded: PortResult<Option<(DocumentId, NodeId)>>,
+        live: impl FnMut(DocumentId) -> bool,
+    ) -> PortResult<domport_core::pointer::Dispatch> {
+        self.with_document(|doc| {
             if sample.hit.generation != doc.presentation_id().generation {
                 return Err(PortError::Stale);
             }
             sample.hit.generation = doc.identity().generation;
-            self.web
+            let mut input = self
+                .web
                 .input
                 .try_borrow_mut()
-                .map_err(|_| PortError::Busy)?
-                .router
-                .route(doc, sample)
-        })?;
+                .map_err(|_| PortError::Busy)?;
+            if sample.phase == domport_core::pointer::Phase::Down {
+                input.router.retain_documents(live);
+            }
+            input.router.route_composite(doc, sample, embedded)
+        })
+    }
+
+    pub(crate) fn deliver_pointer(
+        &self,
+        route: domport_core::pointer::Dispatch,
+    ) -> PortResult<bool> {
+        if self.identity() != route.document {
+            return Err(PortError::Stale);
+        }
         let sample = route.sample;
         let hit = sample.hit;
         let device = match sample.device {
