@@ -225,7 +225,13 @@ function collectSuite(settings,id) {
     assert.deepEqual(identity(data),{sha,stage,platform})
     if (id==='S05') {
       record.http=attach('http.json')
-      verifyLifecycleArchive(platform,data,proofFile(out,record.http))
+      if (platform==='ios') {
+        record.frames=attach('frames.json')
+        record.input=attach('input.json')
+      }
+      verifyLifecycleArchive(platform,data,proofFile(out,record.http),platform==='ios' ? {
+        frames:proofFile(out,record.frames),input:proofFile(out,record.input)
+      } : undefined)
     }
     if (id==='S06') {
       assert.equal(data.role,'desktop-reference')

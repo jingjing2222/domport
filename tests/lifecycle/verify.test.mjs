@@ -91,26 +91,47 @@ test('rejects a missing or premature return request and mistimed load blockers',
   reject((_, log) => { log.push({ name: 'request /bounce', ms: 2200 }) }, 'ios')
 })
 
+function taps(frames) {
+  return frames.slice(0, -1).flatMap(({ phase, generation, revision }, i) => {
+    const tap = { surface: 7, view: 5, generation, revision, ns: String(1100 + i * 500), x: 30, y: 40 }
+    return [{ ...tap, phase, stage: 'recognized', hit: true, inside: true }, { ...tap, stage: 'delivered' }]
+  })
+}
+
 test('binds each archive to its device and both measured HTTP delays', () => {
   for (const platform of ['android', 'ios']) {
     const { frames, log } = fixture(platform)
     const data = { platform, ...verifyLifecycle(platform, frames, log) }
-    verifyLifecycleArchive(platform, data, log)
+    const native = platform === 'ios' ? { frames: structuredClone(frames), input: taps(frames) } : undefined
+    if (native) data.input = structuredClone(native.input)
+    verifyLifecycleArchive(platform, data, log, native)
     for (const replacement of [
       { platform: 'other' }, { trace: 'another.json' }, { streamHeldMs: 1 }, { stylesheetHeldMs: 1806 }
     ]) {
-      assert.throws(() => verifyLifecycleArchive(platform, { ...data, ...replacement }, log),
+      assert.throws(() => verifyLifecycleArchive(platform, { ...data, ...replacement }, log, native),
         { code: 'ERR_ASSERTION' })
     }
   }
 })
 
+test('binds archived iOS frames and taps to the unedited app receipts', () => {
+  const { frames, log } = fixture('ios')
+  const data = { platform: 'ios', ...verifyLifecycle('ios', frames, log), input: taps(frames) }
+  function rejectReceipt(change) {
+    const copy = structuredClone(data)
+    const native = structuredClone({ frames, input: data.input })
+    change(native, copy)
+    assert.throws(() => verifyLifecycleArchive('ios', copy, log, native), { code: 'ERR_ASSERTION' })
+  }
+  rejectReceipt(native => { native.frames[0].width = 208.25 })
+  rejectReceipt(native => { native.input[0].x = native.input[1].x = 31 })
+  rejectReceipt((native, copy) => { native.input[1].view = copy.input[1].view = 9 })
+  rejectReceipt((native, copy) => { delete native.input; delete copy.input })
+})
+
 test('pairs all four UIKit hits with document deliveries and presented phases', () => {
   const { frames } = fixture('ios')
-  const input = frames.slice(0, -1).flatMap(({ phase, generation, revision }, i) => {
-    const tap = { surface: 7, view: 5, generation, revision, ns: String(1100 + i * 500), x: 30, y: 40 }
-    return [{ ...tap, phase, stage: 'recognized', hit: true, inside: true }, { ...tap, stage: 'delivered' }]
-  })
+  const input = taps(frames)
   verifyIOSTaps(frames, input)
   function rejectTap(change) {
     const copy = structuredClone(input)
