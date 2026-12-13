@@ -73,18 +73,21 @@ fn editor_input_rejects_unacknowledged_wrong_generation_and_duplicate_packets() 
         edit.value = value(&[0xff]);
         assert_eq!(dp_edit(handle, edit), DP_INVALID);
         edit.value = value("가가".as_bytes());
-        edit.selection_start = 2;
+        edit.selection_start = 1;
         edit.selection_end = 2;
+        edit.backward = 1;
         assert_eq!(dp_edit(handle, edit), ok);
         assert_eq!(dp_editor_plan(handle, generation, &mut buffer), ok);
-        assert_eq!(
-            u32::from_le_bytes(
-                std::slice::from_raw_parts(buffer.data, 8)[4..8]
-                    .try_into()
-                    .unwrap()
-            ),
-            2
-        );
+        let wire = std::slice::from_raw_parts(buffer.data, buffer.len);
+        assert_eq!(&wire[..4], b"DPE1");
+        let word = |offset: usize| u32::from_le_bytes(wire[offset..offset + 4].try_into().unwrap());
+        assert_eq!(word(4), 2);
+        // DPE1 has a 32-byte header and 48 fixed bytes per record. The
+        // second edit selects the last syllable backwards in UTF-16 units.
+        let second = 32 + 48 + word(32 + 44) as usize;
+        assert_eq!((word(second + 28), word(second + 32)), (1, 2));
+        assert_ne!(word(second + 24) & (1 << 5), 0);
+        assert_eq!(&wire[second + 48..], "가가".as_bytes());
         assert_eq!(
             dp_load(
                 handle,
