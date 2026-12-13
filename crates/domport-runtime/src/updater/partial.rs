@@ -100,12 +100,13 @@ fn a_prefetch_hands_off_the_partial_even_while_a_duplicate_is_open() {
         Err(Error::Store(versions::Error::Busy))
     ));
     drop(first);
-    let next = acquire().expect("A completed transfer must release its partial file");
+    let next = acquire();
+    assert!(next.is_ok(), "a completed transfer kept its partial file");
     drop(inherited);
     assert!(matches!(
         acquire(),
         Err(Error::Store(versions::Error::Busy))
     ));
     drop(next);
-    acquire().unwrap();
+    assert!(acquire().is_ok());
 }
