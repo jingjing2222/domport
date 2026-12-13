@@ -136,6 +136,14 @@ fn render(surface: &Surface, installed: bool) -> PortResult<()> {
         );
     }
     surface.ack(batch.generation, batch.revision, true)?;
+    let empty = LaunchSignal::Presented {
+        revision: batch.revision,
+        monotonic_ns: 77,
+    };
+    assert_eq!(
+        surface.app_signal(batch.generation, empty, false)?,
+        installed
+    );
     assert_eq!(
         surface.app_signal(batch.generation, present.clone(), true)?,
         installed
@@ -239,8 +247,23 @@ fn exercise(site: &Site) -> PortResult<()> {
     assert_eq!(snapshot(&surface)?, installed);
     assert_eq!(surface.policy()?.realm(), Realm::Installed);
     assert_eq!(gate.count(LaunchSignal::Initialized), 1);
+    // A second initialization callback is harmless for the same generation.
+    // Its stale sibling cannot signal either the gate or a later document.
+    assert!(surface.app_signal(warm.generation, LaunchSignal::Initialized, false)?);
+    assert_eq!(
+        surface.app_signal(warm.generation + 1, LaunchSignal::Initialized, false),
+        Err(PortError::Stale)
+    );
+    assert_eq!(gate.count(LaunchSignal::Initialized), 1);
     let lease = surface.app_lease().unwrap();
     render(&surface, true)?;
+    assert_eq!(
+        gate.count(LaunchSignal::Presented {
+            revision: 1,
+            monotonic_ns: 77
+        }),
+        0
+    );
     assert_eq!(
         gate.count(LaunchSignal::Presented {
             revision: 1,

@@ -35,10 +35,8 @@ pub fn check(surface: &mut Surface) -> PortResult<()> {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert!(
-        labels.contains(&"pinned") && !labels.contains(&"before"),
-        "{labels:?}"
-    );
+    assert!(labels.contains(&"pinned"));
+    assert!(!labels.contains(&"before"));
     surface.ack(batch.generation, batch.revision, true)?;
     assert!(vm.eval::<bool>(
         "(()=>{try {frames[0].postMessage({grant:__dp_domport_haptics_v1_m1},'*')} \
