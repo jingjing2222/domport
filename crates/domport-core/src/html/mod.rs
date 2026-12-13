@@ -360,18 +360,12 @@ fn fragment_in<A: DomAccess>(
         let mut form = None;
         while let Some(node) = ancestor {
             if matches!(&doc.node_ref(node)?.kind,NodeKind::Element(name) if name=="form") {
-                form = Some(Handle::context(doc, node)?);
+                form = Some(Handle::context(doc, node, None, None)?);
                 break;
             }
             ancestor = doc.parent(node)?;
         }
-        let mut context = Handle::context(doc, context)?;
-        if let Some(ns) = namespace {
-            context.name.ns = ns.into();
-        }
-        if let Some(name) = local_name {
-            context.name.local = name.into();
-        }
+        let context = Handle::context(doc, context, namespace, local_name)?;
         Ok((doc.identity(), doc.create_fragment()?, context, form))
     })?;
     let builder = TreeBuilder::new_for_fragment(

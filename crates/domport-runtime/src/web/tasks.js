@@ -31,13 +31,20 @@
       get() { return handlers.get(this)?.get(name)?.value ?? null },
       set(value) {
         const old = handlers.get(this)?.get(name)
-        if (old) this.removeEventListener(name, old.run)
+        if (typeof value !== 'function') {
+          if (old) {
+            this.removeEventListener(name, old.run)
+            handlers.get(this).delete(name)
+          }
+          return
+        }
+        // Replacing a handler changes the callback at the same position.
+        // Assigning null first is what releases its registration.
+        if (old) { old.value = value; return }
         if (!handlers.has(this)) handlers.set(this, new Map())
-        handlers.get(this).delete(name)
-        if (typeof value !== 'function') return
-        const run = event => { if (value.call(this, event) === false) event.preventDefault() }
-        handlers.get(this).set(name, { value, run })
-        this.addEventListener(name, run)
+        const record = {value,run:event => {if (record.value.call(this, event) === false) event.preventDefault()}}
+        handlers.get(this).set(name, record)
+        this.addEventListener(name, record.run)
         start?.(this)
       }
     })

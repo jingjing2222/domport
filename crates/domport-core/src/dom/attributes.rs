@@ -172,7 +172,11 @@ impl Document {
         self.attribute_room(id, &name, value)?;
         if name == "style" {
             if let Some(css) = value {
-                self.tree.styles.insert(id, Declarations::parse(css));
+                // Preserve both the text visible through getAttribute and
+                // the last allowed declaration when CSP rejects a write.
+                if self.allow_style(id, super::InlineKind::Attribute, css) {
+                    self.tree.styles.insert(id, Declarations::parse(css));
+                }
             } else {
                 self.tree.styles.remove(&id);
             }
