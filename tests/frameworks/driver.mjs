@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util'
 import { names } from '../../examples/frameworks/build.mjs'
 import { withSimulator } from '../../platforms/ios/RuntimeTests/simulator.mjs'
 import { references, save } from './references.mjs'
-import { checkHierarchy, checkNative } from './checks.mjs'
+import { checkHierarchy, checkKeyboardProgress, checkNative } from './checks.mjs'
 
 export async function runFrameworks(provider) {
   const { values } = parseArgs({ options:Object.fromEntries(
@@ -39,6 +39,7 @@ export async function runFrameworks(provider) {
         const files = JSON.parse(readFileSync(join(archive,'manifest.json'))).flatMap(row => row.attachments)
         for (const name of names) {
           traces[name] = JSON.parse(readFileSync(join(out,'receipts',name+'.json')))
+          checkKeyboardProgress(traces[name], fixtures[name])
           checkNative(traces[name], fixtures[name], observations)
           for (const {phase} of [...traces[name].records, {phase:'closed'}]) {
             const prefix = name+'-'+phase+'-hierarchy_'
