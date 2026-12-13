@@ -10,7 +10,7 @@ pub(crate) use workers::Packet;
 
 use crate::{
     contract::*,
-    vm::{Vm, builtin::source},
+    vm::{Vm, builtin},
 };
 use domport_core::dom::Document;
 use rquickjs::{
@@ -88,33 +88,13 @@ pub(crate) fn install<'js>(
     workers::install(ctx, &port, state.modules.clone(), state.resources.clone())?;
     modules::install(ctx)?;
     port.set("parseXML", Function::new(ctx.clone(), xml::decode)?)?;
-    for script in [
-        source!(include_str!("nodes.js")),
-        source!(include_str!("traversal.js")),
-        source!(include_str!("elements.js")),
-        source!(include_str!("attributes.js")),
-        source!(include_str!("documents.js")),
-        source!(include_str!("range.js")),
-        source!(include_str!("../resources/elements.js")),
-        source!(include_str!("style.js")),
-        source!(include_str!("mutations.js")),
-        source!(include_str!("tasks.js")),
-        source!(include_str!("attached.js")),
-        source!(include_str!("../scripts/elements.js")),
-        source!(include_str!("workers.js")),
-        source!(include_str!("../pointer/input.js")),
-        source!(include_str!("../forms/editing.js")),
-        source!(include_str!("../accessibility/actions.js")),
-        source!(include_str!("../lifecycle/linked.js")),
-        source!(include_str!("../lifecycle/install.js")),
-    ] {
+    for script in builtin::INSTALLERS {
         let install = script.instantiate(ctx)?;
         install.call::<_, ()>((port.clone(), dom.clone()))?;
     }
-    let converters: Function = source!(include_str!("idl.js")).instantiate(ctx)?;
+    let converters: Function = builtin::IDL.instantiate(ctx)?;
     let bind: Function = converters.call((dom.clone(),))?;
-    let generated: Function =
-        source!(include_str!("../../../../generated/webidl/bindings.js")).instantiate(ctx)?;
+    let generated: Function = builtin::BINDINGS.instantiate(ctx)?;
     generated.call::<_, ()>((bind,))?;
     dom.get::<_, Function>("finish")?.call::<_, ()>(())?;
     let click = dom.get("click")?;

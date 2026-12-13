@@ -45,6 +45,9 @@ cookie = "0.18"
 psl = "2"
 percent-encoding = "2"
 
+[build-dependencies]
+rquickjs.workspace = true
+
 [dev-dependencies]
 domport-core = { workspace = true, features = ["test-ports"] }
 tempfile = "3.27.0"
