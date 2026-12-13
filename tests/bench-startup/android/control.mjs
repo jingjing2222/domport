@@ -40,13 +40,28 @@ export function webChildren(list,appId,pid) {
   return ambiguous?null:[...children].sort((a,b)=>a-b)
 }
 
+function defaultFocus(list) {
+  const displays=list.split(/^\s*Display: mDisplayId=/m).slice(1).filter(s=>/^0\b/.test(s))
+  if(displays.length!==1)return null
+  const matches=[...displays[0].matchAll(/^\s*mCurrentFocus=([^\n]*)$/gm)]
+  if(matches.length!==1)return null
+  return /^Window\{[^{}\n]*\s([^\s{}]+\/[^\s{}]+)\}$/.exec(matches[0][1].trim())?.[1] ?? null
+}
+
 export function focused(list,appId) {
   applicationId(appId)
-  const displays=list.split(/^\s*Display: mDisplayId=/m).slice(1).filter(s=>/^0\b/.test(s))
-  if(displays.length!==1)return false
-  const matches=[...displays[0].matchAll(/^\s*mCurrentFocus=([^\n]*)$/gm)]
-  if(matches.length!==1)return false
-  return new RegExp('^Window\\{[^{}\\n]*\\s'+escape(appId)+'/'+escape(component)+'\\}$').test(matches[0][1].trim())
+  return defaultFocus(list)===appId+'/'+component
+}
+
+// A physical series may run for hours. Between fresh processes a person
+// can switch to a different app. Do not launch over it or log its identity.
+export function launcherFocused(list,home) {
+  const match=/^([a-zA-Z]\w*(?:\.\w+)+)\/(\.?[\w.$]+)$/.exec(home.trim().split(/\r?\n/).at(-1))
+  if(!match)return false
+  const [,pkg,activity]=match
+  const current=defaultFocus(list)
+  const full=activity.startsWith('.')?pkg+activity:activity
+  return current===pkg+'/'+full || full.startsWith(pkg+'.')&&current===pkg+'/'+full.slice(pkg.length)
 }
 
 function bridge(serial,appId) {
@@ -206,10 +221,20 @@ export async function runAndroid({out,assets,sha,physical,appId,onBatch}) {
   const run=async session=>{
     remote=io.adb('forward','--no-rebind','tcp:0',endpoint)
     assert.match(remote,/^\d+$/)
+    const home=physical?io.command('cmd','package','resolve-activity','--brief','-a',
+      'android.intent.action.MAIN','-c','android.intent.category.HOME'):null
     while(next<plan.trials.length) {
       // A warm URL primes its own profile inside this fresh process.
       // Process launch and private data reset precede the measured entry.
       if(next)io.reset()
+      if(physical){
+        const deadline=performance.now()+4000
+        while(!launcherFocused(io.command('dumpsys','window','displays'),home)){
+          if(performance.now()>=deadline)
+            throw new Unavailable('Android home screen unavailable before startup record '+next)
+          await delay(200)
+        }
+      }
       await execute(session)
     }
   }

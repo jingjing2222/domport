@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { cells, plan, hosts } from './plan.mjs'
 import { checkTrace, comparison, frameStats, nearestRank, timing, verifyCell } from './verify.mjs'
-import { focused, pss, webChildren } from './android/control.mjs'
+import { focused, launcherFocused, pss, webChildren } from './android/control.mjs'
 
 const sha='0'.repeat(40)
 const hardware={sha,platform:'android',physical:true,stage:'w13'}
@@ -92,6 +92,21 @@ test('only the exact benchmark activity on display zero may receive an input',()
   for(const invalid of [other,display(0,activity+'Other'),display(0,'another.'+activity),
     display(0,'system/not-owned')+other, display(0,activity)+display(0,activity),
     display(0,activity)+'  mCurrentFocus=null\n'])assert(!focused(invalid,app))
+})
+
+test('physical trials cannot displace another foreground task between launches',()=>{
+  const home='priority=0\nexample.home/.Launcher'
+  const display=(id,target)=>'  Display: mDisplayId='+id+' (organized)\n  mCurrentFocus=Window{1a2 u0 '+target+'}\n'
+  const ready=display(0,'example.home/example.home.Launcher')
+  assert(launcherFocused(ready, home))
+  assert(launcherFocused(display(1,'other.app/.View') + ready, home))
+  for (const list of [display(1,'example.home/.Launcher'), ready+ready,
+    display(0,'example.home.suffix/.Launcher'), display(0,'other.app/example.home.Launcher'),
+    'Display: mDisplayId=0 (organized)\n mCurrentFocus=null\n',ready+'  mCurrentFocus=null\n']) {
+    assert(!launcherFocused(list,home))
+  }
+  assert(!launcherFocused(ready,'No activity found'))
+  assert(!launcherFocused(ready,'android/com.android.internal.app.ResolverActivity'))
 })
 
 test('a fresh URL or acquisition requires a real body before any conditional reply',()=>{
