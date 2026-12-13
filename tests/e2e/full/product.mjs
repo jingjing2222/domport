@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { names } from '../../../examples/frameworks/build.mjs'
+import { rejectAlteredEvidence } from '../../cli/altered.mjs'
 import { validate as verifyCLI } from '../../../packages/cli/results.js'
 import { artifact, digest, fixtures, runners, validateObservation, validateProof } from '../../harness/evidence.mjs'
 import { checkNative, normalized } from '../../frameworks/checks.mjs'
@@ -147,8 +148,9 @@ export function reviewRN(options) {
   assert.equal(generated.bundleSha256, metadata.bundleSha256)
   assert.equal(generated.sha, metadata.sha)
   assert.equal(generated.diff, 'clean')
-  assert.equal(negativeChecks, 8)
+  assert.equal(negativeChecks, 16)
   assert.deepEqual(verified, verifyCLI(root, metadata))
+  assert.equal(rejectAlteredEvidence(root, metadata), negativeChecks)
   const capture = registered(options, metadata, verified, ref(out, 'W12/observations.json'))
   return { capture, behavior: verified.sequence, artifact: ordered(metadata,
     ['bundleSha256', 'sourceSha256', 'standard', 'origin', 'hermes', 'reactNative']) }
