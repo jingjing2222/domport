@@ -65,7 +65,9 @@
       entries.append(name,normalized(value))
     }
     const body=entries.toString()
-    if(method!=='POST')target.search=body
+    // Form submission replaces the query even when the entry list is empty.
+    // A bare '?' survives before the fragment in the serialized URL.
+    if(method!=='POST')target.search='?'+body
     call('navigate',{url:target.href,method,form:true,body})
   }
   if(globalThis.HTMLFormElement){

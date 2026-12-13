@@ -3,6 +3,7 @@ import UIKit
 
 @MainActor private final class OverflowBox: UIView {
     var clipAxes: UInt8 = 0
+    var allowsDirectHit = true
 
     func refreshClip() {
         clipsToBounds = clipAxes == 3
@@ -36,7 +37,10 @@ import UIKit
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, isUserInteractionEnabled, alpha > 0.01 else { return nil }
-        if bounds.contains(point) { return super.hitTest(point, with: event) }
+        if bounds.contains(point) {
+            let hit = super.hitTest(point, with: event)
+            return hit === self && !allowsDirectHit ? nil : hit
+        }
         if clipAxes & 1 != 0 && (point.x < bounds.minX || point.x >= bounds.maxX) { return nil }
         if clipAxes & 2 != 0 && (point.y < bounds.minY || point.y >= bounds.maxY) { return nil }
         for child in subviews.reversed() {
@@ -87,6 +91,19 @@ import UIKit
         (mountedView(id: id) as? EditorBox)?.input
     }
     func installEditors(_ plan: EditorPlan) throws { try editors?.apply(plan) }
+    private var allowsDirectHit = true
+
+    // A child may override inherited pointer-events or visibility.
+    func setDirectHit(_ view: UIView, enabled: Bool) {
+        if let box = view as? OverflowBox { box.allowsDirectHit = enabled }
+        else if view === self { allowsDirectHit = enabled }
+        else { view.isUserInteractionEnabled = enabled }
+    }
+
+    public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self && !allowsDirectHit ? nil : hit
+    }
 
     func inputId(_ starting: UIView?) -> UInt64? {
         var current = starting

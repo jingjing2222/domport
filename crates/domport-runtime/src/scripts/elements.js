@@ -3,6 +3,15 @@
   if (!port.prepareScript) return
   const {id, specialize, dispatch} = dom
   const created = new Set(), force = new Set()
+  // The pending fetch owns its script even after removal from the tree.
+  // Preserve expandos and listeners until the trusted load/error has run.
+  const pending = new Map()
+  dom.abortScripts = () => { pending.clear() }
+  dom.holdScript = handle => { pending.set(handle, dom.wrap(handle)) }
+  dom.finishScript = (handle, success) => {
+    try { dom.dispatchHost(handle, success ? 'load' : 'error') }
+    finally { pending.delete(handle) }
+  }
   class HTMLScriptElement extends HTMLElement {
     get async() { return force.has(id(this)) || this.hasAttribute('async') }
     set async(flag) { force.delete(id(this)); this.toggleAttribute('async', !!flag) }
@@ -62,7 +71,11 @@
     return result
   }
   const setText = port.setText
-  port.setText = (node,text) => { const result = setText(node,text); prepare(node); return result }
+  port.setText = (node,text) => {
+    const result = setText(node,text)
+    if (created.size) prepare(port.kind(node) === 3 ? port.parent(node) : node)
+    return result
+  }
   for (const key of ['setAttribute','setAttributeNS']) {
     const write = port[key]
     port[key] = (...args) => {

@@ -77,8 +77,17 @@ impl BlockLayout {
         body: Option<NodeId>,
         mut inputs: Inputs<'_>,
     ) -> PortResult<()> {
-        self.body = body;
-        let Some(root) = body else {
+        // The host starts its scene at the body, but a document element
+        // without a box tree suppresses every descendant. Check the actual
+        // cascade so that an author display rule can override [hidden].
+        self.body = body.filter(|&root| {
+            !tree.ancestors(root).skip(1).any(|id| {
+                let ancestor = &tree.nodes[&id];
+                matches!(ancestor.kind, NodeKind::Element(_)) && hidden(tree, ancestor)
+            })
+        });
+        let Some(root) = self.body else {
+            self.boxes.clear();
             self.complex = None;
             self.scanned = false;
             self.dirty = false;

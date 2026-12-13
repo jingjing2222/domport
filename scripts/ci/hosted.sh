@@ -30,7 +30,12 @@ if [[ "$RUNNER_OS" == Linux ]]; then
 fi
 
 emulator_pid=
+simulator_id=
 cleanup() {
+    if [[ -n "$simulator_id" ]]; then
+        xcrun simctl shutdown "$simulator_id" || true
+        xcrun simctl delete "$simulator_id" || true
+    fi
     if [[ -n "$emulator_pid" ]]; then
         adb -s "$ANDROID_SERIAL" emu kill >/dev/null 2>&1 || kill "$emulator_pid" || true
         wait "$emulator_pid" || true
@@ -39,6 +44,16 @@ cleanup() {
 trap cleanup EXIT
 
 case "$platform" in
+    shared)
+        # The S04 fast lane compares the live QuickJS trace with both real
+        # browsers. Resolve the platform binaries from the locked Playwright
+        # package even on a fresh Linux runner with no preinstalled browsers.
+        if [[ "$mode" == fast && -f tests/script-order/reference.mjs ]]; then
+            pnpm install --frozen-lockfile
+            export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/references"
+            pnpm exec playwright install --with-deps --only-shell chromium webkit
+        fi
+        ;;
     ios)
         rustup target add aarch64-apple-ios aarch64-apple-ios-sim
         dev=/Applications/Xcode_26.6.app/Contents/Developer
@@ -55,6 +70,9 @@ case "$platform" in
         rustup target add aarch64-linux-android x86_64-linux-android
         export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$PATH"
         sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
+        if [[ -f examples/rn/android/application/build.gradle.kts ]]; then
+            sdkmanager "ndk;29.0.14206865"
+        fi
         ndk="$ANDROID_HOME/ndk/27.1.12297006/toolchains/llvm/prebuilt/linux-x86_64"
         export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ndk/bin/aarch64-linux-android24-clang"
         export CC_aarch64_linux_android="$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
@@ -119,8 +137,30 @@ esac
 # URL and lifecycle integration tests compare their actual engine traces
 # with the pinned browsers. Make them available before starting the lane.
 if [[ "$platform" == ios ]]; then
+    pnpm install --frozen-lockfile
     export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/references"
     pnpm exec playwright install --only-shell chromium webkit
+    if [[ -f examples/rn/ios/project.rb ]]; then
+        if [[ -x /opt/homebrew/opt/ruby/bin/ruby ]]; then
+            export PATH="/opt/homebrew/opt/ruby/bin:$PATH"
+        fi
+        export GEM_HOME="$RUNNER_TEMP/ruby-gems"
+        export PATH="$GEM_HOME/bin:$PATH"
+        gem install xcodeproj --version 1.28.1 --no-document
+        DOMPORT_RUBY="$(command -v ruby)"
+        export DOMPORT_RUBY
+        "$DOMPORT_RUBY" -rxcodeproj -e "abort unless Xcodeproj::VERSION == '1.28.1'"
+    fi
+    if [[ -f tests/ordering/hosted.mjs || -f tests/e2e/remote/hosted.mjs ]]; then
+        simulator_id="$(xcrun simctl create "Domport-hosted-$$" com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro \
+            com.apple.CoreSimulator.SimRuntime.iOS-26-5)"
+        xcrun simctl bootstatus "$simulator_id" -b
+        export DOMPORT_SIMULATOR="$simulator_id"
+    fi
+elif [[ "$platform" == android && -f tests/frameworks/hosted.mjs ]]; then
+    pnpm install --frozen-lockfile
+    export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/references"
+    pnpm exec playwright install --with-deps --only-shell chromium webkit
 fi
 
 args=("$mode" --sha "$DOMPORT_SHA" --out "$out/checks")

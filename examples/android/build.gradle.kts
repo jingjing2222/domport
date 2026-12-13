@@ -39,6 +39,8 @@ android {
         assets.srcDir("../../contracts/fixtures")
         val runtimeSample = file("../../platforms/android/runtime/sample")
         val provisional = project.providers.gradleProperty("domportProvisional").isPresent
+        require(listOf(provisional, lifecycleProbe != null, layoutProbe, scrollProbe, frameworks != null,
+            urlProbe != null, bridgeProbe, imeProbe, accessibilityProbe).count { it } <= 1)
         when {
             urlProbe != null -> {
                 require(frameworks == null && lifecycleProbe == null && !layoutProbe && !accessibilityProbe && !imeProbe && !scrollProbe && !provisional && !bridgeProbe && project.hasProperty("domportRemoteTestCA"))
@@ -47,7 +49,8 @@ android {
                 java.srcDir("../../tests/url/hosts/android")
             }
             lifecycleProbe != null -> {
-                require(frameworks == null && !accessibilityProbe && !imeProbe && !scrollProbe && !provisional && !layoutProbe && !bridgeProbe)
+                require(project.hasProperty("domportRemoteTestCA"))
+                require(file(lifecycleProbe).resolve("lifecycle.json").isFile)
                 assets.srcDir(lifecycleProbe)
                 java.srcDir("../../tests/lifecycle/android")
             }

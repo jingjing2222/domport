@@ -1,7 +1,7 @@
 //! The acknowledged scene is the only source of host IDs. Serialize immutable
 //! gesture permissions and clamp constraints, never DOM or selector strings.
 use super::{AUTO, touch_action};
-use crate::{contract::*, dom::Document};
+use crate::{contract::*, dom::Document, style::ComputedStyle};
 use std::collections::HashSet;
 
 pub const OVERFLOW_X: u32 = 1;
@@ -11,6 +11,11 @@ pub const SKIP_HIT: u32 = 64;
 pub const STICKY: u32 = 128;
 pub const FIXED: u32 = 256;
 pub const CONTAIN_X: u32 = 512;
+
+fn skips_hit(style: &ComputedStyle) -> bool {
+    style.get("pointer-events") == "none"
+        || matches!(style.get("visibility"), "hidden" | "collapse")
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Version {
@@ -53,11 +58,24 @@ impl Plan {
         if let Ok(body) = doc.body() {
             let ids: Vec<_> = doc
                 .subtree(body)?
-                .filter(|node| matches!(node.kind, NodeKind::Element(_)))
-                .map(|node| node.id)
+                .filter_map(|node| match node.kind {
+                    NodeKind::Element(_) => Some((node.id, None)),
+                    NodeKind::Text(_) => Some((node.id, node.parent)),
+                    _ => None,
+                })
                 .collect();
-            for node in ids {
-                if let Some(view) = doc.applied_view(node)? {
+            for (node, text_parent) in ids {
+                let Some(view) = doc.applied_view(node)? else {
+                    continue;
+                };
+                if let Some(parent) = text_parent {
+                    // A label has no CSS of its own. Preserve the parent's
+                    // inherited rule without disabling its entire subtree.
+                    let style = doc.computed_style(parent)?;
+                    if skips_hit(style) {
+                        plan.row(view, 0, SKIP_HIT, AUTO, [0.; 6], [0.; 8])?;
+                    }
+                } else {
                     plan.push(doc, node, view, node == body)?;
                 }
             }
@@ -75,6 +93,7 @@ impl Plan {
         root: bool,
     ) -> PortResult<()> {
         let clip = doc.clip_axes(node)?;
+        let fixed = doc.is_viewport_fixed(node)?;
         let style = doc.computed_style(node)?;
         let action = touch_action(style.get("touch-action"));
         let mut flags = 0;
@@ -99,10 +118,9 @@ impl Plan {
                 flags |= CONTAIN_X << axis;
             }
         }
-        if style.get("pointer-events") == "none" || style.get("visibility") == "hidden" {
+        if skips_hit(style) {
             flags |= SKIP_HIT;
         }
-        let fixed = style.get("position") == "fixed";
         let sticky = style.get("position") == "sticky";
         if flags == 0 && action == AUTO && !sticky && !fixed {
             return Ok(());
@@ -149,7 +167,25 @@ impl Plan {
         if flags & 3 != 0 {
             self.scrollers.insert(view);
         }
-        let metrics = doc.scroll_metrics(node)?;
+        self.row(
+            view,
+            owner,
+            flags,
+            action,
+            doc.scroll_metrics(node)?,
+            constraints,
+        )
+    }
+
+    fn row(
+        &mut self,
+        view: NodeId,
+        owner: NodeId,
+        flags: u32,
+        action: u32,
+        metrics: [f32; 6],
+        constraints: [f32; 8],
+    ) -> PortResult<()> {
         self.bytes.extend(view.to_le_bytes());
         self.bytes.extend(owner.to_le_bytes());
         self.bytes.extend(flags.to_le_bytes());

@@ -18,6 +18,9 @@ internal class NativeViewport(val node: Long, val owner: NativeBox) : ScrollView
     private var clientHeight = -1f
 
     init {
+        // NativeBox owns the individual CSS clipping axes.
+        clipChildren = false
+        clipToPadding = false
         isVerticalScrollBarEnabled = false
         isHorizontalScrollBarEnabled = false
         isNestedScrollingEnabled = false

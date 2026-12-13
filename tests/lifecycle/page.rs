@@ -1138,6 +1138,8 @@ fn cached_traversals_follow_live_entry_keys_through_push_and_eviction() -> PortR
         })?;
         pages.push(surface.vm()?);
     }
+    // Supersede older queued activations even when Back uses a parked VM.
+    pages[1].eval::<()>("location.assign('/superseded')")?;
     let back = surface.traverse(-1)?;
     assert_eq!(step(&mut surface)?.kind, Kind::Start);
     pages[1].eval::<()>("history.pushState(null,'','#additional')")?;

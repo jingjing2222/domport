@@ -28,6 +28,7 @@ export async function withServer(run, {holdNext=false}={}) {
     const {ca,tls}=await identity(dir)
     const logs=[]
     let failed=false
+    const truncated=new Set()
     server=createServer(tls,async (req,res)=>{
       const chunks=[]
       try{
@@ -46,6 +47,8 @@ export async function withServer(run, {holdNext=false}={}) {
           case '/folder/home':return page(home)
           case '/timer':return page(html('Timer',
             '<script>globalThis.fired=false; setTimeout(()=>{fired=true},10000)</script>'))
+          case '/get-fragment':return page(html('GET fragment',
+            '<form id="target" method="get" action="#result"><button id="send">Send</button></form>'))
           case '/owners':return page(html('Owners',
             '<input form="primary" name="external" value="one">'+
             '<form id="primary" action="/owned" method="post">'+
@@ -71,6 +74,25 @@ export async function withServer(run, {holdNext=false}={}) {
           case '/slow':return setTimeout(()=>{if(!res.destroyed)page(html('Stale'))},900)
           case '/no-content':res.writeHead(204);return res.end()
           case '/download':res.writeHead(200,{'content-disposition':'attachment; filename="note.html"','content-type':'text/html'});return res.end(html('Download'))
+          case '/post-before':
+            res.setHeader('referrer-policy','origin')
+            return page(html('Send', '<form action="/interrupted-post" method="POST">'+
+              '<input type="hidden" name="order" value="27"><button id="post">Send</button></form>'))
+          case '/interrupted':
+          case '/interrupted-state':
+          case '/interrupted-post':
+            if(path==='/interrupted-post'){
+              const source='https://'+req.headers.host+'/'
+              if(row.method!=='POST'||row.body!=='order=27'||req.headers.referer!==source)
+                return page(html('Wrong initiating context'),409)
+              res.setHeader('content-security-policy',"form-action 'none'")
+              res.setHeader('referrer-policy','no-referrer')
+            }
+            if(truncated.has(path))return page(html('Body recovered'))
+            truncated.add(path)
+            res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','content-length':4096})
+            res.write('<!doctype html><html><body>Partial')
+            return setTimeout(()=>res.destroy(),80)
           case '/fail-once':if(!failed){failed=true;return res.destroy()}return page(html('Recovered'))
           case '/blocked-script':res.setHeader('content-security-policy',"script-src 'none'");return page(home)
           case '/missing':return page(html('Missing'),404)

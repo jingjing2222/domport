@@ -40,10 +40,10 @@ enum DocumentOutput: Sendable {
     case editors(EditorPlan)
     case accessibility(AccessibilityPlan)
     case processed(generation: UInt64, ScrollObservation)
-    case batch(generation: UInt64, batch: MountBatch, images: [UInt64: DomportImage], byteCount: Int)
 #if canImport(DomportRemoteCore)
     case navigation(DomportNavigation)
 #endif
+    case batch(generation: UInt64, batch: MountBatch, images: [UInt64: DomportImage], byteCount: Int)
 }
 
 /// Only the inbox crosses threads. The surface, VM and all borrowed C pointers

@@ -1,4 +1,5 @@
-import { stickyPixels } from '../pixel.mjs'
+import { overflowPixels, stickyPixels } from '../pixel.mjs'
+import { androidImage } from '../../harness/evidence.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -56,9 +57,8 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
     const osBuild = prop('ro.build.fingerprint')
     const screen = shell('wm', 'size')
     const density = shell('wm', 'density')
-    const profiles = JSON.parse(readFileSync('contracts/matrix/runners.json')).android.avdImages
-    const pin = profiles.find(p => osBuild === p.fingerprint && screen.endsWith(p.screen) && density.endsWith(' ' + p.dpi))
-    const device = { abi, osBuild, screen, density, name: pin?.model ?? prop('ro.product.model'),
+    const pin = androidImage({ stage, abi, osBuild, screen, density })
+    const device = { abi, osBuild, screen, density, name: pin.model,
       avd: prop('ro.boot.qemu.avd_name') }
     json('emulator.json', device)
     const log = openSync(join(out, 'build.log'), 'wx')
@@ -93,7 +93,8 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
     capture('final')
     const colors = stickyPixels(join(out, 'first.png'), join(out, 'final.png'),
       first.originX + 120 * first.density, first.originY + 20 * first.density)
-    json('observations.json', { sha, stage, platform, runner, device, stickyPixels: colors,
+    const overflow = overflowPixels(join(out, 'first.png'), first.originX, first.originY, first.density)
+    json('observations.json', { sha, stage, platform, runner, device, stickyPixels: colors, overflow,
       apkSha256: createHash('sha256').update(readFileSync(apk)).digest('hex'), ...verify(result) })
     json('result.json', { sha, status: 'PASS', evidence: 'observations.json' })
   } catch (error) {
