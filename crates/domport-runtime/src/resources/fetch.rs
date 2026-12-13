@@ -149,6 +149,7 @@ struct User {
 struct Job {
     key: Key,
     variant: Option<Rc<crate::network::Variant>>,
+    initiator: Option<Box<crate::network::FrameInitiator>>,
     request: Option<RequestId>,
     finished_request: Option<RequestId>,
     consumers: usize,
@@ -320,13 +321,45 @@ impl Fetches {
             Some(response),
         )
     }
-    pub fn discover(&mut self, mut res: Resource, options: Options) -> PortResult<Ticket> {
+    pub fn discover(&mut self, res: Resource, options: Options) -> PortResult<Ticket> {
+        if res.request.method != "GET" || !res.request.body.is_empty() {
+            return Err(PortError::Invalid);
+        }
+        self.network_request(res, options)
+    }
+    pub(super) fn navigate_frame(
+        &mut self,
+        res: Resource,
+        options: Options,
+        initiator: Box<crate::network::FrameInitiator>,
+    ) -> PortResult<Ticket> {
+        if res.destination != "iframe"
+            || res.mode != "navigate"
+            || options.cache != "no-store"
+            || !matches!(res.request.method.as_str(), "GET" | "POST")
+            || (res.request.method == "GET" && !res.request.body.is_empty())
+        {
+            return Err(PortError::Invalid);
+        }
+        // A no-store navigation has a private job. Cancelling it before
+        // dispatch drops the snapshot together with the job.
+        let ticket = self.network_request(res, options)?;
+        self.jobs
+            .get_mut(&ticket)
+            .ok_or(PortError::Stale)?
+            .initiator = Some(initiator);
+        Ok(ticket)
+    }
+    pub(super) fn take_initiator(
+        &mut self,
+        job: Ticket,
+    ) -> Option<Box<crate::network::FrameInitiator>> {
+        self.jobs.get_mut(&job)?.initiator.take()
+    }
+    fn network_request(&mut self, mut res: Resource, options: Options) -> PortResult<Ticket> {
         self.policy.require_live()?;
         if res.request.document != self.policy.id() {
             return Err(PortError::Stale);
-        }
-        if res.request.method != "GET" || !res.request.body.is_empty() {
-            return Err(PortError::Invalid);
         }
         if let Some(lease) = &res.request.lease {
             self.policy.check_lease(lease)?;
@@ -434,6 +467,7 @@ impl Fetches {
                 Job {
                     key,
                     variant: None,
+                    initiator: None,
                     request: None,
                     finished_request: None,
                     consumers: 1,
@@ -508,6 +542,9 @@ impl Fetches {
         }
         let job = *self.by_request.get(&id).ok_or(PortError::Stale)?;
         let data = self.jobs.get_mut(&job).ok_or(PortError::Stale)?;
+        // An iframe navigation can display an HTTP error document. Failed
+        // scripts, styles and images still reject and discard their bodies.
+        let is_frame = data.key.destination == "iframe";
         let failure = match part {
             ResponsePart::Head {
                 status,
@@ -528,7 +565,9 @@ impl Fetches {
                 Err(error) => error.into(),
             },
             ResponsePart::Bytes(bytes) if data.body.is_some() => {
-                if !matches!(data.body.as_ref().map(|body| body.status), Some(200..=299)) {
+                if !is_frame
+                    && !matches!(data.body.as_ref().map(|body| body.status), Some(200..=299))
+                {
                     return Ok(());
                 }
                 match data.body.as_mut().unwrap().push(&self.policy, &bytes) {
@@ -538,7 +577,7 @@ impl Fetches {
             }
             ResponsePart::End => {
                 let result = data.body.take().ok_or(Failure::Decode).and_then(|body| {
-                    if (200..=299).contains(&body.status) {
+                    if is_frame || (200..=299).contains(&body.status) {
                         Ok(Rc::new(body))
                     } else {
                         Err(Failure::Status(body.status))

@@ -1104,3 +1104,25 @@ fn pending_wrapper_cancellation_and_close_retire_outstanding_image_roots() -> Po
     }
     Ok(())
 }
+
+#[test]
+fn pending_wrapper_abort_drops_image_roots_before_and_after_discovery() -> PortResult<()> {
+    for discovered in [false, true] {
+        let mut p = Page::new("<body>")?;
+        p.vm.execute("(()=>{const image=new Image();globalThis.weak=new WeakRef(image);image.src='pending.png'})()")?;
+        if discovered {
+            p.update()?;
+            p.expect("pending.png", "image")?;
+        }
+        p.vm.collect_garbage()?;
+        assert!(p.vm.eval::<bool>("!!weak.deref()")?);
+        p.vm.with_document(|doc| p.graph.abort_loading(doc))?;
+        for _ in 0..3 {
+            p.vm.execute("void 0")?;
+            p.vm.collect_garbage()?;
+        }
+        assert!(p.vm.eval::<bool>("weak.deref()===undefined")?);
+        assert!(p.graph.next_notice().is_none());
+    }
+    Ok(())
+}

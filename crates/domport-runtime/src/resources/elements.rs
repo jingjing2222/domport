@@ -125,6 +125,9 @@ impl Element {
                             .get(..5)
                             .is_some_and(|v| v.eq_ignore_ascii_case("data:"))
                     {
+                        if !srcdoc && !doc.allow_reference("iframe", &p.href) {
+                            return Err(PortError::Denied);
+                        }
                         let (url, mime, bytes) = frame::inline(&p.href, srcdoc)?;
                         let ticket = fetches.local_frame(url, mime, bytes, !p.lazy())?;
                         fetches.associate(ticket, node);
@@ -160,6 +163,22 @@ impl Element {
             State::Sheet(sheet) => sheet.cancel(fetches),
             _ => {}
         }
+        Ok(())
+    }
+    pub(super) fn abort_loading(&mut self, doc: &mut Document) -> PortResult<()> {
+        match &self.state {
+            State::Ready { .. } | State::Done => return Ok(()),
+            State::Sheet(sheet) if !sheet.pending() => return Ok(()),
+            State::Image(_, image) => {
+                if let Err(error) = doc.cancel_image(image)
+                    && !matches!(error, PortError::Stale | PortError::NotFound)
+                {
+                    return Err(error);
+                }
+            }
+            _ => {}
+        }
+        self.state = State::Done;
         Ok(())
     }
     pub fn lazy(&self) -> bool {
@@ -410,6 +429,9 @@ fn plan(
     Ok(Some(Plan {
         attrs: {
             let mut relevant = relevant(attrs, &kind);
+            if tag == "link" && doc.duplicate_sheet_attributes(node.id) {
+                relevant.remove("nonce");
+            }
             if tag == "iframe" && attrs.contains_key("srcdoc") {
                 relevant.insert("srcdoc".into(), String::new());
             }
@@ -425,13 +447,85 @@ fn plan(
 }
 
 impl Resources {
+    /// A navigation belongs to the child browsing context, not to the
+    /// element's src or srcdoc attribute. Keep the discovery plan untouched
+    /// so the next DOM reconciliation cannot navigate back to that attribute.
+    pub(crate) fn navigate_frame(
+        &mut self,
+        node: NodeId,
+        client: &crate::network::Client,
+        nav: &crate::navigation::Navigation,
+    ) -> PortResult<Ticket> {
+        self.check()?;
+        let policy = self.children.get(&node).ok_or(PortError::Stale)?;
+        let initiator = client.frame_initiator(policy, nav.form)?;
+        let element = self.elements.get_mut(&node).ok_or(PortError::Stale)?;
+        if !matches!(element.plan.kind, Kind::Frame) {
+            return Err(PortError::Stale);
+        }
+        let plan = &element.plan;
+        if nav.form
+            && plan.attrs.get("sandbox").is_some_and(|flags| {
+                !flags
+                    .split_ascii_whitespace()
+                    .any(|v| v.eq_ignore_ascii_case("allow-forms"))
+            })
+        {
+            return Err(PortError::Denied);
+        }
+        let mut res = request(
+            self.fetches.policy.id(),
+            &plan.base,
+            nav.url.as_str(),
+            "iframe",
+            &plan.attrs,
+            Blockers {
+                load: !plan.lazy(),
+                ..Default::default()
+            },
+            false,
+        )?;
+        res.request.method.clone_from(&nav.method);
+        res.request.headers.clone_from(&nav.headers);
+        res.request.body.clone_from(&nav.body);
+        let mut opts = options(&plan.attrs);
+        // A reload, a POST and two distinct browsing contexts must not
+        // consume the same completed network job.
+        opts.cache = "no-store".into();
+        let ticket = self.fetches.navigate_frame(res, opts, initiator)?;
+        self.fetches.associate(ticket, node);
+        if let State::Frame { ticket: old, .. } = element.state {
+            self.fetches.release(old, Some(Phase::Cancelled));
+        }
+        self.notices.retain(
+            |n| !matches!(n, Notice::Element{node:id,..}|Notice::Frame{node:id,..} if *id==node),
+        );
+        element.state = State::Frame {
+            ticket,
+            delivered: false,
+        };
+        Ok(ticket)
+    }
+
+    pub(crate) fn cancel_frame_navigation(&mut self, node: NodeId, ticket: Ticket) {
+        if let Some(element) = self.elements.get_mut(&node)
+            && matches!(element.state,State::Frame{ticket:old,..} if old==ticket)
+        {
+            element.state = State::Done;
+            self.notices
+                .retain(|n| !matches!(n, Notice::Frame{ticket:old,..} if *old==ticket));
+            self.fetches.release(ticket, Some(Phase::Cancelled));
+        }
+    }
+
     pub(super) fn reconcile(
         &mut self,
         doc: &mut Document,
         source: Discovery,
         env: Environment,
     ) -> PortResult<()> {
-        let mut base = self.url.clone();
+        let fallback = self.inherited_base.as_ref().unwrap_or(&self.url);
+        let mut base = fallback.clone();
         let mut found_base = false;
         let mut head = None;
         let mut plans = Vec::new();
@@ -447,8 +541,9 @@ impl Resources {
                 && let Some(href) = node.attributes.get("href")
             {
                 found_base = true;
-                if let Ok(url) = self.url.join(href)
+                if let Ok(url) = fallback.join(href)
                     && network_url(url.as_str()).is_ok()
+                    && doc.allow_reference("base", url.as_str())
                 {
                     base = url
                 }

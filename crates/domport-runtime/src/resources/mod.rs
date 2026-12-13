@@ -163,6 +163,7 @@ pub struct Resources {
     connection: Option<crate::network::Queue>,
     signals: bindings::Signals,
     url: Url,
+    inherited_base: Option<Url>,
     base: Url,
     fetches: Fetches,
     closed: bool,
@@ -195,6 +196,7 @@ impl Resources {
             connection: None,
             signals: bindings::Signals::default(),
             url: url.clone(),
+            inherited_base: None,
             base: url,
             fetches: Fetches::new(policy),
             closed: false,
@@ -218,11 +220,24 @@ impl Resources {
     ) -> PortResult<Self> {
         let mut graph = Self::new(policy, url)?;
         graph.bind_client(client)?;
+        if let Some(base) = &client.srcdoc_base {
+            graph.inherited_base = Some(base.clone());
+            graph.base.clone_from(base);
+        }
         graph.fetches.reuse_module_preloads = client.module_preload_matches_import();
         Ok(graph)
     }
     pub fn document(&self) -> DocumentId {
         self.fetches.policy.id()
+    }
+    /// The high half selects a document-local native registry. The low half
+    /// remains monotonic within this realm across successful font loads.
+    pub(crate) fn set_font_scope(&mut self, scope: u32) -> PortResult<()> {
+        if self.font_revision != 0 || scope == 0 {
+            return Err(PortError::Invalid);
+        }
+        self.font_revision = u64::from(scope) << 32;
+        Ok(())
     }
     /// Connect the existing realm's resource getters and detached Image()
     /// changes. Signals contain data only, never a VM or author callback.
@@ -338,6 +353,28 @@ impl Resources {
     pub fn cancel(&mut self, ticket: Ticket) {
         self.fetches.release(ticket, Some(Phase::Cancelled))
     }
+    /// Cancel pending resource consumers in place. Completed sheets and
+    /// image reservations still belong to the displayed document. Keep
+    /// the element plans so a later unrelated mutation cannot restart them.
+    pub(crate) fn abort_loading(&mut self, doc: &mut Document) -> PortResult<()> {
+        self.check_doc(doc)?;
+        self.fetches.close();
+        self.notices.clear();
+        // No completion events will run for the discarded or still
+        // undiscovered requests. Retire their JS image roots at VM entry.
+        for node in self.signals.changed() {
+            self.signals.retire(node);
+        }
+        for (&node, element) in &mut self.elements {
+            self.signals.retire(node);
+            element.abort_loading(doc)?;
+            element.publish(node, &self.signals);
+        }
+        for state in self.assets.values_mut() {
+            *state = AssetState::Complete;
+        }
+        Ok(())
+    }
     pub fn close(&mut self) {
         if self.closed {
             return;
@@ -436,6 +473,12 @@ impl Resources {
         self.version = None;
         Ok(())
     }
+    pub(crate) fn lazy_nodes(&self) -> Vec<NodeId> {
+        self.elements
+            .iter()
+            .filter_map(|(&id, e)| e.lazy().then_some(id))
+            .collect()
+    }
     pub fn update(&mut self, doc: &mut Document, source: Discovery) -> PortResult<()> {
         self.check_doc(doc)?;
         let env = Environment {
@@ -497,8 +540,21 @@ impl Resources {
         ticket: Ticket,
         id: DocumentId,
     ) -> PortResult<DocumentPolicy> {
+        let child = self.prepare_child(node, ticket, id, None)?;
+        self.commit_child(node, child.clone());
+        Ok(child)
+    }
+    pub(crate) fn prepare_child(
+        &self,
+        node: NodeId,
+        ticket: Ticket,
+        id: DocumentId,
+        previous: Option<DocumentId>,
+    ) -> PortResult<DocumentPolicy> {
         let info = self.frame_info(node, ticket)?;
-        if self.children.contains_key(&node) || self.children.values().any(|p| p.id() == id) {
+        if self.children.get(&node).map(|p| p.id()) != previous
+            || self.children.values().any(|p| p.id() == id)
+        {
             return Err(PortError::Busy);
         }
         let policy = self.policy();
@@ -510,8 +566,12 @@ impl Resources {
             FrameOrigin::Inherited => policy.child(id, &policy.principal().origin)?,
             FrameOrigin::Response => policy.child(id, info.base.as_str())?,
         };
-        self.children.insert(node, child.clone());
         Ok(child)
+    }
+    pub(crate) fn commit_child(&mut self, node: NodeId, child: DocumentPolicy) {
+        if let Some(old) = self.children.insert(node, child) {
+            old.close();
+        }
     }
     fn retire_child(&mut self, node: NodeId) {
         if let Some(child) = self.children.remove(&node) {
@@ -630,9 +690,16 @@ impl Resources {
             })
             .ok_or(PortError::Stale)?;
         let state = if result.is_ok() {
-            if matches!(dep.asset, Asset::Font(_)) {
+            if let Asset::Font(face) = &dep.asset {
+                if self.font_revision as u32 == u32::MAX {
+                    return Err(PortError::Quota);
+                }
                 let next = self.font_revision.checked_add(1).ok_or(PortError::Quota)?;
-                doc.set_font_revision(next)?;
+                if next >> 32 == 0 {
+                    doc.set_font_revision(next)?;
+                } else {
+                    doc.publish_web_font(&face.family, next)?;
+                }
                 self.font_revision = next;
             }
             AssetState::Complete

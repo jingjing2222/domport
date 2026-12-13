@@ -3,6 +3,7 @@
 mod document;
 mod modules;
 mod workers;
+pub(crate) use workers::Packet;
 
 use crate::{contract::*, vm::Vm};
 use domport_core::dom::Document;
@@ -25,6 +26,7 @@ pub(crate) struct State {
     modules: modules::Sources,
     resources: crate::policy::Budget,
     now: Cell<u64>,
+    host_offset: Cell<u64>,
     jobs: Rc<Cell<usize>>,
 }
 
@@ -47,6 +49,7 @@ impl State {
             modules,
             resources,
             now: Cell::new(0),
+            host_offset: Cell::new(0),
             jobs,
         }
     }
@@ -79,6 +82,7 @@ pub(crate) fn install<'js>(
         include_str!("../scripts/elements.js"),
         include_str!("workers.js"),
         include_str!("../pointer/input.js"),
+        include_str!("../lifecycle/install.js"),
     ] {
         let install: Function = ctx.eval(source)?;
         install.call::<_, ()>((port.clone(), dom.clone()))?;
@@ -167,14 +171,24 @@ impl<D: DocumentPort + 'static> Vm<D> {
         Ok(monotonic_ns as f64 / 1e6)
     }
 
-    /// Install the host timestamp before a parser or network callback can
-    /// register timers. Advancing time here must not dispatch queued tasks.
-    pub(crate) fn set_task_clock(&self, monotonic_ns: u64) -> PortResult<()> {
-        if self.web.now.get() == monotonic_ns {
+    /// Parser and network callbacks register timers in document time. Only
+    /// host deadlines include the uptime before creation and while frozen.
+    /// Updating the clock must never dispatch queued tasks.
+    pub(crate) fn set_task_clock(&self, host_ns: u64, elapsed_ns: u64) -> PortResult<()> {
+        let offset = host_ns.checked_sub(elapsed_ns).ok_or(PortError::Invalid)?;
+        let changed = self.web.now.get() != elapsed_ns;
+        let time = self.advance(elapsed_ns)?;
+        self.web.host_offset.set(offset);
+        if !changed {
             return Ok(());
         }
-        let time = self.advance(monotonic_ns)?;
         self.turn(|ctx| call(ctx, "setTaskClock", (time,)))
+    }
+
+    /// Native input arrives on the same host uptime clock as frame ticks.
+    /// Expose its original sample instant on this realm's paused timeline.
+    pub(crate) fn event_timestamp_ms(&self, host_ns: u64) -> f64 {
+        host_ns.saturating_sub(self.web.host_offset.get()) as f64 / 1e6
     }
 
     /// A single task and its complete microtask checkpoint. The caller can
@@ -194,9 +208,16 @@ impl<D: DocumentPort + 'static> Vm<D> {
         Ok(count)
     }
 
+    /// Return a deadline on the host's monotonic clock. A restored realm
+    /// resumes with its full remaining delay, even after a long suspension.
     pub fn next_timer_ns(&self) -> PortResult<Option<u64>> {
         let due: Option<f64> = self.turn(|ctx| call(ctx, "nextTimer", ()))?;
-        Ok(due.map(|ms| (ms * 1e6).ceil() as u64))
+        Ok(due.map(|ms| {
+            self.web
+                .host_offset
+                .get()
+                .saturating_add((ms * 1e6).ceil() as u64)
+        }))
     }
 
     /// Snapshot a rendering opportunity once, then run each still-live

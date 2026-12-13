@@ -13,7 +13,7 @@
   const current=()=>active().href
   function base(){
     const raw=document.querySelector?.('base[href]')?.getAttribute('href')
-    const href=current()
+    const state=active(), href=state.inheritedBase??state.href
     if (raw!=null) try {const url=new URL(raw,href).href;return call('base',{url})}catch{}
     return href
   }
@@ -85,7 +85,8 @@
     cookie:{get:()=>call('cookie'),set:value=>call('setCookie',{value:String(value)}),configurable:true}
   })
   const codecs=installFetch({call, requests, absolute, parse, stringify})
-  installStorage({call,absolute,parse,stringify,...codecs})
+  installStorage({call,absolute,parse,stringify,...codecs,report:dom.report,
+    listenerThrew:event=>dom.events.get(event)?.listenerThrew})
   class ServiceWorkerRegistration {
     constructor(data){
       this.scope=data.scope
