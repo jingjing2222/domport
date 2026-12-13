@@ -2213,5 +2213,10 @@ export const cases=[
     defect:"Fabricate an empty cadence for a failed measurement.",
     test:"Android callback diagnostics retain failed trials and authenticate input bytes",
     from:"cadenceSummary(clock):null",
-    to:"cadenceSummary(clock):{}" }
+    to:"cadenceSummary(clock):{}" },
+  { id:"target-extra-inspect", suite:"sessions", path:"tests/e2e/remote/surface.mjs",
+    defect:"Issue another inspection after the native reveal already consumed the entire budget.",
+    test:"one reveal preserves the original target and deadline before a tap",
+    from:"if (sent >= deadline) break\n      const reply",
+    to:"if (sent > deadline) break\n      const reply" }
 ]
