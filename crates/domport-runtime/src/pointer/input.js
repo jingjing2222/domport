@@ -131,16 +131,16 @@
   }
   function capture(contact, hit) {
     if (!contact.pending?.isConnected) contact.pending = null
-    const next = contact.pending
-    if (next === contact.captured) {
-      boundaries(contact, next ?? hit)
-      return
-    }
     const old = contact.captured
-    contact.captured = next
-    if (old) pointer(contact, old.isConnected ? old : document, 'lostpointercapture')
-    boundaries(contact, next ?? hit)
-    if (next) pointer(contact, next, 'gotpointercapture')
+    if (old && old !== contact.pending) {
+      pointer(contact, old.isConnected ? old : document, 'lostpointercapture')
+      // The listener can release, replace or remove the pending target.
+      if (!contact.pending?.isConnected) contact.pending = null
+    }
+    const next = contact.pending
+    if (next && next !== old) pointer(contact, next, 'gotpointercapture')
+    contact.captured = contact.pending
+    boundaries(contact, contact.captured ?? hit)
   }
   function touch(contact, phase) {
     const init = contact.init
@@ -167,7 +167,8 @@
     const [clientX, clientY, pressure, width, height, buttons, time] = values
     let hit = wrap(node)
     if (hit.nodeType !== 1) hit = hit.parentElement ?? document.body
-    const direct = pointerType === 'touch'
+    const touchDevice = pointerType === 'touch'
+    const direct = touchDevice || pointerType === 'pen'
     if (phase === 1) {
       lastTap = null
       contacts.set(pointerId, { initial: hit, over: null, captured: null, pending: direct ? hit : null,
@@ -182,7 +183,7 @@
     const target = contact.captured ?? hit
     const allowed = pointer(contact, target, ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'][phase - 1])
     if (!allowed && phase === 1) contact.suppressMouse = true
-    if (direct && !touch(contact, phase)) contact.suppressTap = true
+    if (touchDevice && !touch(contact, phase)) contact.suppressTap = true
     if (isPrimary && !contact.suppressMouse && !contact.suppressTap && phase !== 4) {
       if (phase === 1 && mouse(contact, target, 'mousedown')) focusable(target)?.focus()
       else if (phase === 2) mouse(contact, target, 'mousemove')
