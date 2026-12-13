@@ -1,6 +1,19 @@
 #if canImport(UIKit)
 import UIKit
 
+/// Pins have zPosition 1, in-flow siblings 0. Resolve one level at a time
+/// so each ancestor can reject a hidden or clipped branch before descending.
+/// Within a plane, later subviews paint over earlier ones, including moves.
+@MainActor func hitPaintedChild(of parent: UIView, at point: CGPoint, with event: UIEvent?) -> UIView? {
+    let children = parent.subviews.reversed()
+    for raised in [true, false] {
+        for child in children where (child.layer.zPosition > 0) == raised {
+            if let hit = child.hitTest(child.convert(point, from: parent), with: event) { return hit }
+        }
+    }
+    return nil
+}
+
 @MainActor private final class OverflowBox: UIView {
     var clipAxes: UInt8 = 0
     var allowsDirectHit = true
@@ -37,16 +50,10 @@ import UIKit
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, isUserInteractionEnabled, alpha > 0.01 else { return nil }
-        if bounds.contains(point) {
-            let hit = super.hitTest(point, with: event)
-            return hit === self && !allowsDirectHit ? nil : hit
-        }
         if clipAxes & 1 != 0 && (point.x < bounds.minX || point.x >= bounds.maxX) { return nil }
         if clipAxes & 2 != 0 && (point.y < bounds.minY || point.y >= bounds.maxY) { return nil }
-        for child in subviews.reversed() {
-            if let hit = child.hitTest(child.convert(point, from: self), with: event) { return hit }
-        }
-        return nil
+        if let hit = hitPaintedChild(of: self, at: point, with: event) { return hit }
+        return allowsDirectHit && self.point(inside: point, with: event) ? self : nil
     }
 }
 
