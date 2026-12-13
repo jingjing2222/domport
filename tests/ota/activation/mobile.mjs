@@ -66,7 +66,9 @@ export async function mobile(platform) {
     }
     const launches=run('loader','loader')
     assert.deepEqual(launches,[['block',2,1,2],['defer',2,1,2],['inline',2,1,2],['module',2,1,2],
-      ['async',1,0,5],['pending',1,0,8],['bundled',2,1,1],['empty',1,1,0],['broken-stable',2,2,0]])
+      ['async',1,0,5],['pending',1,0,8],['written-error',2,1,2],['written-ok',1,0,10],
+      ['inline-denied',1,0,0],['written-denied',1,0,0],['module-denied',1,0,0],
+      ['bundled',2,1,1],['empty',1,1,0],['broken-stable',2,2,0]])
     const ordinary=run('normal','ordinary')
     const actions=ordinary.map(v=>v.action)
     for(const type of ['splash','closed','background','startupFailed','quarantined','promoted','superseded']) {
