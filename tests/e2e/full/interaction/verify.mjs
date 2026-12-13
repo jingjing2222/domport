@@ -9,11 +9,26 @@ const target = (rows, key) => rows.filter(r => r.data.target === key)
 const order = ['plain', 'react', 'scroll', 'feedback', 'reader']
 const decimal = value => typeof value === 'string' && /^[1-9][0-9]*$/.test(value)
 
-function verifyEditors(rows) {
+// The iOS 26.5 Korean two-set keyboard commits replacements in UITextField
+// without exposing a marked range. This distinct diagnostic must match that
+// native path exactly. The marked-text exercise remains independently required.
+export function verifyReplacementEvents(events) {
+  const expected = [['focus', 1, 0, 0, 0, '', false, false]]
+  const carets = [0, 1, 1, 1, 2]
+  for (let i = 0; i < 4; i++) {
+    expected.push(['beforeinput', 1, i, carets[i], carets[i], 'insertText', false, true])
+    expected.push(['input', 1, i + 1, carets[i+1], carets[i+1], 'insertText', false, true])
+  }
+  assert.deepEqual(events.slice(0, expected.length), expected, 'Native keyboard replacement sequence')
+  assert(events.every(([name, , , , , , active]) => !name.startsWith('composition') && active === false),
+    'A keyboard replacement must not report marked text')
+}
+
+function verifyEditors(rows, softwareKeys) {
   const baseline = target(by(rows, 'mutation'), 'baseline').map(row => row.data)
   const native = target(by(rows, 'keyboard'), 'baseline').map(row => row.data)
   assert.deepEqual(changes(native.map(s => s.value)), [1, 2, 3, 4], 'Native Hangul sequence')
-  assert(native.some(s => s.marked[0] >= 0 && s.marked[1] > s.marked[0]))
+  if (!softwareKeys) assert(native.some(s => s.marked[0] >= 0 && s.marked[1] > s.marked[0]))
   assert.deepEqual(baseline.map(s => s.step), [0, 1, 2, 3, 4, 5, 6])
   assert.deepEqual(baseline.map(s => s.value), [4, 4, 4, 2, 6, 6, 8])
   assert.deepEqual(baseline[2].selection, [1, 1])
@@ -23,7 +38,7 @@ function verifyEditors(rows) {
     const all = rows.filter(row => row.phase === phase)
     const typed = target(by(all, 'keyboard'), 'document').map(r => r.data)
     assert.deepEqual(changes(typed.map(s => s.value)), changes(native.map(s => s.value)))
-    assert(typed.some(s => s.marked[0] >= 0 && s.marked[1] > s.marked[0]))
+    if (!softwareKeys) assert(typed.some(s => s.marked[0] >= 0 && s.marked[1] > s.marked[0]))
     const edited = target(by(all, 'mutation'), 'document').map(row => row.data)
     assert.deepEqual(edited, baseline.map(s => ({ ...s, target: 'document' })))
     const nativeEdits = by(all, 'edit').map(row => row.data)
@@ -55,7 +70,8 @@ function verifyEditors(rows) {
         assert(!active || composing)
       }
     }
-    assert(!composing && updates > 0)
+    if (softwareKeys) verifyReplacementEvents(first)
+    else assert(!composing && updates > 0)
     assert.equal(framework, phase === 'react' ? '19.3.1' : '')
     if (phase === 'react') {
       assert.deepEqual(controlled, inputs.map(e => e[2]))
@@ -169,6 +185,11 @@ export function verifyKeyboard(rows) {
     const end = rows.indexOf(step, start)
     const typed = target(by(rows.slice(start, end), 'keyboard'), step.data.target)
     assert(typed.every(row => row.phase === step.phase))
+    for (const {data} of typed) {
+      assert.deepEqual(data.marked, [-1, -1], 'Unexpected marked range from Korean software keys')
+      const caret = [0, 1, 1, 1, 2][data.value]
+      assert.deepEqual(data.selection, [caret, caret], 'Korean software keyboard caret')
+    }
     assert.deepEqual(changes(typed.map(r => r.data.value)), [1, 2, 3, 4], 'Keyboard composition order')
     start = end + 1
   }
@@ -243,7 +264,7 @@ export function verify(raw, plan, platform) {
       assert(Number(row.generation) >= Number(rows[i - 1].generation))
     }
   }
-  verifyEditors(rows)
+  verifyEditors(rows, raw.mode === 'simulator-keyboard')
   if (raw.mode === 'rehearsal') {
     assert(rows.every(row => ['plain', 'react'].includes(row.phase)))
     assert.equal(by(rows, 'execution-complete').length, 0)

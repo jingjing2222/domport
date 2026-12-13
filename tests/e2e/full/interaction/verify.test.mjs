@@ -6,7 +6,7 @@ import test from 'node:test'
 import { runners } from '../../../harness/evidence.mjs'
 import { fixtures, plan, source, sha256 } from './assets.mjs'
 import { interaction } from './index.mjs'
-import { verify, verifyKeyboard, verifySimulator } from './verify.mjs'
+import { verify, verifyKeyboard, verifyReplacementEvents, verifySimulator } from './verify.mjs'
 
 test('staged fixtures include the unmodified haptic entry and linked React renderer', () => {
   const files = fixtures()
@@ -123,18 +123,41 @@ test('simulator interaction binds the XCUITest, exact device, build, plan and na
 
 test('Korean software keys must produce three independent ordered compositions before confirmation', () => {
   const rows = [['plain','baseline'], ['plain','document'], ['react','document']].flatMap(([phase,target]) => [
-    ...[1,2,3,4].map(value => ({ phase, name: 'keyboard', data: { target, value } })),
+    ...[1,2,3,4].map(value => ({ phase, name: 'keyboard', data: { target, value,
+      selection: value === 4 ? [2,2] : [1,1], marked: [-1,-1] } })),
     { phase, name: 'software-keyboard', data: { target, value: 4, language: 'ko' } }
   ])
   verifyKeyboard(rows)
   for (const change of [
     r => { r[4].data.language = 'en' }, r => { r[9].data.target = 'baseline' },
     r => { r[14].phase = 'plain' }, r => { r[14].data.value = 3 },
+    r => { r[0].data.marked = [0,1] }, r => { r[7].data.selection = [0,0] },
     r => { r[2].data.value = 2 }, r => { r[11].phase = 'plain' },
     r => { r.splice(9,1) }, r => { r.splice(12,0,r.pop()) }
   ]) {
     const changed = structuredClone(rows)
     change(changed)
     assert.throws(() => verifyKeyboard(changed), { code: 'ERR_ASSERTION' })
+  }
+})
+
+test('software keyboard replacements bind cursor offsets, trusted events, and absence of composition', () => {
+  const edits = [
+    ['focus',1,0,0,0,'',false,false],
+    ['beforeinput',1,0,0,0,'insertText',false,true], ['input',1,1,1,1,'insertText',false,true],
+    ['beforeinput',1,1,1,1,'insertText',false,true], ['input',1,2,1,1,'insertText',false,true],
+    ['beforeinput',1,2,1,1,'insertText',false,true], ['input',1,3,1,1,'insertText',false,true],
+    ['beforeinput',1,3,1,1,'insertText',false,true], ['input',1,4,2,2,'insertText',false,true],
+    ['blur',1,4,2,2,'',false,false]
+  ]
+  verifyReplacementEvents(edits)
+  for (const change of [
+    e => { e[7][2] = 2 }, e => { e[3][3] = 0 }, e => { e[2][7] = false },
+    e => { e[8][5] = 'insertCompositionText' }, e => e.splice(4,1),
+    e => { e[9][0] = 'compositionstart' }, e => { e[9][6] = true }
+  ]) {
+    const records = structuredClone(edits)
+    change(records)
+    assert.throws(() => verifyReplacementEvents(records), {code:'ERR_ASSERTION'})
   }
 })
