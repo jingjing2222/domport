@@ -252,6 +252,9 @@ pub(super) fn entries(doc: &mut Document, editors: &mut Editors) -> PortResult<V
                 names.hidden.insert(id);
                 continue;
             }
+            if style.get("display") != "inline" {
+                names.boundaries.insert(id);
+            }
             if matches!(style.get("visibility"), "hidden" | "collapse") {
                 names.invisible.insert(id);
             }
