@@ -53,6 +53,15 @@ test('WebView blocks local network access and only suppresses the exact unauthor
   } finally { rmSync(out,{force:true,recursive:true}) }
 })
 
+test('WebView navigation retires abandoned reads and rejects stale pixels',()=>{
+  const out=mkdtempSync(join(tmpdir(),'dp-page-read-'))
+  try {
+    const file=(src,name)=>fileURLToPath(new URL('src/'+src+'/java/dev/domport/performance/'+name+'.java',import.meta.url))
+    execFileSync('javac',['-d',out,file('main','PageRead'),file('test','PageReadTest')])
+    execFileSync('java',['-ea','-cp',out,'dev.domport.performance.PageReadTest'])
+  } finally { rmSync(out,{force:true,recursive:true}) }
+})
+
 test('viewport rounds only after subtracting both cutouts and insets',()=>{
   assert.deepEqual(viewportOf(observed),viewport)
   assert.throws(()=>viewportOf({...observed,remainder:[1,0]}))

@@ -34,7 +34,15 @@ internal class Display(private val activity: Activity, private val root: View, p
     private var live = true
     private var measuring = false
     private var begun = 0L
-    private var busy = false
+    private val reading = PageRead()
+    private var copying = false
+    var retiredReads = 0
+        private set
+
+    fun navigation() {
+        if (reading.pending()) retiredReads++
+        reading.navigate()
+    }
     private var last = 0L
     private var attempts = 0
     private var lower = 0L
@@ -113,7 +121,8 @@ internal class Display(private val activity: Activity, private val root: View, p
         endScroll()
         activity.window.removeOnFrameMetricsAvailableListener(metric)
         scheduler.removeFrameCallback(this)
-        if (!busy) pixels.recycle()
+        reading.navigate()
+        if (!copying) pixels.recycle()
         previous?.recycle()
         previous = null
     }
@@ -130,7 +139,7 @@ internal class Display(private val activity: Activity, private val root: View, p
         }
         last = frameTimeNanos
         frame?.invoke(frameTimeNanos)
-        if (!busy && activity.hasWindowFocus() && root.display?.displayId==0) pending?.invoke()
+        if (!reading.pending() && !copying && activity.hasWindowFocus() && root.display?.displayId==0) pending?.invoke()
         if (live) scheduler.postFrameCallback(this)
     }
 
@@ -203,11 +212,11 @@ internal class Display(private val activity: Activity, private val root: View, p
         lower = since
         attempts = 0
         pending = {
-            busy = true
+            val ticket = reading.begin()
             sample(document,target,phase=="control"||phase=="primer") read@{ observed ->
+                if (!reading.accept(ticket)) return@read
                 if (!live || observed == null || ((phase=="control" || phase=="primer") && (!observed.getBoolean("enabled")
                         || !observed.optBoolean("fontsReady",true)))) {
-                    busy = false
                     return@read
                 }
                 val expected = target.getString("text").filterNot(Char::isWhitespace)
@@ -215,7 +224,6 @@ internal class Display(private val activity: Activity, private val root: View, p
                 val region = crop(observed.getJSONArray("rect").rect())
                 if (actual != expected || region == null) {
                     reader.last.put("fault","text").put("length",actual.length).put("digest",digest(actual.toByteArray()))
-                    busy = false
                     return@read
                 }
                 val pos = IntArray(2)
@@ -223,14 +231,15 @@ internal class Display(private val activity: Activity, private val root: View, p
                 val window = Rect(pos[0],pos[1],pos[0]+root.width,pos[1]+root.height)
                 val start = now()
                 attempts++
+                copying = true
                 PixelCopy.request(activity.window,window,pixels,{ result ->
                     val end = now()
-                    busy = false
+                    copying = false
                     if (!live) {
                         pixels.recycle()
                         return@request
                     }
-                    if (result != PixelCopy.SUCCESS || !activity.hasWindowFocus()) return@request
+                    if (!reading.current(ticket) || result != PixelCopy.SUCCESS || !activity.hasWindowFocus()) return@request
                     val scope=observed.optJSONObject("scope")
                     if(scope!=null && !observeLabels(document,scope))return@request
                     val rgb = css(observed.getString(if (actual.isEmpty()) "background" else "color"))

@@ -192,10 +192,17 @@ internal class Trial(
                 return WebResourceResponse("text/plain","UTF-8",403,"Forbidden",emptyMap(),byteArrayOf().inputStream())
             }
             override fun onPageStarted(v: WebView, url: String?, favicon: android.graphics.Bitmap?) {
-                if (!priming && active===v && !ready) stage("loader",entered,now())
+                if (active!==v) return
+                display.navigation()
+                if (!priming && !ready) stage("loader",entered,now())
+            }
+            override fun onPageCommitVisible(v: WebView, url: String?) {
+                if (active===v) display.navigation()
             }
             override fun onPageFinished(v: WebView,url: String?) {
-                if (active!==v || ready) return
+                if (active!==v) return
+                display.navigation()
+                if (ready) return
                 if (!priming) stage("load",entered,now())
                 ready = true
                 gate()
@@ -565,6 +572,7 @@ internal class Trial(
         typography.report(environment,unavailable)
         val counters = record("presentedFrames" to display.windowFrames.length(),"vsyncs" to display.frames)
         if (host=="webview") counters.put("unrequestedIcons",emptyIcons.get())
+            .put("retiredPageReads",display.retiredReads)
         if (display.windowFrames.length()==0 || (0 until display.windowFrames.length()).any {
                 display.windowFrames.getJSONObject(it).getInt("dropped")>0
             }) unavailable.put("Missing completed window frames")
