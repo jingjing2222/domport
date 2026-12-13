@@ -20,7 +20,9 @@ export function only(suite,name) {
   } else if (suite.format==='swift') {
     assert.equal(args.at(-2),'--filter')
     assert(/^\w+\(\)$/.test(name))
-    args[args.length-1]='(?:^|[./])'+literal(name.slice(0,-2))+'(?:\\(\\))?$'
+    // Swift Testing may include a source location after the function ID.
+    // Match both parentheses and verify the sole reported method separately.
+    args[args.length-1]='(^|[./])'+literal(name.slice(0,-2))+'[(][)]'
   } else {
     assert.equal(suite.format,'junit')
     const owner=name.slice(0,name.lastIndexOf('.'))

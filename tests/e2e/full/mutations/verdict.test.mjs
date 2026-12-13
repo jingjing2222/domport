@@ -112,6 +112,8 @@ test('focused native tests filter one method and check the resulting inventory',
   const swift=only(suites.swiftMount,'layoutFieldsRequireValidation()')
   const filter=new RegExp(swift.command.at(-1))
   assert(filter.test('Tests.Foo/layoutFieldsRequireValidation()'))
+  assert(filter.test('Tests.Foo/layoutFieldsRequireValidation()/ContractTests.swift:144'))
+  assert(!filter.test('Tests.Foo/extra_layoutFieldsRequireValidation()'))
   assert(!filter.test('Tests.Foo/layoutFieldsRequireValidationExtra()'))
   const method='dev.domport.MountTest.accepts'
   const kotlin=only(suites.kotlinMount,method)
