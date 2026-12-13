@@ -7,6 +7,7 @@ import { withPlainSite } from '../../sites/plain/site.mjs'
 import { colorCount } from '../../sites/plain/frame.mjs'
 import { build,names,server,typedValue } from '../../../examples/frameworks/build.mjs'
 import { open } from './surface.mjs'
+import { assertScrollWindow } from './scroll-window.mjs'
 
 const port = url => Number(new URL(url).port)
 const label = device => device.platform+'-'+device.kind
@@ -172,11 +173,14 @@ export async function scrollControl({out},devices) {
           const shown = (page,name) => page.nodes[name]?.native?.visible
           const near = await host.read('near',selectors,p=>
             ready(p,'#end') && shown(p,'#top') && !shown(p,'#end'))
+          const bounds=assertScrollWindow(host.frames.at(-1),'#top')
           await host.target('#end')
           const far = await host.read('far',selectors,p=>shown(p,'#end') && !shown(p,'#top'))
+          assertScrollWindow(host.frames.at(-1),'#end',bounds)
           evidence(out,key,'scrolled.png',await host.screenshot())
           await host.target('#top')
           const restored = await host.read('near-again',selectors,p=>shown(p,'#top') && !shown(p,'#end'))
+          assertScrollWindow(host.frames.at(-1),'#top',bounds)
           for (const id of selectors) {
             unchanged(near,far,id)
             unchanged(near,restored,id)

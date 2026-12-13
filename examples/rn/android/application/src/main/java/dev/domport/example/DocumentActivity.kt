@@ -1,7 +1,10 @@
 package dev.domport.example
 
 import android.app.Application
+import android.os.Build
 import android.os.Bundle
+import android.view.View
+import android.view.WindowInsets
 import android.view.ViewTreeObserver
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactApplication
@@ -36,6 +39,26 @@ open class DomportApplication : Application(), ReactApplication {
 }
 
 class DocumentActivity : ReactActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // On edge-to-edge windows, constrain the actual Fabric root. A child
+        // ScrollView can reveal a target only within its measured viewport.
+        if (Build.VERSION.SDK_INT >= 35) {
+            val content = checkNotNull(findViewById<View>(android.R.id.content))
+            val left = content.paddingLeft
+            val top = content.paddingTop
+            val right = content.paddingRight
+            val bottom = content.paddingBottom
+            content.setOnApplyWindowInsetsListener { view, insets ->
+                val safe = insets.getInsets(WindowInsets.Type.systemBars() or
+                    WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+                view.setPadding(left + safe.left, top + safe.top, right + safe.right, bottom + safe.bottom)
+                insets
+            }
+            content.requestApplyInsets()
+        }
+    }
+
     override fun getMainComponentName() = "DomportExample"
     override fun createReactActivityDelegate() =
         object : DefaultReactActivityDelegate(this, mainComponentName) {

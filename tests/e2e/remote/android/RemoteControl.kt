@@ -314,6 +314,13 @@ class RemoteControl(private val host: DomportView, private val runtime: NativeRu
         val window = Rect()
         host.getWindowVisibleDisplayFrame(window)
         val insets = host.rootWindowInsets
+        // Use screen coordinates for both the viewport and the visible
+        // display, independently of the scroll offset or a node's clip.
+        val origin = IntArray(2)
+        host.getLocationOnScreen(origin)
+        page.put("androidBounds",JSONObject()
+            .put("host",JSONArray(listOf(origin[0],origin[1],origin[0]+host.width,origin[1]+host.height)))
+            .put("window",JSONArray(listOf(window.left,window.top,window.right,window.bottom))))
         val ready = host.hasWindowFocus() && !host.isLayoutRequested && insets != null &&
             !insets.isVisible(WindowInsets.Type.ime()) && insets.getInsets(WindowInsets.Type.ime()).bottom == 0
         for (selector in nodes.keys()) {
