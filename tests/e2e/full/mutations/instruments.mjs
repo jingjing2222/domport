@@ -5,7 +5,8 @@ export const suites={
   scene:node('tests/performance/android/index.test.mjs'),
   startup:node('tests/bench-startup/verify.test.mjs'),
   gateway:node('tests/e2e/wordpress/recordings.test.mjs'),
-  warmups:node('tests/performance/scenes/verify.test.mjs')
+  warmups:node('tests/performance/scenes/verify.test.mjs'),
+  interaction:node('tests/e2e/full/interaction/verify.test.mjs')
 }
 
 const controller='tests/bench-startup/android/control.mjs'
@@ -61,5 +62,20 @@ export const cases=[
     defect:"A rehearsal receives a passing verdict with zero measured rounds.",
     test:"physical diagnostics preserve",
     from:"status: 'BLOCKED', warmupsOnly: true",
-    to:"status: 'PASS', warmupsOnly: true" }
+    to:"status: 'PASS', warmupsOnly: true" },
+  { id:"device-approval", suite:"interaction", path:"tests/e2e/full/interaction/verify.mjs",
+    defect:"A vibration reported as felt by an automatic run is trusted as an operator observation.",
+    test:"automatic input rejects every",
+    from:"['execution-complete', 'confirmed', 'perceived']",
+    to:"['execution-complete', 'confirmed']" },
+  { id:"auto-release", suite:"interaction", path:"tests/e2e/full/interaction/index.mjs",
+    defect:"A development-only automatic check is admitted on the release candidate.",
+    test:"automatic Android input requires",
+    from:"platform === 'android' && stage === 'w13'",
+    to:"platform === 'android'" },
+  { id:"phone-mislabeled", suite:"interaction", path:"tests/e2e/full/interaction/index.mjs",
+    defect:"A missing handset records operator observations as passed.",
+    test:"automatic Android input requires",
+    from:"physicalObservation: 'NOT RUN'",
+    to:"physicalObservation: 'PASS'" }
 ]
