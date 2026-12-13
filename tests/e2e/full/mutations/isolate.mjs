@@ -2,6 +2,15 @@ import assert from 'node:assert/strict'
 
 const literal=name=>name.replace(/[.*+?^$()|[\]\\]/g,'\\$&')
 
+// Detect stale or overlapping replacements before spending a full build
+// cycle on controls. Recheck each file just before editing the clone.
+export function assertSource(source,{id,from,to}) {
+  assert(typeof from==='string' && from && typeof to==='string' && from!==to,'Empty or unchanged mutation '+id)
+  const offset=source.indexOf(from)
+  assert(offset>=0,'Missing source for '+id)
+  assert.equal(source.lastIndexOf(from),offset,'Non-unique source for '+id)
+}
+
 // Use the runner's own selection mechanism. Keep the test file, build
 // target, test runner, reporter and flags identical to the discovery run.
 export function only(suite,name) {

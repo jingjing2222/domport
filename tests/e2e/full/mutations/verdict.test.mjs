@@ -2,9 +2,27 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { parseNode, parseRust, parseSwift, parseUIKit, parseJUnit, select, verdict } from './verdict.mjs'
 
-import { only,batches,checkOnly } from './isolate.mjs'
+import { readFileSync } from 'node:fs'
+import { assertSource,only,batches,checkOnly } from './isolate.mjs'
 import { suites } from './catalog.mjs'
 import { suites as uiSuites } from './uikit.mjs'
+
+test('every declared fault has one unambiguous source location in this checkout', async()=>{
+  const row={id:'contact-primary',from:'(target, active.primary)',to:'(target, true)'}
+  assert.throws(()=>assertSource('(active.document, target, active.primary)',row),/Missing source for contact-primary/)
+  assert.throws(()=>assertSource('aaa',{...row,from:'aa'}),/Non-unique source/)
+  assert.throws(()=>assertSource(row.from,{...row,to:row.from}),/unchanged mutation/)
+  for (const name of ['catalog','instruments','uikit','ime']) {
+    const inventory=await import('./'+name+'.mjs')
+    const inputs=new Map()
+    for (const fault of inventory.cases) {
+      assert(inventory.suites[fault.suite]?.command?.length, 'Unknown suite for '+fault.id)
+      if (!inputs.has(fault.path)) inputs.set(fault.path,
+        readFileSync(new URL('../../../../'+fault.path,import.meta.url),'utf8'))
+      assertSource(inputs.get(fault.path),fault)
+    }
+  }
+})
 
 // These tiny reporter transcripts exercise the classifier. Only run.mjs may
 // issue evidence for a product mutation, using real child processes.

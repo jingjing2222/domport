@@ -1606,7 +1606,10 @@ fn nested_inline_struts_follow_reflow_without_changing_the_authored_line_height(
             assert_eq!(layout.lines.len(), count);
             for (i, line) in layout.lines.iter().enumerate() {
                 let y = i as f32 * height;
-                approx(line.frame, [0., y, 40. / count as f32, height]);
+                assert!(line.frame.x.abs() < 0.01);
+                assert!((line.frame.y - y).abs() < 0.01);
+                assert!((line.frame.width - 40. / count as f32).abs() < 0.01);
+                assert!((line.frame.height - height).abs() < 0.01);
                 assert!((line.baseline - y - height * 0.5 - 5.).abs() < 0.01);
             }
             assert_eq!(doc.computed_style(inner)?.get("line-height"), "normal");
@@ -1650,10 +1653,7 @@ fn wrapped_inline_label_keeps_outer_strut_on_each_text_line() -> PortResult<()> 
     let position = |doc: &mut Document, line: f32| -> PortResult<()> {
         let field = doc.frame(input)?;
         let action = doc.frame(button)?;
-        assert!(
-            (field.y - line).abs() < 0.01,
-            "input={field:?}, action={action:?}, expected first line {line}"
-        );
+        assert!((field.y - line).abs() < 0.01);
         assert!((field.height - 56.).abs() < 0.01);
         assert!((action.y - line - 60.).abs() < 0.01);
         Ok(())

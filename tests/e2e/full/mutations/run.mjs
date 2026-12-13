@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { parseRust,parseNode,parseSwift,parseUIKit,parseJUnit,verdict,select } from './verdict.mjs'
 
-import { batches,checkOnly } from './isolate.mjs'
+import { assertSource,batches,checkOnly } from './isolate.mjs'
 import { verifyRollover } from './ime-evidence.mjs'
 
 const root = realpathSync(fileURLToPath(new URL('../../../../',import.meta.url)))
@@ -142,7 +142,7 @@ function exercise(key,{suite,label,name,mutants}) {
     assert.equal(relative(project,realpathSync(file)),path)
     assert.equal(git(project,'rev-parse','HEAD'),sha)
     const original=readFileSync(file,'utf8')
-    assert.equal(original.split(from).length,2,'Non-unique source for '+id)
+    assertSource(original,test)
     const source=original.replace(from,()=>to)
     let mutant
     try {
@@ -188,6 +188,11 @@ try {
   run(temp,'git','clone','--quiet','--shared','--no-checkout','--no-tags',root,project)
   git(project,'remote','remove','origin')
   git(project,'checkout','--quiet','--detach',sha)
+  for (const test of active) {
+    const file=join(project,test.path)
+    assert.equal(relative(project,realpathSync(file)),test.path)
+    assertSource(readFileSync(file,'utf8'),test)
+  }
   // Several Rust integration tests spawn real JS fixture servers. Give
   // filtered and full runs the same locked dependencies before any control.
   run(project,'pnpm','install','--offline','--ignore-scripts','--frozen-lockfile')
