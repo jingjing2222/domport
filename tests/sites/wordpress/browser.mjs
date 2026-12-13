@@ -36,9 +36,26 @@ function urlPath(site, path) {
   return url.pathname
 }
 
+// Login, logout and form redirects may finish on the same URL. Wait for
+// both the new main document and its load event, with both listeners
+// armed before the click. Child frames and intermediate 3xx do not count.
+const actions = ['#recent-walks a', '#find-walk button', '#send-note button', '#sign-in', '#wp-submit', '#sign-out']
 async function visit(page, selector) {
-  const [response] = await Promise.all([page.waitForNavigation({ waitUntil: 'load' }), page.locator(selector).first().click()])
-  return response
+  const action = actions.indexOf(selector)
+  assert.ok(action >= 0)
+  const progress = { action, document: false, loaded: false, clicked: false }
+  try {
+    await Promise.all([
+      page.waitForResponse(response => response.request().isNavigationRequest() &&
+        response.frame() === page.mainFrame() && response.ok()).then(() => { progress.document = true }),
+      page.waitForEvent('load').then(() => { progress.loaded = true }),
+      page.locator(selector).first().click().then(() => { progress.clicked = true })
+    ])
+  } catch (error) {
+    // Never include the request URL, page text, or submitted credentials.
+    console.error('Incomplete site navigation', JSON.stringify(progress))
+    throw error
+  }
 }
 
 async function text(page, selector, expected) {
@@ -80,9 +97,10 @@ async function documents(site, page) {
   assert.ok(searchPage.includes('Ridge path') && searchPage.includes('Kestrels followed') && !searchPage.includes('On the coast we counted'), 'Search results')
   routes.push(path())
   await page.locator('#note').fill('Ridge')
-  const submitted = page.waitForResponse(response => response.request().method() === 'POST')
-  await visit(page, '#send-note button')
-  const redirect = await submitted
+  const [redirect] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'POST'),
+    visit(page, '#send-note button')
+  ])
   assert.equal(redirect.status(), 303)
   const target = new URL(redirect.headers().location)
   assert.equal(target.origin, site.origin)
