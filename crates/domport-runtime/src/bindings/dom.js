@@ -4,7 +4,19 @@
   'use strict'
   const token = Symbol()
   const ids = new WeakMap()
+  // Numeric native handles cannot be weak keys. Only a live JS object,
+  // its DOM component or the document keeps a wrapper reachable.
   const wrappers = new Map()
+  const Reference = WeakRef
+  const deref = Function.call.bind(Reference.prototype.deref)
+  const retire = new FinalizationRegistry(entry => {
+    if (wrappers.get(entry.handle) === entry) wrappers.delete(entry.handle)
+    for (const [key, registration] of entry.registrations ?? []) {
+      registration.forgetAbort?.()
+      port.unlisten(entry.handle, registration.type, key)
+    }
+  })
+  let retain
   const listeners = new WeakMap()
   const events = new WeakMap()
   const targets = new WeakSet()
@@ -16,17 +28,59 @@
     if (!value) throw new TypeError('Expected a node in this document')
     return value
   }
-  function wrap(handle) {
-    if (!handle) return null
-    if (wrappers.has(handle)) return wrappers.get(handle)
+  function cache(handle, node) {
+    ids.set(node, handle)
+    const entry = { handle, ref: new Reference(node) }
+    wrappers.set(handle, entry)
+    retire.register(node, entry)
+  }
+  function cached(handle) {
+    const entry = wrappers.get(handle)
+    return entry && deref(entry.ref)
+  }
+  function create(handle) {
     const kind = port.kind(handle)
     if (kind === 9) return document
     const node = api.factory ? api.factory(handle, kind) : kind === 1 ? new HTMLElement(token)
       : kind === 3 ? new Text(token)
       : new Node(token)
-    ids.set(node, handle)
-    wrappers.set(handle, node)
+    cache(handle, node)
     return node
+  }
+  function link(handle, node) {
+    // Walk only until reaching a previously materialized ancestor. The
+    // native tree supplies all topology, order and mutation information.
+    while (node !== document) {
+      const parent = port.parent(handle)
+      if (!parent) {
+        retain(node, !root && handle === port.body() ? document : null)
+        break
+      }
+      const existing = cached(parent)
+      const owner = existing ?? create(parent)
+      retain(node, owner)
+      if (existing) break
+      handle = parent
+      node = owner
+    }
+  }
+  function wrap(handle) {
+    if (!handle) return null
+    const existing = cached(handle)
+    if (existing) return existing
+    const node = create(handle)
+    link(handle, node)
+    return node
+  }
+  api.relink = (handles, retained) => {
+    for (const handle of handles) {
+      const node = cached(handle)
+      if (!node) continue
+      // A removed node can lose its last strong reference when its old
+      // parent releases it. Keep that same wrapper for pending records.
+      retained?.push(node)
+      link(handle, node)
+    }
   }
   function report(error) {
     try { port.report(String(error)) } catch { port.report('Uncaught exception') }
@@ -106,9 +160,23 @@
     if (record.removed) return
     record.removed = true
     const list = listeners.get(target)
-    if (ids.has(target)) port.unlisten(id(target), record.type, record.key)
+    if (ids.has(target)) {
+      port.unlisten(id(target), record.type, record.key)
+      wrappers.get(id(target)).registrations?.delete(record.key)
+    }
     list.splice(list.indexOf(record), 1)
     record.forgetAbort?.()
+  }
+  function abortStep(target, record) {
+    // A long-lived controller must not itself keep a removed node or the
+    // listener's captured state alive.
+    const receiver = new Reference(target)
+    const item = new Reference(record)
+    return () => {
+      const live = deref(receiver)
+      const entry = deref(item)
+      if (live && entry) remove(live, entry)
+    }
   }
   class EventTarget {
     constructor() { targets.add(this) }
@@ -122,10 +190,16 @@
       const list = listeners.get(this) ?? []
       if (list.some(item => item.type === type && item.callback === callback && item.capture === capture)) return
       const record = { key: nextListener++, type, callback, capture, once, passive, signal }
-      if (ids.has(this)) port.listen(id(this), type, record.key, capture, once, passive)
+      const registration = { type }
+      if (ids.has(this)) {
+        port.listen(id(this), type, record.key, capture, once, passive)
+        const entry = wrappers.get(id(this))
+        entry.registrations ??= new Map()
+        entry.registrations.set(record.key, registration)
+      }
       list.push(record)
       listeners.set(this, list)
-      if (signal) record.forgetAbort = api.onAbort(signal, () => remove(this, record))
+      if (signal) record.forgetAbort = registration.forgetAbort = api.onAbort(signal, abortStep(this, record))
     }
     removeEventListener(type, callback, options) {
       type = String(type)
@@ -148,7 +222,7 @@
     const e = events.get(event)
     if (!ids.has(document) && ids.has(path.at(-1)) && path.at(-1) === document.body && !path.includes(document)) path.push(document)
     if (path.at(-1) === document && e.type !== 'load') path.push(globalThis)
-    Object.assign(e, { trusted, target: path[0], path, dispatching: true })
+    Object.assign(e, { trusted, target: path[0], path, dispatching: true, listenerThrew: false })
     function invoke(target, capture, phase) {
       if (e.stop) return
       e.phase = phase
@@ -164,7 +238,7 @@
         try {
           if (typeof entry.callback === 'function') entry.callback.call(target, event)
           else entry.callback.handleEvent(event)
-        } catch (error) { report(error) }
+        } catch (error) { e.listenerThrew = true; report(error) }
         finally { e.passive = false }
       }
     }
@@ -184,6 +258,21 @@
     constructor(message = '', name = 'Error') { super(String(message)); this.name = String(name) }
   }
   class Node extends EventTarget {
+    // These edges protect properties and callbacks even if the only
+    // remaining reference to a detached subtree is one of its descendants.
+    #owner
+    #dependents
+    static {
+      retain = (node, owner) => {
+        if (node.#owner === owner) return
+        node.#owner?.#dependents.delete(node)
+        node.#owner = owner
+        if (owner) {
+          owner.#dependents ??= new Set()
+          owner.#dependents.add(node)
+        }
+      }
+    }
     constructor(secret) {
       super()
       if (secret !== token) throw new TypeError('Illegal constructor')
@@ -297,8 +386,7 @@
   const document = new Document(token)
   const root = port.document()
   if (root) {
-    ids.set(document, root)
-    wrappers.set(root, document)
+    cache(root, document)
   }
   const window = globalThis
   targets.add(window)

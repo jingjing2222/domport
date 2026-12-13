@@ -3,6 +3,8 @@ use std::{env, path::PathBuf};
 fn main() {
     let header = "../../contracts/include/domport.h";
     println!("cargo:rerun-if-changed={header}");
+    let pointer = "src/pointer/domport_pointer.h";
+    println!("cargo:rerun-if-changed={pointer}");
     let extensions = "src/extensions/domport_extensions.h";
     println!("cargo:rerun-if-changed={extensions}");
     let text = "src/text/domport_text.h";
@@ -16,6 +18,7 @@ fn main() {
     bindgen::Builder::default()
         .header(header)
         .header(extensions)
+        .header(pointer)
         .header(text)
         .header(remote)
         .header(sources)

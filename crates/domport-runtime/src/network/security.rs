@@ -332,6 +332,16 @@ fn directives(
     }
     Ok(())
 }
+// A parser-created modulepreload and an import may share a request only
+// when every effective script policy makes the same decision for both.
+pub(super) fn module_preload_matches_import(headers: &Headers) -> bool {
+    directives(headers, "module", |tokens| {
+        !tokens
+            .iter()
+            .any(|token| token.eq_ignore_ascii_case("'strict-dynamic'"))
+    })
+    .is_ok()
+}
 fn token_hash(v: &str) -> Option<(u16, Vec<u8>)> {
     hash(v.strip_prefix('\'')?.strip_suffix('\'')?)
 }

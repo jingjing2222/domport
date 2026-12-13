@@ -4,6 +4,9 @@ import DomportCore
 import DomportTextCore
 #endif
 import Foundation
+#if canImport(DomportFrameworkCore)
+import DomportFrameworkCore
+#endif
 
 enum DocumentCommand: Sendable {
     case resize(HostViewport)
@@ -12,10 +15,16 @@ enum DocumentCommand: Sendable {
     case reply(RuntimeCall, ExtensionResponse)
     case access(UInt64, RuntimeMethod, RuntimeAccess, UInt64)
     case tap(NativeTap)
+    case pointer(NativePointer)
+    case scroll(NativePosition)
     case ack(generation: UInt64, revision: UInt64, applied: Bool)
     case frame
 #if canImport(DomportAppCore) && canImport(DomportRemoteCore)
     case app(AppCommand)
+#endif
+#if canImport(DomportFrameworkCore)
+    case framework(Data)
+    case inspect(UInt64, Data)
 #endif
 #if canImport(DomportRemoteCore)
     case remote(RemoteCommand)
@@ -31,6 +40,8 @@ enum DocumentOutput: Sendable {
 #if canImport(DomportAppCore) && canImport(DomportRemoteCore)
     case registrationFailed(String)
 #endif
+    case input(InputPlan)
+    case processed(generation: UInt64, ScrollObservation)
 #if canImport(DomportRemoteCore)
     case navigation(DomportNavigation)
 #endif
@@ -49,6 +60,15 @@ final class DocumentInbox: @unchecked Sendable {
         defer { lock.unlock() }
         guard !stopped else { return }
         if case .resize = command, case .resize = commands.last { commands.removeLast() }
+        if case .scroll(let next) = command, !next.finished,
+           case .scroll(let prior) = commands.last, !prior.finished,
+           prior.position.viewId == next.position.viewId,
+           prior.position.generation == next.position.generation,
+           prior.position.revision == next.position.revision { commands.removeLast() }
+        if case .pointer(let next) = command, next.phase == DP_POINTER_MOVE,
+           case .pointer(let prior) = commands.last, prior.phase == DP_POINTER_MOVE,
+           prior.pointer == next.pointer, prior.hit.generation == next.hit.generation,
+           prior.hit.revision == next.hit.revision { commands.removeLast() }
         commands.append(command)
         lock.signal()
     }
@@ -93,8 +113,16 @@ final class DocumentInbox: @unchecked Sendable {
         }
         thread.name = "Domport.Document.\(surface)"
         thread.qualityOfService = .userInitiated
+        // Leave headroom for UIKit adapters, DOM and CSS below QuickJS.
         thread.stackSize = 4 * 1024 * 1024
         thread.start()
+    }
+}
+
+private extension NativeTap {
+    var native: DpClick {
+        DpClick(surface_id: surfaceId, generation: generation, revision: revision,
+                view_id: viewId, x: x, y: y, monotonic_ns: monotonicNs)
     }
 }
 
@@ -193,6 +221,34 @@ private struct Session {
 #if canImport(DomportRemoteCore)
             navigation.replaced()
 #endif
+#if canImport(DomportFrameworkCore)
+        case .framework(let bytes):
+            var next: UInt64 = 0
+            let status = bytes.withUnsafeBytes { data in
+                dp_framework_load(handle, DpBytes(data: data.bindMemory(to: UInt8.self).baseAddress,
+                                                  len: data.count), &next)
+            }
+            guard check(status, "frameworkLoad") else { return }
+            commit(next, trusted: nil)
+#if canImport(DomportRemoteCore)
+            navigation.replaced()
+#endif
+        case let .inspect(target, editor):
+            var raw = DpBuffer()
+            let status = editor.withUnsafeBytes { data in
+                dp_framework_inspect(handle, target, DpBytes(data: data.bindMemory(to: UInt8.self).baseAddress,
+                                                              len: data.count), &raw)
+            }
+            guard check(status, "frameworkInspect") else { return }
+            let data = raw.data.map { Data(bytes: $0, count: raw.len) }
+            guard check(dp_release_buffer(raw.token), "frameworkRelease"), let data else { return }
+            if editor.isEmpty {
+                emit(.frameworkSnapshot(data: data, stackSize: pthread_get_stacksize_np(pthread_self())))
+            } else {
+                observeRead()
+                requestedFrame = true
+            }
+#endif
         case .trusted(let input):
             var next: UInt64 = 0
             guard check(input.load(handle: handle, generation: &next), "trustedLoad") else { return }
@@ -210,6 +266,25 @@ private struct Session {
             let status = dp_extension_access(handle, target, method.rawValue, access.rawValue)
             guard status != DP_STALE, check(status, "extensionAccess") else { return }
             accessRevisions[method] = revision
+            observeRead()
+        case .pointer(let pointer):
+            let sample = DpPointerSample(hit: pointer.hit.native, pointer: pointer.pointer,
+                                        phase: pointer.phase, device: pointer.device, buttons: pointer.buttons,
+                                        pressure: pointer.pressure, width: pointer.width, height: pointer.height)
+            let status = dp_pointer(handle, sample)
+            guard status != DP_STALE, check(status, "pointer") else { return }
+            observeRead()
+        case .scroll(let value):
+            let tap = value.position
+            let start = DispatchTime.now().uptimeNanoseconds
+            let sample = DpScrollSample(position: tap.native, sequence: value.sequence, finished: value.finished ? 1 : 0)
+            let status = dp_scroll(handle, sample)
+            let duration = DispatchTime.now().uptimeNanoseconds - start
+            guard status != DP_STALE, check(status, "scroll") else { return }
+            deliver(.processed(generation: generation,
+                               ScrollObservation(phase: value.finished ? "processedEnd" : "processed",
+                               viewId: tap.viewId, sequence: value.sequence, monotonicNs: start,
+                               durationNs: duration, x: tap.x, y: tap.y)))
             observeRead()
         case .tap(let tap):
             let status = dp_click(handle, DpClick(
@@ -285,6 +360,7 @@ private struct Session {
         lastRead = 0
         awaitingAck = false
         requestedFrame = false
+        guard check(dp_enable_native_scroll(handle, next), "nativeScroll") else { return }
         deliver(.trust(trust))
         emit(.committed(generation: next))
         observeRead()
@@ -315,6 +391,19 @@ private struct Session {
                         sequence: observation.sequence, width: observation.width))
     }
 
+    func inputPlan() {
+        var buffer = DpBuffer()
+        let status = dp_input_plan(handle, generation, &buffer)
+        guard status != DP_EMPTY, check(status, "inputPlan") else { return }
+        let bytes = buffer.data.map { Data(bytes: $0, count: buffer.len) }
+        guard check(dp_release_buffer(buffer.token), "inputRelease") else { return }
+        guard let bytes, let plan = try? InputPlan.decode(bytes) else {
+            emit(.failed(generation: generation, operation: "inputDecode", status: DP_INVALID))
+            return
+        }
+        deliver(.input(plan))
+    }
+
     mutating func flush() {
         guard generation > 0, !awaitingAck else { return }
         var batch = DpBuffer()
@@ -324,6 +413,7 @@ private struct Session {
         let status = dp_flush(handle, &batch)
         #endif
         if status == DP_EMPTY {
+            inputPlan()
             if requestedFrame { emit(.idle(generation: generation)) }
             requestedFrame = false
             return

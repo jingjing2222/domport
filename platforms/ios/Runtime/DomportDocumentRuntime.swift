@@ -16,11 +16,14 @@ public enum RuntimeEvent: Sendable {
     case idle(generation: UInt64)
     case failed(generation: UInt64, operation: String, status: Int32)
     case closed(status: Int32)
+#if canImport(DomportFrameworkCore)
+    case frameworkSnapshot(data: Data, stackSize: Int)
+#endif
 }
 
 /// A single-use adapter for one surface. The document thread starts when the
 /// first real viewport arrives. No synchronous UI-to-document wait is needed.
-@MainActor public final class DomportDocumentRuntime: DomportRuntime {
+@MainActor public final class DomportDocumentRuntime: DomportRuntime, NativeInputPort {
     public var onEvent: ((RuntimeEvent) -> Void)?
     private let presentation = BodyPresentation()
     private var cachedViews: (generation: UInt64, park: UInt64, restore: UInt64)?
@@ -96,6 +99,19 @@ public enum RuntimeEvent: Sendable {
         }
     }
 
+#if canImport(DomportFrameworkCore)
+    /// Fixture-only transport. This symbol is absent from ordinary SDK builds.
+    public func loadFrameworkFixture(_ bytes: Data) throws {
+        try requireHost()
+        inbox.send(.framework(bytes))
+    }
+
+    public func inspectFramework(generation: UInt64, editor: String = "") throws {
+        try requireHost()
+        inbox.send(.inspect(generation, Data(editor.utf8)))
+    }
+#endif
+
     /// Explicit trusted test input. Production documents enter through load,
     /// with app and URL sources using their respective host policies.
     public func loadTestScript(_ script: LocalDocument) throws {
@@ -133,6 +149,13 @@ public enum RuntimeEvent: Sendable {
         }
     }
 
+    func sendPointer(_ pointer: NativePointer) {
+        if !disposed { inbox.send(.pointer(pointer)) }
+    }
+    func sendPosition(_ position: NativePosition) {
+        if !disposed { inbox.send(.scroll(position)) }
+    }
+
     public func click(_ tap: NativeTap) {
         guard !disposed else { return }
         inbox.send(.tap(tap))
@@ -158,6 +181,11 @@ public enum RuntimeEvent: Sendable {
 #endif
         case let .cachedViews(generation, park, restore):
             cachedViews = (generation, park, restore)
+        case .input(let plan):
+            do { try host.installInput(plan) }
+            catch { reject("input", host: host) }
+        case let .processed(generation, sample):
+            if generation == host.generation { host.onScrollObservation?(sample) }
 #if canImport(DomportRemoteCore)
         case .navigation(let event):
             onNavigation?(event)
