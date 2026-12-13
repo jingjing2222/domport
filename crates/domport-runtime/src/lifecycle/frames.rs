@@ -373,6 +373,9 @@ impl Page {
                 self.detach_child(node, id)?;
                 continue;
             }
+            if self.vm()?.native_scroll_enabled()? {
+                self.children[&node].page.vm()?.enable_native_scroll()?;
+            }
             let viewport = self.frame_viewport(node)?;
             let child = self.children.get_mut(&node).unwrap();
             child.page.resize(viewport)?;
@@ -423,6 +426,56 @@ impl Page {
         child.page.frame_input(document, tap)
     }
 
+    fn collect_inputs(
+        &self,
+        blocked: bool,
+        frames: &mut Vec<crate::pointer::FrameInput>,
+    ) -> PortResult<()> {
+        let vm = self.vm()?;
+        for (&owner, child) in &self.children {
+            if child.page.check().is_err() {
+                continue;
+            }
+            let Some(suppressed) = vm.with_document(|doc| {
+                if !doc.is_connected(owner)? {
+                    return Ok(None);
+                }
+                let style = doc.computed_style(owner)?;
+                Ok(Some(
+                    blocked
+                        || style.get("pointer-events") == "none"
+                        || matches!(style.get("visibility"), "hidden" | "collapse"),
+                ))
+            })?
+            else {
+                continue;
+            };
+            frames.push(crate::pointer::FrameInput {
+                vm: child.page.vm()?,
+                blocked: suppressed,
+            });
+            child.page.collect_inputs(suppressed, frames)?;
+        }
+        Ok(())
+    }
+    pub fn input_plan<T>(
+        &self,
+        transfer: impl FnOnce(Vec<u8>) -> PortResult<T>,
+    ) -> PortResult<Option<T>> {
+        let vm = self.vm()?;
+        if !vm.native_scroll_enabled()? {
+            return Ok(None);
+        }
+        let mut frames = vec![];
+        self.collect_inputs(false, &mut frames)?;
+        vm.input_plan_with(&frames, transfer)
+    }
+    pub fn native_scroll(&self, position: Tap, sequence: u64, finished: bool) -> PortResult<()> {
+        let mut frames = vec![];
+        self.collect_inputs(false, &mut frames)?;
+        self.vm()?
+            .scroll_with_frames(position, sequence, finished, &frames)
+    }
     pub fn pointer(&self, sample: domport_core::pointer::Sample) -> PortResult<bool> {
         let vm = self.vm()?;
         let mut tap = sample.hit;
