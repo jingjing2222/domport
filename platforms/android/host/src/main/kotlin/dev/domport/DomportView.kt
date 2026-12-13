@@ -89,13 +89,23 @@ open class NativeBox @JvmOverloads constructor(
     attrs: AttributeSet? = null,
 ) : ViewGroup(context, attrs) {
     internal var allowsTouches = true
-    internal fun placeViewport(viewport: ScrollView, width: Float, height: Float) {
-        val bounds = FrameParams(CssFrame(0f, 0f, width, height))
+    internal fun placeViewport(viewport: ScrollView, frame: CssFrame) {
+        val bounds = FrameParams(frame)
         if (viewport.parent == null) addView(viewport, bounds) else viewport.layoutParams = bounds
     }
     // An enabled descendant still participates when its parent is skipped.
     override fun onTouchEvent(event: MotionEvent): Boolean = allowsTouches && super.onTouchEvent(event)
     init { clipChildren = false; clipToPadding = false }
+    internal var cssClient: CssFrame? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                requestLayout()
+                invalidate()
+            }
+        }
+    // Only descendants are clipped. The owner still paints its full box.
+    internal val clientEdges = Rect()
     internal var cssClipAxes: Int = 0
         set(value) {
             if (field != value) {
@@ -113,8 +123,10 @@ open class NativeBox @JvmOverloads constructor(
             val x = cssClipAxes and 1 != 0
             val y = cssClipAxes and 2 != 0
             canvas.clipRect(
-                if (x) scrollX else -CLIP_LIMIT, if (y) scrollY else -CLIP_LIMIT,
-                if (x) scrollX + width else CLIP_LIMIT, if (y) scrollY + height else CLIP_LIMIT
+                if (x) scrollX + clientEdges.left else -CLIP_LIMIT,
+                if (y) scrollY + clientEdges.top else -CLIP_LIMIT,
+                if (x) scrollX + clientEdges.right else CLIP_LIMIT,
+                if (y) scrollY + clientEdges.bottom else CLIP_LIMIT
             )
             super.dispatchDraw(canvas)
         } finally {
@@ -125,7 +137,19 @@ open class NativeBox @JvmOverloads constructor(
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         setMeasuredDimension(resolveSize(suggestedMinimumWidth, widthSpec), resolveSize(suggestedMinimumHeight, heightSpec))
         val scale = resources.displayMetrics.density
-        val owner = layoutParams as? FrameParams ?: (parent as? NativeViewport)?.layoutParams as? FrameParams
+        val owner = layoutParams as? FrameParams ?: (parent as? NativeViewport)?.owner?.layoutParams as? FrameParams
+        val client = cssClient
+        if (client == null) {
+            clientEdges.set(0, 0, measuredWidth, measuredHeight)
+        } else {
+            val x = owner?.absoluteX ?: 0f
+            val y = owner?.absoluteY ?: 0f
+            val start = x + client.x
+            val top = y + client.y
+            clientEdges.set(pixel(start, scale) - pixel(x, scale), pixel(top, scale) - pixel(y, scale),
+                pixel(start + client.width, scale) - pixel(x, scale),
+                pixel(top + client.height, scale) - pixel(y, scale))
+        }
         for (i in 0 until childCount) {
             val child = getChildAt(i)
             val params = child.layoutParams as FrameParams
@@ -136,7 +160,12 @@ open class NativeBox @JvmOverloads constructor(
         for (i in 0 until childCount) {
             val child = getChildAt(i)
             val p = child.layoutParams as FrameParams
-            child.layout(p.leftMargin, p.topMargin, p.leftMargin + p.width, p.topMargin + p.height)
+            // A viewport changes the clip origin, not the CSS coordinates
+            // used to measure the descendants on its content plane.
+            val viewport = parent as? NativeViewport
+            val x = p.leftMargin - (viewport?.left ?: 0)
+            val y = p.topMargin - (viewport?.top ?: 0)
+            child.layout(x, y, x + p.width, y + p.height)
             if (p.clipping != 0 && child !is NativeBox) applyCssClip(child, p.clipping)
         }
     }
