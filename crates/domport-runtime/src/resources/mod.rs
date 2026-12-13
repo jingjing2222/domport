@@ -160,11 +160,11 @@ enum AssetState {
 }
 
 pub struct Resources {
+    connection: Option<crate::network::Queue>,
     signals: bindings::Signals,
     url: Url,
     base: Url,
     fetches: Fetches,
-    client: Option<std::rc::Weak<crate::network::Client>>,
     closed: bool,
     elements: BTreeMap<NodeId, Element>,
     children: BTreeMap<NodeId, DocumentPolicy>,
@@ -192,11 +192,11 @@ impl Resources {
             return Err(PortError::Denied);
         }
         Ok(Self {
+            connection: None,
             signals: bindings::Signals::default(),
             url: url.clone(),
             base: url,
             fetches: Fetches::new(policy),
-            client: None,
             closed: false,
             elements: BTreeMap::new(),
             children: BTreeMap::new(),
@@ -216,9 +216,8 @@ impl Resources {
         url: &str,
         client: &std::rc::Rc<crate::network::Client>,
     ) -> PortResult<Self> {
-        client.check_policy(&policy)?;
         let mut graph = Self::new(policy, url)?;
-        graph.client = Some(std::rc::Rc::downgrade(client));
+        graph.bind_client(client)?;
         graph.fetches.reuse_module_preloads = client.module_preload_matches_import();
         Ok(graph)
     }
