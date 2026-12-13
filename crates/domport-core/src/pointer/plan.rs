@@ -107,15 +107,15 @@ impl Plan {
             let value = style.get(overflow);
             if root || matches!(value, "auto" | "scroll" | "overlay" | "hidden") {
                 flags |= OVERFLOW_X << axis;
+                if matches!(style.get(behavior), "none" | "contain") {
+                    flags |= CONTAIN_X << axis;
+                }
                 if !matches!(value, "hidden" | "clip") {
                     flags |= PAN_ALLOWED_X << axis;
                 }
             }
             if clip[axis] {
                 flags |= CLIP_X << axis;
-            }
-            if matches!(style.get(behavior), "none" | "contain") {
-                flags |= CONTAIN_X << axis;
             }
         }
         if skips_hit(style) {
