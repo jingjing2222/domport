@@ -417,3 +417,71 @@ fn preload_eligibility_observes_every_cache_control_and_vary_field() -> PortResu
     assert_eq!(reused, ["/allowed.js"]);
     Ok(())
 }
+
+#[test]
+fn cookie_change_cannot_reuse_a_preload_from_a_different_cache_variant() -> PortResult<()> {
+    let mut server = Server::new();
+    let url = server.url("/story");
+    let mut page = Page::at(&url, "<body></body>")?;
+    let base = page.graph.base().clone();
+    let client = Client::new(page.graph.policy().clone(), &url, vec![])?;
+    let attrs = Attributes::new();
+    let path = "/identity.js";
+    let headers =
+        "Content-Type: text/javascript\r\nCache-Control: private, max-age=120\r\nVary: Cookie\r\n";
+    let preload = page.graph.preload(&base, path, &attrs, "script")?;
+    server.until(|s| {
+        transmit(&mut page, &client)?;
+        Ok::<_, PortError>(s.requested(path))
+    })?;
+    assert!(
+        !server
+            .requests
+            .last()
+            .unwrap()
+            .1
+            .to_ascii_lowercase()
+            .contains("cookie:")
+    );
+    server.send(path, 200, headers, b"guest");
+    server.until(|_| {
+        transmit(&mut page, &client)?;
+        Ok::<_, PortError>(page.graph.outcome(preload).is_some())
+    })?;
+    assert_eq!(
+        page.graph.outcome(preload).unwrap().unwrap().bytes(),
+        b"guest"
+    );
+    client.set_cookie("audience=member; Path=/")?;
+    assert_eq!(client.cookie()?, "audience=member");
+    let ticket = page
+        .graph
+        .script(&base, path, &attrs, false, Queue::Blocking)?;
+    assert!(
+        page.graph.outcome(ticket).is_none(),
+        "the member request consumed the guest preload"
+    );
+    server.until(|s| {
+        transmit(&mut page, &client)?;
+        Ok::<_, PortError>(s.requested(path))
+    })?;
+    assert!(
+        server
+            .requests
+            .last()
+            .unwrap()
+            .1
+            .to_ascii_lowercase()
+            .contains("cookie: audience=member")
+    );
+    server.send(path, 200, headers, b"member");
+    server.until(|_| {
+        transmit(&mut page, &client)?;
+        Ok::<_, PortError>(page.graph.outcome(ticket).is_some())
+    })?;
+    assert_eq!(
+        page.graph.outcome(ticket).unwrap().unwrap().bytes(),
+        b"member"
+    );
+    Ok(())
+}
