@@ -40,8 +40,11 @@ public final class DomportText {
     // Web text with unknown language must not pick up the UI's locale.
     // Legacy DPT1 callers without a tag retain the native Paint defaults.
     static void applyLocale(Paint paint, String tag, boolean typography) {
-        if (!tag.isEmpty()) paint.setTextLocale(Locale.forLanguageTag(tag));
-        else if (typography) paint.setTextLocale(Locale.ROOT);
+        if (tag.isEmpty() && !typography) return;
+        Locale locale = CssFamilies.documentLocale(tag);
+        if (paint.getTextLocales().size() != 1 || !locale.equals(paint.getTextLocale())) {
+            paint.setTextLocales(new android.os.LocaleList(locale));
+        }
     }
 
     private static Typeface genericSans(String language) {

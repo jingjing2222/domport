@@ -65,6 +65,13 @@ public final class TextProbe extends Instrumentation {
             if (!Locale.forLanguageTag(tag).equals(paint.getTextLocale()))
                 throw new AssertionError("document language " + tag);
         }
+        paint.setTextLocales(new android.os.LocaleList(Locale.KOREA, Locale.JAPAN));
+        DomportText.applyLocale(paint, "ko-KR", true);
+        if (!new android.os.LocaleList(Locale.KOREA).equals(paint.getTextLocales()))
+            throw new AssertionError("leaked secondary UI locale");
+        DomportText.applyLocale(paint, "ko-u", true);
+        if (!new android.os.LocaleList(Locale.ROOT).equals(paint.getTextLocales()))
+            throw new AssertionError("truncated ill-formed locale");
         DomportText.applyLocale(paint, "ja", false);
         if (!Locale.JAPANESE.equals(paint.getTextLocale())) throw new AssertionError("legacy explicit");
     }

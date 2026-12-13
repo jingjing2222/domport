@@ -382,8 +382,12 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         props.font?.let { font ->
             val label = view as TextView
             font.locale?.let { tag ->
-                val locale = if (tag.isEmpty()) java.util.Locale.ROOT else java.util.Locale.forLanguageTag(tag)
-                if (label.textLocale != locale) label.textLocale = locale
+                val locale = CssFamilies.documentLocale(tag)
+                // A matching primary locale can still carry secondary UI
+                // fallbacks that the document shaper did not request.
+                if (label.textLocales.size() != 1 || label.textLocale != locale) {
+                    label.textLocales = android.os.LocaleList(locale)
+                }
             }
             val base = font.face ?: DomportText.systemTypeface(font.family, font.locale)
             label.typeface = if (font.styled) DomportText.styled(base, font.weight, font.italic) else base
