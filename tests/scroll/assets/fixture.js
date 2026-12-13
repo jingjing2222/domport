@@ -34,13 +34,19 @@ panel.scrollLeft = 24
 panel.scrollTop = 14
 const edge = box(document.body, 'position:absolute;left:110px;top:454px;width:100px;height:36px;box-sizing:border-box;border:10px solid #295e73;overflow:clip;background:#295e73')
 const edgeChild = box(edge, 'width:185px;height:110px;background:#f4a261')
+// The viewport's Y axis points left in screen space. The second transform
+// is deliberately on a different element so composition order matters.
+const quarterTurn = box(document.body, 'position:absolute;left:300px;top:454px;width:36px;height:40px;transform-origin:0 0;transform:rotate(90deg)')
+const rotated = box(quarterTurn, 'width:36px;height:40px;transform-origin:0 0;transform:scale(1,2);overflow:auto;touch-action:pan-y')
+box(rotated, 'width:36px;height:490px;background:#203159')
 const stats = {
   down: 0, capture: 0, moved: 0, released: 0, cancelled: 0, touchCancelled: 0,
   nestedHits: [], nestedFocus: [], edgeDown: [], edgeClicks: [],
-  innerDrift: 0, panelDrift: 0, panelMax: 0,
+  innerDrift: 0, panelDrift: 0, panelMax: 0, rotatedMax: 0,
   innerMax: 0, beforeOuter: null, afterScript: null, clicks: 0, focus: false,
   blockedMs: 0, stickyError: 0, finalPosition: 0, output: 0
 }
+rotated.addEventListener('scroll', () => { stats.rotatedMax = Math.max(stats.rotatedMax, rotated.scrollTop) })
 const edgeTarget = event => event.target === edgeChild ? 'child' : event.target === edge ? 'border' : 'other'
 edge.onpointerdown = event => { if (event.isTrusted) stats.edgeDown.push(edgeTarget(event)) }
 edge.onclick = event => { if (event.isTrusted) stats.edgeClicks.push(edgeTarget(event)) }
