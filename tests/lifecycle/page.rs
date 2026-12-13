@@ -346,6 +346,47 @@ fn form_foregrounds(os: &str) -> PortResult<()> {
 }
 
 #[test]
+fn resource_timing_keeps_network_order_while_the_document_turn_is_busy() -> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/index.html"))?;
+    f.feed(
+        r#"<script defer src="/a.js"></script><script defer src="/b.js"></script>"#,
+        true,
+    )?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/a.js") && s.requested("/b.js"))
+    })?;
+    // Drain neither request until both I/O tasks have finished. Each short
+    // response fits in the transport queue. No timer guesses at scheduling.
+    for (i, name) in ["/b.js", "/a.js"].iter().enumerate() {
+        server.send(name, 200, "Content-Type: text/javascript\r\n", b"void 0");
+        server.until(|_| Ok::<_, PortError>(f.page.realm.client.finished_transports() == i + 1))?;
+    }
+    let before_poll = f.page.vm()?.eval::<f64>("performance.now()")?;
+    f.drain()?;
+    let times = f.page.vm()?.eval::<Vec<f64>>(
+        r#"
+        ['b.js','a.js'].flatMap(file => {
+            const entry=performance.getEntriesByType('resource').find(r=>r.name.endsWith('/'+file));
+            return [entry.startTime,entry.responseStart,entry.responseEnd]
+        })
+    "#,
+    )?;
+    assert_eq!(times.len(), 6);
+    assert!(
+        times[0] <= times[1]
+            && times[1] <= times[2]
+            && times[3] <= times[4]
+            && times[4] <= times[5]
+    );
+    assert!(times[2] < times[4]);
+    assert!(times[5] <= before_poll);
+    assert!(f.page.complete());
+    Ok(())
+}
+
+#[test]
 fn open_stream_commits_the_first_body_and_signals_before_async_and_eof() -> PortResult<()> {
     let mut server = Server::new();
     let mut f = Fixture::new(&server.url("/index.html"))?;
