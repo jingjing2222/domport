@@ -146,6 +146,7 @@
       events.get(this).clientY = Number(init?.clientY ?? 0)
       events.get(this).button = Number(init?.button ?? 0)
       events.get(this).buttons = Number(init?.buttons ?? 0)
+      events.get(this).relatedTarget = init?.relatedTarget ?? null
       this.detail = Number(init?.detail ?? 0)
       for (const name of ['ctrlKey','altKey','shiftKey','metaKey']) this[name] = !!init?.[name]
     }
@@ -155,6 +156,7 @@
     get y() { return this.clientY }
     get button() { return events.get(this).button }
     get buttons() { return events.get(this).buttons }
+    get relatedTarget() { return events.get(this).relatedTarget }
   }
   function remove(target, record) {
     if (record.removed) return

@@ -26,6 +26,8 @@ assert(['integration', 'w13', 'main', 'candidate'].includes(stage))
 const host = execFileSync('cargo', ['test', '--locked', '-p', 'domport-core', '-p', 'domport-runtime',
   '-p', 'domport-ffi', '--lib', 'pointer::'], { encoding: 'utf8', timeout: 900000 })
 for (const test of ['mobile_fixture_uses_inverse_coordinates_and_reports_native_inertia',
+  'nested_contact_enters_each_ancestor_and_leaves_in_reverse_order',
+  'changing_capture_crosses_only_unshared_element_boundaries',
   'scroll_lease_replay_and_programmatic_reply_are_guarded_by_revision',
   'cancelable_touch_and_radio_activation_defer_focus_and_restore_the_previous_group',
   'input_plan_tracks_transformed_fixed_boxes_and_per_axis_clips',
