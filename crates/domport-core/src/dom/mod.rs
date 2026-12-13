@@ -427,6 +427,15 @@ impl Document {
         }
         self.parent(node)
     }
+    pub(crate) fn client_origin(&mut self, node: NodeId) -> PortResult<[f32; 2]> {
+        self.node_ref(node)?;
+        self.update_layout()?;
+        Ok(self
+            .layout
+            .complex
+            .as_ref()
+            .map_or([0.; 2], |layout| layout.client_origin(node)))
+    }
     pub fn clip_axes(&mut self, node: NodeId) -> PortResult<[bool; 2]> {
         self.node_ref(node)?;
         self.update_layout()?;
