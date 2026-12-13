@@ -179,6 +179,7 @@ fn mounted_language_follows_inheritance_resets_and_acknowledged_patches() -> Por
             let previous = changed.encode_with_typography(false, false)?;
             assert_eq!(&modern[..4], b"DPM3");
             assert_eq!(&previous[..4], b"DPM2");
+            assert_eq!(modern.len(), previous.len() + 1 + expected.len());
             assert_eq!(&modern[4..previous.len()], &previous[4..]);
             assert_eq!(modern[previous.len()] as usize, expected.len());
             assert_eq!(&modern[previous.len() + 1..], expected.as_bytes());
@@ -221,7 +222,11 @@ fn dpm3_rejects_nonportable_tags_without_altering_older_payloads() -> PortResult
         font.locale = tag.into();
         assert_eq!(batch.encode_with_typography(false, false)?, previous);
         if ["", "ko", "es-419", boundary.as_str()].contains(&tag) {
-            assert!(batch.encode_with_language(false, false).is_ok(), "{tag:?}");
+            assert_eq!(
+                batch.encode_with_language(false, false).map(|_| ()),
+                Ok(()),
+                "{tag:?}"
+            );
         } else {
             assert_eq!(
                 batch.encode_with_language(false, false),

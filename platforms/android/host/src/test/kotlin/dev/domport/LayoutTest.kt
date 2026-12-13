@@ -71,7 +71,10 @@ class LayoutTest {
             Dpm1.decode(bytes, fonts = true, foreground = true, typography = true, language = true)
         for (tag in listOf("", "ko-KR", "zh-Hant", "es-419", "eng" + "-ab".repeat(84))) {
             val bytes = packet(tag)
-            val patch = (decode(bytes).ops.single() as Op.Update).props
+            val decoded = try { decode(bytes) } catch (error: IllegalArgumentException) {
+                throw AssertionError("Valid tag with ${tag.length} bytes was rejected", error)
+            }
+            val patch = (decoded.ops.single() as Op.Update).props
             assertEquals(ViewFont(0,17f,"serif",null,650,true,true,tag), patch.font)
             assertEquals(0x123456ff, patch.foreground)
             assertEquals(0, bytes.position())
