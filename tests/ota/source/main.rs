@@ -497,6 +497,7 @@ fn installed_and_ordinary_sources() {
     paths.sort_unstable();
     let mut expected = vec![
         ("GET", "/outside"),
+        ("GET", "/app/inline-source.js"),
         ("GET", "/app/api.json"),
         ("POST", "/app/api.json"),
     ];

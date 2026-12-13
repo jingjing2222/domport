@@ -37,6 +37,11 @@ await withBuild(async ctx => {
   const web = createServer(tls, async (req,res) => {
     const row = record('web',req)
     const name = req.url.substring('/app/'.length)
+    if (req.url === '/app/inline-source.js') {
+      res.writeHead(200, {'content-type':'text/javascript;charset=utf-8', 'cache-control':'no-store'})
+      return res.end("parent.postMessage('web:'+document.URL+':'+new URL(document.baseURI).pathname+" +
+        "':'+typeof __dp_domport_haptics_v1_m1,'*')")
+    }
     if (req.url === '/app/api.json') {
       let body = ''
       for await (const chunk of req) body += chunk
@@ -85,6 +90,7 @@ await withBuild(async ctx => {
       'next.html':'<!doctype html><body><article id="second">pinned next</article><script src="client.js"></script></body>',
       'frame-owner.html':'<!doctype html><body><script src="listener.js"></script><iframe id="embedded" src="frame.html"></iframe></body>',
       'listener.js':"globalThis.received=[];addEventListener('message',e=>received.push(e.data))",
+      'inline-source.js':"parent.postMessage('unexpected-package','*')",
       'frame.html':'<!doctype html><body><p id="mark">before</p><script src="frame.js"></script></body>',
       'frame.js':"document.getElementById('mark').textContent='pinned';" +
         "parent.postMessage(typeof parent.__dp_domport_haptics_v1_m1==='undefined' && " +
