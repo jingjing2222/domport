@@ -999,3 +999,130 @@ fn completed_module_preload_must_be_reusable_and_may_only_be_consumed_once() -> 
     }
     Ok(())
 }
+
+#[test]
+fn pending_wrapper_for_detached_image_survives_gc_and_reentrant_source_change() -> PortResult<()> {
+    let mut p = Page::new("<body>")?;
+    p.vm.execute(
+        r#"
+      globalThis.events=[]
+      ;(() => {
+        const image=new Image()
+        globalThis.weak=new WeakRef(image)
+        image.token='original'
+        image.onload=image.onerror=function(e) {
+          events.push([e.type, this.token, e.target===weak.deref(), this.isConnected].join(':'))
+          if(e.type==='load') this.src='bad.png'
+        }
+        image.src='first.png'
+      })()
+    "#,
+    )?;
+    for (name, success) in [("first.png", true), ("bad.png", false)] {
+        for _ in 0..2 {
+            p.vm.execute("void 0")?;
+            p.vm.collect_garbage()?;
+        }
+        p.update()?;
+        let (ticket, _) = p.expect(name, "image")?;
+        if success {
+            p.png(ticket, name, 4, 5)?;
+        } else {
+            p.reply(ticket, name, 404, "text/plain", b"missing")?;
+        }
+        p.update()?;
+        let Some(Notice::Element { node, result }) = p.graph.next_notice() else {
+            panic!("missing {name}")
+        };
+        assert_eq!(result.is_ok(), success);
+        p.vm.collect_garbage()?;
+        p.vm.dispatch_web_event(
+            crate::web::WebTarget::Node(node),
+            if success { "load" } else { "error" },
+        )?;
+        assert!(p.graph.next_notice().is_none());
+        if success {
+            assert_eq!(
+                p.vm.eval::<Vec<String>>("events")?,
+                ["load:original:true:false"]
+            );
+        }
+    }
+    assert_eq!(
+        p.vm.eval::<Vec<String>>("events")?,
+        ["load:original:true:false", "error:original:true:false"]
+    );
+    for _ in 0..3 {
+        p.vm.execute("void 0")?;
+        p.vm.collect_garbage()?;
+    }
+    assert!(p.vm.eval::<bool>("weak.deref() === undefined")?);
+    Ok(())
+}
+
+#[test]
+fn pending_wrapper_retires_when_there_is_no_image_to_deliver() -> PortResult<()> {
+    for action in [
+        "image.removeAttribute('src')",
+        "image.src=''",
+        "image.srcset=''; image.removeAttribute('src')",
+    ] {
+        let mut p = Page::new("<body>")?;
+        p.vm.execute(&format!("(()=>{{const image=new Image(); globalThis.weak=new WeakRef(image);image.src='never.png';{action}}})()"))?;
+        p.update()?;
+        assert!(p.graph.next_command().is_none());
+        for _ in 0..3 {
+            p.vm.execute("void 0")?;
+            p.vm.collect_garbage()?;
+        }
+        assert!(p.vm.eval::<bool>("weak.deref()===undefined")?);
+    }
+    Ok(())
+}
+
+#[test]
+fn pending_wrapper_cancellation_and_close_retire_outstanding_image_roots() -> PortResult<()> {
+    for close in [true, false] {
+        let mut p = Page::new("<body>")?;
+        p.vm.execute("(()=>{const image=new Image();globalThis.weak=new WeakRef(image);image.src='pending.png'})()")?;
+        p.update()?;
+        p.expect("pending.png", "image")?;
+        p.vm.collect_garbage()?;
+        assert!(p.vm.eval::<bool>("!!weak.deref()")?);
+        if close {
+            p.graph.close();
+        } else {
+            p.vm.execute("weak.deref().removeAttribute('src')")?;
+            p.update()?;
+        }
+        for _ in 0..3 {
+            p.vm.execute("void 0")?;
+            p.vm.collect_garbage()?;
+        }
+        assert!(p.vm.eval::<bool>("weak.deref()===undefined")?);
+        assert!(p.graph.next_notice().is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn pending_wrapper_abort_drops_image_roots_before_and_after_discovery() -> PortResult<()> {
+    for discovered in [false, true] {
+        let mut p = Page::new("<body>")?;
+        p.vm.execute("(()=>{const image=new Image();globalThis.weak=new WeakRef(image);image.src='pending.png'})()")?;
+        if discovered {
+            p.update()?;
+            p.expect("pending.png", "image")?;
+        }
+        p.vm.collect_garbage()?;
+        assert!(p.vm.eval::<bool>("!!weak.deref()")?);
+        p.vm.with_document(|doc| p.graph.abort_loading(doc))?;
+        for _ in 0..3 {
+            p.vm.execute("void 0")?;
+            p.vm.collect_garbage()?;
+        }
+        assert!(p.vm.eval::<bool>("weak.deref()===undefined")?);
+        assert!(p.graph.next_notice().is_none());
+    }
+    Ok(())
+}

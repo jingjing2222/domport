@@ -71,7 +71,11 @@
     return result
   }
   const setText = port.setText
-  port.setText = (node,text) => { const result = setText(node,text); prepare(node); return result }
+  port.setText = (node,text) => {
+    const result = setText(node,text)
+    if (created.size) prepare(port.kind(node) === 3 ? port.parent(node) : node)
+    return result
+  }
   for (const key of ['setAttribute','setAttributeNS']) {
     const write = port[key]
     port[key] = (...args) => {

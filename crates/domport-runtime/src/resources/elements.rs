@@ -539,7 +539,22 @@ impl Resources {
             .filter(|id| !retained.contains(id))
             .copied()
             .collect();
+        // A cancelled request and an empty/invalid selection have no
+        // completion event. Do not retire a replacement on the same node.
+        for node in changed {
+            if !retained.contains(&node)
+                || self
+                    .elements
+                    .get(&node)
+                    .is_some_and(|e| e.lazy() && e.plan.detached)
+            {
+                self.signals.retire(node);
+            }
+        }
         for node in removed {
+            if matches!(self.elements[&node].plan.kind, Kind::Image(_)) {
+                self.signals.retire(node);
+            }
             self.remove_element(doc, node)?;
             self.activated.remove(&node);
         }
