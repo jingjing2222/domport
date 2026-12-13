@@ -2,6 +2,48 @@ use super::*;
 use domport_core::accessibility::action;
 
 #[test]
+fn native_assistive_activation_uses_sample_time_in_the_active_document() -> PortResult<()> {
+    let document = DocumentId {
+        surface: 3,
+        generation: 8,
+    };
+    let vm = Vm::new(Document::new(
+        document,
+        Viewport {
+            width: 320.,
+            height: 680.,
+            scale: 2.,
+        },
+    )?)?;
+    vm.set_task_clock(40_025_000_000, 25_000_000)?;
+    vm.execute(
+        r#"
+        const button = document.createElement('button'), samples = []
+        button.style.cssText='display:block;width:180px;height:48px'
+        button.textContent='Open'
+        document.body.append(button)
+        button.addEventListener('click', e => samples.push([e.isTrusted,e.timeStamp]))
+    "#,
+    )?;
+    let revision = vm.with_document(|doc| {
+        let revision = doc.flush()?.unwrap().revision;
+        doc.ack(document.generation, revision, true)?;
+        Ok(revision)
+    })?;
+    let bytes = vm.accessibility_plan(Ok)?.unwrap();
+    vm.accessibility_action(Request {
+        document,
+        revision,
+        sequence: u64::from_le_bytes(bytes[32..40].try_into().unwrap()),
+        node: 2,
+        action: action::ACTIVATE,
+        monotonic_ns: 40_012_500_000,
+    })?;
+    assert_eq!(vm.eval::<String>("samples.join()")?, "true,12.5");
+    Ok(())
+}
+
+#[test]
 fn assistive_dispatch_uses_logical_targets_focus_adjustments_and_cancelable_defaults()
 -> PortResult<()> {
     let document = DocumentId {
