@@ -85,3 +85,29 @@ The test uses marked text on the UIKit reference field, the plain document and c
 To test the software keyboard separately, use `--mode simulator-keyboard` instead of `--mode simulator-auto` with a fresh output directory. Only the temporary simulator uses the Korean two-set layout. The XCUITest taps ㄱ, ㅏ, ㄱ, ㅏ on the visible keys for each field. The app records whether the active input language is Korean and checks the transition from 각 to 가가 on the native reference, plain document and controlled React field. A missing key, inactive layout or incorrect transition fails this diagnostic. The marked-text exercise cannot serve as a fallback. This mode is limited to W13 and leaves the physical result unexecuted.
 
 In the pinned iOS 26.5 simulator the two-set keyboard made four immediate replacements. UIKit returned no marked range, and the UTF-16 caret offsets were 1, 1, 1, 2. This diagnostic checks the same native offsets, exact beforeinput and input history, and the absence of synthetic composition events. Run both simulator modes on the same commit. The marked-text test still requires a real nonempty range and composition updates. Keep the two results separate.
+
+## Korean Gboard on a disposable Android emulator
+
+Use a dedicated `domport-ime` AVD with the pinned Google ARM64 Android 16
+image, a 1080 × 2424 portrait display at 420 dpi, Gboard
+`15.1.08.726012951-preload-arm64-v8a` and the default keyboard height.
+In Gboard settings add Korean (두벌식), then switch to that layout using the
+globe key. Do not add accounts or personal data to this AVD.
+
+```sh
+ANDROID_SERIAL=emulator-5596 node tests/e2e/full/interaction/run.mjs \
+  --platform android --stage w13 --mode android-keyboard \
+  --sha "$(git rev-parse HEAD)" --out "$OUT"
+```
+
+Choose the serial of that AVD. The driver verifies its name, image, display
+and installed IME. It checks the foreground activity, visible keyboard and
+active subtype before each tap. Only Gboard produces the Korean text. Each
+field needs four keys (ㄱ, ㅏ, ㄱ, ㅏ), caret offsets 1, 1, 1, 2 and composing
+ranges [0,1], [0,1], [0,1], [0,2]. Both document fields must dispatch
+trusted composition and input events before subsequent automated edits.
+The app records fixed value IDs, ranges and keyboard metadata, never arbitrary
+text. The driver and app trace are written separately. Check
+`interaction/status.json` for `automation.status`. Success still exits 2
+because physical interaction, TalkBack use and perception of vibration are
+unverified. Never run this diagnostic against a handset.

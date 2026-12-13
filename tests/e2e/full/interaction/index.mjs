@@ -9,6 +9,7 @@ import { Unavailable } from '../devices/identity.mjs'
 import { launcherFocused } from '../../../bench-startup/android/control.mjs'
 import { fixtures, folder, plan, root, sha256 } from './assets.mjs'
 import { build } from './build.mjs'
+import { runGboard, verifyGboard } from './gboard.mjs'
 import { rehearsal } from './rehearsal.mjs'
 import { verify, verifySimulator } from './verify.mjs'
 
@@ -142,9 +143,10 @@ export async function interaction(context) {
   assert(isAbsolute(out) && matrix.platforms.includes(platform) && fullStages.includes(stage))
   const android = mode === 'handset-auto' || mode === 'android-auto'
   const simulator = mode === 'simulator-auto' || mode === 'simulator-keyboard'
-  const automated = android || simulator
+  const keyboard = mode === 'android-keyboard'
+  const automated = android || simulator || keyboard
   assert(['physical', 'rehearsal', 'compile'].includes(mode) ||
-    (android && platform === 'android' && stage === 'w13') ||
+    ((android || keyboard) && platform === 'android' && stage === 'w13') ||
     (simulator && platform === 'ios' && stage === 'w13'), 'Automatic interaction is limited to W13 on its own platform')
   mkdirSync(out, { recursive: true })
   mkdirSync(join(out, 'interaction'))
@@ -161,14 +163,15 @@ export async function interaction(context) {
       clean(sha)
       if (mode === 'handset-auto') checkHome()
     }
-    if (mode === 'android-auto' || simulator) clean(sha)
+    if (mode === 'android-auto' || simulator || keyboard) clean(sha)
     const inputs = plan(sha, mode)
     const built = simulator ? runSimulator(out, inputs) :
       build({ platform, plan: inputs, work, simulator: mode === 'rehearsal', unsigned: mode === 'compile' })
     const { binary } = built
     if (mode === 'compile') return result('UNEXECUTED', 'Build only', { binary })
     if (automated) {
-      const raw = simulator ? built.raw : mode === 'android-auto' ? await rehearsal({ platform, plan: inputs, ...built }) :
+      const gboard = keyboard ? await runGboard({ plan: inputs, ...built }) : null
+      const raw = keyboard ? gboard.raw : simulator ? built.raw : mode === 'android-auto' ? await rehearsal({ platform, plan: inputs, ...built }) :
         await withPhysicalApp({ platform, sha, ...built, appId: inputs.appId }, async session => {
           clean(sha)
           checkHome()
@@ -177,15 +180,18 @@ export async function interaction(context) {
         })
       clean(sha)
       const native = report(out, 'automated.json', raw)
-      const references = simulator ? { native, driver: built.driver } : { native }
+      const references = { native }
+      if (simulator) references.driver = built.driver
+      if (keyboard) references.driver = report(out, 'gboard.json', gboard.driver)
       try {
+        if (keyboard) verifyGboard(gboard.driver, inputs, artifact(out, native.path))
         verify(raw, inputs, platform)
       } catch {
         return result('FAIL', 'Automatic interaction assertions failed', {
           binary, automation: { status: 'FAIL', ...references }
         })
       }
-      return result('UNEXECUTED', 'Automation cannot confirm keyboard use, felt feedback or screen-reader use', {
+      return result('UNEXECUTED', 'Automation cannot confirm human keyboard use, felt feedback or screen-reader use', {
         binary, automation: { status: 'PASS', ...references }
       })
     }

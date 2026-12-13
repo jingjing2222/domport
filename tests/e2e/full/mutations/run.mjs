@@ -45,6 +45,7 @@ for (const c of active) {
       'tests/bench-startup/android/control.mjs','tests/bench-startup/verify.mjs',
       'tests/sites/wordpress/gateway.mjs','tests/performance/scenes/verify.mjs',
       'tests/e2e/full/interaction/verify.mjs','tests/e2e/full/interaction/index.mjs',
+      'tests/e2e/full/interaction/gboard.mjs',
       'tests/performance/android/src/main/java/dev/domport/performance/PageRead.java'].includes(c.path), 'Unsupported instrument target '+c.id+' in '+c.path)
   } else {
     assert(/^(?:crates\/[^/]+\/src|packages|examples|platforms)\//.test(c.path))

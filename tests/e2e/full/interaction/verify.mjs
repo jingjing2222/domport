@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { runners } from '../../../harness/evidence.mjs'
 import { sha256 } from './assets.mjs'
+import { verifyGboardEvents, verifyGboardSteps } from './gboard.mjs'
 
 const changes = rows => rows.filter((value, index) => value !== (rows[index - 1] ?? 0))
 const one = rows => { assert.equal(rows.length, 1); return rows[0].data }
@@ -24,7 +25,8 @@ export function verifyReplacementEvents(events) {
     'A keyboard replacement must not report marked text')
 }
 
-function verifyEditors(rows, softwareKeys) {
+function verifyEditors(rows, mode) {
+  const softwareKeys = mode === 'simulator-keyboard'
   const baseline = target(by(rows, 'mutation'), 'baseline').map(row => row.data)
   const native = target(by(rows, 'keyboard'), 'baseline').map(row => row.data)
   assert.deepEqual(changes(native.map(s => s.value)), [1, 2, 3, 4], 'Native Hangul sequence')
@@ -70,6 +72,7 @@ function verifyEditors(rows, softwareKeys) {
         assert(!active || composing)
       }
     }
+    if (mode === 'android-keyboard') verifyGboardEvents(first)
     if (softwareKeys) verifyReplacementEvents(first)
     else assert(!composing && updates > 0)
     assert.equal(framework, phase === 'react' ? '19.3.1' : '')
@@ -218,11 +221,12 @@ export function verify(raw, plan, platform) {
   assert.equal(plan.digest, sha256(JSON.stringify(plan.scripts)))
   const android = raw.mode === 'handset-auto' || raw.mode === 'android-auto'
   const simulator = raw.mode === 'simulator-auto' || raw.mode === 'simulator-keyboard'
+  const keyboard = raw.mode === 'android-keyboard'
   const automated = android || simulator
-  assert(['physical','rehearsal'].includes(raw.mode) || (android && platform === 'android') ||
+  assert(['physical','rehearsal'].includes(raw.mode) || ((android || keyboard) && platform === 'android') ||
     (simulator && platform === 'ios'))
   const human = raw.mode === 'physical'
-  assert.equal(raw.reason, human ? 'complete' : (automated ? 'automated' : 'rehearsal'))
+  assert.equal(raw.reason, human ? 'complete' : keyboard ? 'keyboard' : (automated ? 'automated' : 'rehearsal'))
   const { rows } = raw
   if (!human) {
     assert(!rows.some(row => ['execution-complete', 'confirmed', 'perceived'].includes(row.name)),
@@ -238,6 +242,12 @@ export function verify(raw, plan, platform) {
     assert.equal(raw.build, raw.mode === 'android-auto' ? pin.avdImages[0].fingerprint : pin.physical.fingerprint)
     if (raw.mode === 'handset-auto') assert.equal(raw.model, pin.physical.model)
   }
+  if (keyboard) {
+    assert.equal(raw.build, runners.android.avdImages[0].fingerprint)
+    assert.equal(raw.model, 'sdk_gphone64_arm64')
+    assert.equal(by(rows, 'generated-gesture').length, 0)
+    verifyGboardSteps(rows)
+  } else assert.equal(by(rows, 'ime-step').length, 0)
   if (raw.mode === 'simulator-keyboard') verifyKeyboard(rows)
   else assert.equal(by(rows, 'software-keyboard').length, 0)
   if (automated) {
@@ -264,8 +274,8 @@ export function verify(raw, plan, platform) {
       assert(Number(row.generation) >= Number(rows[i - 1].generation))
     }
   }
-  verifyEditors(rows, raw.mode === 'simulator-keyboard')
-  if (raw.mode === 'rehearsal') {
+  verifyEditors(rows, raw.mode)
+  if (raw.mode === 'rehearsal' || keyboard) {
     assert(rows.every(row => ['plain', 'react'].includes(row.phase)))
     assert.equal(by(rows, 'execution-complete').length, 0)
     return

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { runners } from '../../../harness/evidence.mjs'
 import { fixtures, plan, source, sha256 } from './assets.mjs'
+import { checkFocus, emulatorSerial, verifyGboard, verifyGboardEvents, verifyGboardSteps } from './gboard.mjs'
 import { interaction } from './index.mjs'
 import { verify, verifyKeyboard, verifyReplacementEvents, verifySimulator } from './verify.mjs'
 
@@ -159,5 +160,93 @@ test('software keyboard replacements bind cursor offsets, trusted events, and ab
     const records = structuredClone(edits)
     change(records)
     assert.throws(() => verifyReplacementEvents(records), {code:'ERR_ASSERTION'})
+  }
+})
+
+test('Gboard taps require a disposable emulator and the exact foreground app', async () => {
+  const pkg = 'dev.domport.interaction.r' + '1'.repeat(32)
+  const focus = 'mCurrentFocus=Window{a32d u0 ' + pkg + '/dev.domport.example.MainActivity}'
+  checkFocus(focus, pkg)
+  for (const name of [focus.replace(pkg, pkg + 'a'), focus.replace('u0', 'u10'),
+    focus.replace('MainActivity', 'Settings'), 'mCurrentFocus=null', focus + '\nother']) {
+    assert.throws(() => checkFocus(name, pkg))
+  }
+  assert.equal(emulatorSerial('emulator-5596'), 'emulator-5596')
+  for (const serial of ['R3XXXXXXXXX', undefined, 'emulator-5:5555', 'localhost:5555', '']) {
+    assert.throws(() => emulatorSerial(serial))
+  }
+  const request = { out: tmpdir(), sha: '3'.repeat(40), mode: 'android-keyboard', platform: 'android', stage: 'w13' }
+  await assert.rejects(interaction({ ...request, platform: 'ios' }), /limited to W13/)
+  await assert.rejects(interaction({ ...request, stage: 'candidate' }), /limited to W13/)
+})
+
+const gboardRows = () => [['plain','baseline'], ['plain','document'], ['react','document']].flatMap(
+  ([phase, target]) => [0, 1, 2, 3, 4].map(value => {
+    const end = [0, 1, 1, 1, 2][value]
+    return { phase, name: 'ime-step', data: {
+      target, value, active: true, shown: true, language: 'ko-KR', subtype: -1906255757,
+      ime: 'com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME',
+      selection: [end, end], marked: value ? [0, end] : [-1, -1]
+    } }
+  }))
+
+test('Gboard integration checks every two-set transition and both composing syllables', () => {
+  verifyGboardSteps(gboardRows())
+  for (const change of [
+    x => { x[6].data.language = 'en-US' }, x => { x[11].data.subtype = 1 },
+    x => { x[4].data.marked = [1, 2] }, x => { x[8].data.selection = [0, 0] },
+    x => { x[12].data.shown = false }, x => { x[4].data.active = false },
+    x => { x[0].data.ime = 'fallback' }, x => { x[10].data.target = 'baseline' },
+    x => { x[9].phase = 'react' }, x => { x[13].data.value = 2 }, x => x.splice(9, 1)
+  ]) {
+    const rows = gboardRows()
+    change(rows)
+    assert.throws(() => verifyGboardSteps(rows), { code: 'ERR_ASSERTION' })
+  }
+})
+
+test('Gboard receipts bind each key and native log to a single application run', () => {
+  const { scripts, ...base } = plan('4'.repeat(40), 'android-keyboard')
+  const rows = gboardRows()
+  const fingerprint = runners.android.avdImages[0].fingerprint
+  const model = 'sdk_gphone64_arm64'
+  const bytes = Buffer.from(JSON.stringify({ ...base, build: fingerprint, model, rows }))
+  const device = { avd: 'domport-ime', fingerprint, model, width: 1080, height: 2424, density: 420,
+    version: '15.1.08.726012951-preload-arm64-v8a', versionCode: 163542534 }
+  const keys = rows.filter(row => row.data.value < 4).map(({ phase, data }, i) => ({
+    before: { phase, data, nonce: base.nonce }, focused: base.appId, selected: -1906255757,
+    point: i % 2 === 0 ? [379, 1740] : [856, 1893]
+  }))
+  const driver = { ...base, device, keys, trace: sha256(bytes), binary: 'f'.repeat(64) }
+  verifyGboard(driver, base, bytes)
+  for (const change of [
+    d => { d.keys[5].before.nonce = 'new' }, d => { d.keys[6].point = [856, 1893] },
+    d => { d.keys[11].focused += 'a' }, d => { d.keys[9].before.data.selection = [2, 2] },
+    d => { d.keys[0].selected = 0 }, d => { d.device.width = 720 },
+    d => { d.trace = '0'.repeat(64) }, d => { d.sha = '1'.repeat(40) }, d => d.keys.pop()
+  ]) {
+    const altered = structuredClone(driver)
+    change(altered)
+    assert.throws(() => verifyGboard(altered, base, bytes), { code: 'ERR_ASSERTION' })
+  }
+})
+
+test('Gboard delivers four trusted DOM edits before ending composition', () => {
+  const events = [['focus',1,0,0,0,'',false,false], ['compositionstart',1,0,0,0,'',false,true]]
+  for (const [value, from, to] of [[0,0,1], [1,1,1], [2,1,1], [3,1,2]]) {
+    events.push(['compositionupdate',1,value,from,from,'',false,true],
+      ['beforeinput',1,value,from,from,'insertCompositionText',true,true],
+      ['input',1,value + 1,to,to,'insertCompositionText',true,true])
+  }
+  events.push(['compositionend',1,4,2,2,'',false,true], ['blur',1,4,2,2,'',false,false])
+  verifyGboardEvents(events)
+  for (const edit of [
+    x => { x[2][7] = false }, x => { x[10][3] = 0 }, x => { x[7][6] = false },
+    x => { x[3][5] = 'insertText' }, x => x.splice(5,1), x => { x[15][0] = 'compositionstart' },
+    x => { x[15][6] = true }
+  ]) {
+    const records = structuredClone(events)
+    edit(records)
+    assert.throws(() => verifyGboardEvents(records), { code: 'ERR_ASSERTION' })
   }
 })
