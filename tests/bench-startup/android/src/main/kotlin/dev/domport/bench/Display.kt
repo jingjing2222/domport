@@ -37,7 +37,18 @@ internal class Display(private val activity: Activity, private val root: View) :
         private set
 
     fun start(hz: Int) {
-        activity.window.attributes = activity.window.attributes.apply { preferredRefreshRate = hz.toFloat() }
+        // Keep the request local to this activity. Changing display size or
+        // user-wide refresh settings would invalidate comparisons across hosts.
+        val display = checkNotNull(root.display)
+        val current = display.mode
+        val match = display.supportedModes.firstOrNull { mode ->
+            mode.physicalWidth == current.physicalWidth && mode.physicalHeight == current.physicalHeight &&
+                abs(mode.refreshRate - hz) < 0.2f
+        }
+        activity.window.attributes = activity.window.attributes.apply {
+            preferredDisplayModeId = match?.modeId ?: 0
+            preferredRefreshRate = hz.toFloat()
+        }
         choreographer.postFrameCallback(this)
     }
 
