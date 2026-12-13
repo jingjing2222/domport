@@ -503,6 +503,8 @@ pub(super) fn compute<'a>(
                 | "overflow-y"
                 | "overscroll-behavior-x"
                 | "overscroll-behavior-y"
+                | "touch-action"
+                | "pointer-events"
                 | "visibility"
                 | "flex-direction"
                 | "flex-wrap"
