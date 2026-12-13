@@ -200,8 +200,9 @@ impl Recovery {
                     return Ok(false);
                 }
                 launch.background = true;
-                launch.presented = false;
-                // A diagnostic after backgrounding no longer proves a startup crash.
+                // The native host reports meaningful presentation once per
+                // document. Backgrounding retires crash attribution, but a
+                // body already seen remains evidence for this same launch.
                 journal.retire(launch.ticket.take().as_ref());
                 journal.log(document, version, Action::Background)?;
             }
@@ -241,7 +242,7 @@ impl Recovery {
                 return Ok(true);
             }
         }
-        if !launch.settled && !launch.background && launch.initialized && launch.presented {
+        if !launch.settled && launch.initialized && launch.presented {
             let action = if launch.lease.role() == Role::Staged {
                 match self.store.promote(&launch.lease) {
                     Ok(()) => Action::Promoted,
