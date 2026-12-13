@@ -123,6 +123,7 @@ enum Report {
     Exception(String),
     Policy(String),
     Element(NodeId, bool),
+    Release(NodeId),
 }
 
 struct Realm {
@@ -242,6 +243,9 @@ impl Scripts {
             match report {
                 Report::Exception(message) => bindings::report(&vm, false, &message)?,
                 Report::Policy(blocked) => bindings::report(&vm, true, &blocked)?,
+                Report::Release(node) => {
+                    vm.turn(|ctx| web::call::<()>(ctx, "releaseScript", (node,)))?;
+                }
                 Report::Element(node, success) => {
                     vm.turn(|ctx| web::call::<()>(ctx, "finishScript", (node, success)))?;
                 }
@@ -486,6 +490,9 @@ impl Scripts {
         } else {
             vec![]
         };
+        // An inline module can still dispatch an element error while its
+        // dependencies load. Early inline preparation failures have no graph.
+        let retain_element = external || matches!(input, Input::Module(_));
         let job = Job {
             node,
             queue,
@@ -500,8 +507,8 @@ impl Scripts {
         q.jobs.insert(order, job);
         Ok(if queue == Queue::Blocking {
             Prepared::Wait
-        } else if external {
-            Prepared::External
+        } else if retain_element {
+            Prepared::Pending
         } else {
             Prepared::Handled
         })
@@ -574,6 +581,8 @@ impl Scripts {
                         self.observe(node, queue, result);
                         if external {
                             self.report(Report::Element(node, true))
+                        } else {
+                            self.report(Report::Release(node))
                         }
                         return self.deliver();
                     }
@@ -785,7 +794,7 @@ impl Scripts {
 
 enum Prepared {
     Handled,
-    External,
+    Pending,
     Wait,
     Reentrant { source: String, url: String },
 }
@@ -807,8 +816,8 @@ impl ScriptPort for Scripts {
             None,
             script.had_duplicate_attributes,
         )?;
-        if matches!(prepared, Prepared::External | Prepared::Wait)
-            && script.attributes.contains_key("src")
+        if matches!(prepared, Prepared::Pending)
+            || (matches!(prepared, Prepared::Wait) && script.attributes.contains_key("src"))
         {
             self.vm()?
                 .turn(|ctx| web::call::<()>(ctx, "holdScript", (script.point.script,)))?;
@@ -816,7 +825,7 @@ impl ScriptPort for Scripts {
         self.deliver()?;
         Ok(match prepared {
             Prepared::Wait => Action::Wait,
-            Prepared::External | Prepared::Handled => Action::Handled,
+            Prepared::Pending | Prepared::Handled => Action::Handled,
             Prepared::Reentrant { .. } => return Err(PortError::Invalid),
         })
     }
