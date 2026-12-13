@@ -1,0 +1,7 @@
+# Document navigation
+
+Run `cargo test --locked -p domport-runtime --test url-navigation -- --nocapture` with Node and OpenSSL available. A private TLS fixture drives a real surface through redirects, history, form cancellation and POST, two cancellation races, no content, downloads, a displayable 404, retry and a blocked inline script. It verifies the final principal, policy lifetime and revocation of the previous realm. The trusted host uses the generated extension fixture before opening the remote page. The page checks for an exposed privileged method without installing an extension manifest.
+
+For the full SDK test run `node scripts/ci/run.mjs task --id S01 --platform ios --sha "$(git rev-parse HEAD)" --out "$OUT"` from a clean checkout. Use a new absolute directory and repeat with `--platform android` on a dedicated emulator. The iOS lane also checks the pinned Chromium and WebKit builds. Both browsers replace the initial blank entry before loading the fixture. The comparison uses the raw history lengths, paths, fragments, form outcome, visible cookies and extension availability from all eight steps. No offset is subtracted from the results.
+
+The temporary issuing CA is passed only to builds with `remote-test-ca`. Production hosts reject the test root option. Native SDK evidence includes the actual HTTP requests, generation events, UI frame observations and stale input checks. The lifecycle suite adds dependency scheduling and restoration checks to the same loader.

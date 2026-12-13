@@ -1,7 +1,6 @@
 package dev.domport
 
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.Looper
 import android.view.Choreographer
 import java.lang.ref.WeakReference
@@ -27,11 +26,12 @@ class NativeRuntime(
 ) : DomportRuntime {
     private companion object { val nextId = AtomicLong(1) }
     private val main = Handler(Looper.getMainLooper())
-    private val thread = HandlerThread("Domport-document-" + id)
-    private lateinit var document: Handler
+    private lateinit var document: DocumentQueue
     private var view = WeakReference<DomportView>(null)
     private val stopped = AtomicBoolean(false)
     private val active = AtomicLong(0)
+    private val presentation = BodyPresentation()
+    var onNavigation: ((DomportNavigation) -> Unit)? = null
     // Main thread, including completions delivered by arbitrary provider threads.
     private var extensions: DomportExtensions? = null
     private val pending = mutableMapOf<Long, ExtensionTicket>()
@@ -39,8 +39,11 @@ class NativeRuntime(
     private val revoked = mutableMapOf<ExtensionOperation, Long>()
     // Remaining state belongs exclusively to the document Looper.
     private var trusted = false
+    private var framework = false
     private val retired = mutableMapOf<ExtensionOperation, Long>()
     private var handle = 0L
+    private var remote: RemoteNavigation? = null
+    private lateinit var remoteDirectory: java.io.File
     private var widthSequence = 0L
     private var batchEpoch = 0L
     private val deferred = ArrayDeque<() -> Unit>()
@@ -50,9 +53,9 @@ class NativeRuntime(
         checkMain()
         check(!stopped.get() && !::document.isInitialized && id > 0)
         view = WeakReference(host)
+        remoteDirectory = java.io.File(host.context.applicationContext.noBackupFilesDir, "Domport/Remote")
         this.extensions = extensions
-        thread.start()
-        document = Handler(thread.looper)
+        document = DocumentQueue("Domport-document-" + id)
     }
 
     private fun report(type: String, generation: Long, vararg values: Pair<String, Any>) {
@@ -98,9 +101,38 @@ class NativeRuntime(
         }
     }
 
+    private fun navigation(): RemoteNavigation = remote ?: RemoteNavigation(
+        handle, stopped::get, ::acceptNavigation, { status -> error(status, "navigation") },
+        { if (active.get() > 0) afterTurn() },
+    ).also { remote = it }
+
+    /** Host-owned profile. Custom roots are only admitted in opt-in test builds. */
+    fun configureRemote(directory: String, account: String, testRootPEM: ByteArray? = null,
+                        scripting: Boolean = true) {
+        checkMain()
+        val copied = testRootPEM?.copyOf()
+        whenReady { navigation().configure(directory, account, copied, scripting) }
+    }
+
+    private fun acceptNavigation(event: DomportNavigation) {
+        if (event.kind == DomportNavigation.Kind.COMMIT) {
+            if (event.generation <= active.get()) return
+            committed(event.generation, HTML, null, fromRemote = true)
+        }
+        main.post {
+            if (!stopped.get() && (event.kind == DomportNavigation.Kind.START ||
+                    event.generation == 0L || view.get()?.generation == event.generation)) {
+                onNavigation?.invoke(event)
+            }
+        }
+    }
+
     override fun enqueue(request: HostRequest) {
         when (request) {
             is HostRequest.Load -> load(HTML, request.document.content(), request.document.baseURL.toASCIIString())
+            is HostRequest.Navigate, HostRequest.Back, HostRequest.Forward,
+            HostRequest.Retry, HostRequest.Cancel ->
+                whenReady { navigation().navigate(request) { remoteDirectory.absolutePath } }
             else -> error(-1, "source")
         }
     }
@@ -109,18 +141,40 @@ class NativeRuntime(
      * HTML and never evaluate a URL response as a trusted test script. */
     fun loadScriptForTesting(bytes: ByteArray) = load(SCRIPT, bytes.copyOf(), "fixture.js")
 
+    // The test APK adds the SDK entry and JNI symbols. No external API
+    // exposes the document handle or a callback on the document thread.
+    @JvmSynthetic internal fun loadFixture(bytes: ByteArray) {
+        val source = bytes.copyOf()
+        whenReady {
+            val generation = SurfaceNative.frameworkLoad(handle, source)
+            committed(generation, HTML, null)
+            if (generation > 0) framework = true
+        }
+    }
+
+    @JvmSynthetic internal fun inspectFixture(generation: Long, editor: String) = whenReady {
+        if (!framework || active.get() != generation) return@whenReady
+        val result = SurfaceNative.frameworkInspect(handle, generation, editor.toByteArray())
+        if (result == null) error(FAILED, "frameworkInspect")
+        else if (editor.isEmpty()) report("framework", generation,
+            "snapshot" to result.toString(Charsets.UTF_8), "stackSize" to SurfaceNative.frameworkStack())
+        else afterTurn()
+    }
+
     private fun load(kind: Int, bytes: ByteArray, url: String) = whenReady {
         val generation = SurfaceNative.load(handle, kind, bytes, url.toByteArray(Charsets.UTF_8))
         committed(generation, kind, null)
     }
 
-    private fun committed(generation: Long, kind: Int, host: TrustedExtensionHost?) {
+    private fun committed(generation: Long, kind: Int, host: TrustedExtensionHost?, fromRemote: Boolean = false) {
         if (generation <= 0) {
             // Failed candidates preserve the current document and provider.
             error(generation.toInt(), "load")
             return
         }
+        if (!fromRemote) remote?.replaced()
         active.set(generation)
+        framework = false
         trusted = host != null
         retired.clear()
         widthSequence = 0
@@ -133,7 +187,7 @@ class NativeRuntime(
             view.get()?.commitGeneration(id, generation)
         }
         report("loaded", generation, "kind" to kind, "documentThread" to android.os.Process.myTid())
-        afterTurn()
+        if (!fromRemote) afterTurn()
     }
 
     /**
@@ -239,7 +293,11 @@ class NativeRuntime(
         val status = SurfaceNative.click(handle, tap.surfaceId, tap.generation, tap.revision,
             tap.viewId, tap.x, tap.y, tap.monotonicNs)
         when (status) {
-            OK -> afterTurn()
+            OK -> {
+                if (framework) report("delivery", tap.generation, "ns" to tap.monotonicNs.toString(),
+                    "id" to tap.viewId, "revision" to tap.revision, "x" to tap.x, "y" to tap.y)
+                if (remote?.pollAfterInput() != true) afterTurn()
+            }
             STALE -> report("stale-input", active.get(), "oldGeneration" to tap.generation,
                 "oldRevision" to tap.revision, "status" to status)
             else -> error(status, "click")
@@ -342,6 +400,14 @@ class NativeRuntime(
                 } else error(FAILED, "mount", generation)
             } finally {
                 val mounted = applied
+                if (mounted != null && host != null && !stopped.get()) {
+                    presentation.schedule(host, mounted) { frame ->
+                        if (!stopped.get() && active.get() == frame.generation) {
+                            try { host.contentPresented(frame) }
+                            catch (_: RuntimeException) { error(FAILED, "observer", frame.generation) }
+                        }
+                    }
+                }
                 schedule {
                     if (active.get() != generation) return@schedule
                     val status = SurfaceNative.ack(handle, generation, mounted?.revision ?: revision, mounted != null)
@@ -364,6 +430,8 @@ class NativeRuntime(
     override fun dispose() {
         checkMain()
         if (!stopped.compareAndSet(false, true)) return
+        presentation.stop()
+        onNavigation = null
         view.clear()
         pending.clear()
         revoked.clear()
@@ -371,11 +439,13 @@ class NativeRuntime(
         extensions = null
         if (!::document.isInitialized) return
         document.post {
+            remote?.replaced()
+            remote = null
             deferred.clear()
             val status = if (handle == 0L) OK else SurfaceNative.close(handle)
             handle = 0
             report("closed", active.getAndSet(0), "status" to status)
-            thread.quitSafely()
+            checkNotNull(Looper.myLooper()).quitSafely()
         }
     }
 }
