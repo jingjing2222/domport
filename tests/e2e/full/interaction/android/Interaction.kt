@@ -28,7 +28,8 @@ internal class Interaction(val activity: Activity, val host: DomportView, val st
     val runtime = NativeRuntime(71)
     val input = JSONObject(activity.assets.open("interaction.json").bufferedReader().use { it.readText() })
     val automatic = if (input.getString("mode") in setOf("android-auto", "handset-auto")) Automatic(this) else null
-    val practice = input.getString("mode") == "rehearsal" || automatic != null
+    val keyboard = input.getString("mode") == "android-keyboard"
+    val practice = input.getString("mode") == "rehearsal" || automatic != null || keyboard
     val scripts = input.getJSONObject("scripts")
     val rows = JSONArray()
     val baseline = EditText(activity).apply { setSingleLine(true); hint = "Native reference" }
@@ -46,9 +47,9 @@ internal class Interaction(val activity: Activity, val host: DomportView, val st
     override fun start() {
         check(input.getString("appId") == activity.packageName)
         check(input.getString("sha") == activity.getString(dev.domport.R.string.domport_build_sha))
-        if (automatic != null) {
+        if (automatic != null || keyboard) {
             host.keepScreenOn = true
-            host.postDelayed({ stop("automation-timeout") }, 60000)
+            host.postDelayed({ stop("automation-timeout") }, if (keyboard) 300000L else 60000L)
         }
         val parent = host.parent as LinearLayout
         val bar = LinearLayout(activity)
@@ -157,7 +158,7 @@ internal class Interaction(val activity: Activity, val host: DomportView, val st
         action.visibility = View.GONE
         alternate.visibility = View.GONE
         baseline.visibility = View.GONE
-        status.text = if (reason in setOf("complete", "rehearsal", "automated")) "Recorded" else "Stopped " + reason
+        status.text = if (reason in setOf("complete", "rehearsal", "automated", "keyboard")) "Recorded" else "Stopped " + reason
         val output = data("sha" to input.getString("sha"), "mode" to input.getString("mode"),
             "appId" to activity.packageName, "nonce" to input.getString("nonce"), "digest" to input.getString("digest"),
             "build" to Build.FINGERPRINT, "model" to Build.MODEL, "reason" to reason, "rows" to rows)

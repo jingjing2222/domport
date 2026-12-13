@@ -1,16 +1,20 @@
 package dev.domport.example
 
 import android.content.ClipData
+import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.ContentInfo
 import android.view.View
+import android.view.WindowInsets
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import dev.domport.EditorObservation
+import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -80,7 +84,7 @@ internal class Editing(val app: Interaction) {
                 (2L..18L).any { host.nativeView(it) === active }, "other" to other?.isFocused))
             host.post {
                 if (app.phase == "plain") app.load("react")
-                else if (app.practice && app.automatic == null) app.stop("rehearsal")
+                else if (app.practice && app.automatic == null) app.stop(if (app.keyboard) "keyboard" else "rehearsal")
                 else app.load("scroll")
             }
         }
@@ -101,7 +105,8 @@ internal class Editing(val app: Interaction) {
             fun request(remaining: Int) {
                 if (app.closed || locked) return
                 if (field === reference && field.requestFocus() || field !== reference && activate(0)) {
-                    host.postDelayed({ exercise(field, 0) }, 250)
+                    if (app.keyboard) awaitKeys(field, 0)
+                    else host.postDelayed({ exercise(field, 0) }, 250)
                 } else if (remaining > 0) {
                     host.postDelayed({ request(remaining - 1) }, 25)
                 } else app.stop("focus")
@@ -118,7 +123,35 @@ internal class Editing(val app: Interaction) {
         }
         return editors.size == 2 && provider.performAction(editors[index], AccessibilityNodeInfo.ACTION_CLICK, null)
     }
+    // Only the external driver taps the four Korean keys. A ready receipt is
+    // published after the editor, Gboard and the requested subtype agree.
+    @Suppress("DEPRECATION")
+    private fun awaitKeys(field: EditText, next: Int) {
+        if (app.closed || locked) return
+        val imm = checkNotNull(app.activity.getSystemService(InputMethodManager::class.java))
+        val focused = field.isFocused && field.hasWindowFocus() && imm.isActive(field)
+        val visible = field.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
+        if (!visible && field.hasWindowFocus() && field.isFocused) imm.showSoftInput(field, 0)
+        val value = state(field)
+        if (!focused || !visible || value.getInt("value") != next) {
+            host.postDelayed({ awaitKeys(field, next) }, 100)
+            return
+        }
+        val subtype = imm.currentInputMethodSubtype ?: return app.stop("subtype")
+        val ime = Settings.Secure.getString(app.activity.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+        val detail = value.put("target", if (field === reference) "baseline" else "document")
+            .put("ime", ime).put("subtype", subtype.hashCode()).put("language", subtype.languageTag)
+            .put("shown", visible).put("active", focused)
+        app.record("ime-step", detail)
+        val receipt = data("nonce" to app.input.getString("nonce"), "phase" to app.phase, "data" to detail)
+        val file = File(app.activity.filesDir, "keyboard.tmp")
+        file.writeText(receipt.toString())
+        check(file.renameTo(File(app.activity.filesDir, "keyboard.json")))
+        if (next == 4) host.postDelayed({ begin(field) }, 250)
+        else host.postDelayed({ awaitKeys(field, next + 1) }, 100)
+    }
     private fun exercise(field: EditText, n: Int) {
+        check(!app.keyboard)
         if (app.closed) return
         if (n == 4) { begin(field); return }
         if (field.onCreateInputConnection(EditorInfo())?.setComposingText(
