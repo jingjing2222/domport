@@ -26,6 +26,7 @@ assert(['integration', 'w13', 'main', 'candidate'].includes(stage))
 const host = execFileSync('cargo', ['test', '--locked', '-p', 'domport-core', '-p', 'domport-runtime',
   '-p', 'domport-ffi', '--lib', 'pointer::'], { encoding: 'utf8', timeout: 900000 })
 for (const test of ['mobile_fixture_uses_inverse_coordinates_and_reports_native_inertia',
+  'offsets_use_the_transformed_targets_padding_edge_even_when_bubbling',
   'nested_contact_enters_each_ancestor_and_leaves_in_reverse_order',
   'changing_capture_crosses_only_unshared_element_boundaries',
   'scroll_lease_replay_and_programmatic_reply_are_guarded_by_revision',
@@ -54,6 +55,7 @@ function verify(trace) {
   assert.equal(trace.generation, 1)
   const script = JSON.parse(trace.output)
   assert.deepEqual(script.edgeDown, ['child', 'border'])
+  assert.equal(script.turnedDown, 1, 'The pan must begin on the counter-oriented child')
   const turned = trace.events.filter(e => e.view === 80 && e.phase === 'drag')
   assert(turned.length > 0 && script.rotatedMax > 15, 'No local scrolling after horizontal drag on rotated box')
   assert(turned.every(e => Math.abs(e.x) < 1), 'Rotated viewport moved along its local X axis')
