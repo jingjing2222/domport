@@ -93,6 +93,18 @@ fn only_current_leased_semantics_accept_actions() {
             ),
             DP_DENIED
         );
+        // A mount revision is not an accessibility publication sequence.
+        // Even the correct node and action need the exact issued sequence.
+        assert_eq!(
+            dp_accessibility_action(
+                h,
+                DpAccessibilityAction {
+                    sequence: request.sequence + 1,
+                    ..request
+                }
+            ),
+            DP_STALE
+        );
         assert_eq!(dp_accessibility_action(h, request), ok);
         assert_eq!(dp_accessibility_action(h, request), DP_STALE);
         assert_eq!(dp_accessibility_plan(h, generation, &mut output), ok);
