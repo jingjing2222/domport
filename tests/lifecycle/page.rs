@@ -2161,6 +2161,7 @@ fn child_navigation_replaces_only_its_realm_and_preserves_the_iframe_source() ->
         "a navigation issued by the child must not remain queued"
     );
     assert_eq!(f.page.graph.borrow().pending().load, 1);
+    assert!(!f.page.children.values().next().unwrap().cacheable());
     assert!(!f.page.cacheable());
     server.until(|s| {
         f.drain()?;
@@ -2334,6 +2335,10 @@ fn child_navigation_noncommits_leave_the_old_page_and_http_errors_can_render() -
     })?;
     let current = f.page.children.values().next().unwrap().page.vm()?;
     assert_eq!(current.eval::<String>("location.pathname")?, "/missing");
+    assert_eq!(
+        current.eval::<String>("document.body.textContent")?,
+        "not found"
+    );
     assert_eq!(f.log()?.len(), log.len() + 1);
     assert_eq!(original.execute("1"), Err(PortError::Closed));
     view(&f.commit()?, "not found");
