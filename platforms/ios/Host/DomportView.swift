@@ -221,8 +221,6 @@ import UIKit
         onError = nil
     }
 
-    func isMounted(_ view: UIView) -> Bool { ids[ObjectIdentifier(view)] != nil }
-
     public func mountedView(id: UInt64) -> UIView? {
         if isDisposed || generation == 0 { return nil }
         return id == 1 ? self : views[id]
