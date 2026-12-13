@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { artifact,digest,fullStages,matrix,runners,validateProof } from '../../harness/evidence.mjs'
 import { colorCount } from '../../sites/plain/frame.mjs'
 import { lifecyclePhases, verifyLifecycleArchive } from '../../lifecycle/verify.mjs'
+import { assertScrollWindow } from '../remote/scroll-window.mjs'
 import { verifyHTTP,verifyWalk } from '../wordpress/verify.mjs'
 import { marker,scenarios } from '../../ordering/probes.mjs'
 import { check as checkScriptOrder } from '../../script-order/reference.mjs'
@@ -715,6 +716,9 @@ export function verifyIndependentCapture(name,capture,platform,screen) {
   if(name==='scroll') {
     assert.equal(platform,'android')
     assert.deepEqual(labels,['near','far','near-again'])
+    const bounds=assertScrollWindow(frames[0],'#top')
+    assertScrollWindow(frames[1],'#end',bounds)
+    assertScrollWindow(frames[2],'#top',bounds)
     assert.deepEqual(capture.before,capture.after)
     assert(capture.before.batches>0)
     const near=at('near'),far=at('far'),restored=at('near-again')

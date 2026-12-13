@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname,join } from 'node:path'
 import test from 'node:test'
 import { digest,matrix } from '../../harness/evidence.mjs'
+import { assertScrollWindow } from '../remote/scroll-window.mjs'
 import { remote,store,verifyEventHistory,verifyFrameLinks,verifyIndependentCapture,verifyOrderPainting,verifyRemotePair,verifyScriptComparison } from './remote.mjs'
 
 const sha=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()
@@ -20,6 +21,36 @@ function save(path,object) {
   mkdirSync(dirname(path),{recursive:true})
   writeFileSync(path,JSON.stringify(object)+'\n',{flag:'wx'})
 }
+
+test('Android scroll evidence keeps the viewport and tap inside the visible window',()=>{
+  const frame={width:1080,height:2005,page:{
+    androidBounds:{window:[0,142,1080,2361],host:[0,356,1080,2361]},
+    nodes:{'#end':{native:{x:21,y:2330,w:91,h:57,cx:66,cy:2345,attached:true,visible:true}}}
+  }}
+  const first=assertScrollWindow(frame,'#end')
+  assert.deepEqual(first,frame.page.androidBounds)
+  assert.deepEqual(assertScrollWindow(structuredClone(frame),'#end',first),first)
+  for(const change of [
+    f=>{delete f.page.androidBounds},f=>{f.page.androidBounds.window[3]--},
+    f=>{f.height++},f=>{f.width--},f=>{f.page.androidBounds.host[1]--},
+    f=>{f.page.androidBounds.window[0]=1},f=>{f.page.androidBounds.window[1]=357},
+    f=>{f.page.androidBounds.window[2]--},f=>{f.page.androidBounds.window.push(0)},
+    f=>{f.height=2068;f.page.androidBounds.host[3]=2424},
+  ]) {
+    const invalid=structuredClone(frame)
+    change(invalid)
+    assert.throws(()=>assertScrollWindow(invalid,'#end'))
+  }
+  for(const changed of [{x:21.5},{cx:113},{cx:20},{cy:2361},{cy:2329},{visible:false},
+    {attached:false},{w:0},{h:0},{y:2361,cy:2361}]) {
+    const invalid=structuredClone(frame)
+    Object.assign(invalid.page.nodes['#end'].native,changed)
+    assert.throws(()=>assertScrollWindow(invalid,'#end'))
+  }
+  const moved=structuredClone(frame)
+  moved.page.androidBounds.host=[0,355,1080,2360]
+  assert.throws(()=>assertScrollWindow(moved,'#end',first))
+})
 
 test('shared suite receipts can live directly in their directory without permitting escapes or replacements', t => {
   const {settings:{out},dir}=fixture(t)

@@ -50,7 +50,7 @@ for (const c of active) {
       'platforms/ios/RuntimeTests/ui-install.mjs','tests/e2e/render/xcode.mjs','tests/e2e/render/report.mjs',
       'tests/e2e/full/receipts.mjs',
       'tests/e2e/full/remote.mjs',
-      'tests/e2e/remote/surface.mjs',
+      'tests/e2e/remote/surface.mjs','tests/e2e/remote/scroll-window.mjs',
       'tests/e2e/remote/android/mailbox.mjs',
       'tests/e2e/wordpress/verify.mjs','tests/e2e/wordpress/diagnostics.mjs','tests/e2e/wordpress/walk.mjs',
       'tests/e2e/wordpress/transitions.mjs',
