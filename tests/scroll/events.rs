@@ -57,9 +57,9 @@ fn nested_contact_enters_each_ancestor_and_leaves_in_reverse_order() -> PortResu
         vm.pointer(sample)?;
         assert_eq!(
             vm.eval::<String>("boundaryTrace.join('|')")?,
-            format!(
-                "over:child:-|enter:html:-|enter:body:-|enter:panel:-|enter:child:-|down:child:-|{end}:child:-|out:child:-|leave:child:-|leave:panel:-|leave:body:-|leave:html:-"
-            )
+            include_str!("assets/boundaries.txt")
+                .trim()
+                .replace("|up:child:", &format!("|{end}:child:"))
         );
         assert!(vm.take_diagnostics().is_empty());
     }
