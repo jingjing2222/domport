@@ -25,18 +25,11 @@ import UIKit
     override func touchesShouldCancel(in view: UIView) -> Bool { true }
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return nil }
-        if self.point(inside: point, with: event) {
-            if let hit = coordinator?.pinnedHit(node, point, event) { return hit }
-            let hit = super.hitTest(point, with: event)
-            return hit === self && !allowsDirectHit ? nil : hit
-        }
-        // The surrounding CSS box already rejected clipped axes.
-        if !clipsToBounds {
-            for child in subviews.reversed() {
-                if let hit = child.hitTest(child.convert(point, from: self), with: event) { return hit }
-            }
-        }
-        return nil
+        let inside = self.point(inside: point, with: event)
+        // The surrounding CSS box already rejected one-axis overflow.
+        guard inside || !clipsToBounds else { return nil }
+        if let hit = hitPaintedChild(of: self, at: point, with: event) { return hit }
+        return inside && allowsDirectHit ? self : nil
     }
 
     override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
@@ -194,15 +187,6 @@ import UIKit
                 return id
             }
             if row.flags & (horizontal ? 512 : 1024) != 0 { return nil }
-        }
-        return nil
-    }
-
-    func pinnedHit(_ id: UInt64, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
-        guard let rows = pins[id], let scroll = scrolls[id] else { return nil }
-        for row in rows.reversed() {
-            guard let view = host?.mountedView(id: row.view), view.isDescendant(of: scroll) else { continue }
-            if let hit = view.hitTest(scroll.convert(point, to: view), with: event) { return hit }
         }
         return nil
     }
