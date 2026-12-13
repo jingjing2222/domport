@@ -13,7 +13,7 @@
   const current=()=>active().href
   function base(){
     const raw=document.querySelector?.('base[href]')?.getAttribute('href')
-    const href=current()
+    const state=active(), href=state.inheritedBase??state.href
     if (raw!=null) try {const url=new URL(raw,href).href;return call('base',{url})}catch{}
     return href
   }
