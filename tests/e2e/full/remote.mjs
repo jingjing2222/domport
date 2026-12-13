@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { artifact,digest,fullStages,matrix,runners,validateProof } from '../../harness/evidence.mjs'
 import { colorCount } from '../../sites/plain/frame.mjs'
 import { verifyHTTP,verifyWalk } from '../wordpress/verify.mjs'
-import { scenarios } from '../../ordering/probes.mjs'
+import { marker,scenarios } from '../../ordering/probes.mjs'
 import { check as checkScriptOrder } from '../../script-order/reference.mjs'
 import { negativeChecks,validate } from '../../ordering/validate.mjs'
 
@@ -489,6 +489,13 @@ function wordpress(settings,records,siteData) {
   return result(settings,index(settings,'wordpress/index',{...identity(settings),cases}),sources,{cases})
 }
 
+export function verifyOrderPainting(bytes,screen) {
+  assert.equal(digest(bytes),screen.sha256,'Changed presentation image')
+  // Recount every recorded stage, including held EOF and blocked CSS. A
+  // plausible numeric threshold cannot establish what the device painted.
+  assert.equal(colorCount(bytes,marker,5),screen.pixels,'Marker count differs from archived presentation')
+}
+
 function validatedTrace(out,folder,summary,scenario) {
   const details=summary.cases[scenario]
   const receipt=ref(out,join(folder,details.trace))
@@ -499,7 +506,7 @@ function validatedTrace(out,folder,summary,scenario) {
   assert.equal(trace.responses.length,details.responses)
   assert.equal(trace.presentations.length,details.presentations)
   for(const screen of trace.presentations) {
-    assert.equal(ref(out,join(folder,screen.path)).sha256,screen.sha256)
+    verifyOrderPainting(artifact(out,join(folder,screen.path)),screen)
   }
   if(scenario==='reverse-early') {
     assert.equal(summary.negatives.length,10)

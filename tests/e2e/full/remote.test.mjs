@@ -4,8 +4,8 @@ import { existsSync,mkdirSync,mkdtempSync,readdirSync,rmSync,symlinkSync,writeFi
 import { tmpdir } from 'node:os'
 import { dirname,join } from 'node:path'
 import test from 'node:test'
-import { matrix } from '../../harness/evidence.mjs'
-import { remote,verifyEventHistory,verifyFrameLinks,verifyIndependentCapture,verifyRemotePair,verifyScriptComparison } from './remote.mjs'
+import { digest,matrix } from '../../harness/evidence.mjs'
+import { remote,verifyEventHistory,verifyFrameLinks,verifyIndependentCapture,verifyOrderPainting,verifyRemotePair,verifyScriptComparison } from './remote.mjs'
 
 const sha=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()
 const stage='w13'
@@ -320,4 +320,20 @@ test('archive checks link destinations, back navigation and the actual held-stre
     c=>{c.frames[1].page.accessibility=[]}
   ],png)
 
+})
+
+test('archive checks actual marker pixels in held, completed and blocked order screenshots',()=>{
+  // RGB and RGBA 64x64 fills are five and six red levels above the marker.
+  const painted=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAUElEQVR42u3PQQkAAAgEsKtjF8vY/2ME38JgBZaafi0CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICApcFU0Jg0zmRqj8AAAAASUVORK5CYII=','base64')
+  const blocked=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAZklEQVR42u3QQREAAAQAMHlkUUb/BzmcPVZgkV3zWQgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAH3LZ9uYcO+iX3BAAAAAElFTkSuQmCC','base64')
+  for(const stage of ['pre-eof','complete','css-blocked']) {
+    const [bytes,other,pixels]=stage==='css-blocked'?[blocked,painted,0]:[painted,blocked,4096]
+    const frame={stage,sha256:digest(bytes),pixels}
+    verifyOrderPainting(bytes,frame)
+    assert.throws(()=>verifyOrderPainting(bytes,{...frame,pixels:pixels+1}),/Marker count/)
+    assert.throws(()=>verifyOrderPainting(other,frame),/Changed presentation/)
+    assert.throws(()=>verifyOrderPainting(other,{...frame,sha256:digest(other)}),/Marker count/)
+    const truncated=bytes.subarray(0,34)
+    assert.throws(()=>verifyOrderPainting(truncated,{...frame,sha256:digest(truncated)}))
+  }
 })
