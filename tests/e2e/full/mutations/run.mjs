@@ -8,13 +8,14 @@ import { tmpdir } from 'node:os'
 import { isAbsolute,join,relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { cases,suites } from './catalog.mjs'
 import { parseRust,parseNode,parseSwift,parseJUnit,verdict,select } from './verdict.mjs'
 
 const root = realpathSync(fileURLToPath(new URL('../../../../',import.meta.url)))
-const {values:{out,group,sha,ids}} = parseArgs({options:{
-  out:{type:'string'},sha:{type:'string'},group:{type:'string'},ids:{type:'string'}
+const {values:{out,group,sha,ids,instruments}} = parseArgs({options:{
+  out:{type:'string'},sha:{type:'string'},group:{type:'string'},ids:{type:'string'},instruments:{type:'boolean'}
 }})
+const catalog=instruments?'instruments.mjs':'catalog.mjs'
+const {cases,suites}=await import('./'+catalog)
 const run = (cwd,cmd,...args)=>execFileSync(cmd,args,{cwd,encoding:'utf8',timeout:180000,maxBuffer:16<<20}).trim()
 const git=(dir,...args)=>run(dir,'git',...args)
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex')
@@ -27,8 +28,13 @@ const active = cases.filter(c=>(!group || group===suites[c.suite].group) && (!re
 assert(active.length && (!requested || requested.length===active.length),'No such selection')
 for (const c of active) {
   assert(/^[\w-]+$/.test(c.id) && c.test && c.defect && c.from && c.from!==c.to)
-  assert(/^(?:crates\/[^/]+\/src|packages|examples|platforms)\//.test(c.path))
-  assert(!c.path.split('/').some(dir=>['..','.','test','tests','__tests__','androidTest'].includes(dir)))
+  if (instruments) {
+    assert(['tests/bench-startup/android/control.mjs','tests/bench-startup/verify.mjs',
+      'tests/sites/wordpress/gateway.mjs'].includes(c.path))
+  } else {
+    assert(/^(?:crates\/[^/]+\/src|packages|examples|platforms)\//.test(c.path))
+    assert(!c.path.split('/').some(dir=>['..','.','test','tests','__tests__','androidTest'].includes(dir)))
+  }
   assert(!/\.(test|spec)\./i.test(c.path) && !/Tests?\.(swift|kt)$/.test(c.path))
 }
 mkdirSync(out,{recursive:true})

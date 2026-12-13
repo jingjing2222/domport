@@ -27,3 +27,7 @@ For a focused investigation add `--group rust`, `--group node`, `--group native`
 5. `result.json` lists each outcome and groups related defects under the detecting tests. The greedy selection prioritizes the test covering the most remaining confirmed defects, with a deterministic name tie-break. It only credits the test named by the mutation. Inspect other failures in the same report before changing coverage.
 
 Use the shortlist for quick regression checks. Retain all mandatory unit, conformance, browser, host, device, performance and release checks. The score measures detection of the listed defects only.
+
+## Check the measuring code
+
+Use a second, empty output directory and add `--instruments` to both the runner and reviewer. This separate catalog mutates only the Android measurement driver, startup verifier and WordPress replay gateway. It checks whether their existing tests catch renderer changes, a reused process ID, late memory samples, unstable display timing, percentile errors and replay of an unapproved page. The application score excludes these results. Both catalogs leave the tests and their expected values unchanged.

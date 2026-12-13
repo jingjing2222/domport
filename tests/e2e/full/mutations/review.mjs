@@ -8,10 +8,11 @@ import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { cases, suites } from './catalog.mjs'
 import { parseJUnit, parseNode, parseRust, parseSwift, select, verdict } from './verdict.mjs'
 
-const {values:{out,sha,progress}}=parseArgs({options:{out:{type:'string'},sha:{type:'string'},progress:{type:'boolean'}}})
+const {values:{out,sha,progress,instruments}}=parseArgs({options:{out:{type:'string'},sha:{type:'string'},progress:{type:'boolean'},instruments:{type:'boolean'}}})
+const catalog=instruments?'instruments.mjs':'catalog.mjs'
+const {cases,suites}=await import('./'+catalog)
 assert(isAbsolute(out) && /^[a-f0-9]{40}$/.test(sha))
 const root=fileURLToPath(new URL('../../../../',import.meta.url))
 const read=name=>readFileSync(join(out,name),'utf8')
@@ -67,8 +68,8 @@ try {
   env.GIT_OBJECT_DIRECTORY=join(temp,'objects')
   env.GIT_ALTERNATE_OBJECT_DIRECTORIES=objects
   mkdirSync(env.GIT_OBJECT_DIRECTORY)
-  assert.equal(git(['show',sha+':tests/e2e/full/mutations/catalog.mjs']),
-    readFileSync(new URL('./catalog.mjs',import.meta.url),'utf8'))
+  assert.equal(git(['show',sha+':tests/e2e/full/mutations/'+catalog]),
+    readFileSync(new URL('./'+catalog,import.meta.url),'utf8'))
   for (const key of new Set(cases.map(c=>c.suite))) {
     if (!summary && !existsSync(join(out,key+'-checkpoint.json'))) break
     const suite=suites[key]
