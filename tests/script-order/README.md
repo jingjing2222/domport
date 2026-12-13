@@ -19,3 +19,15 @@ treats those initiators alike. The actual request keeps its parser flag. A
 client change, a different nonce, credentials, integrity or referrer policy,
 a cache change or strict-dynamic blocks this reuse. A plain `Resources::new`
 graph keeps parser and import requests separate.
+
+The reference document listens in the capture phase for element load events.
+The external module fires one. The inline module runs without firing one in
+both pinned browsers. A detached dynamic script must retain its original
+listener and properties through completion. Rust cases force collection before
+and after delivery and check both success and error paths.
+
+Deferred scripts wait for pending parser stylesheets at the end of parsing.
+The held-sheet case follows Chromium when a later stylesheet is still loading.
+WebKit can begin the deferred list earlier. For a module that was fetched but
+has a syntax error, the scheduler reports the exception to the window. Like
+Chromium, it also fires load for the external resource.

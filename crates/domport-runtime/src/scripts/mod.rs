@@ -14,7 +14,7 @@ use crate::{
     resources::{Attributes, Discovery, Failure, Resources, Response, Ticket},
     streaming::{self, Action, DocumentStream, Progress, ScriptPort},
     vm::Vm,
-    web::{Execution, WebTarget},
+    web::{self, Execution},
 };
 pub(crate) use bindings::{Signals, install};
 use domport_core::{dom::Document, html::ParserScript};
@@ -113,6 +113,7 @@ struct Queues {
     parsed: bool,
     interactive: bool,
     deferred_done: bool,
+    deferred_sheets: Vec<NodeId>,
     evaluating: HashMap<NodeId, bool>,
     promises: BTreeMap<RequestId, (NodeId, Queue)>,
     modules: Modules,
@@ -214,10 +215,7 @@ impl Scripts {
                 Report::Exception(message) => bindings::report(&vm, false, &message)?,
                 Report::Policy(blocked) => bindings::report(&vm, true, &blocked)?,
                 Report::Element(node, success) => {
-                    vm.dispatch_web_event(
-                        WebTarget::Node(node),
-                        if success { "load" } else { "error" },
-                    )?;
+                    vm.turn(|ctx| web::call::<()>(ctx, "finishScript", (node, success)))?;
                 }
             }
         }
@@ -239,6 +237,13 @@ impl Scripts {
         if !queues.parsed || queues.interactive {
             return Err(PortError::Stale);
         }
+        // At end of parsing, even sheets discovered after a deferred
+        // script can hold the list. Share one snapshot for the whole list.
+        queues.deferred_sheets = self
+            .resources()
+            .try_borrow()
+            .map_err(|_| PortError::Busy)?
+            .script_barrier();
         queues.interactive = true;
         Ok(())
     }
@@ -263,6 +268,7 @@ impl Scripts {
         let mut ids = {
             let mut q = self.queues.borrow_mut();
             q.jobs.clear();
+            q.deferred_sheets.clear();
             q.blocked = None;
             q.parsed = true;
             q.interactive = true;
@@ -280,6 +286,8 @@ impl Scripts {
                 .drain(..)
                 .map(|(id, _, _)| id),
         );
+        // Drop old element roots before any rejection handler can enqueue a new script.
+        vm.turn(|ctx| web::call::<()>(ctx, "abortScripts", ()))?;
         // Finishing import() rejects the promise and may run author handlers.
         // Release every queue borrow first and keep the original VM pinned.
         for id in ids {
@@ -390,7 +398,11 @@ impl Scripts {
             self.note(node, queue, Stage::Started);
             return Ok(Prepared::Reentrant {
                 source,
-                url: base.to_string(),
+                url: self.queues.borrow_mut().modules.classic_referrer(
+                    node,
+                    base.to_string(),
+                    &attrs,
+                ),
             });
         }
         let mut resources = resources.try_borrow_mut().map_err(|_| PortError::Busy)?;
@@ -431,7 +443,7 @@ impl Scripts {
             Input::Module(key) if external => q.modules.associate(&mut resources, key, node),
             _ => {}
         }
-        let barrier = if matches!(queue, Queue::Blocking | Queue::Deferred) {
+        let barrier = if queue == Queue::Blocking {
             resources.script_barrier()
         } else {
             vec![]
@@ -450,6 +462,8 @@ impl Scripts {
         q.jobs.insert(order, job);
         Ok(if queue == Queue::Blocking {
             Prepared::Wait
+        } else if external {
+            Prepared::External
         } else {
             Prepared::Handled
         })
@@ -463,7 +477,11 @@ impl Scripts {
         let order = q.jobs.iter().find_map(|(&order, job)| {
             match job.queue {
                 Queue::Blocking if job.point != q.blocked => return None,
-                Queue::Deferred if !q.interactive || defer => return None,
+                Queue::Deferred
+                    if !q.interactive || defer || resources.blocked(&q.deferred_sheets) =>
+                {
+                    return None;
+                }
                 Queue::Deferred => defer = true,
                 Queue::DynamicOrdered if ordered => return None,
                 Queue::DynamicOrdered => ordered = true,
@@ -522,6 +540,14 @@ impl Scripts {
                 }
             }
         };
+        let script = script.map(|(source, url)| {
+            let filename = self
+                .queues
+                .borrow_mut()
+                .modules
+                .classic_referrer(node, url, &attrs);
+            (source, filename)
+        });
         if matches!(&script, Err(Failure::Network(reason)) if reason.starts_with("CSP:")) {
             let blocked = base.join(attr(&attrs, "src")).map_or_else(
                 |_| String::new(),
@@ -662,6 +688,7 @@ impl Scripts {
                     return Ok(Step::Waiting);
                 }
                 if !q.deferred_done && !q.jobs.values().any(|job| job.queue == Queue::Deferred) {
+                    q.deferred_sheets.clear();
                     q.deferred_done = true;
                     return Ok(Step::DeferredDone);
                 }
@@ -718,6 +745,7 @@ impl Scripts {
 
 enum Prepared {
     Handled,
+    External,
     Wait,
     Reentrant { source: String, url: String },
 }
@@ -739,10 +767,16 @@ impl ScriptPort for Scripts {
             None,
             script.had_duplicate_attributes,
         )?;
+        if matches!(prepared, Prepared::External | Prepared::Wait)
+            && script.attributes.contains_key("src")
+        {
+            self.vm()?
+                .turn(|ctx| web::call::<()>(ctx, "holdScript", (script.point.script,)))?;
+        }
         self.deliver()?;
         Ok(match prepared {
             Prepared::Wait => Action::Wait,
-            Prepared::Handled => Action::Handled,
+            Prepared::External | Prepared::Handled => Action::Handled,
             Prepared::Reentrant { .. } => return Err(PortError::Invalid),
         })
     }
