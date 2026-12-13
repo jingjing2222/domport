@@ -78,7 +78,12 @@ test('one native host owns both generations until terminal disposal', t => {
   reject(rows => before(rows, 'disposed', 'loaded'))
   reject(rows => before(rows, 'removed', 'tap'))
   reject(rows => rows.splice(-1, 0, { ...rows.find(e => e.type === 'tap'), generation:3 }))
-  reject(rows => before(rows, 'removed', 'loaded'))
+  // Keep the generations and teardown events in their original order.
+  // Activity between removal and disposal must still invalidate the trace.
+  reject(rows => {
+    const [removed] = rows.splice(rows.findIndex(e => e.type === 'removed'), 1)
+    rows.splice(rows.findIndex(e => e.type === 'tap' && e.generation === 2), 0, removed)
+  })
 })
 
 test('first presentation belongs to the loaded generation before its tap', t => {
