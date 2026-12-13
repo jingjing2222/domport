@@ -114,6 +114,7 @@ impl Profile {
             policy,
             profile: self.clone(),
             source,
+            srcdoc_base: None,
             ancestors: vec![],
             headers,
             areas,
@@ -139,6 +140,9 @@ pub struct Client {
     profile: Profile,
     policy: DocumentPolicy,
     source: Url,
+    // An inline document resolves relative URLs using its container's
+    // effective base. That base never grants a network or storage identity.
+    pub(crate) srcdoc_base: Option<Url>,
     ancestors: Vec<Url>,
     headers: Headers,
     areas: Option<Areas>,
