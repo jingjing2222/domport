@@ -28,6 +28,13 @@ export function verify(trace, requests, base, platform) {
   assert.deepEqual(paths(6), ['/download'])
   assert.deepEqual(paths(7), ['/fail-once'])
   assert.deepEqual(paths(8), ['/slow', '/slow'])
+  const inFlight = of('in-flight')
+  assert.deepEqual(inFlight.map(event => event.order), [1, 2])
+  for (const [index, cancelled] of nav(8).entries()) {
+    const start = nav(1).find(row => row.request === cancelled.request)
+    assert(start && trace.indexOf(start) < trace.indexOf(inFlight[index]))
+    assert(trace.indexOf(inFlight[index]) < trace.indexOf(cancelled))
+  }
   assert.deepEqual(nav(5).map(v => v.http), [204])
   assert.deepEqual(nav(2).map(v => v.http), pages.map(url => url === '/missing' ? 404 : 200))
   const commits = nav(2)

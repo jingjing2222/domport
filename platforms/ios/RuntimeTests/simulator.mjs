@@ -126,7 +126,7 @@ export function withSimulator(label, run) {
       console.log(name, summary.names.length, 'tests passed')
       return summary
     }
-    const evidence = run({ out, sha, stage, platform, runner, project, sim, test })
+    const evidence = run({ out, sha, stage, platform, runner, project, sim, test, device })
     json(join(out, 'observations.json'), { sha, stage, platform, runner, xcode, ...evidence })
     json(join(out, 'result.json'), { sha, status: 'PASS', evidence: 'observations.json' })
   } catch (error) {
