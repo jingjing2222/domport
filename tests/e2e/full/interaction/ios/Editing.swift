@@ -16,6 +16,10 @@ extension RuntimePlaygroundController {
         var row = state(field)
         row["target"] = field === baseline ? "baseline" : "document"
         record("keyboard", row)
+        if softwareKeyboard, let value = row["value"] as? Int, value != 0 {
+            let target = field === baseline ? "reference" : phase
+            status.text = "Keyboard \(target) \(value)"
+        }
     }
     func textFieldDidChangeSelection(_ field: UITextField) {
         if field === baseline { typed(field) }

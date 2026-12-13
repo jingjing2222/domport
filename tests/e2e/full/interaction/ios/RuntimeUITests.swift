@@ -28,10 +28,24 @@ import XCTest
                 observe("Keyboard " + screen)
                 let keys = app.keyboards.firstMatch
                 XCTAssertTrue(keys.waitForExistence(timeout: 20))
-                for syllable in ["ㄱ", "ㅏ", "ㄱ", "ㅏ"] {
+                if screen == "reference" {
+                    // A new simulator can expose keys behind the first-use
+                    // QuickPath teaching view. Finish that introduction first.
+                    let before = XCTAttachment(string: app.debugDescription)
+                    before.name = "keyboard-initial-hierarchy"
+                    before.lifetime = .keepAlways
+                    add(before)
+                    let intro = app.buttons["Continue"]
+                    if intro.waitForExistence(timeout: 3) && intro.isHittable {
+                        intro.tap()
+                        XCTAssertTrue(intro.waitForNonExistence(timeout: 10))
+                    }
+                }
+                for (index, syllable) in ["ㄱ", "ㅏ", "ㄱ", "ㅏ"].enumerated() {
                     let key = keys.keys[syllable]
                     XCTAssertTrue(key.waitForExistence(timeout: 6), keys.debugDescription)
                     key.tap()
+                    observe("Keyboard \(screen) \(index + 1)")
                 }
                 app.buttons["Check 가가"].tap()
             }
