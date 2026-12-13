@@ -34,6 +34,7 @@ for (const c of active) {
   assert(/^[\w-]+$/.test(c.id) && c.test && c.defect && c.from && c.from!==c.to)
   if (instruments) {
     assert([
+      'tests/performance/android/src/main/java/dev/domport/performance/CallbackTimes.java',
       'tests/performance/android/src/main/java/dev/domport/performance/DisplayModes.java',
       'tests/performance/android/src/main/java/dev/domport/performance/ExtraLabels.java',
       'tests/performance/android/src/main/java/dev/domport/performance/FontStack.java',
