@@ -29,8 +29,11 @@ export function verifyLifecycle(platform, frames, log) {
   }
   assert(first.generation > 0 && first.generation === second.generation && first.generation === ready.generation)
   assert(first.revision > 0 && first.revision < second.revision && second.revision < ready.revision)
-  assert(css.generation > first.generation && css.revision > 0)
-  assert(restored.generation > css.generation && restored.revision > ready.revision)
+  // This fixture commits exactly one styled navigation and one Back.
+  // A skipped generation indicates an unobserved replacement document.
+  assert.equal(css.generation, ready.generation + 1)
+  assert.equal(restored.generation, css.generation + 1)
+  assert(restored.revision > ready.revision)
   assert(Number.isSafeInteger(restored.completeRequest) && restored.completeRequest > 0)
   assert.equal(restored.created, ready.created)
   assert.equal(restored.images, 2)
