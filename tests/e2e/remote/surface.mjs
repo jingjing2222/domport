@@ -39,7 +39,7 @@ export async function open(device,site,scripting,record = () => {}) {
 
   async function read(label,selectors,accept = page => page.complete,config = {}) {
     const started = performance.now()
-    const deadline = started + (config.timeout ?? 25000)
+    const deadline = config.deadline ?? started + (config.timeout ?? 25000)
     const fields = {selectors,traces:config.traces ?? false,class:config.class ?? false}
     let last, revealed
     do {
@@ -117,9 +117,17 @@ export async function open(device,site,scripting,record = () => {}) {
     let page = await read('locate '+selector,selectors,present,{present:false,quiet:true})
     let node = page.nodes[selector]
     if (!node.native.visible || (editedGeneration !== undefined && node.native.clipped)) {
-      await command('reveal',{generation:page.generation,node:node.id})
-      page = await read('reveal '+selector,selectors,p => present(p) && p.nodes[selector].native.visible,
-        {timeout:4500,present:false,quiet:true})
+      const {generation,revision} = page
+      const id = node.id
+      const deadline = performance.now()+4500
+      await command('reveal',{generation,node:id})
+      page = await read('reveal '+selector,selectors,p => {
+        // A selector can resolve to a new control while the host scrolls.
+        // Do not activate its replacement, even at identical coordinates.
+        assert(p.generation===generation && p.revision>=revision &&
+          p.nodes[selector]?.id===id,'Stale reveal for '+selector)
+        return present(p) && p.nodes[selector].native.visible
+      },{deadline,present:false,quiet:true})
       node = page.nodes[selector]
     }
     if (platform === 'android' && editedGeneration !== undefined) {

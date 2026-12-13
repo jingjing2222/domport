@@ -5,6 +5,7 @@ import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.Choreographer
 import android.view.WindowInsets
 import android.view.View
 import android.view.ViewGroup
@@ -190,10 +191,7 @@ class RemoteControl(private val host: DomportView, private val runtime: NativeRu
                 return
             }
             "reveal" -> {
-                val view = target(request)
-                val rect = Rect(0,0,view.width,view.height)
-                view.requestRectangleOnScreen(rect,true)
-                host.postOnAnimation { respond() }
+                reveal(request)
                 return
             }
             "edit" -> {
@@ -248,6 +246,62 @@ class RemoteControl(private val host: DomportView, private val runtime: NativeRu
             } else host.postOnAnimation { frame() }
         }
         host.postOnAnimation { frame() }
+    }
+
+    // The Fabric parent can finish layout after the node is attached.
+    // Keep the same native target throughout and send one scroll request.
+    // An off-screen child need not be visible to be ready for scrolling.
+    private fun reveal(request: JSONObject) {
+        val original = target(request)
+        val deadline = SystemClock.uptimeMillis() + 1800L
+        val frames = Choreographer.getInstance()
+        val job = object : Runnable, Choreographer.FrameCallback {
+            private var sent = false
+
+            private fun clear() {
+                main.removeCallbacks(this)
+                frames.removeFrameCallback(this)
+            }
+
+            private fun ready(view: View): Boolean {
+                var current = view
+                while (true) {
+                    if (!current.isAttachedToWindow || !current.isLaidOut || current.isInLayout ||
+                        current.isLayoutRequested || current.width <= 0 || current.height <= 0) return false
+                    if (current === host) return true
+                    current = current.parent as? View ?: return false
+                }
+            }
+
+            override fun doFrame(frameTimeNanos: Long) = run()
+            override fun run() {
+                if (stopped) return clear()
+                try {
+                    check(SystemClock.uptimeMillis() < deadline)
+                    val view = target(request)
+                    check(view === original)
+                    if (ready(view)) {
+                        if (sent) {
+                            // A large control can be only partly visible. The
+                            // next inspection checks its actual window clip.
+                            clear()
+                            respond()
+                            return
+                        }
+                        sent = true
+                        val rect = Rect()
+                        view.getDrawingRect(rect)
+                        view.requestRectangleOnScreen(rect,true)
+                    }
+                    frames.postFrameCallback(this)
+                } catch (e: Exception) {
+                    clear()
+                    failure(e)
+                }
+            }
+        }
+        main.postAtTime(job,deadline)
+        frames.postFrameCallback(job)
     }
 
     private fun target(request: JSONObject): View {
