@@ -2,6 +2,37 @@ import Foundation
 import Testing
 @testable import Domport
 
+struct PanIntentTests {
+    @Test func localAxesCanDifferForTheSamePermittedDrag() {
+        var gesture = PanIntent()
+        #expect(gesture.permit(action: 3, local: CGPoint(x: -9, y: 1)) == true)
+        #expect(gesture.permit(action: 12, local: CGPoint(x: 1, y: -9)) == true)
+        #expect(gesture.permit(action: 31, local: CGPoint(x: 1, y: -9)) == true)
+        #expect(gesture.axes(horizontal: false) == 12)
+        #expect(gesture.axes(horizontal: true) == 3)
+    }
+
+    @Test func rotationDoesNotGrantADisallowedLocalDirection() {
+        var gesture = PanIntent()
+        #expect(gesture.permit(action: 12, local: CGPoint(x: -9, y: 1)) == false)
+        #expect(gesture.permit(action: 1, local: CGPoint(x: 9, y: -1)) == false)
+        #expect(gesture.permit(action: 4, local: CGPoint(x: -1, y: 9)) == false)
+        #expect(gesture.permit(action: 8, local: CGPoint(x: -1, y: 9)) == true)
+        #expect(gesture.permit(action: 1, local: CGPoint(x: -9, y: 1)) == true)
+        #expect(gesture.permit(action: 0, local: CGPoint(x: -9, y: 1)) == false)
+    }
+
+    @Test func unrestrictedMotionPreservesBothAxesAndRejectsInvalidDirections() {
+        var gesture = PanIntent()
+        #expect(gesture.permit(action: 31, local: .zero) == false)
+        #expect(gesture.permit(action: 31, local: CGPoint(x: CGFloat.infinity, y: 1)) == false)
+        #expect(gesture.permit(action: 31, local: CGPoint(x: 1, y: CGFloat.nan)) == false)
+        #expect(gesture.permit(action: 31, local: CGPoint(x: 4, y: 7)) == true)
+        #expect(gesture.axes(horizontal: false) == 15)
+        #expect(gesture.axes(horizontal: true) == 15)
+    }
+}
+
 struct PanConstraintTests {
     private let start = CGPoint(x: 24, y: 14)
     private let diagonal = CGPoint(x: 79, y: 94)

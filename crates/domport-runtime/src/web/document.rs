@@ -145,11 +145,7 @@ pub(super) fn install<'js>(
     bind!("closest", |d, id: u64, selector: String| d
         .closest(id, &selector));
     bind!("pointerLocal", |d, target: u64, x: f32, y: f32| {
-        let local = d
-            .world_transform(target)?
-            .and_then(|matrix| matrix.inverse())
-            .map_or((x, y), |matrix| matrix.apply(x, y));
-        Ok(vec![local.0, local.1])
+        Ok(d.pointer_offset(target, x, y)?.to_vec())
     });
     bind!("viewport", |d| {
         let vp = d.viewport();
