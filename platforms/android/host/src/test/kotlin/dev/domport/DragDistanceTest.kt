@@ -17,15 +17,25 @@ class DragDistanceTest {
     }
 
     @Test
-    fun reversalAtEdgesAndNewGesturesCarryNoOverscroll() {
+    fun reversalAtEdgesCarriesNoOverscroll() {
         val pan = DragDistance()
         assertEquals(0, pan.advance(1, -91.45f, 100))
         assertEquals(1, pan.advance(0, 0.6f, 100))
         assertEquals(100, pan.advance(1, 140f, 100))
         assertEquals(99, pan.advance(100, -0.6f, 100))
-        pan.reset()
-        assertEquals(99, pan.advance(99, -0.4f, 100))
-        pan.reset()
-        assertEquals(99, pan.advance(99, -0.4f, 100))
+    }
+
+    @Test
+    fun aNewContactStartsWithoutThePreviousFraction() {
+        for (delta in listOf(0.4f, -0.4f)) {
+            val nextContact = DragDistance()
+            assertEquals(50, nextContact.advance(50, delta, 100))
+            nextContact.reset()
+            assertEquals(50, nextContact.advance(50, delta, 100))
+
+            val continuous = DragDistance()
+            assertEquals(50, continuous.advance(50, delta, 100))
+            assertEquals(if (delta > 0) 51 else 49, continuous.advance(50, delta, 100))
+        }
     }
 }
