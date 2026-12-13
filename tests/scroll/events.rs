@@ -385,3 +385,24 @@ fn cancelable_touch_and_radio_activation_defer_focus_and_restore_the_previous_gr
     assert!(vm.take_diagnostics().is_empty());
     Ok(())
 }
+
+#[test]
+fn radio_activation_uses_explicit_form_owners_during_click_and_rollback() -> PortResult<()> {
+    let (vm, input) = fixture(include_str!("assets/radios.js"))?;
+    assert!(vm.eval::<bool>("next.form === old.form && separate.form !== old.form")?);
+    assert_eq!(vm.eval::<String>("choices().join()")?, "false,true,true");
+    assert!(!vm.click(input.hit)?);
+    assert_eq!(
+        vm.eval::<String>("duringClick[0].join()")?,
+        "true,false,true"
+    );
+    assert_eq!(vm.eval::<String>("choices().join()")?, "false,true,true");
+    assert!(vm.click(input.hit)?);
+    assert_eq!(
+        vm.eval::<String>("duringClick[1].join()")?,
+        "true,false,true"
+    );
+    assert_eq!(vm.eval::<String>("choices().join()")?, "true,false,true");
+    assert!(vm.take_diagnostics().is_empty());
+    Ok(())
+}

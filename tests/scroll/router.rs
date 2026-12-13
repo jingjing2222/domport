@@ -242,3 +242,40 @@ fn input_plan_tracks_transformed_fixed_boxes_and_per_axis_clips() -> PortResult<
     assert!(!third.contains_key(&panel) && !third.contains_key(&text));
     Ok(())
 }
+
+#[test]
+fn short_scroll_containers_retain_per_axis_overscroll_boundaries() -> PortResult<()> {
+    let (mut doc, sample) = mounted()?;
+    let panel = sample.hit.view_id;
+    let containment = |doc: &mut Document| -> PortResult<u32> {
+        if let Some(batch) = doc.flush()? {
+            doc.ack(4, batch.revision, true)?;
+        }
+        let input = plan::Plan::prepare(doc, 0)?;
+        let flags = input.bytes[40..]
+            .chunks_exact(88)
+            .find(|row| u64::from_le_bytes(row[..8].try_into().unwrap()) == panel)
+            .map_or(0, |row| u32::from_le_bytes(row[16..20].try_into().unwrap()));
+        Ok((flags >> 9) & 3)
+    };
+    doc.set_style(panel, "overflow", "auto")?;
+    doc.set_style(panel, "overscroll-behavior", "contain")?;
+    assert_eq!(containment(&mut doc)?, 3);
+    doc.set_style(panel, "overscroll-behavior", "auto NONE")?;
+    assert_eq!(containment(&mut doc)?, 2);
+    doc.set_style(panel, "overscroll-behavior-y", "auto")?;
+    assert_eq!(containment(&mut doc)?, 0);
+    doc.set_style(panel, "overscroll-behavior", "none auto")?;
+    assert_eq!(containment(&mut doc)?, 1);
+    doc.set_style(panel, "overscroll-behavior", "auto auto contain")?;
+    assert_eq!(containment(&mut doc)?, 1);
+    doc.set_style(panel, "overscroll-behavior-y", "contain auto")?;
+    assert_eq!(containment(&mut doc)?, 1);
+    doc.set_style(panel, "overflow", "clip")?;
+    assert_eq!(containment(&mut doc)?, 0);
+    doc.set_style(panel, "overflow", "visible")?;
+    assert_eq!(containment(&mut doc)?, 0);
+    doc.set_style(panel, "overflow", "hidden")?;
+    assert_eq!(containment(&mut doc)?, 1);
+    Ok(())
+}
