@@ -28,10 +28,29 @@ internal class DomportEditText(context: Context) : EditText(context) {
     private var configuration = -1
     private var connection = 0L
     private var readOnly = false
+    private var issued: EditorConnection? = null
+
+    private fun disconnect() {
+        val old = issued
+        issued = null
+        connection++
+        old?.retire()
+    }
+
+    fun connectionClosed(source: EditorConnection) {
+        if (issued === source) disconnect()
+    }
+
+    override fun onDetachedFromWindow() {
+        disconnect()
+        super.onDetachedFromWindow()
+    }
+
 
     init {
         isFocusable = false
         onFocusChangeListener = OnFocusChangeListener { _, focused ->
+            if (!focused) disconnect()
             changed(if (focused) EditIntent.FOCUS else EditIntent.BLUR)
         }
         addTextChangedListener(object : TextWatcher {
@@ -43,7 +62,7 @@ internal class DomportEditText(context: Context) : EditText(context) {
 
     fun retire() {
         coordinator = null
-        connection++
+        disconnect()
         clearFocus()
     }
 
@@ -54,6 +73,7 @@ internal class DomportEditText(context: Context) : EditText(context) {
         isEnabled = !row.disabled
         val config = row.flags and (2 or 8 or 16)
         if (configuration != config) {
+            disconnect()
             configuration = config
             readOnly = row.readOnly
             setSingleLine(!row.multiline)
@@ -122,11 +142,13 @@ internal class DomportEditText(context: Context) : EditText(context) {
     }
 
     override fun onCreateInputConnection(info: EditorInfo): InputConnection? {
-        if (readOnly || !isEnabled || !isFocused) return null
+        disconnect()
+        if (readOnly || !isEnabled || !isFocused || coordinator == null || !isAttachedToWindow) return null
         val target = super.onCreateInputConnection(info) ?: return null
-        val token = ++connection
-        return if (Build.VERSION.SDK_INT >= 33) ModernEditorConnection(target, this, token)
-        else EditorConnection(target, this, token)
+        val wrapper = if (Build.VERSION.SDK_INT >= 33) ModernEditorConnection(target, this, connection)
+        else EditorConnection(target, this, connection)
+        issued = wrapper
+        return wrapper
     }
 
     override fun onSelectionChanged(start: Int, end: Int) {
