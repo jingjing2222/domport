@@ -90,11 +90,6 @@ path = "../../tests/ota/update/main.rs"
 name = "update-probe"
 path = "../../tests/ota/update/probe.rs"
 
-[[example]]
-name = "framework-probe"
-required-features = ["framework-fixtures"]
-path = "../../tests/frameworks/probe.rs"
-
 [[test]]
 name = "activation"
 path = "../../tests/ota/activation/main.rs"
