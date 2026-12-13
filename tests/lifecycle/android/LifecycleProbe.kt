@@ -31,6 +31,8 @@ private class LifecycleProbe(val activity: Activity, val host: DomportView, val 
     private var original: Button? = null
     private var originalText: TextView? = null
     private var originalGeneration = 0L
+    private var planned = 0L
+    private var readyViewports: List<android.widget.ScrollView> = emptyList()
     private var failure: String? = null
     private var pending: String? = null
     private var disposed = false
@@ -51,6 +53,12 @@ private class LifecycleProbe(val activity: Activity, val host: DomportView, val 
     override fun start() {
         status.text = "Waiting for document"
         host.onError = { fail(it.code) }
+        host.onScrollObservation = {
+            if (it.phase == "plan") {
+                planned = host.generation
+                host.invalidate()
+            }
+        }
         host.onFirstContentPresented = { event ->
             if (host.generation != event.generation || presented.put(event.generation, event) != null) {
                 fail("duplicate or stale frame")
@@ -143,15 +151,17 @@ private class LifecycleProbe(val activity: Activity, val host: DomportView, val 
         val frame = presented[host.generation] ?: return
         if (records.length() > 0 && records.getJSONObject(records.length()-1).getString("phase") == label) return
         check(phases[records.length()] == label)
+        if (label in listOf("Ready", "Restored", "Returned") && planned != host.generation) return
         val viewports = generateSequence(button.parent) { it.parent }
-            .takeWhile { it !== host }.count { it is android.widget.ScrollView }
+            .takeWhile { it !== host }.filterIsInstance<android.widget.ScrollView>().toList()
+        if (label == "Ready") readyViewports = viewports
         val pos = IntArray(2)
         button.getLocationOnScreen(pos)
         check(button.isShown)
         records.put(JSONObject().put("phase", label).put("generation", host.generation).put("revision", host.revision)
             .put("width",width).put("height",height).put("images", images).put("advance",advance).put("created",host.creationCount)
             .put("emAdvance", emAdvance).put("density", density)
-            .put("viewports", viewports)
+            .put("viewports", viewports.size).put("sameViewports", viewports == readyViewports)
             .put("completeRequest", completed[host.generation] ?: 0L).put("queuedGeneration", queuedGeneration)
             .put("presentationRevision", frame.revision).put("presentationNs", frame.monotonicNs.toString())
             .put("tapX",pos[0]+button.width/2).put("tapY",pos[1]+button.height/2))

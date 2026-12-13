@@ -51,6 +51,7 @@ function verify(frames) {
   // traversal must reattach both scroll planes exactly once.
   for (const frame of frames.filter(f => ['Ready', 'Restored', 'Returned'].includes(f.phase))) {
     assert.equal(frame.viewports, 2, 'scroll depth at ' + frame.phase + ' was ' + frame.viewports)
+    assert.equal(frame.sameViewports, true, 'replaced a viewport at ' + frame.phase)
   }
   assert.equal(platform === 'ios' ? restored.font : restored.advance, platform === 'ios' ? ready.font : ready.advance)
   assert.equal(first.images, 1)
