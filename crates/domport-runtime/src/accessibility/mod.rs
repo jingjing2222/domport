@@ -38,7 +38,7 @@ impl Vm<Document> {
                 (
                     request.node,
                     request.action,
-                    request.monotonic_ns as f64 / 1e6,
+                    self.event_timestamp_ms(request.monotonic_ns),
                 ),
             )
         })
