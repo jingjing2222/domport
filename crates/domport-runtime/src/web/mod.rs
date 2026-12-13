@@ -141,12 +141,15 @@ pub(crate) fn classic(ctx: &Ctx<'_>, id: NodeId, source: &str, filename: &str) -
     options.filename = Some(filename.into());
     // A nested document.write must restore the outer script even on failure.
     let result = ctx.eval_with_options(source, options).catch(ctx);
+    // Report inside the failing script's scope. Even a reporting failure
+    // must not strand the nested element as document.currentScript.
+    let report = if let Err(error) = &result {
+        call::<()>(ctx, "scriptReport", (false, error.to_string(), filename)).catch(ctx)
+    } else {
+        Ok(())
+    };
     call::<()>(ctx, "currentScript", (previous,))?;
-    // Classic script failures are reported in the running turn, before its
-    // microtask checkpoint. Module rejections settle independently.
-    if let Err(error) = &result {
-        call::<()>(ctx, "scriptReport", (false, error.to_string(), filename))?;
-    }
+    report.throw(ctx)?;
     result.throw(ctx)
 }
 

@@ -805,6 +805,56 @@ fn pending_external_keeps_detached_script_identity_and_handlers() -> PortResult<
     Ok(())
 }
 #[test]
+fn reentrant_inline_errors_reach_window_before_append_returns() -> PortResult<()> {
+    for source in ["throw Error('inline')", "const = 2"] {
+        let markup = r#"<body><script id="outer">
+  let failed = false
+  window.addEventListener('error', event => {
+    event.preventDefault()
+    failed = true
+    mark('error:' + (document.currentScript?.id ?? '-'))
+    const fallback = document.createElement('script')
+    fallback.text = "mark('fallback')"
+    document.body.appendChild(fallback)
+    Promise.resolve().then(() => mark('error-job'))
+  })
+  const nested = document.createElement('script')
+  nested.id = 'nested'
+  nested.text = SOURCE
+  Promise.resolve().then(() => mark('outer-job'))
+  mark('before')
+  try { document.body.appendChild(nested) } catch (_) { mark('threw-to-caller') }
+  mark('after:' + failed + ':' + document.currentScript.id)
+</script>"#;
+        let p = Page::parse(&markup.replace("SOURCE", &format!("{source:?}")))?;
+        assert_eq!(
+            p.events()?,
+            [
+                "before",
+                "error:nested",
+                "fallback",
+                "after:true:outer",
+                "outer-job",
+                "error-job",
+                "DCL",
+                "load"
+            ],
+            "{source}"
+        );
+        let trace = p.scripts.take_trace();
+        assert_eq!(
+            trace
+                .iter()
+                .filter(|t| matches!(t.stage, Stage::Exception(_)))
+                .count(),
+            1
+        );
+        assert!(p.loaded && p.requests.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn inline_module_graph_errors_distinguish_fetch_from_evaluation() -> PortResult<()> {
     for (name, status, mime, body, event) in [
         ("missing", 404, "text/javascript", "", "element:root"),
