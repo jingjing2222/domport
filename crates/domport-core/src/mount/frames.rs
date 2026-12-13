@@ -99,6 +99,11 @@ impl Scene {
     }
 }
 impl MountState {
+    pub(crate) fn embedded_views(
+        &self,
+    ) -> &std::collections::HashMap<NodeId, (DocumentId, NodeId)> {
+        &self.applied.embedded
+    }
     pub(crate) fn embedded(
         &self,
         revision: Revision,
