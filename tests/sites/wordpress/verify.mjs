@@ -1,9 +1,18 @@
 import assert from 'node:assert/strict'
+import { wordpressFailure } from '../../harness/wordpress.mjs'
 import { withReferenceBrowsers } from '../../harness/services.mjs'
 import { emittedTags, exercise } from './browser.mjs'
 import { withSite } from './site.mjs'
 import { moduleBarrier, moduleEntries } from './module-order.mjs'
 import { sha256 } from './assets.mjs'
+
+export function fixtureFailure(error) {
+  const command = wordpressFailure(error)
+  const name = ['AssertionError', 'TypeError', 'RangeError', 'SyntaxError', 'TimeoutError'].includes(error?.name)
+    ? error.name : 'Error'
+  const frame = /^ +at [^\r\n]*(\/(?:harness\/wordpress|browser|site|gateway|assets|verify|run|reference|frame)\.mjs:[1-9]\d{0,6}:[1-9]\d{0,6})\)?$/m.exec(error?.stack ?? '')?.[1]
+  return { error: name, frame, command }
+}
 
 export function checkSecrets(value, secrets) {
   const output = JSON.stringify(value)

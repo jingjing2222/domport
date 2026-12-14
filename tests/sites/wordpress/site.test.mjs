@@ -7,11 +7,11 @@ import { createServer } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { publicationDelay } from '../../harness/wordpress.mjs'
+import { checkedOutput, publicationDelay, wordpressFailure } from '../../harness/wordpress.mjs'
 import { fixtureLock, read } from './assets.mjs'
 import { certificates, exchange, safePath, withGateway } from './gateway.mjs'
 import { cases, withAndroidOrigin, withSite } from './site.mjs'
-import { checkSecrets, compare } from './verify.mjs'
+import { checkSecrets, compare, fixtureFailure } from './verify.mjs'
 import { scriptFailure } from './browser.mjs'
 import { moduleEntries } from './module-order.mjs'
 
@@ -61,6 +61,32 @@ test('reviewed site inputs include all six configurations and pinned assets', as
   assert.deepEqual(cases, ['classic-root','classic-blog','classic-split','block-root','block-blog','block-split'])
   await assert.rejects(withSite('unknown'), /Unknown site/)
   await assert.rejects(withAndroidOrigin('not-an-emulator', [], () => {}), /isolated emulator/)
+})
+
+test('WordPress setup failures identify the command without publishing private output', () => {
+  const secret = 'PRIVATE_FIXTURE_VALUE'
+  let reads = 0
+  const result = { status: 7, get stderr() { reads++; return secret }, get stdout() { reads++; return secret } }
+  const inspect = (step, command, expected) => {
+    assert.throws(() => checkedOutput(step, command), error => {
+      assert.deepEqual(wordpressFailure(error), expected)
+      assert.deepEqual(fixtureFailure(error).command, expected)
+      assert.match(fixtureFailure(error).frame, /^\/harness\/wordpress\.mjs:\d+:\d+$/)
+      assert(!JSON.stringify([error.message, fixtureFailure(error)]).includes(secret))
+      return true
+    })
+  }
+  for (const step of ['up','install','version','php','db','down'])
+    inspect(step, result, { step, exit: 7 })
+  assert.equal(reads, 0)
+  inspect(secret, { error: { code: secret } }, { step: 'unknown' })
+  inspect('port', { error: { code: 'ETIMEDOUT' }, status: null }, { step: 'port', code: 'ETIMEDOUT' })
+  assert.equal(checkedOutput('port', { status: 0, stdout: 'ready\n' }), 'ready')
+  const fake = { name: secret, step: 'install', command: { step: secret },
+    stack: secret + ' /site.mjs:4:1\n    at /fixture/site.mjs:2:3?' + secret }
+  assert.deepEqual(fixtureFailure(fake), { error: 'Error', frame: undefined, command: undefined })
+  const diagnostic = fixtureFailure({ name: 'TypeError', stack: '    at open (/fixture/site.mjs:46:10)' })
+  assert.deepEqual(diagnostic, { error: 'TypeError', frame: '/site.mjs:46:10', command: undefined })
 })
 
 test('secrets, raw dynamic parameters and foreign origins do not pass evidence checks', () => {
