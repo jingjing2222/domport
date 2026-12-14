@@ -44,6 +44,30 @@ export function verifyAndroidFocus(rows) {
   }
 }
 
+export function verifyAndroidHandoffs(rows) {
+  const moves = by(rows, 'editor-handoff')
+  assert.deepEqual(moves.map(r => r.phase), ['plain', 'react'])
+  for (const move of moves) {
+    const all = rows.filter(r => r.phase === move.phase)
+    const index = all.indexOf(move)
+    const prior = all.slice(0, index)
+    const step = prior.findLast(r => r.name === 'mutation')
+    assert(step?.data.target === 'document' && step.data.step === 6)
+    const sent = prior.findLast(r => r.name === 'edit' && r.data.operation === 'submitted')
+    assert(sent && Number.isSafeInteger(sent.data.sequence) && sent.data.sequence > 0)
+    const applied = prior.findLast(r => r.name === 'edit' && r.data.operation === 'applied' &&
+      r.data.sequence === sent.data.sequence && r.data.view === sent.data.view)
+    assert(applied && prior.indexOf(sent) < prior.indexOf(applied) && prior.indexOf(applied) < prior.indexOf(step))
+    const plan = prior.findLast(r => r.name === 'editor-plan')
+    assert(plan && plan.generation === move.generation && Number.isSafeInteger(plan.data.revision) &&
+      plan.data.revision > 0 && Number.isSafeInteger(plan.data.sequence) && plan.data.sequence > 0)
+    assert.deepEqual(move.data, { accepted: true, revision: plan.data.revision,
+      sequence: plan.data.sequence, edit: sent.data.sequence })
+    assert.equal(by(all, 'script').length, 1)
+    assert(index < all.findIndex(r => r.name === 'script'))
+  }
+}
+
 function verifyEditors(rows, mode) {
   const softwareKeys = mode === 'simulator-keyboard'
   const baseline = target(by(rows, 'mutation'), 'baseline').map(row => row.data)
@@ -259,7 +283,36 @@ function androidReaderNodes(state, installed, previousSequence) {
   return nodes
 }
 
+// A discarded pre-draw is an observation too. It must have a real
+// size mismatch and the next hierarchy must use a newer installation.
+function verifyReaderResizes(rows) {
+  let installed
+  let stage = 0
+  let sequence = 0
+  for (const row of rows) {
+    if (row.name === 'access' && row.data.operation === 'installed') installed = row
+    if (row.name === 'hierarchy') {
+      assert(row.data.viewport?.sequence > sequence)
+      sequence = row.data.viewport.sequence
+      stage++
+    }
+    if (row.name !== 'reader-resize') continue
+    const { viewport: sample, revision } = row.data
+    assert(stage < 3 && row.data.stage === stage && row.phase === 'reader' && installed?.phase === 'reader')
+    assert(Number.isSafeInteger(revision) && revision > 0 && installed.data.revision === revision)
+    assert(sample && Number.isSafeInteger(sample.sequence) && sample.sequence > sequence && installed.data.sequence === sample.sequence)
+    assert(Array.isArray(sample.screen) && sample.screen.length === 4 && sample.screen.every(Number.isSafeInteger))
+    assert(sample.screen[2] > 0 && sample.screen[3] > 0)
+    assert(Array.isArray(sample.client) && sample.client.length === 2 && sample.client.every(n => Number.isSafeInteger(n) && n > 0))
+    assert(Array.isArray(sample.content) && sample.content.length === 2 &&
+      sample.content.every((n, i) => Number.isSafeInteger(n) && n >= sample.client[i]))
+    assert(sample.client[0] !== sample.screen[2] || sample.client[1] !== sample.screen[3])
+    sequence = sample.sequence
+  }
+}
+
 export function verifyReader(rows, platform, human) {
+  if (platform === 'android') verifyReaderResizes(rows)
   const hierarchies = by(rows, 'hierarchy')
   const history = hierarchies.map(r => r.data)
   assert(hierarchies.every(r => r.phase === 'reader'))
@@ -454,6 +507,7 @@ export function verify(raw, plan, platform) {
   }
   if (platform === 'android' && !human) verifyAndroidFocus(rows)
   else assert.equal(by(rows, 'editor-ready').length, 0)
+  if (platform === 'android') verifyAndroidHandoffs(rows)
   verifyEditors(rows, raw.mode)
   if (raw.mode === 'rehearsal' || keyboard) {
     assert(rows.every(row => ['plain', 'react'].includes(row.phase)))

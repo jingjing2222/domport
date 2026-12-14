@@ -65,6 +65,14 @@ internal class Reader(val app: Interaction) {
             "screen" to JSONArray(listOf(location[0], location[1], host.width, host.height)),
             "client" to JSONArray(listOf(viewport.width, viewport.height)),
             "content" to JSONArray(listOf(content.width, content.height)))
+        // During IME resize an old input plan can still size the native
+        // client. Keep that sample and wait for a new install within the
+        // original deadline, before consulting any semantic node or action.
+        if (viewport.width != host.width || viewport.height != host.height) {
+            app.record("reader-resize", data("stage" to stage, "revision" to host.revision,
+                "viewport" to geometry))
+            return
+        }
         val prefix = host.context.packageName + ":id/domport_"
         val rows = JSONArray()
         var button = -1

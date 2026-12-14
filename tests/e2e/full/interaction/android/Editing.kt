@@ -14,6 +14,7 @@ import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
+import dev.domport.AccessibilityObservation
 import dev.domport.EditorObservation
 import java.io.File
 import org.json.JSONArray
@@ -30,6 +31,25 @@ internal class Editing(val app: Interaction) {
     private var exerciseConnection: InputConnection? = null
     private var sent = 0L
     private var applied = 0L
+    private var planRevision = 0L
+    private var planSequence = 0L
+
+    fun semantics(event: AccessibilityObservation) {
+        if (event.phase == "installed") {
+            planRevision = host.revision
+            planSequence = event.sequence
+            app.record("editor-plan", data("revision" to planRevision, "sequence" to planSequence))
+        } else if (event.phase == "action") {
+            app.record("editor-action", data("revision" to host.revision, "sequence" to event.sequence,
+                "view" to event.view, "action" to event.action))
+        }
+    }
+    private fun planReady(field: EditText): Boolean {
+        val client = host.getChildAt(0) as? android.widget.ScrollView ?: return false
+        return host.generation == app.expectedGeneration && planRevision > 0 && host.revision == planRevision &&
+            host.hasWindowFocus() && !host.isLayoutRequested && client.width == host.width &&
+            client.height == host.height && field.isAttachedToWindow && field.isShown && field.isEnabled
+    }
 
     private fun state(field: EditText): JSONObject = data(
         "value" to allowed.indexOf(field.text.toString()),
@@ -57,6 +77,8 @@ internal class Editing(val app: Interaction) {
         exerciseConnection = null
         sent = 0
         applied = 0
+        planRevision = 0
+        planSequence = 0
         reporting = false
         if (app.phase == "plain") watch(reference, "baseline")
         app.status.text = "Preparing the document"
@@ -103,15 +125,22 @@ internal class Editing(val app: Interaction) {
             }
         } else {
             app.status.text = "Testing composition in the " + target
-            // The virtual editor may be registered after onApplied. Wait for
-            // that registration before sending the one accessibility action.
+            // onApplied can precede installation of the new document's
+            // accessibility plan. Sample a stable mount before a single click.
+            var lastPlan = 0L
             fun request(remaining: Int) {
                 if (app.closed || locked) return
-                if (field === reference && field.requestFocus() || field !== reference && activate(0)) {
-                    awaitFocus(field, System.nanoTime())
-                } else if (remaining > 0) {
-                    host.postDelayed({ request(remaining - 1) }, 25)
-                } else app.stop("focus")
+                if (field === reference && field.requestFocus()) return awaitFocus(field, System.nanoTime())
+                if (field !== reference) {
+                    val current = if (planReady(field)) planSequence else 0L
+                    if (current > 0 && current == lastPlan) {
+                        if (!activate(0)) return app.stop("focus-action")
+                        return awaitFocus(field, System.nanoTime())
+                    }
+                    lastPlan = current
+                }
+                if (remaining > 0) host.postDelayed({ request(remaining - 1) }, 25)
+                else app.stop("focus")
             }
             request(100)
         }
@@ -137,7 +166,13 @@ internal class Editing(val app: Interaction) {
         val imm = checkNotNull(app.activity.getSystemService(InputMethodManager::class.java))
         val served = focused && imm.isActive(field) && imm.isAcceptingText
         if (!served) {
-            if (elapsed >= 10000) return app.stop("focus-timeout")
+            if (elapsed >= 10000) {
+                app.record("focus-wait", data("focused" to field.isFocused, "window" to field.hasWindowFocus(),
+                    "attached" to field.isAttachedToWindow, "active" to imm.isActive(field),
+                    "accepting" to imm.isAcceptingText, "revision" to host.revision,
+                    "plan" to planRevision, "sequence" to planSequence, "elapsed" to elapsed))
+                return app.stop("focus-timeout")
+            }
             host.postDelayed({ awaitFocus(field, start) }, 20)
             return
         }
@@ -193,7 +228,7 @@ internal class Editing(val app: Interaction) {
     }
     private fun change(field: EditText, step: Int, retries: Int = 100) {
         if (app.closed) return
-        if (field !== reference && sent != applied && retries > 0) {
+        if (field !== reference && (sent != applied || step == 6 && !planReady(field)) && retries > 0) {
             host.postDelayed({ change(field, step, retries - 1) }, 25)
             return
         }
@@ -220,7 +255,10 @@ internal class Editing(val app: Interaction) {
                     prompt(checkNotNull(active))
                 } else {
                     reporting = true
-                    if (!activate(1)) app.stop("textarea")
+                    val accepted = activate(1)
+                    app.record("editor-handoff", data("accepted" to accepted, "revision" to host.revision,
+                        "sequence" to planSequence, "edit" to sent))
+                    if (!accepted) app.stop("textarea")
                 }
                 return
             }

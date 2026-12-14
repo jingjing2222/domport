@@ -84,7 +84,10 @@ internal class Interaction(val activity: Activity, val host: DomportView, val st
         host.onAccessibilityObservation = {
             // Changing phase schedules a new document. The previous document
             // can still publish its last semantics before that mount arrives.
-            if (host.generation == expectedGeneration && phase == "reader") reader.observe(it)
+            if (host.generation == expectedGeneration) {
+                if (phase == "reader") reader.observe(it)
+                else if (phase == "plain" || phase == "react") editors.semantics(it)
+            }
         }
         host.onApplied = applied@{
             if (host.generation != expectedGeneration) return@applied

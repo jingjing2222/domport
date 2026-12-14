@@ -7,7 +7,7 @@ import { runners } from '../../../harness/evidence.mjs'
 import { fixtures, plan, source, sha256 } from './assets.mjs'
 import { checkFocus, emulatorSerial, keycaps, verifyGboard, verifyGboardEvents, verifyGboardSteps } from './gboard.mjs'
 import { interaction } from './index.mjs'
-import { verify, verifyScroll, verifyScrollTurns, verifyAndroidFrames, verifyAndroidFocus, verifyHaptics, verifyKeyboard, verifyReader, verifyReplacementEvents, verifySimulator, verifySimulatorCapture } from './verify.mjs'
+import { verify, verifyScroll, verifyScrollTurns, verifyAndroidFrames, verifyAndroidFocus, verifyAndroidHandoffs, verifyHaptics, verifyKeyboard, verifyReader, verifyReplacementEvents, verifySimulator, verifySimulatorCapture } from './verify.mjs'
 
 test('staged fixtures include the unmodified haptic entry and linked React renderer', () => {
   const files = fixtures()
@@ -325,6 +325,49 @@ test('Android animation receipts distinguish stationary frames from missing call
   }
 })
 
+test('Android handoff accepts exactly one action on the current editor plan after the last edit', () => {
+  const rows = ['plain', 'react'].flatMap((phase, i) => {
+    const row = (name, data) => ({ phase, generation: String(i + 1), name, data })
+    return [
+      row('editor-plan', { revision: 1, sequence: 1 }),
+      row('edit', { operation: 'submitted', view: 3, sequence: 11 }),
+      row('edit', { operation: 'applied', view: 3, sequence: 11 }),
+      row('editor-plan', { revision: 9, sequence: 20 }),
+      row('mutation', { target: 'document', step: 6 }),
+      row('editor-handoff', { accepted: true, revision: 9, sequence: 20, edit: 11 }),
+      row('script', { other: true })
+    ]
+  })
+  verifyAndroidHandoffs(rows)
+  for (const alter of [
+    a => { a[5].data.accepted = false },
+    a => { a[5].data.edit = 10 },
+    a => { a[5].data.sequence = 1 },
+    a => { a[5].data.revision = 8 },
+    a => { a[4].data.step = 5 },
+    a => { a[4].data.target = 'baseline' },
+    a => { a[3].generation = '2' },
+    a => { a[3].data.sequence = a[5].data.sequence = '20' },
+    a => { a[3].data.revision = a[5].data.revision = 0 },
+    a => { a[2].data.view++ },
+    a => { a[2].data.sequence-- },
+    a => { a[1].data.sequence = a[2].data.sequence = a[5].data.edit = '11' },
+    a => { a.splice(5, 0, structuredClone(a[5])) },
+    a => { a.splice(2, 0, a.splice(1, 1)[0]) },
+    a => { a.splice(4, 0, a.splice(2, 1)[0]) },
+    a => { a.splice(6, 0, a.splice(5, 1)[0]) },
+    a => { a.splice(12, 1) },
+    a => { a.splice(3, 1) },
+    a => { a.splice(4, 0, { ...a[3], data: { revision: 10, sequence: 21 } }) },
+    a => { a.splice(3, 0, { ...a[1], data: { ...a[1].data, sequence: 12 } }) },
+    a => { a.splice(13, 1) }
+  ]) {
+    const altered = structuredClone(rows)
+    alter(altered)
+    assert.throws(() => verifyAndroidHandoffs(altered), { code: 'ERR_ASSERTION' })
+  }
+})
+
 function readerRows(service) {
   const screenReader = Boolean(service)
   const record = (name, data) => ({ name, data, phase: 'reader' })
@@ -634,4 +677,38 @@ test('the interaction report binds visible movement to the original busy turn', 
   corrupt(r => { r[11].ns = '10' }, /had 2 moving frames/)
   corrupt(r => { r[13].ns = '200000010' }, /had 2 moving frames/)
   corrupt(r => { r[7].data.y += 2 }, /offset changed/)
+})
+
+test('resize receipts require a mismatched installed client followed by a fresh plan for the same stage', () => {
+  const rows = readerFixture()
+  const mount = { name: 'access', phase: 'reader', data: { operation: 'installed', sequence: 4, revision: 5 } }
+  const moved = { name: 'reader-resize', phase: 'reader', data: { stage: 2, revision: 5,
+    viewport: { sequence: 4, screen: [0, 377, 1080, 1038], client: [1080, 1858], content: [1080, 1858] } } }
+  rows.splice(-2, 0, mount, moved)
+  const sample = a => a.at(-3).data
+  rejectChanges(a => verifyReader(a, 'android', false), rows, [
+    a => { a.at(-3).phase = 'scroll' },
+    a => { a.at(-4).phase = 'scroll' },
+    a => { a.at(-4).data.operation = 'action' },
+    a => { sample(a).stage = 1 },
+    a => { sample(a).revision++ },
+    a => { sample(a).revision = a.at(-4).data.revision = 0 },
+    a => { sample(a).viewport.sequence-- },
+    a => { sample(a).viewport.sequence = a.at(-4).data.sequence = 3 },
+    a => { sample(a).viewport.sequence = a.at(-4).data.sequence = 5 },
+    a => { sample(a).viewport.sequence = a.at(-4).data.sequence = 3.5 },
+    a => { sample(a).viewport.client[1] = 1038 },
+    a => { sample(a).viewport.client[1] = 0 },
+    a => { sample(a).viewport.client.push(23) },
+    a => { sample(a).viewport.screen[2] = '1080' },
+    a => { sample(a).viewport.screen.pop() },
+    a => { sample(a).viewport.screen[3] = -1 },
+    a => { sample(a).viewport.content[1] = 1857 },
+    a => { sample(a).viewport.content.push(0) },
+    a => { a.splice(-2, 0, structuredClone(a.at(-3))) },
+    a => { a.push(structuredClone(a.at(-3))) },
+    a => { a.splice(-4, 1) }
+  ])
+  sample(rows).viewport.client = [1079, 1038]
+  verifyReader(rows, 'android', false)
 })
