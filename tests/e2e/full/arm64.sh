@@ -155,7 +155,10 @@ stop_fixture
 
 mkdir "$work/releases"
 node tests/ota/store/generate.mjs "$work/releases"
-cp "$work/releases/"{1.dpk,2.dpk,signing.pub} "$evidence/"
+node --input-type=module - "$work/releases" "$evidence" <<'NODE'
+import { archiveVersionInputs } from './tests/e2e/full/arm64.mjs'
+archiveVersionInputs(process.argv[2], process.argv[3])
+NODE
 execute_probe O02 "$debug/examples/version-probe" "$work/releases"
 
 cargo build --locked --target "$target" -p domport-runtime --features framework-fixtures --example framework-probe

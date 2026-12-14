@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createPublicKey } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { constants, copyFileSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { names } from '../../../examples/frameworks/build.mjs'
 import { verifyPackage } from '../../../packages/ota/index.js'
 import { artifact, digest, runners } from '../../harness/evidence.mjs'
@@ -25,6 +26,14 @@ function network(platform) {
   ]
 }
 
+const storeVersions = [1, 2, 3, 4]
+
+export function archiveVersionInputs(source, out) {
+  for (const file of ['signing.pub', ...storeVersions.map(n => n + '.dpk')]) {
+    copyFileSync(join(source, file), join(out, file), constants.COPYFILE_EXCL)
+  }
+}
+
 export function versionTraces(bytes, platform) {
   const prefix = Buffer.from('302a300506032b6570032100', 'hex')
   const key = bytes('signing.pub')
@@ -32,21 +41,35 @@ export function versionTraces(bytes, platform) {
   const publicKey = createPublicKey({ key: Buffer.concat([prefix, key]), format: 'der', type: 'spki' })
   const registration = JSON.parse(bundled('generated/extensions/capability.json'))
   const host = { ...baseline, targets: { ios: registration, android: registration } }
-  const lines = [], inventory = []
-  for (const version of [1, 2]) {
+  const active = [], pinned = [], inventory = []
+  for (const version of storeVersions) {
     const data = bytes(version + '.dpk')
     const { manifest, sha256 } = verifyPackage(data, { publicKey, host })
     assert.equal(manifest.version, version)
-    const scripts = manifest.files.filter(file => ['version.js', 'lazy.js'].includes(file.path))
-    assert.equal(scripts.length, 2)
-    const n = scripts.reduce((total, file) => total + file.size, 0)
-    assert(n > 0 && n < 1024)
-    lines.push([platform, 'version', version, sha256, data.readUInt32LE(4) + 72, n].join(' '))
+    if (version > 2) {
+      active.push([platform, 'active version', version, sha256].join(' '))
+    } else {
+      const scripts = manifest.files.filter(file => ['version.js', 'lazy.js'].includes(file.path))
+      assert.equal(scripts.length, 2)
+      const n = scripts.reduce((total, file) => total + file.size, 0)
+      assert(n > 0 && n < 1024)
+      pinned.push([platform, 'version', version, sha256, data.readUInt32LE(4) + 72, n].join(' '))
+    }
     // Each role uses an isolated signing key. Compare the complete signed
     // manifest and every resource digest across roles, excluding the signature.
     inventory.push(manifest)
   }
-  return { lines, inventory }
+  // The probe promotes 3 and 4 before reading the older pinned documents.
+  // The final release of the cloned lease permits collection of version 2.
+  const reclaimed = platform + ' reclaimed version 2 after the final lease'
+  return { lines: [...active, ...pinned, reclaimed], inventory }
+}
+
+export function verifyVersionProbe(bytes, platform) {
+  const { lines, inventory } = versionTraces(bytes, platform)
+  const trace = bytes('O02.stdout').toString().replace(/\r?\n$/, '').split(/\r?\n/)
+  assert.deepEqual(trace, lines, 'O02 ARM64 trace')
+  return inventory
 }
 
 function frameworks(read, lines) {
@@ -130,7 +153,7 @@ export function verifyArm64(out, platform) {
     return [name, file('app.js'), file('domport.requires.json')].join(' ')
   })
   const mount = number => bundled('contracts/fixtures/mount-' + number + '.bin').length
-  const version = versionTraces(bytes, platform)
+  const releases = verifyVersionProbe(bytes, platform)
   const expected = {
     P02: ['QuickJS document-double before=300 after=200 jobs=1 closed=true'],
     P07: ['DPM1 create ' + mount(1) + ' bytes, update ' + mount(2) + ' bytes, 300 to 200 CSS px, generation 2',
@@ -140,10 +163,9 @@ export function verifyArm64(out, platform) {
     P13: bundle.map(line => platform + ' ' + line),
     W05: idl.map(name => platform + ' ' + name),
     W10: isolation.map(name => platform + ' ' + name),
-    W11: network(platform),
-    O02: version.lines
+    W11: network(platform)
   }
   for (const [id, value] of Object.entries(expected)) assert.deepEqual(lines(id + '.stdout'), value, id + ' ARM64 trace')
   const snapshots = frameworks(read, lines('W06.stdout'))
-  return { inputs, target, orders, abi, parity: digest(JSON.stringify({ abi, bundle, snapshots, releases: version.inventory })) }
+  return { inputs, target, orders, abi, parity: digest(JSON.stringify({ abi, bundle, snapshots, releases })) }
 }
