@@ -41,6 +41,7 @@ export async function open(device,site,scripting,record = () => {}) {
     const started = performance.now()
     const deadline = config.deadline ?? started + (config.timeout ?? 25000)
     const fields = {selectors,traces:config.traces ?? false,class:config.class ?? false}
+    if (config.exchange) fields.exchange = true
     let last, revealed
     do {
       const sent = performance.now()
@@ -114,8 +115,9 @@ export async function open(device,site,scripting,record = () => {}) {
   let editedGeneration
   async function target(selector,inspect,watch=[]) {
     const selectors = [selector,...watch]
+    const exchange = watch.length>0
     const present = page => !!page.nodes[selector]?.native?.attached
-    let page = await read('locate '+selector,selectors,present,{present:false,quiet:true})
+    let page = await read('locate '+selector,selectors,present,{present:false,quiet:true,exchange})
     let node = page.nodes[selector]
     if (!node.native.visible || (editedGeneration !== undefined && node.native.clipped)) {
       const {generation,revision} = page
@@ -128,7 +130,7 @@ export async function open(device,site,scripting,record = () => {}) {
         assert(p.generation===generation && p.revision>=revision &&
           p.nodes[selector]?.id===id,'Stale reveal for '+selector)
         return present(p) && p.nodes[selector].native.visible
-      },{deadline,present:false,quiet:true})
+      },{deadline,present:false,quiet:true,exchange})
       node = page.nodes[selector]
     }
     if (platform === 'android' && editedGeneration !== undefined) {
@@ -148,7 +150,7 @@ export async function open(device,site,scripting,record = () => {}) {
         const stable = previous && sample.every((value,i)=>value===previous[i])
         previous = sample
         return stable
-      },{present:false,quiet:true,timeout:6000,inspect})
+      },{present:false,quiet:true,timeout:6000,inspect,exchange})
       node = page.nodes[selector]
       editedGeneration = undefined
     }

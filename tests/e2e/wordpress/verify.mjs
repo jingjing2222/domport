@@ -252,12 +252,52 @@ export function verifyWalk(observation,site,scripting) {
   assert.equal(presses.length,3,'Expected one native activation per step')
 }
 
+// Compare each action with a fresh web binding call on the same page. The
+// gateway also checks paths, methods and session credentials independently.
+// The fixture serves uncompressed responses, so the byte counts must agree.
+export function verifyExchanges(frames,responses) {
+  const actions = frames.filter(frame=>/-(rest|ajax)$/.test(frame.label))
+  const requests = responses.filter(row=>row.session.rest || row.session.ajax)
+  const positive = x=>Number.isSafeInteger(x) && x>0
+  const fields = ['sequence','ticket','kind','phase','status','bytes','local']
+  const marked = row=>row && fields.every(k=>Object.hasOwn(row,k)) && Object.keys(row).length===fields.length
+  assert(actions.length===10 && requests.length===actions.length,'Missing permission exchange')
+  let prior
+  for (const [i,{label,page,origin}] of actions.entries()) {
+    const rest = i%2===0
+    const channel = rest?'rest':'ajax'
+    const call = requests[i]
+    const before = origin.exchange
+    const after = page.exchange
+    assert(label.endsWith('-'+channel) && positive(call.session[channel]) &&
+      !Object.hasOwn(call.session,rest?'ajax':'rest'),'Mismatched permission channel')
+    assert(marked(before) && marked(after),'Missing web request observations')
+    if (rest) {
+      // The fixture opens a fresh document before each REST/AJAX pair.
+      // Neither the iframe nor resource loads use this page's fetch binding.
+      assert(before.sequence===0 && before.ticket===0 && before.kind==='' && before.phase==='' &&
+        before.status===0 && before.bytes===0 && before.local===false,'Expected a fresh request state')
+    } else {
+      assert(prior.realmGeneration===page.realmGeneration && prior.surface===page.surface &&
+        fields.every(k=>before[k]===prior.exchange[k]),'Unobserved request between permission actions')
+    }
+    assert(positive(after.sequence) && after.sequence===before.sequence+1 &&
+      positive(after.ticket) && after.ticket>before.ticket,'Expected exactly one new web request')
+    assert(after.kind===(rest?'fetch-get':'xhr-post') && after.phase==='delivered' && after.local===false,
+      'Expected delivery from the network to the current VM')
+    assert(positive(after.bytes) && after.bytes===call.bytes && after.status===call.status,
+      'Web delivery differs from the gateway response')
+    prior = page
+  }
+}
+
 export function verifyPair(pair,site,scripting,secrets) {
   const {live,replay} = pair
   checkSecrets(pair,secrets)
   for (const scope of [live,replay]) {
     verifyHTTP(scope,site,scripting)
     verifyWalk(scope.observation,site,scripting)
+    if (scripting) verifyExchanges(scope.observation.frames,scope.responses)
   }
   return verifyRecording(live,replay,site.origin)
 }

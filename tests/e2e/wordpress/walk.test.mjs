@@ -10,7 +10,7 @@ import { journal,recordFailure } from './diagnostics.mjs'
 import { checkedOutput } from '../../harness/wordpress.mjs'
 import { exercise,permissions } from './walk.mjs'
 import { open } from '../remote/surface.mjs'
-import { verifyDocumentAssets, verifyResponse } from './verify.mjs'
+import { verifyDocumentAssets, verifyResponse, verifyExchanges } from './verify.mjs'
 
 const stylesSite={origin:'https://site.test',coreURL:'https://site.test/wp/',key:'block-split'}
 const common=['wp-content/mu-plugins/field-notes/notes.css',
@@ -400,12 +400,22 @@ test('a pending REST measurement retains only its private numeric progress after
     page:{generation:4,revision:12,nodes:{'#rest':{id:21,native:sized},
       '#rest-result':{native:failed,text:secret}}}}
   sample('inspect',reply,'visitor-rest')
+  reply.page.exchange={sequence:2,ticket:15,kind:'fetch-get',status:403,bytes:17,
+    phase:'response-body',local:false,response:secret}
+  sample('inspect',reply,'visitor-rest')
+  reply.page.exchange={sequence:2.1,ticket:'15',kind:secret,status:secret,bytes:-1,
+    phase:secret,local:secret,response:secret}
+  sample('inspect',reply,'visitor-rest')
   assert.throws(()=>sample('inspect',reply,secret))
   trace.finish(false)
   const raw=readFileSync(join(out,'diagnostics',site.key,'android-rn','scripts.jsonl'),'utf8')
   const rows=raw.trim().split('\n').map(line=>JSON.parse(line))
   assert(!raw.includes(secret))
-  assert.deepEqual(rows.at(-2).probe,{pending:'visitor-rest',control:sized,
+  assert.deepEqual(rows.at(-2).probe.exchange,{sequence:null,ticket:null,kind:null,status:null,
+    bytes:null,phase:null,local:null})
+  assert.deepEqual(rows.at(-3).probe.exchange,{sequence:2,ticket:15,kind:'fetch-get',status:403,
+    bytes:17,phase:'response-body',local:false})
+  assert.deepEqual(rows.at(-4).probe,{pending:'visitor-rest',exchange:null,control:sized,
     answer:{...failed,y:null},actions:1})
   assert.equal(rows.at(-1).event,'failed')
 })
@@ -559,8 +569,10 @@ function edgeScenario(t,change=()=>{}) {
       }
       assert.equal(op,'inspect')
       now+=5000
+      assert.equal(data.query.exchange,true)
       const shown=ops.some(row=>row[0]==='reveal')
-      const page={surface:8,generation:4,realmGeneration:4,request:20,revision:events.length,complete:true,address:{path:'/'},
+      const exchange={sequence:events.length-1,ticket:events.length===1?0:events.length+10}
+      const page={surface:8,generation:4,realmGeneration:4,request:20,revision:events.length,exchange,complete:true,address:{path:'/'},
         policy:{realm:'Web',installed:false,grants:0,dispatched:0},webViews:0,viewCount:5,
         nodes:{'#rest':control(21,545),'#rest-result':result(22,true),
           '#ajax':control(25,563),'#ajax-result':result(26,shown),'#reader':{text:'Visitor'}}}
@@ -581,7 +593,7 @@ test('a clipped answer is revealed once and recorded only after a fresh visible 
   assert.deepEqual(ops,[['tap',21],['tap',25],['reveal',4,26]])
   assert.deepEqual(frames.map(f=>f.label),['visitor-rest','visitor-ajax'])
   assert.deepEqual(frames[1].origin,{surface:8,generation:4,realm:4,request:20,revision:2,node:26,
-    control:25,empty:true,eventCount:2})
+    control:25,empty:true,eventCount:2,exchange:{sequence:1,ticket:12}})
   verifyResponse(frames[0],frames[1],events)
 })
 
@@ -814,4 +826,86 @@ test('untrusted exceptions cannot impersonate WordPress command receipts', t => 
     assert.deepEqual(stored, { sha:settings.sha, platform:'ios', stage:'integration', status:'FAIL',
       phase:key ? 'WordPress classic-root' : 'Remote host' })
   }
+})
+
+// The two actions of one visit share a client. Each of the next four visits
+// can reuse its predecessor's numeric ticket IDs, but never its observations.
+function webExchanges() {
+  const frames=[],responses=[]
+  for (const [i,name] of ['visitor','member','signed-out','expired','after-expiry'].entries()) {
+    let exchange={sequence:0,ticket:0,kind:'',phase:'',status:0,bytes:0,local:false}
+    for (const [index,channel] of ['rest','ajax'].entries()) {
+      const status=[[401,403],[200,200],[401,403],[403,403],[401,403]][i][index]
+      const bytes=102+i*2+index
+      const origin={exchange:structuredClone(exchange)}
+      exchange={sequence:index+1,ticket:12+index,kind:index?'xhr-post':'fetch-get',
+        phase:'delivered',status,bytes,local:false}
+      frames.push({label:name+'-'+channel,origin,page:{surface:3,realmGeneration:i+1,exchange}})
+      responses.push({session:{[channel]:i+1},status,bytes})
+    }
+  }
+  responses.unshift({session:{},status:200,bytes:750})
+  return {frames,responses}
+}
+
+test('permission actions require a new web request and VM delivery of the matching response',()=>{
+  const {frames,responses}=webExchanges()
+  const secret='token-that-must-not-appear'
+  verifyExchanges(frames,responses)
+  const changes=[
+    (f,r)=>f.splice(0,2),
+    (f,r)=>r.splice(1,1),
+    (f,r)=>r[7].session.ajax=4,
+    (f,r)=>r[7].session.rest='4',
+    (f,r)=>r[7].session={ajax:4},
+    f=>f[6].label='expired-ajax',
+    f=>delete f[6].origin.exchange,
+    f=>delete f[6].page.exchange,
+    f=>delete f[6].page.exchange.local,
+    f=>f[6].page.exchange.unexpected=secret,
+    f=>f[6].origin.exchange.sequence=-1,
+    f=>f[6].origin.exchange.ticket=-1,
+    f=>f[6].origin.exchange.ticket=1,
+    f=>f[6].origin.exchange.phase='pending',
+    f=>f[6].origin.exchange.status=403,
+    f=>f[6].origin.exchange.bytes=1,
+    f=>f[6].origin.exchange.kind='fetch-get',
+    f=>f[6].origin.exchange.local=true,
+    f=>{f[6].origin.exchange.sequence=2; f[6].origin.exchange.ticket=7; f[6].page.exchange.sequence=3
+      f[7].origin.exchange.sequence=3; f[7].page.exchange.sequence=4},
+    f=>f[7].page.realmGeneration=3,
+    f=>f[7].page.surface=4,
+    f=>f[7].origin.exchange.status=401,
+    f=>f[7].origin.exchange.ticket=9,
+    f=>f[7].page.exchange.ticket=12,
+    f=>f[7].page.exchange.ticket=11,
+    f=>f[6].page.exchange.sequence=0,
+    f=>f[6].page.exchange.sequence=2,
+    f=>f[7].page.exchange.sequence=2.5,
+    f=>f[6].page.exchange.ticket=2**53,
+    f=>f[6].page.exchange.ticket='12',
+    f=>f[6].page.exchange.ticket=0,
+    f=>f[6].page.exchange.kind='xhr-post',
+    f=>f[7].page.exchange.kind='fetch-get',
+    f=>f[6].page.exchange.phase='end',
+    f=>f[7].page.exchange.phase='response-body',
+    f=>f[7].page.exchange.phase=secret,
+    f=>f[6].page.exchange.local=true,
+    f=>f[7].page.exchange.local=0,
+    f=>f[6].page.exchange.status=401,
+    f=>f[7].page.exchange.status='403',
+    f=>f[6].page.exchange.bytes--,
+    (f,r)=>f[7].page.exchange.bytes=r[8].bytes=0,
+    (f,r)=>f[7].page.exchange.bytes=r[8].bytes=1.5,
+    (f,r)=>f[7].page.exchange.bytes=r[8].bytes='102',
+    (f,r)=>r[7].status=401,
+    (f,r)=>r[8].bytes++
+  ]
+  for (const change of changes) {
+    const {frames:f,responses:r}=webExchanges()
+    change(f,r)
+    assert.throws(()=>verifyExchanges(f,r),e=>e.code==='ERR_ASSERTION'&&!e.message.includes(secret),
+      'Accepted '+change.toString())
+  }
+  verifyExchanges(frames,responses)
 })

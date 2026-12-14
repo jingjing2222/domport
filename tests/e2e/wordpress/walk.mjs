@@ -65,7 +65,8 @@ export async function permissions(host,phase,inspect) {
       assert(output.text==='', 'Session output already populated before '+label)
       origin = {surface:p.surface,generation:p.generation,realm:p.realmGeneration,
         request:p.request,revision:p.revision,node:output.id,control:p.nodes[key].id,
-        empty:output.text==='',eventCount:host.events.length}
+        empty:output.text==='',eventCount:host.events.length,
+        exchange:p.exchange}
     }})
     await host.read(label,[key,result,'#reader'],p => {
       const view = p.nodes[result]?.native
@@ -75,7 +76,7 @@ export async function permissions(host,phase,inspect) {
         p.request===origin.request && p.revision>origin.revision &&
         button.native?.attached && button.native.visible && button.native.w>0 && button.native.h>0 &&
         complete(p,result) && content(p,result) === expected && view.w>0 && view.h>0
-    },{reveal:result,origin,inspect:reply=>inspect?.(reply,label)})
+    },{reveal:result,origin,exchange:true,inspect:reply=>inspect?.(reply,label)})
   }
 }
 

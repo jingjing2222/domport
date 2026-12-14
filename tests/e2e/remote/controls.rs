@@ -178,3 +178,86 @@ fn buttons_and_keyboard_fields_remain_distinct_in_both_script_modes() -> PortRes
     }
     Ok(())
 }
+
+#[test]
+fn observe_fetch_and_xhr_delivery_without_recording_request_data() -> PortResult<()> {
+    use serde_json::{Value, json};
+    for (xhr, truncated) in [(false, false), (true, false), (false, true)] {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", server.local_addr().unwrap());
+        let method = if xhr { "POST" } else { "GET" };
+        let action = if xhr {
+            r#"let x = new XMLHttpRequest(); x.open("POST","/private-url"); x.send()"#
+        } else {
+            r#"fetch("/private-url").then(r => r.text()).catch(() => {})"#
+        };
+        let page = format!("<!doctype html><body>Start<script>{action}</script>");
+        let worker = thread::spawn(move || {
+            for (verb, path, status, body) in [
+                ("GET", "/", "200 OK", page.as_str()),
+                (method, "/private-url", "403 Forbidden", "private-body"),
+            ] {
+                let (mut peer, _) = server.accept().unwrap();
+                peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut input = BufReader::new(&peer);
+                let mut line = String::new();
+                input.read_line(&mut line).unwrap();
+                assert!(line.starts_with(&format!("{verb} {path} ")));
+                while !line.trim().is_empty() {
+                    line.clear();
+                    assert!(input.read_line(&mut line).unwrap() > 0);
+                }
+                let count = body.len() + usize::from(truncated && path != "/");
+                write!(peer, "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nX-Test: private-header\r\nContent-Length: {count}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}").unwrap();
+            }
+        });
+        let mut surface = Surface::new(
+            7,
+            Viewport {
+                width: 400.,
+                height: 680.,
+                scale: 2.,
+            },
+        )?;
+        let mut settings = Settings::ephemeral()?;
+        settings.scripting = true;
+        surface.configure_remote(settings)?;
+        let epoch = Instant::now();
+        surface.load_url(&format!("{origin}/"))?;
+        loop {
+            let event = surface.remote_step(epoch.elapsed().as_nanos() as u64)?;
+            if let Some(page) = surface.remote_page() {
+                let bytes = page.observe_remote(&origin, br#"{"exchange":true}"#, 0)?;
+                let view: Value = serde_json::from_slice(&bytes).unwrap();
+                let mark = &view["exchange"];
+                assert!(!mark.to_string().contains("private-"));
+                if matches!(mark["phase"].as_str(), Some("delivered" | "response-body")) {
+                    assert_eq!(mark["sequence"], 1);
+                    assert!(mark["ticket"].as_u64().is_some_and(|id| id > 0));
+                    assert_eq!(mark["kind"], if xhr { "xhr-post" } else { "fetch-get" });
+                    assert_eq!(mark["local"], false);
+                    assert_eq!(mark["status"], 403);
+                    if truncated {
+                        assert_eq!(mark["phase"], "response-body");
+                    } else {
+                        assert_eq!(mark["phase"], "delivered");
+                        assert_eq!(mark["bytes"], json!("private-body".len()));
+                    }
+                    let plain: Value =
+                        serde_json::from_slice(&page.observe_remote(&origin, b"{}", 0)?).unwrap();
+                    assert!(plain.get("exchange").is_none());
+                    break;
+                }
+            }
+            assert!(
+                epoch.elapsed() < Duration::from_secs(8),
+                "missing web exchange"
+            );
+            if !event.work {
+                thread::sleep(Duration::from_millis(2))
+            }
+        }
+        worker.join().unwrap();
+    }
+    Ok(())
+}
