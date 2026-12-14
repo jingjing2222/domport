@@ -361,7 +361,8 @@ test('reader actions must precede the individual hierarchy updates they claim', 
   verifyReader(readerRows(), 'ios', false)
   for (const [platform, service] of [['ios', 'VoiceOver'], ['android', 'TalkBack']]) {
     const rows = readerRows(service)
-    const check = data => verifyReader(data, platform, true)
+    const check = data => verifyReader(platform === 'android'
+      ? androidReader(structuredClone(data), Array(3).fill([1080, 1858])) : data, platform, true)
     rejectChanges(check, rows, [
       r => r.splice(1, 0, r.splice(2, 1)[0]), r => r.splice(3, 0, r.splice(4, 1)[0]),
       r => r.splice(4, 0, r.splice(5, 1)[0]), r => r.unshift(r.splice(1, 1)[0]),
@@ -376,6 +377,97 @@ test('reader actions must precede the individual hierarchy updates they claim', 
     rows.splice(2, 0, { phase: 'reader', name: 'access', data: { operation: 'focus', node: 4 } })
     check(rows)
   }
+})
+
+function androidReader(rows, sizes = [[1080, 1082], [1080, 1062], [1080, 1061]]) {
+  return rows.flatMap(row => {
+    if (row.name !== 'hierarchy') return [row]
+    const { stage, revision, nodes } = row.data
+    const sequence = 2 * stage + 1
+    const [width, height] = sizes[stage]
+    const content = [Math.max(width, 788), Math.max(height, 1062)]
+    row.data.viewport = { sequence, screen: [0, 377, width, height], client: [width, height], content }
+    nodes.forEach((n, i) => { n.id = [2, 4, 5, 7, 8, 9, 10, 11, 24][i] })
+    if (height < 1062 || width < 788) nodes.unshift({
+      id: 1, role: 'scroll', name: null, blank: true, scrollable: true, forward: true, backward: true,
+      disabled: false, checked: false, selected: false, value7: false, value3: false,
+      frame: [0, 377, 80, 1019]
+    })
+    return [{ name: 'access', phase: 'reader', data: { operation: 'installed', sequence, revision } }, row]
+  })
+}
+
+const readerFixture = () => androidReader(readerRows())
+function invalidReader(change) {
+  const rows = readerFixture()
+  const stages = rows.filter(r => r.name === 'hierarchy').map(r => r.data)
+  change(stages[2], stages, rows)
+  assert.throws(() => verifyReader(rows, 'android', false), { code: 'ERR_ASSERTION' })
+}
+
+test('reader scroll geometry matches the installed Android viewport in pixels', () => {
+  verifyReader(readerFixture(), 'android', false)
+  verifyReader(androidReader(readerRows(), [[787, 1100], [788, 1062], [787, 1061]]), 'android', false)
+  invalidReader(s => { delete s.viewport })
+  invalidReader(s => { s.viewport.screen[1] = '377' })
+  invalidReader(s => { s.viewport.client[0] = 1079 })
+  invalidReader(s => { s.viewport.client[1]++ })
+  invalidReader(s => { s.viewport.content[0] = 1079 })
+  invalidReader(s => { s.viewport.content[1] = '1062' })
+  invalidReader(s => { s.viewport.content.push(1) })
+  invalidReader(s => { s.viewport.screen[3] = s.viewport.client[1] = 0 })
+  invalidReader(s => { s.viewport.content[1] = 1061 })
+  invalidReader((s, all) => { all[1].viewport.content[1]++ })
+  invalidReader((s, all) => { all[1].viewport.content[0]++ })
+})
+
+test('reader captures the latest installed plan for the same Android revision', () => {
+  verifyReader(readerFixture(), 'android', false)
+  invalidReader((s, all, rows) => { rows.splice(-2, 1) })
+  invalidReader((s, all, rows) => { rows.at(-2).data.revision-- })
+  invalidReader((s, all, rows) => { rows.at(-2).phase = 'plain' })
+  invalidReader((s, all, rows) => { rows.at(-2).data.sequence++ })
+  invalidReader((s, all, rows) => { rows.at(-2).data.sequence = s.viewport.sequence = '5' })
+  invalidReader((s, all, rows) => { rows.at(-2).data.sequence = s.viewport.sequence = all[1].viewport.sequence })
+  invalidReader((s, all, rows) => { rows.at(-2).data.sequence = s.viewport.sequence = 2 })
+  invalidReader((s, all, rows) => { rows.splice(-1, 0, {
+    name: 'access', phase: 'reader', data: { operation: 'installed', sequence: 6, revision: 8 }
+  }) })
+})
+
+test('reader accepts only a canonical first body scroller when the native plane overflows', () => {
+  verifyReader(readerFixture(), 'android', false)
+  for (const [field, bad] of Object.entries({
+    id: 2, role: 'text', name: 'unexpected', blank: false, scrollable: false, forward: false, backward: false,
+    disabled: true, selected: true, checked: true, value7: true, value3: true
+  })) invalidReader(s => { s.nodes[0][field] = bad })
+  invalidReader(s => { s.nodes[0].id = '1' })
+  invalidReader(s => { s.nodes[0].frame[1]++ })
+  invalidReader(s => { s.nodes[0].frame[2]++ })
+  invalidReader(s => { s.nodes[0].frame[3] = 0 })
+  invalidReader(s => { s.nodes[0].frame[3] = 1019.5 })
+  invalidReader(s => { s.nodes.shift() })
+  invalidReader(s => { s.nodes.push(s.nodes.shift()) })
+  invalidReader(s => { s.nodes.unshift(s.nodes[0]) })
+  invalidReader((s, all) => { all[0].nodes.unshift(s.nodes[0]) })
+  const ios = readerRows()
+  ios[5].data.nodes.unshift(readerFixture().at(-1).data.nodes[0])
+  assert.throws(() => verifyReader(ios, 'ios', false), { code: 'ERR_ASSERTION' })
+})
+
+test('reader verifies all nine Android semantic owners and values after the scroll row', () => {
+  verifyReader(readerFixture(), 'android', false)
+  invalidReader(s => { s.nodes[2].value7 = false })
+  invalidReader(s => { s.nodes[3].selected = false })
+  invalidReader(s => { s.nodes[4].disabled = false })
+  invalidReader(s => { s.nodes[5].checked = false })
+  invalidReader(s => { s.nodes[6].value3 = false })
+  invalidReader(s => { s.nodes[8].name = 'Saved 7' })
+  invalidReader(s => { s.nodes[1].role = 'text' })
+  invalidReader(s => { s.nodes[9].frame[3] = 0 })
+  invalidReader(s => { s.nodes[9].id = 11 })
+  invalidReader((s, all) => { all[0].nodes[0].id = 1 })
+  invalidReader(s => { s.nodes[2].id = 5; s.nodes[3].id = 4 })
 })
 
 function feedbackRows(ios) {

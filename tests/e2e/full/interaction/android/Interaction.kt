@@ -88,7 +88,6 @@ internal class Interaction(val activity: Activity, val host: DomportView, val st
             when (phase) {
                 "plain", "react" -> editors.mounted()
                 "scroll" -> scrolling.mounted()
-                "reader" -> reader.mounted()
                 "feedback" -> if (feedback < 2) automatic?.onFeedback() else if (!answered) {
                     val text = (host.nativeView(2) as? Button)?.text.toString()
                     if (text.contains(" · ")) {

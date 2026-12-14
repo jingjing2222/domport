@@ -230,6 +230,35 @@ export function verifyScroll(rows, android, platform) {
   assert(end && end.sequence === done?.sequence && Math.abs(end.y - stats.finalPosition) < 1)
 }
 
+// The fixed reader document can acquire a scroll owner when the IME
+// resizes the host. Its native content plane, not its CSS bounding box
+// or the number of semantic nodes, determines whether that owner is due.
+function androidReaderNodes(state, installed, previousSequence) {
+  const v = state.viewport
+  assert(v && installed?.phase === 'reader')
+  assert(Number.isSafeInteger(v.sequence) && v.sequence > previousSequence)
+  assert.equal(installed.data.sequence, v.sequence)
+  assert.equal(installed.data.revision, state.revision)
+  assert(Array.isArray(v.screen) && v.screen.length === 4 && v.screen.every(Number.isSafeInteger))
+  assert.deepEqual(v.client, v.screen.slice(2))
+  assert(v.client.every(n => n > 0))
+  assert(Array.isArray(v.content) && v.content.length === 2 &&
+    v.content.every((n, i) => Number.isSafeInteger(n) && n >= v.client[i]))
+  const overflow = v.content.some((n, i) => n > v.client[i])
+  const nodes = state.nodes.slice(overflow ? 1 : 0)
+  assert.deepEqual(nodes.map(n => n.id), [2, 4, 5, 7, 8, 9, 10, 11, 24])
+  if (overflow) {
+    const { frame, ...root } = state.nodes[0]
+    assert(frame.every(Number.isSafeInteger))
+    assert.deepEqual(frame.slice(0, 3), [v.screen[0], v.screen[1], nodes[0].frame[2]])
+    assert.deepEqual(root, {
+      id: 1, role: 'scroll', name: null, blank: true, scrollable: true, forward: true, backward: true,
+      disabled: false, checked: false, selected: false, value7: false, value3: false
+    })
+  }
+  return nodes
+}
+
 export function verifyReader(rows, platform, human) {
   const hierarchies = by(rows, 'hierarchy')
   const history = hierarchies.map(r => r.data)
@@ -238,26 +267,34 @@ export function verifyReader(rows, platform, human) {
   const names = ['Reader list', 'Your name', 'Save reader', 'Unavailable', 'Reminders',
     'Number of copies', 'Privacy', 'Waiting', '안녕 World שלום']
   const roles = ['heading', 'editor', 'button', 'button', 'checkbox', 'slider', 'link', 'text', 'text']
+  let sequence = 0
   for (const [index, state] of history.entries()) {
     assert(Number.isSafeInteger(state.revision) && state.revision > 0)
     if (human) assert.equal(state.screenReader, true)
+    assert(Array.isArray(state.nodes) && state.nodes.every(n => Array.isArray(n?.frame) &&
+      n.frame.length === 4 && n.frame.every(Number.isFinite) && n.frame[2] > 0 && n.frame[3] > 0))
+    let nodes = state.nodes
+    if (platform === 'android') {
+      const installed = rows.slice(0, rows.indexOf(hierarchies[index])).findLast(
+        r => r.name === 'access' && r.data.operation === 'installed')
+      nodes = androidReaderNodes(state, installed, sequence)
+      sequence = state.viewport.sequence
+    }
     if (index) {
       names[2] = 'Save again'
       names[7] = index === 1 ? 'Saved 7' : 'Updated 2 7'
       assert(state.revision > history[index - 1].revision)
       assert.equal(state.focused, 5)
-      assert.equal(state.nodes[1].value7, true)
+      assert.equal(nodes[1].value7, true)
     }
     assert.equal(state.same, true)
     assert.equal(state.hasView, !index)
-    assert.deepEqual(state.nodes.map(n => n.name), names)
-    assert.deepEqual(state.nodes.map(n => n.role), roles)
-    assert.equal(state.nodes[2].selected, Boolean(index))
-    assert.equal(state.nodes[3].disabled, true)
-    assert.equal(state.nodes[5].value3, true)
-    assert.equal(state.nodes[4].checked, Boolean(index))
-    assert(state.nodes.every(n => n.frame.length === 4 && n.frame.every(Number.isFinite) &&
-      n.frame[2] > 0 && n.frame[3] > 0))
+    assert.deepEqual(nodes.map(n => n.name), names)
+    assert.deepEqual(nodes.map(n => n.role), roles)
+    assert.equal(nodes[2].selected, Boolean(index))
+    assert.equal(nodes[3].disabled, true)
+    assert.equal(nodes[5].value3, true)
+    assert.equal(nodes[4].checked, Boolean(index))
   }
   const actions = by(rows, 'access').filter(r => r.data.operation === 'action')
   assert(actions.every(r => r.phase === 'reader'))
