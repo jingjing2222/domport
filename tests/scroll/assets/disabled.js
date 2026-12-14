@@ -14,6 +14,14 @@ const mouseLog = []
 for (const type of ['mousemove', 'mousedown', 'mouseup']) {
   control.addEventListener(type, event => mouseLog.push(type + ':' + event.isTrusted))
 }
+// Cancel mousedown to take the no-focus path. A later focus check must not
+// mask a stale enabled state after a listener moves the still-connected input.
+function moveOn(type) {
+  control.addEventListener(type, event => {
+    if (type === 'mousedown') event.preventDefault()
+    second.append(control)
+  })
+}
 const observations = []
 for (const name of ['click', 'input', 'change']) {
   control.addEventListener(name, event => observations.push([event.type, control.checked, event.isTrusted].join(':')))
