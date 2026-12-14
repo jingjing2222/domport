@@ -103,18 +103,34 @@ internal class ScrollCoordinator(
         for (owner in pins.keys) pin(owner)
     }
 
-    // An IME can shrink a formerly non-scrolling document. Inserting or
-    // removing a viewport at that point detaches its focused EditText.
-    // Keep the same content plane for the lifetime of the CSS scroll owner.
-    private fun InputPlan.Row.needsViewport() = (flags and 3) != 0
+    // An IME can open a new scroll range while an editor is composing.
+    // Inserting a viewport then would detach its children. Reserve a content
+    // plane along editor paths before focus, using the current mounted tree.
+    private fun editorAncestors(): Set<View> {
+        var ancestors: MutableSet<View>? = null
+        for (view in views.values) {
+            if (view !is android.widget.EditText) continue
+            val seen = ancestors ?: java.util.Collections.newSetFromMap(
+                java.util.IdentityHashMap<View, Boolean>()
+            ).also { ancestors = it }
+            var parent = view.parent
+            while (parent is View && seen.add(parent) && parent !== host) parent = parent.parent
+        }
+        return ancestors.orEmpty()
+    }
 
     fun apply(next: InputPlan) {
         if (next.surface != host.surfaceId || next.generation != host.generation || next.revision != host.revision) return
         require(next.rows.values.all { it.view in views && (it.owner == 0L || it.owner in views) })
         beforeMount()
+        val editors = editorAncestors()
+        val scale = density
+        fun InputPlan.Row.needsViewport(owner: NativeBox) = (flags and 3) != 0 &&
+            (limit(0, scale) > 0 || limit(1, scale) > 0 || owner in editors)
+
         for ((id, container) in scrolls.toMap()) {
             val row = next.rows[id]
-            if (container.owner !== views[id] || row?.needsViewport() != true) {
+            if (container.owner !== views[id] || row?.needsViewport(container.owner) != true) {
                 if (id == active) stop(false)
                 container.detach()
                 scrolls.remove(id)
@@ -148,7 +164,7 @@ internal class ScrollCoordinator(
             view.cssClient = if (axes == 0 || view === host) null
                 else CssFrame(row.clientLeft, row.clientTop, row.clientWidth, row.clientHeight)
             view.allowsTouches = !row.skipHit
-            if (!row.needsViewport()) continue
+            if (!row.needsViewport(view)) continue
             if (active == id && row.limit(axis, density) == 0) stop(false)
             val viewport = scrolls.getOrPut(id) { NativeViewport(id, view) }
             viewport.resize(row, density)
@@ -169,6 +185,10 @@ internal class ScrollCoordinator(
                         }
                     }
                 } else changed.add(id)
+            } else if (authoritative) {
+                // The requested position already matches the visible one.
+                // Drop any earlier script target waiting for first layout.
+                viewport.cancelPending()
             }
         }
         afterMount()
