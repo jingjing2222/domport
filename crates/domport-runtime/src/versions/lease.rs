@@ -193,7 +193,9 @@ fn package_lock_ends_with_its_last_reader_despite_a_duplicate_descriptor() {
 
     let lease = Arc::new(PackageFile::open(&path).unwrap());
     let nested = lease.clone();
-    let other = PackageFile::open(&path).unwrap();
+    let other = PackageFile::open(&path);
+    assert!(other.is_ok());
+    let other = other.unwrap();
     let inherited = lease.file.try_clone().unwrap();
     drop(lease);
     drop(other);

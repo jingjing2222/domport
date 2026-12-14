@@ -81,6 +81,13 @@ fn main() {
             .install(bytes.as_slice(), stage(&bytes, version))
             .unwrap();
         store.promote(&store.pin().unwrap()).unwrap();
+        let active = store.pin().unwrap();
+        let vm = Vm::new(DocumentDouble::default()).unwrap();
+        vm.execute(std::str::from_utf8(&active.read("version.js").unwrap()).unwrap())
+            .unwrap();
+        assert_eq!(vm.eval::<u32>("revision").unwrap(), version);
+        assert_eq!(candidate.reads(), (0, 0));
+        println!("{os} active version {version} {}", active.release().digest);
     }
     assert_eq!(store.collect_unused().unwrap(), 0);
     for (lease, version) in [(original, 1), (candidate, 2)] {
