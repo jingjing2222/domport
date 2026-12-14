@@ -55,6 +55,8 @@ test('a missing-rejection mutation requires its own exact throws failure',()=>{
     f=>{ f.lines[0]="  failureType: 'testTimeoutFailure'" },
     f=>{ f.lines[1]="  error: 'Unexpected exception.'" },
     f=>{ f.lines[1]="  error: 'Missing expected exception. custom message'" },
+    f=>{ f.lines[1]="  error: 'Missing expected exception: custom message'" },
+    f=>{ f.lines[0]="  failureType: 'testCodeFailureExtra'" },
     f=>{ f.lines[4]="  operator: 'strictEqual'" },
     f=>{ f.lines.push(f.lines[1]) },
     f=>{ f.lines.push(f.lines[4]) },
@@ -115,6 +117,16 @@ test('a Node assertion belongs to a failed test with a single direct error messa
   assert.equal(failed(direct),true)
   assert.equal(failed([failure,'  error: |-','    detail: a:b',code,name]),true)
   assert.equal(failed([failure,error,code,name,'  expected:',"    error: 'result'"]),true)
+  assert.equal(failed([failure,'  error: |-','     first','     second',code,name]),true)
+  assert.equal(failed([failure,'  error: |-','    ','       detail',code,name]),true)
+  const match=(kind,text)=>[failure,"  error: '"+text+"'",code,name,"  operator: '"+kind+"'"]
+  const sync=match('throws','Missing expected exception.')
+  const rejection=match('rejects','Missing expected rejection.')
+  assert.equal(failed(sync),true)
+  assert.equal(failed(rejection),true)
+  assert.equal(failed(match('throws','Missing expected exception: custom')),true)
+  assert.equal(failed(match('rejects','Missing expected rejection: custom')),true)
+  assert.equal(failed([...direct,'  actual: 2',"  operator: 'strictEqual'"]),true)
   assert.equal(failed(direct,'ok'),false)
   for(const lines of [
     [failure,code,name],
@@ -126,6 +138,15 @@ test('a Node assertion belongs to a failed test with a single direct error messa
     [failure,'  error: |-',code,name],
     [failure,code,name,'  error: >-'],
     [failure,code,name,'  error: |-','    '],
+    [failure,'  error: |-','    ','  stack: |-','    location',code,name],
+    [...sync,'  actual: ~'],
+    [...rejection,"  actual: ''"],
+    [...direct,"  operator: 'throws'"],
+    [...direct,"  operator: 'rejects'"],
+    match('throws','Missing expected rejection.'),
+    match('rejects','Missing expected exception.'),
+    match('throws','Missing expected exception. extra'),
+    match('rejects','Missing expected rejection. extra'),
     [error,code,name],
     ["  failureType: 'hookFailed'",error,code,name],
     [...direct,'  name:'],

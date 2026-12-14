@@ -121,11 +121,12 @@ test('Node distinguishes a missing check from an incidental TypeError with real 
   const temp=mkdtempSync(join(tmpdir(),'domport-tap-'))
   try {
     const file=join(temp,'input.test.mjs')
-    const run=body=>{
+    const run=(body,async=false)=>{
       writeFileSync(file,[
         "import test from 'node:test'",
         "import assert from 'node:assert/strict'",
-        "test('input',()=>assert.throws(()=>{"+body+"},/bad input/))",
+        async ? "test('input',()=>assert.rejects(async()=>{"+body+"},/bad input/))" :
+          "test('input',()=>assert.throws(()=>{"+body+"},/bad input/))",
       ].join('\n'))
       const env={...process.env}
       delete env.NODE_TEST_CONTEXT
@@ -142,11 +143,18 @@ test('Node distinguishes a missing check from an incidental TypeError with real 
     const missing=run('return true')
     const wrong=run("throw new TypeError('not iterable')")
     const mismatch=run("throw new Error('other failure')")
+    const primitive=run("throw 'different'")
+    const missingValue=run("throw undefined")
+    const rejected=run("throw null",true)
+    const fulfilled=run('return 0',true)
     const after=run(good)
     assert.equal(status(missing,before,after,'input'),'KILLED')
     assert.equal(status(wrong,before,after,'input'),'INVALID')
     assert.equal(verdict(before,missing,after,'input','missing-throws').status,'KILLED')
     assert.equal(status(mismatch,before,after,'input'),'INVALID')
+    for(const result of [primitive,missingValue,rejected])
+      assert.equal(status(result,before,after,'input'),'INVALID')
+    assert.equal(status(fulfilled,before,after,'input'),'KILLED')
     assert.equal(verdict(before,mismatch,after,'input','missing-throws').status,'INVALID')
   } finally {rmSync(temp,{recursive:true,force:true})}
 })

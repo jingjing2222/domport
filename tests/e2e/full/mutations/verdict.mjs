@@ -33,14 +33,29 @@ export function parseNode(log) {
     // caught Error has no explicit name. Do not credit that exception.
     const errors=fields.filter(s=>s.startsWith('  error:'))
     const message=errors[0]?.slice('  error:'.length).trim()
+    const blockHasText=()=>{
+      for(const line of fields.slice(fields.indexOf(errors[0])+1)){
+        if(!line.startsWith('    '))break
+        if(line.trim())return true
+      }
+      return false
+    }
     const hasMessage=message && message!=="''" && message!=='""' &&
-      (!/^[|>][+-]?$/.test(message) ||
-        /^    \S/.test(fields[fields.indexOf(errors[0])+1]??''))
+      (!/^[|>][+-]?$/.test(message) || blockHasText())
+    // A mismatched primitive can produce one AssertionError, even without
+    // an actual field (throw undefined). Require the missing-call message.
+    const operators=fields.filter(s=>s.startsWith('  operator:'))
+    const expectsThrow=field('operator','throws')
+    const matcher=operators.some(s=>/^  operator: ['"]?(throws|rejects)['"]?$/.test(s))
+    const missingCall=!fields.some(s=>s.startsWith('  actual:')) && (
+      (expectsThrow && /^'Missing expected exception(?:\.|: .+)'$/.test(message)) ||
+      (field('operator','rejects') && /^'Missing expected rejection(?:\.|: .+)'$/.test(message)))
     const assertion=result==='not ok' && field('failureType','testCodeFailure') &&
+      (!matcher || missingCall) &&
       errors.length===1 && Boolean(hasMessage) && codes.length===1 && names.length===1 &&
       /^  code: (['"]?)ERR_ASSERTION\1$/.test(codes[0]) &&
       /^  name: (['"]?)AssertionError\1$/.test(names[0])
-    const missingThrows=assertion && field('operator','throws') &&
+    const missingThrows=assertion && expectsThrow &&
       field('error','Missing expected exception.')
     return {name,ok:result==='ok',assertion,missingThrows,detail}
   })
