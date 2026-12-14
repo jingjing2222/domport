@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { isDeepStrictEqual } from 'node:util'
 import { verifyTransitions } from './transitions.mjs'
 import { checkNavigation } from '../remote/surface.mjs'
 import { verifyRecording } from './recordings.mjs'
@@ -121,12 +122,73 @@ export function verifyResponse(previous,frame,events) {
   assert.equal(answer.text,member ? 'Subscriber notes' : 'Sign in required')
 }
 
+// The same fixture styles are enqueued on each public document. Pin their
+// paths independently of the capture so a failed or missing file cannot
+// disappear from both sides of a recording. Login uses the core's CSS.
+const shared = ['wp-content/mu-plugins/field-notes/notes.css',
+  'wp-content/themes/twentytwentyfive/assets/fonts/fira-code/FiraCode-VariableFont_wght.woff2']
+const themeAssets = {
+  classic:[...shared,'wp-includes/css/dist/block-library/style.min.css',
+    'wp-content/themes/twentytwentyone/style.css',
+    'wp-content/themes/twentytwentyone/assets/css/custom-color-overrides.css',
+    'wp-content/themes/twentytwentyone/assets/css/print.css'],
+  block:[...shared,'wp-includes/blocks/navigation/style.min.css',
+    'wp-content/themes/twentytwentyfive/style.css',
+    'wp-content/themes/twentytwentyfive/assets/fonts/manrope/Manrope-VariableFont_wght.woff2']
+}
+const documents = new Set(['home','post','search','post-redirect','first-login',
+  'first-subscriber','logout','second-login','second-subscriber','reload'])
+const positive = n => Number.isSafeInteger(n) && n>0
+
+export function verifyDocumentAssets(frames,site) {
+  const prefix = new URL(site.coreURL).pathname
+  const theme = site.key.split('-')[0]
+  assert(Object.hasOwn(themeAssets,theme),'Unknown WordPress theme')
+  for (const {label,page} of frames) {
+    // History restores and DOM-only updates do not start new resource loads.
+    if (!documents.has(label)) continue
+    const rows = page.traces?.resources
+    assert(positive(page.realmGeneration) && Array.isArray(rows),'Missing document resources at '+label)
+    const tickets = new Map()
+    for (const row of rows) {
+      if (row.destination!=='style' && row.destination!=='font') continue
+      assert(positive(row.ticket) && positive(row.sequence) &&
+        row.generation===page.realmGeneration,'Invalid resource identity at '+label)
+      if (!tickets.has(row.ticket)) tickets.set(row.ticket,[])
+      tickets.get(row.ticket).push(row)
+    }
+    const applied = new Set()
+    for (const ticket of tickets.values()) {
+      const [first,request,response] = ticket
+      assert(isDeepStrictEqual(ticket.map(r=>r.event),['Discovered','Requested','Received','Applied']),
+        'Incomplete '+first.destination+' load at '+label)
+      assert(first.request===null && positive(request.request) && response.status===200,
+        'Invalid resource response at '+label)
+      const address = first.address
+      assert(address?.origin===site.origin && typeof address.path==='string' &&
+        address.path.startsWith(prefix) && Array.isArray(address.query),'Invalid resource address at '+label)
+      for (const [i,row] of ticket.entries()) {
+        assert(row.destination===first.destination && isDeepStrictEqual(row.address,address) &&
+          (!i || (row.request===request.request && row.sequence>ticket[i-1].sequence)),
+        'Inconsistent resource trace at '+label)
+      }
+      applied.add(first.destination+' '+address.path)
+    }
+    const required = label.endsWith('-login') ? ['wp-admin/load-styles.php'] : themeAssets[theme]
+    for (const path of required) {
+      const type = path.endsWith('.woff2')?'font':'style'
+      assert(applied.has(type+' '+prefix+path),'Missing required '+type+' at '+label)
+    }
+  }
+}
+
 export function verifyWalk(observation,site,scripting) {
   const {frames,events} = observation
   assert.deepEqual(frames.map(f => f.label),labels[Number(scripting)])
   assert(!events.some(e => e.type === 'error'))
   events.forEach(checkNavigation)
   verifyTransitions(observation,site)
+  verifyDocumentAssets(frames,site)
   for (const f of frames) {
     const p = f.page
     assert.equal(p.address.origin,site.origin)

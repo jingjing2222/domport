@@ -28,6 +28,15 @@ const rect = view => view ? {
   x:number(view.x), y:number(view.y), w:number(view.w), h:number(view.h)
 } : null
 
+// The Rust observer emits only closed failure categories. Treat a raw or
+// unexpected message as unknown, even when supplied by a broken observer.
+const resourceFailures = new Set([
+  'network-timeout','network-mime','cookie-store','mixed-content','request','integrity','cors',
+  'response-quota','cache','offline','origin-policy','script-policy','service-worker','csp',
+  'connection-lost','network-or-tls','response-body','network','script-exception','quota','stale',
+  'denied','syntax','policy','cancelled','http-status','mime','decode','cycle'
+])
+
 // A path label connects parser tickets and local cache hits to gateway
 // requests, including requests that differ in their query strings. The table
 // is scoped to one pair and discarded. The verifier compares exact routes.
@@ -54,6 +63,7 @@ function traffic({live,replay},scripting) {
           asset:asset(row.address?.path),ticket:number(row.ticket),request:number(row.request),
           destination:permitted(row.destination,['style','script','module','image','iframe','font']),
           event:permitted(row.event,['Discovered','Requested','Reused','Received','Applied','Failed','Cancelled']),
+          ...(row.event==='Failed'?{failure:resourceFailures.has(row.failure)?row.failure:'unknown'}:{}),
           status:number(row.status)
         }))
       }))

@@ -10,7 +10,99 @@ import { journal,recordFailure } from './diagnostics.mjs'
 import { checkedOutput } from '../../harness/wordpress.mjs'
 import { exercise,permissions } from './walk.mjs'
 import { open } from '../remote/surface.mjs'
-import { verifyResponse } from './verify.mjs'
+import { verifyDocumentAssets, verifyResponse } from './verify.mjs'
+
+const stylesSite={origin:'https://site.test',coreURL:'https://site.test/wp/',key:'block-split'}
+const common=['wp-content/mu-plugins/field-notes/notes.css',
+  'wp-content/themes/twentytwentyfive/assets/fonts/fira-code/FiraCode-VariableFont_wght.woff2']
+const block=[...common,'wp-includes/blocks/navigation/style.min.css',
+  'wp-content/themes/twentytwentyfive/style.css',
+  'wp-content/themes/twentytwentyfive/assets/fonts/manrope/Manrope-VariableFont_wght.woff2']
+const classic=[...common,'wp-includes/css/dist/block-library/style.min.css',
+  'wp-content/themes/twentytwentyone/style.css',
+  'wp-content/themes/twentytwentyone/assets/css/custom-color-overrides.css',
+  'wp-content/themes/twentytwentyone/assets/css/print.css']
+const loginStyles=['wp-admin/load-styles.php']
+
+function assetFrame(label,generation,paths=block) {
+  const origin='https://site.test'
+  const resources=[]
+  // Interleave tickets like the native loader. No assumption about
+  // completion order between different style sheets is permitted.
+  for (const event of ['Discovered','Requested','Received','Applied']) {
+    const files=event==='Received'?[...paths].reverse():paths
+    for (const file of files) {
+      const ticket=paths.indexOf(file)+1
+      resources.push({event,generation,ticket,sequence:resources.length+1,
+        destination:file.endsWith('.woff2')?'font':'style',
+        address:{origin,path:'/wp/'+file,query:['ver'],fragment:''},
+        request:event==='Discovered'?null:20+ticket,...(event==='Received'?{status:200}:{})})
+    }
+  }
+  return {label,page:{address:{origin},realmGeneration:generation,traces:{resources}}}
+}
+
+test('navigation requires applied styles and fonts on every new document',()=>{
+  const walk=[assetFrame('home',1),{label:'back-home',page:{}},assetFrame('post',3),
+    assetFrame('search',4),assetFrame('post-redirect',5),assetFrame('first-login',6,loginStyles),
+    assetFrame('first-subscriber',7),assetFrame('logout',8),assetFrame('second-login',9,loginStyles),
+    assetFrame('second-subscriber',10),assetFrame('reload',11)]
+  verifyDocumentAssets(walk,stylesSite)
+  for (const frame of walk.filter(f=>f.label!=='back-home')) {
+    const other=structuredClone(walk)
+    delete other[walk.indexOf(frame)].page.traces
+    assert.throws(()=>verifyDocumentAssets(other,stylesSite),/Missing document resources/)
+  }
+  for (const [files,key] of [[block,'block-split'],[classic,'classic-split']]) {
+    const site={...stylesSite,key}
+    verifyDocumentAssets([assetFrame('home',1,files)],site)
+    for (const missing of files) {
+      // A symmetric omission on both pages must not define a new baseline.
+      const fewer=files.filter(file=>file!==missing)
+      const pair=[assetFrame('home',1,fewer),assetFrame('logout',6,fewer)]
+      assert.throws(()=>verifyDocumentAssets(pair,site),/Missing required/)
+    }
+  }
+  for (const label of ['first-login','second-login']) {
+    assert.throws(()=>verifyDocumentAssets([assetFrame(label,3,[])],stylesSite),/Missing required/)
+  }
+})
+
+test('a failed navigation resource cannot appear applied on the wrong request or realm',()=>{
+  const frames=[assetFrame('home',1),assetFrame('logout',6)]
+  const secret='private-query-and-message'
+  const variants=[
+    ([d])=>{delete d.request}, ([d])=>{d.request=1},
+    ([,q,r,a])=>{q.request=r.request=a.request=0},
+    ([,q,r,a])=>{q.request=r.request=a.request=1.5},
+    ([,,r])=>{r.status=404}, ([,,r])=>{r.status=304},
+    ([,,r,a])=>{r.event='Failed';r.failure=secret;a.event='Cancelled'},
+    ([,,r,a])=>{r.event='Failed';a.event='Failed'},
+    ([,,r])=>{r.address.origin='https://another.test'},
+    ([,,r])=>{r.address.query=[secret]}, ([,,r])=>{r.destination='image'},
+    ([,,r,a])=>{a.sequence=r.sequence}, ([,,,a])=>{a.generation=1},
+    ([,,,a])=>{a.ticket++}, ([,,,a])=>{a.request++},
+    ([,,,a])=>{a.event='Cancelled'}, ([,,,a])=>{a.event=['Applied']},
+    (rows)=>{for(const row of rows)row.address.origin='https://another.test'}
+  ]
+  for (const mutate of [
+    page=>{delete page.realmGeneration;for(const r of page.traces.resources)delete r.generation},
+    page=>{for(const r of page.traces.resources)if(r.ticket===2)r.destination='style'},
+    page=>{for(const r of page.traces.resources)if(r.ticket===2)r.ticket=0},
+    page=>{page.traces.resources[0].sequence=0},
+    page=>{for(const r of page.traces.resources)if(r.ticket===3)r.address.path='/other.css'}
+  ]) {
+    const copy=structuredClone(frames)
+    mutate(copy[1].page)
+    assert.throws(()=>verifyDocumentAssets(copy,stylesSite),{code:'ERR_ASSERTION'})
+  }
+  for (const ticket of [2,3]) for (const mutate of variants) {
+    const copy=structuredClone(frames)
+    const rows=copy[1].page.traces.resources.filter(t=>t.ticket===ticket)
+    mutate(rows)
+    assert.throws(()=>verifyDocumentAssets(copy,stylesSite),e=>e.code==='ERR_ASSERTION'&&!e.message.includes(secret))
+  }
+})
 
 // A completed document and its presentation event can precede the Android
 // traversal which sizes an already attached child. Never reveal or tap the
@@ -358,7 +450,10 @@ test('failed replays retain private, correlated transport and local cache sample
     observation:{frames:[{label:'logout',page:{
       realmGeneration:4,nodes:{text:secret},localResponses:[{path:asset,origin:secret,request:7}],
       traces:{resources:[{event:'Received',address:{path:asset},destination:'module',request:7,ticket:1},
-        {event:secret,address:{path:'/other'},destination:secret,request:secret,ticket:2}]}
+        {event:secret,address:{path:'/other'},destination:secret,request:secret,ticket:2},
+        {event:'Failed',destination:'style',ticket:3,failure:'network-or-tls'},
+        {event:'Failed',destination:'font',ticket:4,failure:secret},
+        {event:'Cancelled',destination:'style',ticket:3,failure:'network-timeout'}]}
     }}]}
   }
   const replay=structuredClone(scope)
@@ -380,6 +475,9 @@ test('failed replays retain private, correlated transport and local cache sample
   assert.equal(frame.local[0].asset,response.asset)
   assert.equal(frame.resources[0].asset,response.asset)
   assert.equal(frame.resources[0].destination,'module')
+  assert.equal(frame.resources[2].failure,'network-or-tls')
+  assert.equal(frame.resources[3].failure,'unknown')
+  assert(!Object.hasOwn(frame.resources[4],'failure'))
   assert.notEqual(frame.resources[1].asset,response.asset)
   assert.equal(proof.replay.responses[0].asset,response.asset)
   assert.equal(proof.replay.responses[0].reused,true)
