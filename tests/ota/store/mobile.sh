@@ -25,6 +25,8 @@ xcrun simctl list devices | awk -v id="$DOMPORT_SIMULATOR" '/^-- /{runtime=$0}in
 xcrun simctl spawn "$DOMPORT_SIMULATOR" "$out/aarch64-apple-ios-sim/debug/examples/version-probe" "$work/data" | tee "$work/ios"
 for os in android ios; do
   test "$(grep -c "^$os version [12] " "$work/$os")" = 2
+  test "$(grep -c "^$os active version [34] " "$work/$os")" = 2
+  grep -Fxq "$os reclaimed version 2 after the final lease" "$work/$os"
   cut -d' ' -f2- "$work/$os" > "$work/$os.trace"
 done
 diff -u "$work/android.trace" "$work/ios.trace"
