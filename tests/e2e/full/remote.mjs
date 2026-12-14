@@ -339,7 +339,7 @@ export function verifyWordpressCapture({input,hierarchy,logs,responses,trace},si
   assert.equal(responses.length,2)
   const origin=new URL(site.url).origin
   assert.equal(new URL(input.core).origin,origin)
-  const fixture={url:site.url,coreURL:input.core,origin}
+  const fixture={key:site.key,url:site.url,coreURL:input.core,origin}
   assert.deepEqual(input.recorded,responses.map(rows=>
     rows.filter(r=>r.type?.startsWith('text/html')).map(r=>r.sha256)))
   verifyFrameLinks(hierarchy,trace)
@@ -445,7 +445,7 @@ function wordpress(settings,records,siteData) {
         verifyWordpressCapture({
           input:proofFile(source,original.input),hierarchy,logs,
           responses:proofFile(source,original.responses),trace:proofFile(source,original.trace)
-        },{url:row.url,contentHash:versions.contentHash})
+        },{key:name,url:row.url,contentHash:versions.contentHash})
         measurements[adapter]=timings(original,hierarchy,logs)
         originals[adapter]=ref(out,join(prefix,row.proof.path))
       }
