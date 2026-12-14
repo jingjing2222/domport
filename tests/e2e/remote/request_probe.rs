@@ -1,5 +1,5 @@
 //! Included only by the disposable test application, inside network::bindings.
-//! The document thread owns this snapshot. Keep one web request per realm,
+//! The document thread owns these records. Keep the last JS request and a bounded set of send errors,
 //! with no URLs, credentials, payloads, exception strings or timing callbacks.
 use super::*;
 use crate::network::transport::send_probe::SendDetail;
@@ -97,9 +97,54 @@ impl RequestProbe {
     }
 }
 
+// Kept on the owning client only. A parser ticket is not a network
+// RequestId, and one failed exchange may have several resource notices.
+#[derive(Default)]
+pub(super) struct ResourceSends(VecDeque<(RequestId, SendDetail)>);
+
+impl ResourceSends {
+    fn record(&mut self, request: RequestId, detail: SendDetail) {
+        if request == 0 || self.0.iter().any(|(id, _)| *id == request) {
+            return;
+        }
+        if self.0.len() == 32 {
+            self.0.pop_front();
+        }
+        self.0.push_back((request, detail));
+    }
+
+    fn lookup(
+        &self,
+        owner: DocumentId,
+        document: DocumentId,
+        request: Option<RequestId>,
+    ) -> Option<Value> {
+        if owner != document {
+            return None;
+        }
+        let key = request?;
+        self.0
+            .iter()
+            .find(|(id, _)| *id == key)
+            .map(|(_, detail)| json!(detail))
+    }
+}
+
 impl Client {
     pub(in crate::network) fn observe_send_failure(&self, ticket: RequestId, detail: SendDetail) {
         self.web.probe.borrow_mut().record_send(ticket, detail);
+        self.web.resource_sends.borrow_mut().record(ticket, detail);
+    }
+
+    pub(crate) fn observed_resource_send(
+        &self,
+        document: DocumentId,
+        request: Option<RequestId>,
+    ) -> Option<Value> {
+        self.web
+            .resource_sends
+            .borrow()
+            .lookup(self.policy.id(), document, request)
     }
 
     pub(crate) fn observed_web_request(&self) -> Value {
@@ -117,6 +162,46 @@ mod tests {
             .build()
             .unwrap_err();
         SendDetail::capture(&err)
+    }
+
+    #[test]
+    fn remote_failure_uses_network_identity_within_one_client() {
+        let mut records = ResourceSends::default();
+        let doc = DocumentId {
+            surface: 71,
+            generation: 9,
+        };
+        let error = detail();
+        records.record(0, error);
+        records.record(17, error);
+        assert_eq!(records.lookup(doc, doc, None), None);
+        assert_eq!(records.lookup(doc, doc, Some(0)), None);
+        assert_eq!(records.lookup(doc, doc, Some(6)), None);
+        for other in [
+            DocumentId { surface: 70, ..doc },
+            DocumentId {
+                generation: 8,
+                ..doc
+            },
+        ] {
+            assert_eq!(records.lookup(doc, other, Some(17)), None);
+        }
+        let next = ResourceSends::default();
+        assert_eq!(next.lookup(doc, doc, Some(17)), None);
+        for _ in 0..2 {
+            assert_eq!(records.lookup(doc, doc, Some(17)), Some(json!(error)));
+        }
+        for id in 18..=48 {
+            records.record(id, error);
+        }
+        records.record(17, error);
+        assert_eq!(records.0.len(), 32);
+        assert_eq!(records.lookup(doc, doc, Some(17)), Some(json!(error)));
+        records.record(49, error);
+        assert_eq!(records.0.len(), 32);
+        assert_eq!(records.lookup(doc, doc, Some(17)), None);
+        assert_eq!(records.lookup(doc, doc, Some(18)), Some(json!(error)));
+        assert_eq!(records.lookup(doc, doc, Some(49)), Some(json!(error)));
     }
 
     #[test]
