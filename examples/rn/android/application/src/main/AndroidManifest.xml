@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
-    <application android:name=".DomportApplication" android:label="Domport RN" android:allowBackup="false"
+    <application android:name="${documentApplication}" android:label="Domport RN" android:allowBackup="false"
         android:theme="@style/Theme.AppCompat.Light.NoActionBar">
         <activity android:name=".DocumentActivity" android:exported="true"
             android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"

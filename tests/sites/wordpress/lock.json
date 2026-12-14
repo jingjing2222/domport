@@ -2,7 +2,7 @@
   "../../../contracts/matrix/browsers.json": "cd3e1e56f4dac3ba145d8fd086042c913584984a9d00cd2f44b0ceea5c56da41",
   "../../../contracts/matrix/runners.json": "3fb08f5e41ee513dfddb39ad1da0b7019424e04fa2ea242fc39abd7e08e89d11",
   "../../../contracts/matrix/sites.json": "33f44a53a6c0eb4dfcffdcfbab6a137e583fa00d835eb6c19a9bdf22d3c110d4",
-  "../../harness/wordpress.mjs": "ab0be2baee3a3798def8d9eba35c7368d9c6eac1e4f648c2e089d0ed20784d7d",
+  "../../harness/wordpress.mjs": "28341ff04d777b59a58fd3ab5678a3b57bb5844e08066629f18ff829293cb30b",
   "../plain/site.mjs": "3888488022e1e25d5d4d15db6151c5f5f9491ac2d0b836a43a9e6b97b0ded830",
   "assets.mjs": "94f6a6da7ffe705d8c269c1de00d9f0d071d11bc37e7a340d84fb6eb7b14a258",
   "bootstrap/install.php": "2580fdb28556f54e342e6d21ac197076cf58e1d997c77ecb75f4b3eedcfb2ce6",

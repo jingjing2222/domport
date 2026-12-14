@@ -20,10 +20,11 @@ import dev.domport.rn.DomportServices
 import java.io.File
 import org.json.JSONObject
 
-class DomportApplication : Application(), ReactApplication {
+open class DomportApplication : Application(), ReactApplication {
+    protected open fun services(defaults: DomportServices): DomportServices = defaults
     override val reactHost: ReactHost by lazy {
         getDefaultReactHost(applicationContext, listOf(MainReactPackage(), DomportPackage(
-            Evidence(File(filesDir, "trace.jsonl"))
+            services(Evidence(File(filesDir, "trace.jsonl")))
         )), useDevSupport = false)
     }
 
