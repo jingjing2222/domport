@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { createServer, request } from 'node:https'
+import { Agent, createServer, request } from 'node:https'
 import { certificates } from '../../sites/wordpress/gateway.mjs'
 import { once } from 'node:events'
 import { journal,recordFailure } from './diagnostics.mjs'
@@ -316,8 +316,8 @@ test('a permanently clipped link still fails the initial deadline without scroll
   assert.deepEqual(args.ops,['open','inspect','inspect','dispose'])
 })
 
-test('permission diagnostics distinguish a missing request, a sent reply and an aborted connection by visit', t=>checkPermissionJournal(t,false))
-test('permission diagnostics track the decimal port returned by the WordPress URL', t=>checkPermissionJournal(t,true))
+test('permission diagnostics distinguish a missing request, a sent reply and an aborted connection by visit', {timeout:30_000},t=>checkPermissionJournal(t,false))
+test('permission diagnostics track the decimal port returned by the WordPress URL', {timeout:30_000},t=>checkPermissionJournal(t,true))
 
 test('permission diagnostics reject malformed ports before creating a journal', t=>{
   const out=mkdtempSync(join(tmpdir(),'domport-progress-'))
@@ -334,15 +334,17 @@ async function checkPermissionJournal(t,urlPort) {
   t.after(()=>rmSync(out,{recursive:true,force:true}))
   const secret='private-fragment'
   const tls=certificates()
+  const pending=[]
   async function gateway() {
     const server=createServer(tls,(req,res)=>{
+      pending.push(new Promise(resolve=>res.once('close',resolve)))
       if(req.method==='POST') return res.destroy()
       res.writeHead(403,{'Set-Cookie':secret})
       res.end(secret)
     })
     server.listen(0,'127.0.0.1')
     await once(server,'listening')
-    t.after(()=>server.close())
+    t.after(()=>{server.close();server.closeAllConnections()})
     return server.address().port
   }
   const port=await gateway(), unrelated=await gateway()
@@ -359,13 +361,17 @@ async function checkPermissionJournal(t,urlPort) {
   const sitePort=urlPort ? new URL('https://127.0.0.1:'+port).port : port
   const trace=journal({out,sha:'a'.repeat(40)},{key:'classic-blog',port:sitePort},
     {kind:'rn',platform:'android'},true)
-  trace.visit('live')
-  await hit(unrelated,url)
-  await hit(port,'/'+secret)
-  await hit(port,url)
-  trace.visit('replay')
-  await assert.rejects(hit(port,'/wp/wp-admin/admin-ajax.php','POST'),{code:'ECONNRESET'})
-  trace.finish(false)
+  try {
+    trace.visit('live')
+    await hit(unrelated,url)
+    await hit(port,'/'+secret)
+    await hit(port,url)
+    trace.visit('replay')
+    await assert.rejects(hit(port,'/wp/wp-admin/admin-ajax.php','POST'),{code:'ECONNRESET'})
+    // Neither the client's end nor ECONNRESET guarantees server close.
+    assert.equal(pending.length,4)
+    await Promise.all(pending)
+  } finally {trace.finish(false)}
   await hit(port,url)
   const raw=readFileSync(join(out,'diagnostics','classic-blog','android-rn','scripts.jsonl'),'utf8')
   assert(!raw.includes(secret))
@@ -386,6 +392,83 @@ async function checkPermissionJournal(t,urlPort) {
   ])
   assert.deepEqual(rows.at(-1),{event:'failed',phase:'replay'})
 }
+
+test('a client can read a permission response before the server closes it', {timeout:30_000},async t=>{
+  const out=mkdtempSync(join(tmpdir(),'domport-close-'))
+  t.after(()=>rmSync(out,{recursive:true,force:true}))
+  const tls=certificates()
+  const agent=new Agent({keepAlive:true,maxSockets:1})
+  const closed=Promise.withResolvers()
+  let response
+  const server=createServer(tls,(_req,res)=>{
+    response=res
+    res.once('close',closed.resolve)
+    // The client has the whole body. Hold back the server's end until
+    // the journal has recorded what was known at the interruption.
+    res.writeHead(403,{'Content-Length':'1'})
+    res.write('x')
+  })
+  t.after(()=>{
+    agent.destroy()
+    server.close()
+    server.closeAllConnections()
+  })
+  server.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  const port=server.address().port
+  const trace=journal({out,sha:'a'.repeat(40)},{key:'classic-root',port},
+    {kind:'native',platform:'android'},true)
+  trace.visit('live')
+  try {
+    const body=await new Promise((resolve,reject)=>{
+      const req=request({host:'127.0.0.1',port,ca:tls.ca,agent,
+        path:'/wp-json/field-notes/v1/notebook'},res=>{
+        let text=''
+        res.setEncoding('utf8')
+        res.on('data',chunk=>{text+=chunk})
+        res.once('error',reject)
+        res.once('end',()=>resolve({text,complete:res.complete}))
+      })
+      req.once('error',reject)
+      req.end()
+    })
+    assert.deepEqual(body,{text:'x',complete:true})
+    assert.equal(response.closed,false)
+    assert.equal(response.writableEnded,false)
+  } finally {trace.finish(false)}
+  const path=join(out,'diagnostics','classic-root','android-native','scripts.jsonl')
+  const snapshot=readFileSync(path,'utf8')
+  response.end()
+  await closed.promise
+  assert.equal(response.writableFinished,true)
+  assert.equal(readFileSync(path,'utf8'),snapshot)
+  const rows=snapshot.trim().split('\n').map(line=>JSON.parse(line))
+  assert.deepEqual(rows.map(r=>r.event),['started','opening','gateway-requests','permission-request','failed'])
+  const {ns,...pending}=rows[3]
+  assert.match(ns,/^[1-9]\d*$/)
+  assert.deepEqual(pending,{event:'permission-request',mode:'live',channel:'rest',
+    closedNs:null,status:null,finished:false})
+})
+
+test('an idle gateway reports zero requests per visit only when script observation is enabled', t=>{
+  const out=mkdtempSync(join(tmpdir(),'domport-idle-'))
+  t.after(()=>rmSync(out,{recursive:true,force:true}))
+  const device={kind:'rn',platform:'android'}
+  const key='classic-root'
+  for (const scripting of [true,false]) {
+    const trace=journal({out,sha:'a'.repeat(40)},{key,port:'8123'},device,scripting)
+    trace.visit('live')
+    trace.visit('replay')
+    trace.finish(false)
+    const path=join(out,'diagnostics',key,'android-rn',scripting?'scripts.jsonl':'document.jsonl')
+    const rows=readFileSync(path,'utf8').trim().split('\n').map(line=>JSON.parse(line))
+    assert.deepEqual(rows.slice(3,-1),scripting ? [
+      {event:'gateway-requests',mode:'live',count:0},
+      {event:'gateway-requests',mode:'replay',count:0}
+    ] : [])
+    assert.deepEqual(rows.at(-1),{event:'failed',phase:'replay'})
+  }
+})
 
 test('a pending REST measurement retains only its private numeric progress after timeout', t=>{
   const out=mkdtempSync(join(tmpdir(),'domport-session-'))
@@ -411,6 +494,7 @@ test('a pending REST measurement retains only its private numeric progress after
   const raw=readFileSync(join(out,'diagnostics',site.key,'android-rn','scripts.jsonl'),'utf8')
   const rows=raw.trim().split('\n').map(line=>JSON.parse(line))
   assert(!raw.includes(secret))
+  assert.deepEqual(rows.map(row=>row.event),['started','opening','inspect','inspect','inspect','failed'])
   assert.deepEqual(rows.at(-2).probe.exchange,{sequence:null,ticket:null,kind:null,status:null,
     bytes:null,phase:null,local:null})
   assert.deepEqual(rows.at(-3).probe.exchange,{sequence:2,ticket:15,kind:'fetch-get',status:403,
@@ -1015,7 +1099,9 @@ test('partial reader loads retain counts and closed failure categories before a 
   trace.finish(false)
   const raw=readFileSync(join(out,'diagnostics',stylesSite.key,'android-native','scripts.jsonl'),'utf8')
   assert(!raw.includes(secret)&&!raw.includes(stylesSite.origin)&&!raw.includes('wp-content'))
-  const {loads}=JSON.parse(raw.trim().split('\n').at(-2))
+  const rows=raw.trim().split('\n').map(line=>JSON.parse(line))
+  assert.deepEqual(rows.map(row=>row.event),['started','opening',frame.label,'failed'])
+  const {loads}=rows.at(-2)
   assert.deepEqual(loads.styles,{ticket:1,element:null,received:200,applied:0,finished:0})
   assert.deepEqual(loads.jquery,{ticket:101,element:301,received:200,applied:1,finished:1})
   assert.deepEqual(loads.footer,{ticket:106,element:306,received:200,applied:1,finished:0})
