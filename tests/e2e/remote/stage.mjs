@@ -33,6 +33,28 @@ function instrument(project) {
   patch(source(ffi + 'Cargo.toml'), feature, feature +
     'default = ["remote-observation"]\nremote-observation = ["domport-runtime/remote-observation"]\n')
   append(rust + 'src/lifecycle/mod.rs', cfg + '\nmod observation;')
+  // Observe JS fetch/XHR in the isolated host. Resource traces alone cannot
+  // show if a click reached a binding, or if a reply reached this VM.
+  const bindings = source(rust + 'src/network/bindings.rs')
+  stage('request_probe.rs', rust + 'src/network/request_probe.rs')
+  append(rust + 'src/network/bindings.rs', cfg + '\n#[path = "request_probe.rs"] mod request_probe;')
+  const state = 'pub(super) struct State {'
+  patch(bindings,state,state+'\n    '+cfg+'\n    probe: RefCell<request_probe::RequestProbe>,')
+  const init = 'requests: RefCell::default(),'
+  patch(bindings,init,init+'\n            '+cfg+'\n            probe: RefCell::default(),')
+  patch(bindings,'let id = self.start_with(r, opts)?;',cfg+`
+                self.web.probe.borrow_mut().begin(&r);
+                let attempt = self.start_with(r, opts);
+                `+cfg+`
+                self.web.probe.borrow_mut().admitted(attempt.as_ref().ok().copied());
+                let id = attempt?;`)
+  const incoming = 'let Some(part) = self.registration_part(id, part) else {\n            return Ok(true);\n        };'
+  patch(bindings,incoming,incoming+'\n        '+cfg+
+    '\n        self.web.probe.borrow_mut().received(id, &part, self.locally_served(id));')
+  // Do not keep a RefCell borrow across a JS turn. The hook can start a new
+  // request before delivery of the preceding one returns.
+  const delivery = 'deliver(ctx, hook, id, part)\n        })?;'
+  patch(bindings,delivery,delivery+'\n        '+cfg+'\n        self.web.probe.borrow_mut().delivered(id);')
   // Observe actual completed W11 local cache hits. Never infer hits from a
   // missing wire request or conflate them with 304 validation responses.
   const transport = source(rust + 'src/lifecycle/transport.rs')

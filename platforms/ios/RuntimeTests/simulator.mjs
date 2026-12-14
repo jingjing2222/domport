@@ -110,6 +110,13 @@ export function withSimulator(label, run) {
     // before bootstatus completes. Keep its output even on a failed boot.
     // Use the existing bounded build-step budget, outside the measured run.
     logged(join(out, 'boot.log'), root, 'xcrun', ['simctl', 'bootstatus', device, '-b'])
+    // Xcode can lose the UI runner's install placeholder when first-boot
+    // migration restarts installcoordinationd. Finish migration and restart
+    // this empty, private simulator once before installing any test bundle.
+    // Never retry a failed install or test.
+    sim('shutdown')
+    logged(join(out, 'second-boot.log'), root, 'xcrun', ['simctl', 'bootstatus', device, '-b'])
+    assert(!sim('listapps').includes('dev.domport.playground'))
     const xcode = exec('xcodebuild', '-version')
     console.log('iOS Simulator', device, xcode)
     const installations = []
