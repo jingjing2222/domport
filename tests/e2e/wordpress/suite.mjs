@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { emittedTags } from '../../sites/wordpress/browser.mjs'
 import { checkSecrets } from '../../sites/wordpress/verify.mjs'
 import { withSite } from '../../sites/wordpress/site.mjs'
-import { verifyPair } from './verify.mjs'
+import { verifyDocumentAssets, verifyPair } from './verify.mjs'
 import { journal } from './diagnostics.mjs'
 import { exercise } from './walk.mjs'
 import { writeProof } from './evidence.mjs'
@@ -30,6 +30,8 @@ export async function deployment(settings,site,devices) {
               record(frame) {
                 sample(frame.label,frame)
                 checkSecrets(frame,secrets)
+                // Keep the partial journal, then reject a broken document before its next input.
+                verifyDocumentAssets([frame],site,scripting)
                 settings.progress?.({name,scripting,mode,label:frame.label,generation:frame.page.generation})
               },
               save(label,data) { images[mode][label]=data }
