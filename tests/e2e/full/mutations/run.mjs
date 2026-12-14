@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { parseRust,parseNode,parseSwift,parseUIKit,parseJUnit,verdict,select } from './verdict.mjs'
 
-import { assertSource,restoreSource,batches,checkOnly } from './isolate.mjs'
+import { assertSource,restoreSource,batches,checkOnly,sourcePatch } from './isolate.mjs'
 import { verifyRollover } from './ime-evidence.mjs'
 
 const root = realpathSync(fileURLToPath(new URL('../../../../',import.meta.url)))
@@ -48,7 +48,8 @@ for (const c of active) {
       'tests/scroll/android/stops.mjs',
       'tests/url/hosts/markers.mjs',
       'platforms/ios/RuntimeTests/ui-install.mjs','tests/e2e/render/xcode.mjs','tests/e2e/render/report.mjs',
-      'tests/e2e/full/receipts.mjs',
+      'tests/e2e/full/receipts.mjs','tests/e2e/full/partial.mjs',
+      'tests/e2e/full/mutations/isolate.mjs',
       'tests/e2e/full/remote.mjs',
       'tests/e2e/remote/surface.mjs','tests/e2e/remote/scroll-window.mjs',
       'tests/e2e/remote/android/mailbox.mjs',
@@ -154,8 +155,7 @@ function exercise(key,{suite,label,name,mutants}) {
       writeFileSync(file,source)
       // A trailing blank context line is " \n" in a unified diff. Trimming
       // command output corrupts that hunk even when the mutant compiled.
-      const patch=execFileSync('git',['diff','--no-ext-diff','--no-textconv','--no-color','--',path],
-        {cwd:project,encoding:'utf8',timeout:180000,maxBuffer:16<<20})
+      const patch=sourcePatch(project,path)
       assert.equal(git(project,'diff','--name-only'),path)
       save(id+'.patch',patch)
       execFileSync('git',['apply','--cached','--whitespace=error','-'],

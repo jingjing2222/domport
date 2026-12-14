@@ -6,9 +6,29 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { assertSource,restoreSource,only,batches,checkOnly } from './isolate.mjs'
+import { assertSource,restoreSource,only,batches,checkOnly,sourcePatch } from './isolate.mjs'
 import { suites } from './catalog.mjs'
 import { suites as uiSuites } from './uikit.mjs'
+
+test('isolated and grouped patches retain full object IDs when the repository grows',t=>{
+  const temp=mkdtempSync(join(tmpdir(),'domport-index-'))
+  t.after(()=>rmSync(temp,{recursive:true,force:true}))
+  const git=(...args)=>execFileSync('git',args,{cwd:temp,encoding:'utf8',timeout:15000}).trim()
+  git('init','--quiet')
+  const path='source.txt'
+  const put=value=>writeFileSync(join(temp,path),value)
+  put('valid\n')
+  git('add','--',path)
+  put('defect\n')
+  const [grouped,isolated]=['7','8'].map(length=>{
+    git('config','--local','core.abbrev',length)
+    return sourcePatch(temp,path)
+  })
+  assert.equal(grouped,isolated)
+  const old=git('rev-parse',':'+path),next=git('hash-object','--',path)
+  assert(grouped.includes('\nindex '+old+'..'+next+' '))
+  assert(grouped.endsWith('\n-valid\n+defect\n'))
+})
 
 test('an abandoned local fault restores only its own file before and after a private commit',t=>{
   const path='source.txt',shaText='valid\n'

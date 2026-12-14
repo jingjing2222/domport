@@ -39,9 +39,11 @@ export function partial(out, report, expected) {
       visit(record, check, site)
       exact(record.modes, matrix.wordpressModes)
       for (const [mode, observation] of Object.entries(record.modes)) visit(observation, check, site, mode)
-      if (record.status === 'PASS') assert.equal(worst(Object.values(record.modes)), 'PASS')
+      // An interrupted parent can have its own failure, but it cannot
+      // report a better outcome than an already observed child.
+      assert.equal(worst([record, ...Object.values(record.modes)]), record.status)
     }
-    if (cell.status === 'PASS') assert.equal(worst(Object.values(cell.cases)), 'PASS')
+    assert.equal(worst([cell, ...Object.values(cell.cases)]), cell.status)
   }
   const outcome = worst(Object.values(report.checks))
   assert.notEqual(outcome, 'PASS', 'Nonzero runner claimed a passing matrix')

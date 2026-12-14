@@ -1,4 +1,12 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+
+// A long isolated sweep can create enough Git objects to change the
+// default hash abbreviation between otherwise identical runs.
+export function sourcePatch(project,path) {
+  return execFileSync('git',['diff','--full-index','--no-ext-diff','--no-textconv','--no-color','--',path],
+    {cwd:project,encoding:'utf8',timeout:180000,maxBuffer:16<<20})
+}
 
 const literal=name=>name.replace(/[.*+?^$()|[\]\\]/g,'\\$&')
 

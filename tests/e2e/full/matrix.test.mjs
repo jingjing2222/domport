@@ -71,6 +71,20 @@ test('a blocked run retains all 13 checks, six cases and 12 modes but cannot aut
   }
 })
 
+test('a website failure cannot be hidden by a blocked case or an incomplete summary', t => {
+  const out = temporary(t)
+  writeFileSync(join(out, 'events.jsonl'), '{}\n')
+  const report = pendingMatrix(key, 'BLOCKED', 'No device')
+  const website = report.checks.wordpress
+  const record = website.cases['classic-root']
+  record.modes.replay.status = 'FAIL'
+  assert.throws(() => partial(out, report, key))
+  record.status = 'FAIL'
+  assert.throws(() => partial(out, report, key))
+  website.status = 'FAIL'
+  assert.equal(partial(out, report, key), 'FAIL')
+})
+
 test('status-only success, invalid omissions and lost website receipts fail closed', t => {
   const out = temporary(t)
   writeFileSync(join(out, 'events.jsonl'), '{}\n')
