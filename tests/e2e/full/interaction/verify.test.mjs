@@ -330,17 +330,24 @@ test('Android handoff accepts exactly one action on the current editor plan afte
     const row = (name, data) => ({ phase, generation: String(i + 1), name, data })
     return [
       row('editor-plan', { revision: 1, sequence: 1 }),
-      row('edit', { operation: 'submitted', view: 3, sequence: 11 }),
-      row('edit', { operation: 'applied', view: 3, sequence: 11 }),
+      row('edit', { operation: 'submitted', view: i + 2, sequence: 11 }),
+      row('edit', { operation: 'applied', view: i + 2, sequence: 11 }),
       row('editor-plan', { revision: 9, sequence: 20 }),
       row('mutation', { target: 'document', step: 6 }),
       row('editor-handoff', { accepted: true, revision: 9, sequence: 20, edit: 11 }),
+      row('editor-action', { action: 2, revision: 9, sequence: 20, view: i + 3 }),
       row('script', { other: true })
     ]
   })
   verifyAndroidHandoffs(rows)
   for (const alter of [
     a => { a[5].data.accepted = false },
+    a => { a[1].data.sequence = a[2].data.sequence = a[5].data.edit = 0 },
+    a => { a[3].data.revision = a[5].data.revision = a[6].data.revision = 0 },
+    a => { a[3].data.revision = a[5].data.revision = a[6].data.revision = 1.1 },
+    a => { a[3].data.sequence = a[5].data.sequence = a[6].data.sequence = 0 },
+    a => { a.splice(7, 0, structuredClone(a[7])) },
+    a => { a.splice(0, 8) },
     a => { a[5].data.edit = 10 },
     a => { a[5].data.sequence = 1 },
     a => { a[5].data.revision = 8 },
@@ -355,17 +362,59 @@ test('Android handoff accepts exactly one action on the current editor plan afte
     a => { a.splice(5, 0, structuredClone(a[5])) },
     a => { a.splice(2, 0, a.splice(1, 1)[0]) },
     a => { a.splice(4, 0, a.splice(2, 1)[0]) },
-    a => { a.splice(6, 0, a.splice(5, 1)[0]) },
-    a => { a.splice(12, 1) },
+    a => { a.splice(7, 0, a.splice(5, 1)[0]) },
+    a => { a.splice(13, 1) },
     a => { a.splice(3, 1) },
     a => { a.splice(4, 0, { ...a[3], data: { revision: 10, sequence: 21 } }) },
     a => { a.splice(3, 0, { ...a[1], data: { ...a[1].data, sequence: 12 } }) },
-    a => { a.splice(13, 1) }
+    a => { a.splice(15, 1) }
   ]) {
     const altered = structuredClone(rows)
     alter(altered)
     assert.throws(() => verifyAndroidHandoffs(altered), { code: 'ERR_ASSERTION' })
   }
+})
+
+test('Android handoff requires one dispatched focus on the textarea using its live install', () => {
+  const rows = ['plain', 'react'].flatMap((phase, i) => {
+    const row = (name, data) => ({ phase, generation: String(i + 1), name, data })
+    return [
+      row('edit', { operation: 'submitted', view: i + 2, sequence: 10 }),
+      row('edit', { operation: 'applied', view: i + 2, sequence: 10 }),
+      row('editor-plan', { revision: 4, sequence: 5 }),
+      row('mutation', { target: 'document', step: 6 }),
+      row('editor-handoff', { accepted: true, revision: 4, sequence: 5, edit: 10 }),
+      row('editor-action', { action: 2, revision: 4, sequence: 5, view: i + 3 }),
+      row('script', { other: true })
+    ]
+  })
+  rejectChanges(verifyAndroidHandoffs, rows, [
+    a => { a.splice(5, 1) },
+    a => { a.splice(5, 0, structuredClone(a[5])) },
+    a => { a[5].data.view-- },
+    a => { a[12].data.view-- },
+    a => { a[5].data.action = 1 },
+    a => { a[5].data.sequence-- },
+    a => { a[5].data.revision++ },
+    a => { a[5].generation = '2' },
+    a => { a.splice(5, 0, { ...a[2], generation: '2' }) },
+    a => { a[5].data.sequence = 4; a.splice(5, 0, { ...a[2], data: { sequence: 4, revision: 4 } }) },
+    a => { a[5].data.sequence = 5.1; a.splice(5, 0, { ...a[2], data: { sequence: 5.1, revision: 4 } }) },
+    a => { a.splice(3, 0, a.splice(5, 1)[0]) },
+    a => { a.splice(6, 0, a.splice(5, 1)[0]) },
+    a => { a.splice(5, 0, { ...a[2], data: { sequence: 6, revision: 4 } }) },
+    a => { a[5].data.revision = 6; a.splice(5, 0, { ...a[2], data: { sequence: 5, revision: 6 } }) },
+    a => { a.splice(5, 0, { ...a[0], data: { ...a[0].data, sequence: 11 } }) },
+    a => { a[0].data.view = a[1].data.view = 90 }
+  ])
+  // Both inline and queued dispatch are legal. A queued dispatch can use a
+  // newer sequence for the same target and mount after editor publication.
+  const inline = structuredClone(rows)
+  inline.splice(4, 0, inline.splice(5, 1)[0])
+  verifyAndroidHandoffs(inline)
+  rows[5].data.sequence = 6
+  rows.splice(5, 0, { ...rows[2], data: { sequence: 6, revision: 4 } })
+  verifyAndroidHandoffs(rows)
 })
 
 function readerRows(service) {
@@ -702,6 +751,15 @@ test('resize receipts require a mismatched installed client followed by a fresh 
     a => { sample(a).viewport.client.push(23) },
     a => { sample(a).viewport.screen[2] = '1080' },
     a => { sample(a).viewport.screen.pop() },
+    a => { sample(a).viewport.screen.push(1) },
+    a => { sample(a).viewport.screen[2] = 0 },
+    a => { sample(a).viewport.client[0] = 2.5 },
+    a => { sample(a).viewport.content[0] = 1080.5 },
+    a => { sample(a).revision = a.at(-4).data.revision = 4.5 },
+    a => {
+      a.push({ ...mount, data: { ...mount.data, sequence: 6 } },
+        { ...moved, data: { ...moved.data, stage: 3, viewport: { ...moved.data.viewport, sequence: 6 } } })
+    },
     a => { sample(a).viewport.screen[3] = -1 },
     a => { sample(a).viewport.content[1] = 1857 },
     a => { sample(a).viewport.content.push(0) },

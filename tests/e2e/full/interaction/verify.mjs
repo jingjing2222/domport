@@ -64,7 +64,21 @@ export function verifyAndroidHandoffs(rows) {
     assert.deepEqual(move.data, { accepted: true, revision: plan.data.revision,
       sequence: plan.data.sequence, edit: sent.data.sequence })
     assert.equal(by(all, 'script').length, 1)
-    assert(index < all.findIndex(r => r.name === 'script'))
+    const end = all.findIndex(r => r.name === 'script')
+    assert(index < end)
+    const field = move.phase === 'plain' ? 2 : 3
+    assert.equal(sent.data.view, field)
+    const tail = all.slice(prior.indexOf(step) + 1, end)
+    assert(!tail.some(r => r.name === 'edit' && r.data.operation === 'submitted'))
+    const actions = by(tail, 'editor-action')
+    assert.equal(actions.length, 1)
+    const action = actions[0]
+    const current = all.slice(0, all.indexOf(action)).findLast(r => r.name === 'editor-plan')
+    assert(action.generation === move.generation && current?.generation === move.generation)
+    assert(Number.isSafeInteger(current.data.sequence) && current.data.sequence >= plan.data.sequence)
+    assert.equal(current.data.revision, plan.data.revision)
+    assert.deepEqual(action.data, { action: 2, view: field + 1,
+      revision: current.data.revision, sequence: current.data.sequence })
   }
 }
 
@@ -289,11 +303,13 @@ function verifyReaderResizes(rows) {
   let installed
   let stage = 0
   let sequence = 0
+  let resizing = false
   for (const row of rows) {
     if (row.name === 'access' && row.data.operation === 'installed') installed = row
     if (row.name === 'hierarchy') {
-      assert(row.data.viewport?.sequence > sequence)
-      sequence = row.data.viewport.sequence
+      if (resizing) assert(row.data.viewport?.sequence > sequence)
+      resizing = false
+      sequence = row.data.viewport?.sequence
       stage++
     }
     if (row.name !== 'reader-resize') continue
@@ -307,6 +323,7 @@ function verifyReaderResizes(rows) {
     assert(Array.isArray(sample.content) && sample.content.length === 2 &&
       sample.content.every((n, i) => Number.isSafeInteger(n) && n >= sample.client[i]))
     assert(sample.client[0] !== sample.screen[2] || sample.client[1] !== sample.screen[3])
+    resizing = true
     sequence = sample.sequence
   }
 }
