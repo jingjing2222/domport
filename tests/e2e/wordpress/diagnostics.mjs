@@ -54,6 +54,13 @@ export function journal({out,sha},site,device,scripting) {
   assert(matrix.wordpressCases.includes(site.key))
   assert(['ios','android'].includes(device.platform) && ['native','rn'].includes(device.kind))
   assert.match(sha,/^[a-f0-9]{40}$/)
+  // withSite passes URL.port (a decimal string). The server's socket
+  // exposes the same port as a number. Normalize before matching requests.
+  const port = typeof site.port==='string' ? Number(site.port) : site.port
+  if (site.port!==undefined) {
+    assert(Number.isInteger(port) && port>0 && port<=65535 && String(port)===String(site.port),
+      'Expected a canonical WordPress gateway port')
+  }
   const folder = join(out,'diagnostics',site.key,device.platform+'-'+device.kind)
   mkdirSync(folder,{recursive:true,mode:0o700})
   const path = join(folder,scripting?'scripts.jsonl':'document.jsonl')
@@ -66,7 +73,7 @@ export function journal({out,sha},site,device,scripting) {
   const requests = []
   const visits = new Map()
   function started({request,response}) {
-    if (request.socket?.localPort!==site.port) return
+    if (request.socket?.localPort!==port) return
     if (!visits.has(phase)) return
     visits.set(phase,visits.get(phase)+1)
     const path = request.url?.split('?',1)[0] ?? ''
@@ -82,7 +89,7 @@ export function journal({out,sha},site,device,scripting) {
       row.finished = response.writableFinished===true
     })
   }
-  const observe = scripting && Number.isInteger(site.port) && site.port>0
+  const observe = scripting && port!==undefined
   if (observe) incoming.subscribe(started)
   return {
     visit(mode) {
