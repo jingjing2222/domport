@@ -265,16 +265,23 @@ export function frameStats(clock,jank) {
   assert.equal(clock.periods.length,clock.expectedPeriods.length)
   const observed=clock.periods.map(p=>Number(ns(p)))
   const expected=clock.expectedPeriods.map(p=>Number(ns(p)))
-  assert(expected.every(number))
+  assert(expected.every(p=>Number.isSafeInteger(p)&&p>0))
   assert(observed.every(p=>Number.isSafeInteger(p)&&p>=0))
   // Choreographer can call back twice for a single vsync after a missed
   // frame. Keep both raw callbacks, but count that vsync only once.
   const duplicates=observed.filter(p=>p===0).length
   assert(observed.length-duplicates>=5,'Too few distinct frames')
-  const missed=observed.filter((value,i)=>value>expected[i]*1.5).length
-  // Per-frame clocks may round a half-period threshold by one nanosecond.
-  const ties=observed.filter((value,i)=>Math.abs(value-expected[i]*1.5)<=1.5).length
-  assert(Math.abs(count(jank)-missed)<=ties,'Jank counter mismatch')
+  // The device compares unrounded intervals. A borderline interval can
+  // contribute zero or one miss, never cancel a different frame's miss.
+  let definite=0,possible=0
+  observed.forEach((interval,i)=>{
+    if(!interval) return
+    const delta=interval-expected[i]*1.5
+    if(delta>1.5) definite++
+    if(delta>=-1.5) possible++
+  })
+  const reported=count(jank)
+  assert(definite<=reported&&reported<=possible,'Jank counter mismatch')
   const periods=observed.map((value,i)=>value/Math.max(1,Math.round(value/expected[i])))
     .filter(p=>p>0)
   const stratum=protocol.refresh.requestedHz.find(hz=>
