@@ -201,9 +201,11 @@ test('WordPress archive chunks match the gateway at exact and partial block boun
   const block={atMs:0,offset:0,size:16384},tail={atMs:2,offset:16384,size:1}
   const base={status:200,method:'GET',path:'/',capture:{route:1,shareable:false},bytes:16385,
     sha256:digest(Buffer.alloc(16385)),schedule:[block,tail]}
-  verifyWordpressPackets([base,{...base,bytes:16384,schedule:[block],sha256:digest(Buffer.alloc(16384))}])
+  const exact={...base,bytes:16384,schedule:[block],sha256:digest(Buffer.alloc(16384))}
+  verifyWordpressPackets([base,exact])
   const reject=(schedule,message)=>rejectPackets([{...base,schedule}],message)
   reject([block],'Incorrect WordPress chunk count')
+  rejectPackets([{...exact,schedule:[block,{offset:16384,size:0,atMs:2}]}],'Incorrect WordPress chunk count')
   reject([block,tail,{offset:16385,size:0,atMs:4}],'Incorrect WordPress chunk count')
   reject([{...block,size:16383},tail],'Incorrect WordPress chunk size')
   reject([{...block,size:16383},{...tail,offset:16383,size:2}],'Incorrect WordPress chunk size')
