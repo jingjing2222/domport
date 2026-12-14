@@ -67,6 +67,11 @@ export const suites = {
 }
 
 export const cases = [
+  { id:"assistive-coalesce-density", suite:"axControls", path:"crates/domport-core/src/accessibility/mod.rs",
+    defect:"Skip a new assistive installation when display density changed without a new mount revision.",
+    test:"accessibility::tests::fractional_scrolling_changes_with_native_units_and_display_scale",
+    from:"v.revision == version.revision && v.viewport == version.viewport",
+    to:"v.revision == version.revision" },
   { id:"assistive-pixel-raw", suite:"axControls", path:"crates/domport-core/src/accessibility/project.rs",
     defect:"Expose an assistive scroll owner for a positive CSS range that the integer host rounds to zero.",
     test:"accessibility::tests::scroll_actions_require_a_reachable_display_pixel_on_an_allowed_axis",
