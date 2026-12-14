@@ -111,6 +111,28 @@ function tap(code = '',extra = '') {
 const status = (mutant,before=rust(),after=rust(),target='ordering')=>verdict(before,mutant,after,target).status
 
 
+test('only the failing test diagnostic block can identify a Node assertion',()=>{
+  const code="  code: 'ERR_ASSERTION'",name="  name: 'AssertionError'"
+  const open='  ---',end='  ...'
+  const check=body=>{
+    const transcript=['TAP version 13','not ok 1 - ordering',...body,
+      'ok 2 - sibling','1..2','# tests 2','# pass 1','# fail 1','# cancelled 0','# skipped 0','# todo 0'].join('\n')
+    return status({exit:1,testFailure:1,...parseNode(transcript)},tap(),tap())
+  }
+  assert.equal(check([open,code,name,'  expected:',"    code: 'WRONG'","    name: 'TypeError'",end]),'KILLED')
+  for (const lines of [
+    [open,'  error: boom',end,code,name],
+    [open,code,name],
+    [code,name,end],
+    [open,code,open,name,end],
+    [open,code,name,end,end],
+    [open,code,code,name,end],
+    [open,code,name,name,end],
+    [open,"  code: 'ERR_ASSERTION' suffix",name,end],
+    [open,code,"  name: 'AssertionError\"",end],
+  ])assert.equal(check(lines),'INVALID')
+})
+
 test('a wrapped engine exception is not an assertion kill in a Node transcript',()=>{
   const verdictFor=lines=>{
     const log=['TAP version 13','not ok 1 - ordering','  ---',...lines,'  ...','ok 2 - sibling',

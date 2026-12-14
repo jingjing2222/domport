@@ -18,8 +18,13 @@ export function parseNode(log) {
     // TAP indents diagnostic fields by two spaces. A nested expected.code
     // is data. A second exception name can be the error caught by an
     // assert.throws matcher, rather than the intended regression.
-    const codes=detail.match(/^  code: .*$/gm)??[]
-    const names=detail.match(/^  name: .*$/gm)??[]
+    const lines=detail.split(/\r?\n/)
+    const end=lines.indexOf('  ...')
+    const bounded=lines[1]==='  ---' && lines.lastIndexOf('  ---')===1 &&
+      end>1 && end===lines.lastIndexOf('  ...')
+    const fields=bounded?lines.slice(2,end):[]
+    const codes=fields.filter(s=>s.startsWith('  code: '))
+    const names=fields.filter(s=>s.startsWith('  name: '))
     const assertion=codes.length===1 && names.length===1 &&
       /^  code: (['"]?)ERR_ASSERTION\1$/.test(codes[0]) &&
       /^  name: (['"]?)AssertionError\1$/.test(names[0])
