@@ -126,6 +126,10 @@ test('a Node assertion belongs to a failed test with a single direct error messa
   assert.equal(failed(rejection),true)
   assert.equal(failed(match('throws','Missing expected exception: custom')),true)
   assert.equal(failed(match('rejects','Missing expected rejection: custom')),true)
+  assert.equal(failed([failure,`  error: "Missing expected exception: status = 'ok'"`,
+    code,name,"  operator: 'throws'"]),true)
+  assert.equal(failed([failure,`  error: "Missing expected rejection: status = 'ok'"`,
+    code,name,"  operator: 'rejects'"]),true)
   assert.equal(failed([...direct,'  actual: 2',"  operator: 'strictEqual'"]),true)
   assert.equal(failed(direct,'ok'),false)
   for(const lines of [
@@ -139,6 +143,8 @@ test('a Node assertion belongs to a failed test with a single direct error messa
     [failure,code,name,'  error: >-'],
     [failure,code,name,'  error: |-','    '],
     [failure,'  error: |-','    ','  stack: |-','    location',code,name],
+    [failure,`  error: "Missing expected exception.'`,code,name,"  operator: 'throws'"],
+    [failure,`  error: "Missing expected rejection.'`,code,name,"  operator: 'rejects'"],
     [...sync,'  actual: ~'],
     [...rejection,"  actual: ''"],
     [...direct,"  operator: 'throws'"],

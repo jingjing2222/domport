@@ -48,8 +48,8 @@ export function parseNode(log) {
     const expectsThrow=field('operator','throws')
     const matcher=operators.some(s=>/^  operator: ['"]?(throws|rejects)['"]?$/.test(s))
     const missingCall=!fields.some(s=>s.startsWith('  actual:')) && (
-      (expectsThrow && /^'Missing expected exception(?:\.|: .+)'$/.test(message)) ||
-      (field('operator','rejects') && /^'Missing expected rejection(?:\.|: .+)'$/.test(message)))
+      (expectsThrow && /^(['"])Missing expected exception(?:\.|: .+)\1$/.test(message)) ||
+      (field('operator','rejects') && /^(['"])Missing expected rejection(?:\.|: .+)\1$/.test(message)))
     const assertion=result==='not ok' && field('failureType','testCodeFailure') &&
       (!matcher || missingCall) &&
       errors.length===1 && Boolean(hasMessage) && codes.length===1 && names.length===1 &&
