@@ -9,14 +9,35 @@ import { join } from 'node:path'
 const { wordpress: pin, tls } = JSON.parse(readFileSync(
   new URL('../../contracts/matrix/sites.json', import.meta.url)))
 
-function invoke(program, args, options = {}) {
-  const result = spawnSync(program, args, { encoding: 'utf8', timeout: 180_000, ...options })
-  if (result.status !== 0) {
-    // Do not include command arguments, stdout, compose config or credentials.
-    throw new Error(program + ' failed (' + (result.error?.code ?? result.status) + '): ' +
-      String(result.stderr || '').replace(/[a-f0-9]{48}/ig, '[redacted]').slice(-1200))
+const steps = new Set(['cert', 'up', 'port', 'install', 'version', 'php', 'db', 'cli', 'down'])
+const codes = new Set(['EACCES', 'ENOENT', 'ETIMEDOUT', 'ENOSPC', 'ENOMEM', 'ENOBUFS'])
+const failures = new WeakMap()
+
+// Only expose metadata attached here. Docker can echo environment variables,
+// generated secrets or URLs in stderr, even on a failed setup command.
+export function wordpressFailure(error) {
+  return failures.get(error)
+}
+
+export function checkedOutput(step, result) {
+  if (!result.error && result.status === 0) return result.stdout.trim()
+  const details = { step: steps.has(step) ? step : 'unknown' }
+  if (Number.isInteger(result.status)) details.exit = result.status
+  const code = result.error?.code
+  if (codes.has(code)) details.code = code
+  const error = new Error('WordPress fixture command failed at ' + details.step)
+  failures.set(error, Object.freeze(details))
+  throw error
+}
+
+function invoke(step, program, args, options = {}) {
+  let result
+  try {
+    result = spawnSync(program, args, { encoding: 'utf8', timeout: 180_000, ...options })
+  } catch (error) {
+    result = { error }
   }
-  return result.stdout.trim()
+  return checkedOutput(step, result)
 }
 
 // OpenSSL timestamps are whole seconds. Publish only once a client one second
@@ -42,7 +63,7 @@ export function prepareOriginClock(ca, cert) {
 }
 
 function certificates(directory) {
-  const ssl = (...args) => invoke('openssl', args, { cwd: directory })
+  const ssl = (...args) => invoke('cert', 'openssl', args, { cwd: directory })
   const req = ['req', '-newkey', 'rsa:2048', '-nodes']
   ssl(...req, '-x509', '-days', '1', '-subj', '/CN=Domport isolated test CA',
     '-addext', 'basicConstraints=critical,CA:TRUE', '-keyout', 'root.key', '-out', 'ca.pem')
@@ -118,9 +139,9 @@ function request(url, ca) {
 export async function withWordPress(use, { memoryStorage = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'domport-wp-'))
   const project = 'domport' + randomBytes(8).toString('hex')
-  const compose = (args, input) => invoke('docker',
+  const compose = (step, args, input) => invoke(step, 'docker',
     ['compose', '--project-name', project, '--file', join(dir, 'site.json'), ...args], { input })
-  let started = false
+  let started = false, primary
   try {
     const ca = certificates(dir)
     writeFileSync(join(dir, 'site.conf'), [
@@ -132,17 +153,17 @@ export async function withWordPress(use, { memoryStorage = false } = {}) {
     ].join('\n'))
     writeFileSync(join(dir, 'site.json'), JSON.stringify(stack(memoryStorage)), { mode: 0o600 })
     started = true
-    compose(['up', '--wait', '--wait-timeout', '120', '--detach'])
-    const address = compose(['port', 'proxy', '443'])
+    compose('up', ['up', '--wait', '--wait-timeout', '120', '--detach'])
+    const address = compose('port', ['port', 'proxy', '443'])
     assert.match(address, /^127\.0\.0\.1:\d+$/)
     const url = 'https://' + address + '/'
-    const cli = (args, input) => compose(['run', '-T', '--rm', '--no-deps', 'cli', 'wp', ...args], input)
-    cli(['core', 'install', '--url=' + url, '--title=Domport test site', '--admin_user=fixture',
+    const cli = (step, args, input) => compose(step, ['run', '-T', '--rm', '--no-deps', 'cli', 'wp', ...args], input)
+    cli('install', ['core', 'install', '--url=' + url, '--title=Domport test site', '--admin_user=fixture',
       '--admin_email=fixture@example.invalid', '--skip-email', '--prompt=admin_password'],
     randomBytes(24).toString('hex') + '\n')
-    const version = cli(['core', 'version'])
-    const php = compose(['exec', '-T', 'site', 'php', '-r', 'echo PHP_VERSION;'])
-    const database = compose(['exec', '-T', 'db', 'mariadb', '--version'])
+    const version = cli('version', ['core', 'version'])
+    const php = compose('php', ['exec', '-T', 'site', 'php', '-r', 'echo PHP_VERSION;'])
+    const database = compose('db', ['exec', '-T', 'db', 'mariadb', '--version'])
     assert.equal(version, pin.version)
     assert.equal(php, pin.php)
     assert.ok(database.includes(pin.db.split(':')[1].split('@')[0]), 'Database version mismatch')
@@ -152,12 +173,21 @@ export async function withWordPress(use, { memoryStorage = false } = {}) {
       assert.equal(target.origin, origin, 'The fixture CA is scoped to its local origin')
       return request(target, ca)
     }
-    return await use({ url, ca, fetch, wp: (...args) => cli(args), version, php, database, project })
+    return await use({ url, ca, fetch, wp: (...args) => cli('cli', args), version, php, database, project })
+  } catch (error) {
+    primary = error
+    throw error
   } finally {
     try {
-      if (started) compose(['down', '--timeout', '5', '--volumes', '--remove-orphans'])
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
+      try {
+        if (started) compose('down', ['down', '--timeout', '5', '--volumes', '--remove-orphans'])
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    } catch (cleanup) {
+      if (!(primary instanceof Error)) throw cleanup
+      failures.set(primary, Object.freeze({ ...failures.get(primary),
+        cleanup: failures.get(cleanup) ?? { step: 'cleanup' } }))
     }
   }
 }
