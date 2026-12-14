@@ -164,6 +164,24 @@
   function focusable(target) {
     return target?.closest?.('input, textarea, select, button, a[href], [tabindex], [contenteditable]')
   }
+  // Touch can turn into a scroll or be canceled. Moving focus on down can
+  // also commit a new frame and invalidate the host's in-progress native tap.
+  // Deliver compatibility mouse events only once the recognizer accepts it.
+  function touchMouse(target, init, time) {
+    const live = () => target.isConnected && target.ownerDocument === document && !port.matches(id(target), ':disabled')
+    const send = (type, buttons) => mouse({ init: { ...init, button: 0, buttons }, time }, target, type)
+    if (!live()) return false
+    send('mousemove', 0)
+    if (!live()) return false
+    const focus = send('mousedown', 1)
+    if (!live()) return false
+    if (focus) {
+      focusable(target)?.focus()
+      if (!live()) return false
+    }
+    send('mouseup', 0)
+    return target.isConnected && target.ownerDocument === document
+  }
   let lastTap = null
   dom.nativePointer = (node, phase, pointerId, pointerType, isPrimary, values) => {
     const [clientX, clientY, pressure, width, height, buttons, time] = values
@@ -186,13 +204,16 @@
     const allowed = pointer(contact, target, ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'][phase - 1])
     if (!allowed && phase === 1) contact.suppressMouse = true
     if (touchDevice && !touch(contact, phase)) contact.suppressTap = true
-    if (isPrimary && !contact.suppressMouse && !contact.suppressTap && phase !== 4) {
+    if (isPrimary && !touchDevice && !contact.suppressMouse && phase !== 4) {
       if (phase === 1 && mouse(contact, target, 'mousedown')) focusable(target)?.focus()
       else if (phase === 2) mouse(contact, target, 'mousemove')
       else if (phase === 3) mouse(contact, target, 'mouseup')
     }
     if (phase >= 3) {
-      if (isPrimary) lastTap = { initial: contact.initial, target, time, suppress: phase === 4 || contact.suppressTap }
+      if (isPrimary) lastTap = {
+        initial: contact.initial, target, time, touchDevice, suppress: phase === 4 || contact.suppressTap,
+        mouse: touchDevice && !contact.suppressMouse ? contact.init : null
+      }
       contact.pending = null
       capture(contact, null)
       contacts.delete(pointerId)
@@ -210,7 +231,15 @@
     if (target.nodeType !== 1) target = target.parentElement ?? target
     if (completed && completed.initial === target && Math.abs(time - completed.time) < 750) {
       if (completed.suppress) return false
-      if (completed.target.isConnected) target = completed.target
+      // Canceling pointerdown suppresses compatibility mouse events, but a
+      // removed capture target must never activate the original hit instead.
+      if (completed.touchDevice && !completed.target.isConnected) return false
+      if (completed.mouse) {
+        target = completed.target
+        if (!touchMouse(target, completed.mouse, completed.time)) return false
+        // A mouse or focus handler may have reparented this control.
+        nodes = port.path(id(target), 'click')
+      } else if (completed.target.isConnected) target = completed.target
     }
     return activate(target, time, () =>
       click(id(target) === nodes[0] ? nodes : port.path(id(target), 'click'), x, y, time))
