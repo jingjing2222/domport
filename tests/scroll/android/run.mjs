@@ -3,6 +3,7 @@ import { androidImage } from '../../harness/evidence.mjs'
 import assert from 'node:assert/strict'
 import { gestureTiming, verifyInjection } from './gesture.mjs'
 import { verifySender } from './sender.mjs'
+import { terminalContacts, verifyTerminal } from './terminal.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -23,13 +24,13 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
   const prop = key => shell('getprop', key)
   const save = (name, value) => writeFileSync(join(out, name), value)
   const json = (name, value) => save(name, JSON.stringify(value, null, 2) + '\n')
-  const phase = async expected => {
+  const phase = async (expected, file = 'scroll.json') => {
     const until = Date.now() + 30000
     while (Date.now() < until) {
-      const data = adb('exec-out', 'run-as', pkg, 'cat', 'files/scroll.json')
+      const data = adb('exec-out', 'run-as', pkg, 'cat', 'files/' + file)
       if (data.startsWith('{') && data.endsWith('}')) {
         const trace = JSON.parse(data)
-        json('scroll.json', trace)
+        json(file, trace)
         assert.equal(trace.error, '')
         if (trace.phase === expected) return trace
       }
@@ -88,7 +89,21 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
     } finally { rmSync(dir, { recursive: true, force: true }) }
     assert.match(adb('install', '-t', apk), /Success/)
     installed = true
-    save('launch.log', shell('am', 'start', '-W', '-n', pkg + '/dev.domport.example.MainActivity'))
+    // Exercise terminal movement independently of the continuous drag and
+    // momentum checks. The second launch gets a fresh runtime and trace.
+    const component = pkg + '/dev.domport.example.MainActivity'
+    save('terminal-launch.log', shell('am', 'start', '-W', '--ez', 'terminalPan', 'true', '-n', component))
+    const ready = await phase('Ready', 'terminal.json')
+    json('terminal-ready.json', ready)
+    assert.equal(ready.sha, sha)
+    assert.equal(ready.digest, createHash('sha256').update(embedded).digest('hex'))
+    for (const [from, to] of terminalContacts(ready)) {
+      if (from[0] === to[0] && from[1] === to[1]) shell('input', 'tap', ...from.map(String))
+      else shell('input', 'touchscreen', 'swipe', ...from.map(String), ...to.map(String), '0')
+    }
+    verifyTerminal(await phase('Terminal', 'terminal.json'), ready)
+    shell('am', 'force-stop', pkg)
+    save('launch.log', shell('am', 'start', '-W', '-n', component))
     const first = await phase('Ready')
     capture('first')
     const x = css => String(Math.round(first.originX + css * first.density))

@@ -30,6 +30,8 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
     private val trace = JSONArray()
     private val frames = JSONArray()
     private val taps = JSONArray()
+    private val terminal = activity.intent.getBooleanExtra("terminalPan", false)
+    private val contacts = JSONArray()
     private var initial: View? = null
     private var panelStarted = false
     private var initialBorder: JSONArray? = null
@@ -43,12 +45,18 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
     private val main get() = Looper.myLooper() == Looper.getMainLooper()
     private fun origin(view: View) = IntArray(2).also { view.getLocationOnScreen(it) }
 
-    // Only observe the final test gesture. MotionEvent timestamps use
+    // The normal launch observes only the final gesture. MotionEvent timestamps use
     // uptime, which lets us separate delivery lag from gaps in the swipe.
     private val windowCallback = requireNotNull(activity.window.callback)
     private var motion = JSONArray()
     private val observer = object : Window.Callback by windowCallback {
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            if (terminal && phase == "Ready" && !stopped) {
+                contacts.put(JSONObject().put("action", event.actionMasked).put("history", event.historySize)
+                    .put("pointers", event.pointerCount).put("pointer", event.getPointerId(0))
+                    .put("x", event.rawX).put("y", event.rawY)
+                    .put("down", event.downTime).put("time", event.eventTime))
+            }
             if (phase == "Script" && !stopped) {
                 val received = SystemClock.uptimeMillis()
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) motion = JSONArray()
@@ -69,7 +77,10 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
         status.text = phase
         host.attach(runtime)
         host.onError = { failure = it.code; setPhase("Failed") }
-        host.onTap = { taps.put(it.viewId) }
+        host.onTap = {
+            taps.put(it.viewId)
+            if (terminal && it.viewId == 77L) setPhase("Terminal")
+        }
         host.onScrollObservation = ::observe
         host.onApplied = {
             if (initial == null) {
@@ -141,9 +152,10 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
             .put("same", initial != null && host.nativeView(2) === initial)
             .put("borderGeometry", initialBorder ?: borderGeometry())
             .put("originX", x).put("originY", y).put("density", density)
+        if (terminal) data.put("contacts", contacts)
         val file = File(activity.filesDir, "scroll.tmp")
         file.writeText(data.toString())
-        check(file.renameTo(File(activity.filesDir, "scroll.json")))
+        check(file.renameTo(File(activity.filesDir, if (terminal) "terminal.json" else "scroll.json")))
     }
 
     override fun finish() {
