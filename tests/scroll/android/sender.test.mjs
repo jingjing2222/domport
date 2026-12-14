@@ -24,6 +24,11 @@ test('swipe sender preserves a 40 ms gap and accounts for synchronization before
   assert.deepEqual(check(sample), {
     maxIssueGapMs: 40, maxPrepareMs: 2, maxInjectionMs: 3, maxRecycleMs: 1, maxOverrunMs: 32
   })
+  // A long call may itself use the entire interval. Its return time
+  // does not count as an extra delay waiting for the next sample.
+  const slow = press()
+  slow.phases[4] = [1083, 1122, 1123, 1091]
+  assert.equal(check(slow).maxOverrunMs, 22)
   const late = press(1124)
   assert.throws(() => verifyInjection(late.sent, late.motion, plan), /Interrupted swipe/)
   assert.throws(() => check(late), /Interrupted injection/)
@@ -31,6 +36,9 @@ test('swipe sender preserves a 40 ms gap and accounts for synchronization before
 
 test('timestamps alone cannot hide an interruption before dispatch', () => {
   const sample = press()
+  const early = press()
+  early.phases[2] = [1042, 1043, 1044, 1038]
+  assert.throws(() => check(early), { code: 'ERR_ASSERTION' })
   sample.phases.at(-1)[0]++
   assert.equal(verifyInjection(sample.sent, sample.motion, plan).maxGapMs, 40)
   assert.throws(() => check(sample), { code: 'ERR_ASSERTION' })
@@ -41,6 +49,9 @@ test('sender timing rejects missing or inverted phases and an early release dead
     p => { p.pop() },
     p => { p.push(p.at(-1)) },
     p => { p[1].push(0) },
+    p => { p.at(-1)[2] = 2 ** 53 },
+    p => { p[2] = [1032, 1035, 1034, 1038] },
+    p => { p[2] = [1032, 1060, 1061, 1038] },
     p => { p[1][0] = 999 },
     p => { p[2][2] = 1033 },
     p => { p[2][1] = 1031 },
