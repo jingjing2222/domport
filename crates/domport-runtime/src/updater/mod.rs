@@ -164,6 +164,10 @@ impl Updater {
         }
     }
 
+    pub(crate) fn registered_with(&self, store: &Store) -> bool {
+        std::ptr::eq(self.0.store.registration(), store.registration())
+    }
+
     /// Explicit native prefetch, also usable when no local release exists.
     pub fn prefetch(&self) -> Result<Update> {
         let mut slot = self.0.active.lock().unwrap();

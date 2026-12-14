@@ -2,7 +2,13 @@ import UIKit
 
 @MainActor @objc(DPRNExample)
 final class Evidence: NSObject, DomportServices {
-    @objc static func configure() { DomportDocument.services = Evidence() }
+    @objc static func configure() {
+#if DP_RECOVERY
+        DomportDocument.services = RecoveryProbe.services(Evidence())
+#else
+        DomportDocument.services = Evidence()
+#endif
+    }
 
     // The SDK reports thread shutdown asynchronously, after host disposal.
     private var retiring: [UInt64: DomportDocumentRuntime] = [:]

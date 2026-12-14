@@ -179,10 +179,12 @@ impl Page {
                     .cloned(),
             );
         }
-        let mut client = self
-            .realm
-            .client
-            .fork(policy.clone(), &url, headers.clone())?;
+        let mut client = self.realm.client.fork_frame(
+            policy.clone(),
+            &url,
+            headers.clone(),
+            response.frame.as_deref(),
+        )?;
         if srcdoc {
             client.srcdoc_base = Some(info.base);
         }

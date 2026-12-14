@@ -13,6 +13,7 @@ pub mod extensions;
 pub mod frameworks;
 pub mod images;
 pub mod pointer;
+pub mod recovery;
 pub mod remote;
 pub mod sources;
 pub mod surface;
