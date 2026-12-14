@@ -37,6 +37,10 @@ internal class NativeViewport(val node: Long, val owner: NativeBox) : ScrollView
     fun resize(row: InputPlan.Row, scale: Float) {
         val dx = row.limit(0, scale)
         val dy = row.limit(1, scale)
+        // A deferred offset must also respect a range that collapsed and
+        // expanded again before the next layout.
+        pendingX = pendingX?.coerceIn(0, dx)
+        pendingY = pendingY?.coerceIn(0, dy)
         if (dx != rangeX || dy != rangeY) {
             rangeX = dx
             rangeY = dy
@@ -64,9 +68,13 @@ internal class NativeViewport(val node: Long, val owner: NativeBox) : ScrollView
         content.layout(0, 0, contentWidth, contentHeight)
         if (pendingX != null || pendingY != null) {
             scrollTo(pendingX ?: scrollX, pendingY ?: scrollY)
-            pendingX = null
-            pendingY = null
+            cancelPending()
         }
+    }
+
+    fun cancelPending() {
+        pendingX = null
+        pendingY = null
     }
 
     fun requestOffset(x: Int, y: Int) {
@@ -75,6 +83,14 @@ internal class NativeViewport(val node: Long, val owner: NativeBox) : ScrollView
             pendingY = y
         }
         scrollTo(x, y)
+    }
+
+    // A retired document must release its mounted children, not move them
+    // back to a live owner as we do for an overflow style change.
+    fun discard() {
+        check(!isAttachedToWindow)
+        if (parent === owner) owner.removeView(this)
+        content.removeAllViews()
     }
 
     fun detach() {

@@ -9,12 +9,17 @@ import XCTest
         let app = XCUIApplication()
         app.launch()
         let status = app.staticTexts["layout.status"]
-        let target = app.buttons["layout.target"]
+        let target = app.buttons["Change image"]
+        var identity: String?
         func check(_ prefix: String, width: CGFloat) {
             let ready = expectation(for: NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH 'Failed'", prefix),
                                     evaluatedWith: status)
             wait(for: [ready], timeout: 20)
             XCTAssertTrue(status.label.hasPrefix(prefix), status.label)
+            XCTAssertTrue(target.waitForExistence(timeout: 5))
+            XCTAssertTrue(target.identifier.hasPrefix("domport.node."))
+            if let identity { XCTAssertEqual(target.identifier, identity) }
+            else { identity = target.identifier }
             XCTAssertEqual(target.frame.width, width, accuracy: 0.5)
             XCTAssertEqual(target.frame.height, 45, accuracy: 0.5)
             let image = XCTAttachment(screenshot: app.screenshot())

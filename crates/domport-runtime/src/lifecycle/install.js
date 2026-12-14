@@ -1,6 +1,11 @@
 (function pageHooks(port, dom) {
   'use strict'
   const {dispatch, targets, events, id, failure, handler} = dom
+  dom.resourceClock = now => {
+    // Task and animation delivery remain driven by the host scheduler.
+    dom.eventNow = now
+    Object.assign(performance, { timeOrigin: Date.now() - now(), now })
+  }
   dom.setupPage = (post, child, parentIsTop, origin, sheet, closed) => {
     const scope = globalThis, doc = document
     const codec = port.structuredData(port.isProxy,
@@ -99,11 +104,12 @@
       clearResourceTimings(){entries=[]},
       setResourceTimingBufferSize(n){limit=Math.min(4096,n>>>0)}
     })
-    dom.resourceTime=(name,initiatorType,startTime,responseStart,responseEnd,size,details)=>{
+    dom.resourceTime=(name,initiatorType,startTime,responseStart,responseEnd,size,local)=>{
+      const details=local!=null
       if (entries.length>=limit) return
       const entry={name,initiatorType,startTime,responseEnd,entryType:'resource',duration:responseEnd-startTime,
         requestStart:details?startTime:0,responseStart:details?responseStart:0,
-        transferSize:details?size:0,decodedBodySize:details?size:0}
+        transferSize:details&&!local?size:0,decodedBodySize:details?size:0}
       entries.push(Object.freeze(entry))
     }
   }

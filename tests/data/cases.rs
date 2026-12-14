@@ -341,6 +341,18 @@ pub fn run(config: &str) -> PortResult<()> {
         vec![],
     )?;
     assert_eq!(second.cookie()?, "guest=yes");
+    // Navigation within one origin changes Referer, but not the resource.
+    let next = profile.connect(p.clone(), &format!("{}/warm.html", s.first), vec![])?;
+    assert_eq!(send(&c, first("/fresh"))?.text(), "1");
+    assert_eq!(send(&next, first("/fresh"))?.text(), "1");
+    assert_eq!(send(&c, first("/by-source"))?.text(), "1");
+    assert_eq!(send(&next, first("/by-source"))?.text(), "2");
+    assert_eq!(send(&c, first("/by-source"))?.text(), "1");
+    assert_eq!(send(&next, first("/by-source"))?.text(), "2");
+    let mut no_cookies = first("/fresh");
+    no_cookies.credentials = "omit".into();
+    assert_eq!(send(&next, no_cookies)?.text(), "2");
+    assert_eq!(send(&c, first("/fresh"))?.text(), "1");
     assert_eq!(send(&c, first("/max"))?.text(), "1");
     assert_eq!(send(&c, first("/max"))?.text(), "1");
     assert_eq!(send(&b, first("/max"))?.text(), "2");

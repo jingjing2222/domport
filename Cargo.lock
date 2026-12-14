@@ -470,6 +470,7 @@ name = "domport-ffi"
 version = "0.1.0"
 dependencies = [
  "bindgen",
+ "crc32fast",
  "domport-core",
  "domport-runtime",
  "serde",

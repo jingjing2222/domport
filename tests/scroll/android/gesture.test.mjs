@@ -81,3 +81,41 @@ test('interrupted, substituted or mistimed injection cannot certify a fling', ()
     assert.throws(() => verifyInjection(sent, motion, plan), assert.AssertionError)
   }
 })
+
+import { verifyScrollStops } from './stops.mjs'
+
+const pkg = 'example.scroll'
+const host = { density: 2.625, originX: 0, originY: 377 }
+function pane(id, bounds, extra = '', name = 'android.widget.ScrollView', app = pkg) {
+  return '<node class="' + name + '" resource-id="' + app + ':id/domport_' + id +
+    '" package="' + app + '" bounds="' + bounds + '" scrollable="true"' + extra + '/>'
+}
+
+const outer = pane(2, '[0,377][788,1453]')
+const bordered = pane(75, '[0,1569][263,1663]')
+const rotated = pane(80, '[578,1569][788,1663]')
+const tree = outer + bordered + rotated
+
+test('scroll accessibility enumerates all exposed panes exactly once and rejects a hidden stop', () => {
+  verifyScrollStops(tree, pkg, host)
+  verifyScrollStops(pane(5, '[0,0][20,20]', '', undefined, 'another.app') + tree, pkg, host)
+  for (const xml of [outer, outer + rotated, bordered + rotated, tree + outer,
+    tree + pane(5, '[0,377][788,1453]', '', 'android.view.View'),
+    tree + pane(9, '[0,377][788,1453]'), outer + rotated + bordered,
+    tree.replace('domport_75', 'domport_5'), tree.replace('scrollable="true"', 'scrollable="false"'),
+    tree.replace('class="android.widget.ScrollView"', 'class="android.view.View"'),
+    tree.replace('domport_80"', 'domport_80" resource-id="other"')]) {
+    assert.throws(() => verifyScrollStops(xml, pkg, host), assert.AssertionError)
+  }
+})
+
+test('scroll accessibility checks all screen edges after rotation, borders and insets', () => {
+  verifyScrollStops(tree.replace('[578,1569]', '[577,1568]'), pkg, host)
+  for (const xml of [tree.replace('0,377', '0,375'), tree.replace('1453', '1455'),
+    tree.replace('263,1663', '258,1663'), tree.replace('578,1569', '683,1569'),
+    tree.replace('788,1663', '788,1779'), tree.replace('788,1663', '788.5,1663')]) {
+    assert.throws(() => verifyScrollStops(xml, pkg, host), assert.AssertionError)
+  }
+  assert.throws(() => verifyScrollStops(tree, pkg, { ...host, density: 1 }), assert.AssertionError)
+  assert.throws(() => verifyScrollStops(tree, pkg, { ...host, originY: 0 }), assert.AssertionError)
+})

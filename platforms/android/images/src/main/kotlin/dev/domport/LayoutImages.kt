@@ -23,7 +23,7 @@ internal fun Batch.prepareImages(read: (Long) -> ByteArray?): Map<Long, Bitmap> 
     var remaining = 16_777_216L
     return imageKeys().associateWith { key ->
         val data = requireNotNull(read(key))
-        val size = DomportImages.inspect(data)
+        val size = DomportImages.bounds(data)
         remaining -= (size ushr 32) * (size and 0xffffffffL)
         require(size != 0L && remaining >= 0)
         requireNotNull(DomportImages.decode(data))

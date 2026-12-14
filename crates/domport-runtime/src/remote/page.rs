@@ -121,3 +121,7 @@ impl Page {
         self.inner.take_resource_trace()
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/lifecycle/reactivation.rs"]
+mod reactivation;

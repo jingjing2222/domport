@@ -8,7 +8,10 @@ use reqwest::{
     Client, Method,
     header::{HeaderName, HeaderValue},
 };
-use std::{sync::OnceLock, time::Duration};
+use std::{
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
 use tokio::{
     runtime::{Builder, Runtime},
     sync::mpsc,
@@ -22,8 +25,17 @@ pub(super) enum Event {
     End,
     Failure(&'static str),
 }
+// Stamp the I/O event before waiting for capacity. The document thread
+// can be busy evaluating script while multiple requests finish.
+type Arrival = (Instant, Event);
+struct Sender(mpsc::Sender<Arrival>);
+impl Sender {
+    async fn send(&self, event: Event) -> Result<(), mpsc::error::SendError<Arrival>> {
+        self.0.send((Instant::now(), event)).await
+    }
+}
 pub(super) struct Connection {
-    receiver: mpsc::Receiver<Event>,
+    receiver: mpsc::Receiver<Arrival>,
     task: Option<JoinHandle<()>>,
 }
 impl Drop for Connection {
@@ -34,16 +46,22 @@ impl Drop for Connection {
     }
 }
 impl Connection {
+    #[cfg(test)]
+    pub(super) fn finished(&self) -> bool {
+        self.receiver.is_closed()
+    }
     // sendBeacon has no observable response and may outlive a navigation.
     // Detaching the join handle keeps only the original one-hop HTTP send.
     pub fn detach(mut self) {
         self.task.take();
     }
-    pub fn take(&mut self) -> Option<Event> {
+    pub fn take(&mut self) -> Option<Arrival> {
         match self.receiver.try_recv() {
             Ok(e) => Some(e),
             Err(mpsc::error::TryRecvError::Empty) => None,
-            Err(mpsc::error::TryRecvError::Disconnected) => Some(Event::Failure("connection lost")),
+            Err(mpsc::error::TryRecvError::Disconnected) => {
+                Some((Instant::now(), Event::Failure("connection lost")))
+            }
         }
     }
 }
@@ -107,6 +125,7 @@ fn verified_stream(
 ) -> PortResult<Connection> {
     let charge = budget.reserve(Resource::ResponseBytes, size)?;
     let (sender, receiver) = mpsc::channel(3);
+    let sender = Sender(sender);
     let task = runtime()?.spawn(async move {
         let read = tokio::task::spawn_blocking(move || {
             read().map(|(headers, bytes)| {
@@ -163,6 +182,7 @@ pub(super) fn start(
         request = request.body(body.to_vec())
     }
     let (sender, receiver) = mpsc::channel(3);
+    let sender = Sender(sender);
     let task = runtime()?.spawn(async move {
         let mut response = match request.send().await {
             Ok(v) => v,

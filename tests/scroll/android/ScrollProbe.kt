@@ -135,6 +135,21 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
         save()
     }
 
+    private fun nativeViewports(): JSONArray {
+        val viewports = JSONArray()
+        // Probe the full mounted node range, including hidden and
+        // transformed viewports. Do not filter by expected scroll IDs.
+        // ID 1 is the host and is not included in creationCount.
+        for (id in 1L..(count + 1)) {
+            val owner = host.nativeView(id) as? ViewGroup ?: continue
+            val viewport = owner.getChildAt(0) as? ScrollView ?: continue
+            if (viewport.isAttachedToWindow && viewport.childCount == 1 && viewport.parent === owner) {
+                viewports.put(id)
+            }
+        }
+        return viewports
+    }
+
     private fun borderGeometry(): JSONArray {
         val panel = host.nativeView(75) as? ViewGroup ?: return JSONArray()
         val child = host.nativeView(76) ?: return JSONArray()
@@ -152,6 +167,7 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
         val data = JSONObject().put("sha", activity.getString(dev.domport.R.string.domport_build_sha))
             .put("digest", digest).put("phase", phase).put("events", trace).put("frames", frames).put("motion", motion)
             .put("taps", taps).put("creationCount", count).put("output", output).put("error", failure)
+            .put("nativeViewports", nativeViewports())
             .put("revision", host.revision).put("generation", host.generation)
             .put("same", initial != null && host.nativeView(2) === initial)
             .put("borderGeometry", initialBorder ?: borderGeometry())
