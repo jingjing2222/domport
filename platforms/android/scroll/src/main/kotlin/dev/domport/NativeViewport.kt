@@ -37,6 +37,10 @@ internal class NativeViewport(val node: Long, val owner: NativeBox) : ScrollView
     fun resize(row: InputPlan.Row, scale: Float) {
         val dx = row.limit(0, scale)
         val dy = row.limit(1, scale)
+        // A deferred offset must also respect a range that collapsed and
+        // expanded again before the next layout.
+        pendingX = pendingX?.coerceIn(0, dx)
+        pendingY = pendingY?.coerceIn(0, dy)
         if (dx != rangeX || dy != rangeY) {
             rangeX = dx
             rangeY = dy
