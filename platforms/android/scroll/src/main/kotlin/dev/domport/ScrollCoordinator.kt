@@ -101,13 +101,18 @@ internal class ScrollCoordinator(
         for (owner in pins.keys) pin(owner)
     }
 
+    // An IME can shrink a formerly non-scrolling document. Inserting or
+    // removing a viewport at that point detaches its focused EditText.
+    // Keep the same content plane for the lifetime of the CSS scroll owner.
+    private fun InputPlan.Row.needsViewport() = (flags and 3) != 0
+
     fun apply(next: InputPlan) {
         if (next.surface != host.surfaceId || next.generation != host.generation || next.revision != host.revision) return
         require(next.rows.values.all { it.view in views && (it.owner == 0L || it.owner in views) })
         beforeMount()
         for ((id, container) in scrolls.toMap()) {
             val row = next.rows[id]
-            if (container.owner !== views[id] || row == null || (row.limit(0, density) == 0 && row.limit(1, density) == 0)) {
+            if (container.owner !== views[id] || row?.needsViewport() != true) {
                 if (id == active) stop(false)
                 container.detach()
                 scrolls.remove(id)
@@ -141,7 +146,8 @@ internal class ScrollCoordinator(
             view.cssClient = if (axes == 0 || view === host) null
                 else CssFrame(row.clientLeft, row.clientTop, row.clientWidth, row.clientHeight)
             view.allowsTouches = !row.skipHit
-            if (row.limit(0, density) == 0 && row.limit(1, density) == 0) continue
+            if (!row.needsViewport()) continue
+            if (active == id && row.limit(axis, density) == 0) stop(false)
             val viewport = scrolls.getOrPut(id) { NativeViewport(id, view) }
             viewport.resize(row, density)
             // An older document turn can arrive while a newer native gesture
