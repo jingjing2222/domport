@@ -573,3 +573,113 @@ fn indeterminate_selector_updates_without_fabricating_a_content_attribute() -> P
     assert_eq!(doc.mutation_version(), version);
     Ok(())
 }
+
+#[test]
+fn scroll_actions_require_a_reachable_display_pixel_on_an_allowed_axis() -> PortResult<()> {
+    let mut doc = document()?;
+    doc.set_native_scroll(true)?;
+    let body = doc.body()?;
+    doc.set_style(body, "margin", "0")?;
+    let child = element(&mut doc, body, "div", &[])?;
+    let button = element(&mut doc, child, "button", &[("aria-label", "Find me")])?;
+    let mut tree = Tree::with_integer_scroll();
+    let mut editors = Editors::default();
+    for (width, height, scroll) in [
+        ("320px", "640px", false),
+        ("320px", "640.24px", false),
+        ("320px", "640.25px", true),
+        ("320px", "640.26px", true),
+        ("320.25px", "640px", true),
+        ("320.24px", "640.24px", false),
+    ] {
+        doc.set_style(child, "width", width)?;
+        doc.set_style(child, "height", height)?;
+        flush(&mut doc)?;
+        tree.snapshot(&mut doc, &mut editors, Ok)?;
+        let owner = tree.entries.iter().find(|e| e.node == body);
+        assert_eq!(owner.is_some(), scroll, "{width} x {height}");
+        assert_eq!(tree.entries.last().map(|e| e.node), Some(button));
+        if let Some(row) = owner {
+            assert_eq!(row.role, Role::Scroll);
+            assert_eq!(row.actions, action::FORWARD | action::BACKWARD);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn hiding_one_axis_does_not_make_its_overflow_an_assistive_target() -> PortResult<()> {
+    let mut doc = document()?;
+    doc.set_native_scroll(true)?;
+    let body = doc.body()?;
+    let outer = element(&mut doc, body, "div", &[])?;
+    let inner = element(&mut doc, outer, "div", &[])?;
+    doc.set_style(outer, "overflow-x", "auto")?;
+    doc.set_style(outer, "overflow-y", "hidden")?;
+    doc.set_style(inner, "height", "80px")?;
+    let mut tree = Tree::default();
+    let mut editors = Editors::default();
+    for (width, scroll) in [("190px", false), ("192px", true), ("190px", false)] {
+        doc.set_style(inner, "width", width)?;
+        flush(&mut doc)?;
+        tree.snapshot(&mut doc, &mut editors, Ok)?;
+        assert_eq!(
+            tree.entries
+                .iter()
+                .any(|e| e.node == outer && e.role == Role::Scroll),
+            scroll,
+            "{width}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn fractional_scrolling_changes_with_native_units_and_display_scale() -> PortResult<()> {
+    let mut doc = document()?;
+    doc.set_native_scroll(true)?;
+    let body = doc.body()?;
+    doc.set_style(body, "margin", "0")?;
+    let child = element(&mut doc, body, "div", &[])?;
+    doc.set_style(child, "height", "640.125px")?;
+    let mut pixels = Tree::with_integer_scroll();
+    let mut points = Tree::default();
+    let mut editors = Editors::default();
+    let mut earlier = None;
+    for scale in [2., 4., 3.] {
+        doc.resize(Viewport {
+            scale,
+            ..doc.viewport()
+        })?;
+        flush(&mut doc)?;
+        points.snapshot(&mut doc, &mut editors, Ok)?;
+        pixels.snapshot(&mut doc, &mut editors, Ok)?;
+        let page = |tree: &Tree| Request {
+            action: action::FORWARD,
+            ..request(&doc, tree, body)
+        };
+        let fractional = page(&points);
+        let integer = page(&pixels);
+        if let Some(old) = earlier {
+            assert_eq!(
+                pixels.action_step(&mut doc, &editors, old),
+                Err(PortError::Stale)
+            );
+        }
+        assert_eq!(
+            points.action_step(&mut doc, &editors, fractional)?,
+            [0., 640.]
+        );
+        if scale == 4. {
+            assert_eq!(pixels.action_step(&mut doc, &editors, integer)?, [0., 640.]);
+            earlier = Some(integer);
+        } else {
+            assert!(pixels.entries.iter().all(|e| e.node != body));
+            assert_eq!(
+                pixels.action_step(&mut doc, &editors, integer),
+                Err(PortError::Stale)
+            );
+        }
+    }
+    Ok(())
+}

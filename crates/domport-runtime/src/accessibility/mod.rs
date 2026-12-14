@@ -22,14 +22,14 @@ impl Vm<Document> {
     }
 
     pub fn accessibility_action(&self, request: Request) -> PortResult<()> {
-        self.with_document(|doc| {
+        let [step_x, step_y] = self.with_document(|doc| {
             let tree = self
                 .web
                 .accessibility
                 .try_borrow()
                 .map_err(|_| PortError::Busy)?;
             let editors = self.web.forms.try_borrow().map_err(|_| PortError::Busy)?;
-            tree.validate(doc, &editors, request)
+            tree.action_step(doc, &editors, request)
         })?;
         self.turn(|ctx| {
             web::call(
@@ -39,6 +39,8 @@ impl Vm<Document> {
                     request.node,
                     request.action,
                     self.event_timestamp_ms(request.monotonic_ns),
+                    step_x,
+                    step_y,
                 ),
             )
         })
