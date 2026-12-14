@@ -35,12 +35,61 @@ function assetFrame(label,generation,paths=block) {
       const ticket=paths.indexOf(file)+1
       resources.push({event,generation,ticket,sequence:resources.length+1,
         destination:file.endsWith('.woff2')?'font':'style',
-        address:{origin,path:'/wp/'+file,query:['ver'],fragment:''},
+        address:{origin,path:'/wp/'+file,fragment:'',query:file.endsWith('.woff2')?[]:
+          file.endsWith('.php')?['c','dir','load[chunk_0]','ver']:['ver']},
         request:event==='Discovered'?null:20+ticket,...(event==='Received'?{status:200}:{})})
     }
   }
   return {label,page:{address:{origin},realmGeneration:generation,traces:{resources}}}
 }
+
+test('document-wide order and request identity survive interleaved resource events',()=>{
+  const original=[assetFrame('home',1),assetFrame('post',2)]
+  const rows=original[1].page.traces.resources
+  // Coalescing a second link to the same asset is valid. Other resources
+  // may take sequence numbers in between. Request ids are document-local.
+  for(const row of rows)row.sequence*=2
+  const repeated=structuredClone(rows.filter(r=>r.ticket===1))
+  for(const row of repeated)rows.push({...row,ticket:99,sequence:rows.at(-1).sequence+2})
+  rows.push({ticket:100,generation:2,destination:'image',sequence:rows.at(-1).sequence+1,event:'Failed'})
+  verifyDocumentAssets(original,stylesSite)
+  for(const [mutate,reason]of [
+    [r=>{[r[0],r[1]]=[r[1],r[0]]},/resource order/],
+    [r=>{r[1].sequence=r[0].sequence},/resource order/],
+    [r=>{for(const v of r)if(v.ticket===3&&v.request!==null)v.request=21},/request identity/],
+    [r=>{r.at(-1).ticket=1},/Incomplete style/],
+    [r=>{r.find(v=>v.event==='Applied').failure='network-or-tls'},/Contradictory/],
+    [r=>{r.find(v=>v.event==='Received').failure=''},/Contradictory/],
+    [r=>{r.find(v=>v.event==='Requested').status=503},/Contradictory/],
+    [r=>{r.find(v=>v.event==='Applied').status=200},/Contradictory/],
+  ]) {
+    const copy=structuredClone(original)
+    mutate(copy[1].page.traces.resources)
+    assert.throws(()=>verifyDocumentAssets(copy,stylesSite),reason)
+  }
+  verifyDocumentAssets(original,stylesSite)
+})
+
+test('pinned theme and login requests retain the projected query names and fragment',()=>{
+  const entry=assetFrame('home',1),login=assetFrame('first-login',2,loginStyles)
+  const original=[entry,login],privateData='unrecorded-private-detail'
+  verifyDocumentAssets(original,stylesSite)
+  for(const [index,id,patch]of [
+    [0,1,{query:[]}],[0,2,{query:['ver']}],[0,3,{fragment:'other'}],
+    [1,1,{query:['ver']}],[1,1,{query:['c','dir',privateData,'ver']}],
+    [1,1,{query:['c','dir','ver','load[chunk_0]']}],
+    [1,1,{query:['c','dir','load[chunk_0]']}],
+    [1,1,{query:['c','dir','load[chunk_0]','ver','ver']}],
+  ]) {
+    const copy=structuredClone(original)
+    for(const row of copy[index].page.traces.resources)
+      if(row.ticket===id)Object.assign(row.address,patch)
+    assert.throws(()=>verifyDocumentAssets(copy,stylesSite),
+      error=>error.code==='ERR_ASSERTION' && /required asset URL/.test(error.message) &&
+        !error.message.includes(privateData))
+  }
+  verifyDocumentAssets(original,stylesSite)
+})
 
 test('navigation requires applied styles and fonts on every new document',()=>{
   const walk=[assetFrame('home',1),{label:'back-home',page:{}},assetFrame('post',3),

@@ -149,14 +149,22 @@ export function verifyDocumentAssets(frames,site) {
     if (!documents.has(label)) continue
     const rows = page.traces?.resources
     assert(positive(page.realmGeneration) && Array.isArray(rows),'Missing document resources at '+label)
-    const tickets = new Map()
+    // A ticket cannot turn into a different destination on failure. Keep
+    // every row for a watched ticket, even those that claim a new type.
+    const watched = new Set(rows.filter(r=>r.destination==='style'||r.destination==='font').map(r=>r.ticket))
+    const tickets = new Map(), requests = new Map()
+    let previous
     for (const row of rows) {
-      if (row.destination!=='style' && row.destination!=='font') continue
+      if (!watched.has(row.ticket)) continue
       assert(positive(row.ticket) && positive(row.sequence) &&
         row.generation===page.realmGeneration,'Invalid resource identity at '+label)
+      // Sequence numbers are document-wide. Unrelated loads can leave gaps.
+      assert(previous===undefined || row.sequence>previous,'Invalid resource order at '+label)
+      previous=row.sequence
       if (!tickets.has(row.ticket)) tickets.set(row.ticket,[])
       tickets.get(row.ticket).push(row)
     }
+    const required = label.endsWith('-login') ? ['wp-admin/load-styles.php'] : themeAssets[theme]
     const applied = new Set()
     for (const ticket of tickets.values()) {
       const [first,request,response] = ticket
@@ -167,14 +175,27 @@ export function verifyDocumentAssets(frames,site) {
       const address = first.address
       assert(address?.origin===site.origin && typeof address.path==='string' &&
         address.path.startsWith(prefix) && Array.isArray(address.query),'Invalid resource address at '+label)
+      const identity=[first.destination,address]
+      assert(!requests.has(request.request) || isDeepStrictEqual(requests.get(request.request),identity),
+        'Conflicting request identity at '+label)
+      requests.set(request.request,identity)
       for (const [i,row] of ticket.entries()) {
+        assert(row.failure==null && (i===2 || row.status===undefined),'Contradictory resource outcome at '+label)
         assert(row.destination===first.destination && isDeepStrictEqual(row.address,address) &&
-          (!i || (row.request===request.request && row.sequence>ticket[i-1].sequence)),
+          (!i || row.request===request.request),
         'Inconsistent resource trace at '+label)
+      }
+      // This is the redacted URL shape of the pinned fixture. Never log
+      // the full address or reconstruct private query values here.
+      const path=address.path.slice(prefix.length)
+      if (required.includes(path)) {
+        const names=path.endsWith('.woff2')?[]:path==='wp-admin/load-styles.php'?
+          ['c','dir','load[chunk_0]','ver']:['ver']
+        assert(address.fragment==='' && isDeepStrictEqual(address.query,names),
+          'Invalid required asset URL at '+label)
       }
       applied.add(first.destination+' '+address.path)
     }
-    const required = label.endsWith('-login') ? ['wp-admin/load-styles.php'] : themeAssets[theme]
     for (const path of required) {
       const type = path.endsWith('.woff2')?'font':'style'
       assert(applied.has(type+' '+prefix+path),'Missing required '+type+' at '+label)
