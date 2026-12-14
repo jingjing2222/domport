@@ -46,6 +46,7 @@ for (const c of active) {
       'tests/conformance/inventory.mjs',
       'tests/lifecycle/verify.mjs','tests/lifecycle/article.js',
       'tests/scroll/android/gesture.mjs',
+      'tests/scroll/android/sender.mjs',
       'tests/scroll/android/stops.mjs',
       'tests/url/hosts/markers.mjs',
       'platforms/ios/RuntimeTests/ui-install.mjs','tests/e2e/render/xcode.mjs','tests/e2e/render/report.mjs',
