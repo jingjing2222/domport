@@ -20,6 +20,31 @@ export function patch(file, before, after) {
   writeFileSync(file, text.replace(before, () => after))
 }
 
+function observeSendFailures({stage,append,source}) {
+  // Carry a closed error classification across the existing transport
+  // channel. The ordinary response reason and JS rejection stay unchanged.
+  const networkTransport = source(rust + 'src/network/transport.rs')
+  const exchange = source(rust + 'src/network/exchange.rs')
+  stage('send_probe.rs', rust + 'src/network/send_probe.rs')
+  append(rust + 'src/network/transport.rs', cfg +
+    '\n#[path = "send_probe.rs"] pub(super) mod send_probe;')
+  const failure = "    Failure(&'static str),"
+  patch(networkTransport,failure,failure+'\n    '+cfg+
+    "\n    SendFailure(&'static str, send_probe::SendDetail),")
+  const publish = 'let _ = sender.send(Event::Failure(reason)).await;'
+  patch(networkTransport,publish,cfg+`
+                let failure = Event::SendFailure(reason, send_probe::SendDetail::capture(&err));
+                #[cfg(not(feature = "remote-observation"))]
+                let failure = Event::Failure(reason);
+                let _ = sender.send(failure).await;`)
+  const failed = 'Event::Failure(reason) => Err(reason.into()),'
+  patch(exchange,failed,failed+'\n            '+cfg+`
+            Event::SendFailure(reason, detail) => {
+                c.observe_send_failure(self.id(), detail);
+                Err(reason.into())
+            }`)
+}
+
 // Staging never edits the product checkout. The generated test build is
 // rejected unless the exact Rust feature is present in its own manifests.
 function instrument(project) {
@@ -35,6 +60,7 @@ function instrument(project) {
   append(rust + 'src/lifecycle/mod.rs', cfg + '\nmod observation;')
   // Observe JS fetch/XHR in the isolated host. Resource traces alone cannot
   // show if a click reached a binding, or if a reply reached this VM.
+  observeSendFailures({stage,append,source})
   const bindings = source(rust + 'src/network/bindings.rs')
   stage('request_probe.rs', rust + 'src/network/request_probe.rs')
   append(rust + 'src/network/bindings.rs', cfg + '\n#[path = "request_probe.rs"] mod request_probe;')
