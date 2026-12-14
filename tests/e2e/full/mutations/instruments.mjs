@@ -7,7 +7,7 @@ export const suites={
   requestProbe:remote('--lib','remote_failure'),
   requestWire:remote('--test','remote-controls'),
   engine:node('tests/performance/engine/accounting.test.mjs'),
-  patchFormat:node('tests/e2e/full/mutations/verdict.test.mjs'),
+  patchFormat:node('tests/e2e/full/mutations/format-checks.mjs'),
   partialMatrix:node('tests/e2e/full/matrix.test.mjs'),
   mailbox:node('tests/e2e/remote/android/mailbox.test.mjs'),
   moduleOrder:node('tests/sites/wordpress/site.test.mjs'),

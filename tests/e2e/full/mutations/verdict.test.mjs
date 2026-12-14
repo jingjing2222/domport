@@ -6,29 +6,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync,spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { assertSource,restoreSource,only,batches,checkOnly,sourcePatch } from './isolate.mjs'
+import { assertSource,restoreSource,only,batches,checkOnly } from './isolate.mjs'
 import { suites } from './catalog.mjs'
 import { suites as uiSuites } from './uikit.mjs'
 
-test('isolated and grouped patches retain full object IDs when the repository grows',t=>{
-  const temp=mkdtempSync(join(tmpdir(),'domport-index-'))
-  t.after(()=>rmSync(temp,{recursive:true,force:true}))
-  const git=(...args)=>execFileSync('git',args,{cwd:temp,encoding:'utf8',timeout:15000}).trim()
-  git('init','--quiet')
-  const path='source.txt'
-  const put=value=>writeFileSync(join(temp,path),value)
-  put('valid\n')
-  git('add','--',path)
-  put('defect\n')
-  const [grouped,isolated]=['7','8'].map(length=>{
-    git('config','--local','core.abbrev',length)
-    return sourcePatch(temp,path)
-  })
-  assert.equal(grouped,isolated)
-  const old=git('rev-parse',':'+path),next=git('hash-object','--',path)
-  assert(grouped.includes('\nindex '+old+'..'+next+' '))
-  assert(grouped.endsWith('\n-valid\n+defect\n'))
-})
+import './format-checks.mjs'
 
 test('an abandoned local fault restores only its own file before and after a private commit',t=>{
   const path='source.txt',shaText='valid\n'
@@ -110,28 +92,6 @@ function tap(code = '',extra = '') {
 }
 const status = (mutant,before=rust(),after=rust(),target='ordering')=>verdict(before,mutant,after,target).status
 
-
-test('only the failing test diagnostic block can identify a Node assertion',()=>{
-  const code="  code: 'ERR_ASSERTION'",name="  name: 'AssertionError'"
-  const open='  ---',end='  ...'
-  const check=body=>{
-    const transcript=['TAP version 13','not ok 1 - ordering',...body,
-      'ok 2 - sibling','1..2','# tests 2','# pass 1','# fail 1','# cancelled 0','# skipped 0','# todo 0'].join('\n')
-    return status({exit:1,testFailure:1,...parseNode(transcript)},tap(),tap())
-  }
-  assert.equal(check([open,code,name,'  expected:',"    code: 'WRONG'","    name: 'TypeError'",end]),'KILLED')
-  for (const lines of [
-    [open,'  error: boom',end,code,name],
-    [open,code,name],
-    [code,name,end],
-    [open,code,open,name,end],
-    [open,code,name,end,end],
-    [open,code,code,name,end],
-    [open,code,name,name,end],
-    [open,"  code: 'ERR_ASSERTION' suffix",name,end],
-    [open,code,"  name: 'AssertionError\"",end],
-  ])assert.equal(check(lines),'INVALID')
-})
 
 test('a wrapped engine exception is not an assertion kill in a Node transcript',()=>{
   const verdictFor=lines=>{
