@@ -31,6 +31,7 @@
   }
 
   function walk(doc, offsetX, offsetY, clip) {
+    const computedStyleMap = doc.defaultView.Element.prototype.computedStyleMap
     const iter = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT)
     let node
     while ((node = iter.nextNode())) {
@@ -59,7 +60,17 @@
       // Detached canvases do not inherit the WebView's layout scale. Measure,
       // draw and replay one physical font, then report CSS advances to Range.
       const rasterScale = doc.defaultView.devicePixelRatio
-      const cssSize = parseFloat(s.fontSize), fontSize = cssSize * rasterScale
+      // CSS text can serialize 10pt and 13.3333px identically. Scaling that
+      // rounded value can select a different physical glyph size.
+      let cssSize
+      if (computedStyleMap) {
+        const size = computedStyleMap.call(el).get('font-size')
+        if (size?.unit !== 'px' || !Number.isFinite(size.value)) { incomplete = true; continue }
+        cssSize = size.value
+      } else {
+        cssSize = parseFloat(s.fontSize)
+      }
+      const fontSize = cssSize * rasterScale
       if (!(fontSize > 0 && Number.isFinite(fontSize))) { incomplete = true; continue }
       const font = s.fontStyle + ' ' + s.fontWeight + ' ' + fontSize + 'px ' + s.fontFamily
       function configure() {

@@ -128,7 +128,8 @@ test('WebView measures and draws the same physical font at fractional display sc
           const c=doc.createElement('canvas')
           c.lang='en'
           const ctx=c.getContext('2d',{willReadFrequently:true})
-          const size=parseFloat(s.fontSize)*doc.defaultView.devicePixelRatio
+          // Use the authored fixture sizes, independently of CSS serialization.
+          const size=Math.fround(doc === document ? 22 : 18.72)*doc.defaultView.devicePixelRatio
           const css=[s.fontStyle,s.fontWeight,size+'px',s.fontFamily].join(' ')
           const apply=()=>{
             ctx.lang='en'
@@ -165,6 +166,81 @@ test('WebView measures and draws the same physical font at fractional display sc
         assert.equal(r.mask===e.mask,true,'Raster disagrees with an independent physical canvas')
       }
       await page.close()
+    }
+  } finally { await browser.close() }
+})
+
+test('WebView distinguishes fractional button sizes that have identical CSS text', async () => {
+  const browser = await chromium.launch()
+  try {
+    for (const scale of [2.625, 2.8125]) {
+      const page = await browser.newPage({deviceScaleFactor: scale, viewport: {width: 900, height: 900}})
+      const labels = ['Search walks', 'Send note', 'Take one step', 'Read notebook', 'Read notes']
+      const sizes = ['10pt', '13.3333px', '13.333333px']
+      // Desktop Chromium lays out in CSS pixels. Zoom these controls so an
+      // independent Range measures the physical size used by the WebView.
+      const buttons = sizes.map(size => '<div>' + labels.map(text =>
+        '<button style="font-size:' + size + '">' + text + '</button>').join('') + '</div>')
+      await page.setContent('<!doctype html><html lang="en-US"><style>button{zoom:' + scale +
+        ';white-space:pre}</style>' + buttons.join(''))
+      const original = await page.evaluate(async () => {
+        await document.fonts.ready
+        return [...document.querySelectorAll('button')].map(button => {
+          const range = document.createRange()
+          range.selectNodeContents(button)
+          return {size: getComputedStyle(button).fontSize, width: range.getBoundingClientRect().width}
+        })
+      })
+      assert.deepEqual([...new Set(original.map(v => v.size))], ['13.3333px'])
+      const {out, incomplete} = await page.evaluate(observe)
+      assert.equal(incomplete, false)
+      assert.equal(out.length, labels.length * sizes.length)
+      for (const [i, row] of out.entries()) {
+        const size = Math.fround(sizes[Math.floor(i / labels.length)] === '13.3333px' ? 13.3333 : 40 / 3)
+        assert.equal(row.text, labels[i % labels.length])
+        assert.equal(row.fontSize, size)
+        assert.equal(row.rasterSize, size * scale)
+        assert.equal(row.dom.width, original[i].width)
+        assert.equal(row.dom.exclusion, 'transform')
+        assert.ok(Math.abs(row.advance - original[i].width / scale) <= 1 / 64, row.text)
+      }
+      await page.close()
+    }
+  } finally { await browser.close() }
+})
+
+test('WebView retains fractional CSS pixels when typed styles are unavailable', async () => {
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage({deviceScaleFactor: 2.625})
+    await page.setContent('<!doctype html><html lang="en"><p style="font:18.72px sans-serif">Count 0</p>')
+    await page.evaluate(() => { Object.defineProperty(Element.prototype, 'computedStyleMap', {value: undefined}) })
+    const {out, incomplete} = await page.evaluate(observe)
+    assert.equal(incomplete, false)
+    assert.equal(out.length, 1)
+    assert.equal(out[0].fontSize, 18.72)
+    assert.equal(out[0].rasterSize, 18.72 * 2.625)
+  } finally { await browser.close() }
+})
+
+test('WebView uses the document style API and rejects invalid typed font sizes', async () => {
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage()
+    await page.setContent('<!doctype html><html lang="en"><p style="font-size:22px">Ridge</p>')
+    await page.evaluate(() => {
+      document.querySelector('p').computedStyleMap = () => new Map([['font-size', {unit:'px',value:17}]])
+    })
+    const actual = await page.evaluate(observe)
+    assert.equal(actual.incomplete, false)
+    assert.deepEqual(actual.out.map(row => row.fontSize), [22])
+    for (const size of [{unit:'em',value:22}, {unit:'px',value:NaN}, {unit:'px',value:0}]) {
+      await page.evaluate(value => {
+        Element.prototype.computedStyleMap = () => new Map([['font-size', value]])
+      }, size)
+      const result = await page.evaluate(observe)
+      assert.equal(result.incomplete, true)
+      assert.deepEqual(result.out, [])
     }
   } finally { await browser.close() }
 })
