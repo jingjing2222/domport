@@ -3,45 +3,13 @@ import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { accumulate, add, hydration as hydrate, submitted, totals, verifyAction } from './accounting.mjs'
 import { checkReport } from '../../frameworks/checks.mjs'
 import { androidImage, runners } from '../../harness/evidence.mjs'
 
 const matrix = JSON.parse(readFileSync(new URL('../../../contracts/matrix/performance.json',import.meta.url)))
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 const sha256 = /^[0-9a-f]{64}$/
-const count = (n, key) => assert(Number.isSafeInteger(n) && n >= 0, key)
-const fields = ['allocations','allocatedBytes','reallocations','nodeCopies','bindingCalls','layoutVisits','flushes','mounts','acknowledgements']
-const extended = ['layoutPasses','recomputedInputs','stylePasses','fullStylePasses','matchedElements']
-const totals = () => Object.fromEntries([...fields,...extended,'frameworkCommits','settledUpdates','wireBytes'].map(k=>[k,0]))
-
-function add(cost, target, boot = false) {
-  for (const key of boot ? fields : [...fields,...extended]) {
-    count(cost[key], key)
-    if (target) target[key] += cost[key]
-  }
-  assert(cost.reallocations <= cost.allocations)
-  assert(cost.allocatedBytes >= cost.allocations)
-}
-
-function submitted(batch, target) {
-  add(batch.cost,target)
-  add(batch.idle,target)
-  count(batch.revision, 'revision')
-  count(batch.wireBytes, 'mount bytes')
-  count(batch.ops, 'operations')
-  count(batch.creations, 'creations')
-  assert.equal(batch.creations,batch.created.length)
-  assert.match(batch.opsHash,sha256)
-  assert(batch.ops > 0 && batch.creations <= batch.ops && batch.wireBytes > 32)
-  assert.equal(batch.cost.flushes,1)
-  assert.equal(batch.cost.mounts,1)
-  assert.equal(batch.cost.acknowledgements,1)
-  assert.equal(batch.idle.flushes,1)
-  assert.equal(batch.idle.mounts,0)
-  assert.equal(batch.idle.acknowledgements,0)
-  assert.equal(batch.idle.layoutPasses,0)
-  if (target) target.wireBytes += batch.wireBytes
-}
 
 function samples(suite, visit) {
   assert.equal(suite.rows.length, matrix.samplesPerCell + matrix.warmupRuns)
@@ -127,26 +95,14 @@ function framework(suite, summary, digest, hydration) {
     assert(row.mount.creations > 0)
     let revision = 1
     if (hydration) {
-      add(row.hydration.cost,target)
-      const change = row.hydration.submission
-      add(change,target)
-      assert.equal(change.flushes,1)
-      assert.equal(change.mounts,change.acknowledgements)
-      if (change.mounts) {
-        assert.equal(change.mounts,1)
-        assert(row.hydration.wireBytes > 32)
-        if (target) target.wireBytes += row.hydration.wireBytes
-        revision++
-      } else assert.equal(row.hydration.wireBytes,null)
+      revision += hydrate(row.hydration,target)
     } else assert.equal(row.hydration,null)
     checkReport(hydration ? 'vue-hydrate' : 'react-client',row.report)
     assert.deepEqual(row.initial.frameworkCommits,[0,0])
     assert.deepEqual(row.initial.commits,[row.report.commits[0]])
     assert.deepEqual(row.report.frameworkCommits,[0,0,1,1,2,2])
-    if (target) {
-      target.frameworkCommits += row.initial.frameworkCommits.length
-      target.settledUpdates += row.initial.commits.length
-    }
+    accumulate(target,'frameworkCommits',row.initial.frameworkCommits.length)
+    accumulate(target,'settledUpdates',row.initial.commits.length)
     assert.equal(row.actions.length,2)
     for (const [offset,action] of row.actions.entries()) {
       assert.equal(action.count,offset+1)
@@ -159,15 +115,11 @@ function framework(suite, summary, digest, hydration) {
       // actionable button and editor must survive even when this happens.
       assert(action.mount.created.every(kind=>kind==='text'))
       const commit = row.report.commits[action.count]
-      assert.equal(action.action.frame.width,commit.width)
-      assert.equal(action.action.text,commit.label)
-      assert.equal(action.action.id,row.actions[0].action.id)
+      verifyAction(action.action,row.actions[0].action.id,commit)
       assert.equal(action.frameworkCommits,row.report.frameworkCommits.filter(n=>n===action.count).length)
       assert.equal(action.settledUpdates,1)
-      if (target) {
-        target.frameworkCommits += action.frameworkCommits
-        target.settledUpdates += action.settledUpdates
-      }
+      accumulate(target,'frameworkCommits',action.frameworkCommits)
+      accumulate(target,'settledUpdates',action.settledUpdates)
     }
   })
 }
