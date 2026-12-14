@@ -10,6 +10,14 @@ export function checkEditorTrace(trace, { sha, digest, platform }) {
   const prefix = '한가ab👩🏽‍💻'
   const joined = prefix + '닭', split = prefix + '달가', pasted = prefix + '달🇰🇷'
   if (platform === 'android') {
+    const [before, small, restored] = trace.resize
+    assert.deepEqual(trace.resize.map(frame => frame.scrollable), [false, true, false])
+    assert(Number.isSafeInteger(small.height) && small.height > 0 && small.height < before.height)
+    assert.equal(restored.height, before.height)
+    for (const frame of trace.resize) {
+      assert.equal(frame.detached, 0)
+      assert(frame.focused && frame.same && frame.intact)
+    }
     const proof = trace.rollover
     assert.equal(proof.opened, true)
     assert.equal(proof.active, true)
