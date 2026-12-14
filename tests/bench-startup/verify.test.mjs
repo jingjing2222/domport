@@ -396,9 +396,13 @@ test('a virtual Android rehearsal cannot pass with a missing or substituted tap'
   for(const tap of [undefined,null,{...row.tap,ackIndex:trial.index-1},{...row.tap,cancel:1},
     {...row.tap,down:0},{...row.tap,up:2},{...row.tap,requested:false},{...row.tap,x:1}])
     assert.throws(()=>run({...row,tap}),/Missing, cancelled or repeated Android tap/)
-  assert.throws(()=>run({...row,status:'FAIL',reason:'lost input'}),/lost input/)
-  assert.throws(()=>run({...row,sha:'1'.repeat(40)}),assert.AssertionError)
-  assert.throws(()=>run({...row,trial:{...trial,index:trial.index+1}}),assert.AssertionError)
+  assert.throws(()=>run({...row,status:'FAIL',reason:'lost input'}),
+    {code:'ERR_ASSERTION',actual:'FAIL',expected:'PASS'})
+  const other='1'.repeat(40)
+  assert.throws(()=>run({...row,sha:other}),{code:'ERR_ASSERTION',actual:other,expected:sha})
+  const substituted={...trial,round:trial.round+1}
+  assert.throws(()=>run({...row,trial:substituted}),
+    {code:'ERR_ASSERTION',actual:substituted,expected:trial})
 })
 
 test('a variable display cannot hide an invalid completed memory snapshot',()=>{
