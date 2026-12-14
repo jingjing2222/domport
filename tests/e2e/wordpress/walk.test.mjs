@@ -470,6 +470,45 @@ test('an idle gateway reports zero requests per visit only when script observati
   }
 })
 
+test('a failed fetch retains only supported transport error categories for its own ticket', t=>{
+  const out=mkdtempSync(join(tmpdir(),'domport-send-'))
+  t.after(()=>rmSync(out,{recursive:true,force:true}))
+  const site={key:'classic-root'}
+  const trace=journal({out,sha:'b'.repeat(40)},site,{kind:'native',platform:'android'},true)
+  const sample=trace.visit('live')
+  const secret='must-stay-private'
+  const observed={builder:false,connect:false,timeout:false,request:true,body:false,io:'unexpected-eof'}
+  const exchange={sequence:1,ticket:19,kind:'fetch-get',phase:'network-or-tls',status:0,bytes:0,local:false}
+  function take(send,change={}) {
+    const page={generation:4,revision:13,nodes:{'#rest':{id:21,native:sized}},
+      exchange:{...exchange,...change,send}}
+    sample('inspect',{page,events:[]},'member-rest')
+  }
+  take({...observed,message:secret,url:secret,headers:[secret]})
+  const timeout={...observed,connect:true,timeout:true,io:'timed-out'}
+  take(timeout,{phase:'timeout'})
+  // A deadline can expire without an underlying I/O error. Retain only
+  // classes the transport actually observed, even for identical phases.
+  const deadline={...observed,timeout:true,io:'none'}
+  take(deadline,{phase:'timeout'})
+  for (const malformed of [null,[],secret,{io:'reset',request:{secret}}]) take(malformed)
+  const invalid=[{io:secret},{io:['reset']},{connect:1},{builder:secret},{body:null},
+    {request:undefined},{timeout:true}]
+  for (const bad of invalid) take({...observed,...bad})
+  for (const bad of [{phase:'pending'},{phase:'delivered'},{phase:'response-body'},{phase:'timeout'},
+    {ticket:0},{ticket:1.1},{ticket:'19'},{sequence:0},{sequence:1.25},{sequence:Number.MAX_SAFE_INTEGER+1},
+    {status:200},{bytes:1},{local:true}]) take(observed,bad)
+  trace.finish(false)
+  const raw=readFileSync(join(out,'diagnostics',site.key,'android-native','scripts.jsonl'),'utf8')
+  assert(!raw.includes(secret))
+  const probes=raw.trim().split('\n').map(JSON.parse).filter(r=>r.event==='inspect').map(r=>r.probe.exchange)
+  assert.equal(probes.length,27)
+  assert.deepEqual(probes[0],{...exchange,send:observed})
+  assert.deepEqual(probes[1],{...exchange,phase:'timeout',send:timeout})
+  assert.deepEqual(probes[2],{...exchange,phase:'timeout',send:deadline})
+  for(const p of probes.slice(3)) assert(!Object.hasOwn(p,'send'))
+})
+
 test('a pending REST measurement retains only its private numeric progress after timeout', t=>{
   const out=mkdtempSync(join(tmpdir(),'domport-session-'))
   t.after(()=>rmSync(out,{recursive:true,force:true}))
@@ -949,6 +988,7 @@ test('permission actions require a new web request and VM delivery of the matchi
     f=>delete f[6].page.exchange,
     f=>delete f[6].page.exchange.local,
     f=>f[6].page.exchange.unexpected=secret,
+    f=>f[6].page.exchange.send={builder:false,connect:false,timeout:false,request:true,body:false,io:'none'},
     f=>f[6].origin.exchange.sequence=-1,
     f=>{
       // Preserve both increments so that only the dirty starting sequence

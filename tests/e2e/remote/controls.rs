@@ -182,7 +182,13 @@ fn buttons_and_keyboard_fields_remain_distinct_in_both_script_modes() -> PortRes
 #[test]
 fn observe_fetch_and_xhr_delivery_without_recording_request_data() -> PortResult<()> {
     use serde_json::{Value, json};
-    for (xhr, truncated) in [(false, false), (true, false), (false, true)] {
+    for (xhr, truncated, before_head) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+        (true, false, true),
+    ] {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", server.local_addr().unwrap());
         let method = if xhr { "POST" } else { "GET" };
@@ -192,12 +198,25 @@ fn observe_fetch_and_xhr_delivery_without_recording_request_data() -> PortResult
             r#"fetch("/private-url").then(r => r.text()).catch(() => {})"#
         };
         let page = format!("<!doctype html><body>Start<script>{action}</script>");
+        let (terminal, completed) = std::sync::mpsc::channel::<()>();
         let worker = thread::spawn(move || {
+            server.set_nonblocking(true).unwrap();
+            let start = Instant::now();
             for (verb, path, status, body) in [
                 ("GET", "/", "200 OK", page.as_str()),
                 (method, "/private-url", "403 Forbidden", "private-body"),
             ] {
-                let (mut peer, _) = server.accept().unwrap();
+                let mut peer = loop {
+                    assert!(start.elapsed() < Duration::from_secs(10), "missing client");
+                    match server.accept() {
+                        Ok((peer, _)) => break peer,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(2))
+                        }
+                        Err(e) => panic!("loopback accept failed: {:?}", e.kind()),
+                    }
+                };
+                peer.set_nonblocking(false).unwrap();
                 peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                 let mut input = BufReader::new(&peer);
                 let mut line = String::new();
@@ -207,8 +226,32 @@ fn observe_fetch_and_xhr_delivery_without_recording_request_data() -> PortResult
                     line.clear();
                     assert!(input.read_line(&mut line).unwrap() > 0);
                 }
+                // The request headers arrived. Close before sending
+                // any response headers, independently of body truncation.
+                if before_head && path == "/private-url" {
+                    drop(peer);
+                    continue;
+                }
                 let count = body.len() + usize::from(truncated && path != "/");
                 write!(peer, "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nX-Test: private-header\r\nContent-Length: {count}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}").unwrap();
+            }
+            // Keep the listener alive until the app reports a terminal state.
+            // A retry must not disappear as an unobserved connection refusal.
+            loop {
+                let done = completed.try_recv();
+                match server.accept() {
+                    Ok(_) => return false,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
+                    Err(e) => panic!("loopback accept failed: {:?}", e.kind()),
+                }
+                if !matches!(done, Err(std::sync::mpsc::TryRecvError::Empty)) {
+                    return true;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "missing terminal state"
+                );
+                thread::sleep(Duration::from_millis(2));
             }
         });
         let mut surface = Surface::new(
@@ -231,17 +274,41 @@ fn observe_fetch_and_xhr_delivery_without_recording_request_data() -> PortResult
                 let view: Value = serde_json::from_slice(&bytes).unwrap();
                 let mark = &view["exchange"];
                 assert!(!mark.to_string().contains("private-"));
-                if matches!(mark["phase"].as_str(), Some("delivered" | "response-body")) {
+                if matches!(
+                    mark["phase"].as_str(),
+                    Some("delivered" | "response-body" | "network-or-tls" | "timeout")
+                ) {
                     assert_eq!(mark["sequence"], 1);
                     assert!(mark["ticket"].as_u64().is_some_and(|id| id > 0));
                     assert_eq!(mark["kind"], if xhr { "xhr-post" } else { "fetch-get" });
                     assert_eq!(mark["local"], false);
-                    assert_eq!(mark["status"], 403);
-                    if truncated {
-                        assert_eq!(mark["phase"], "response-body");
+                    if before_head {
+                        assert_eq!(mark["phase"], "network-or-tls");
+                        assert_eq!(mark["status"], 0);
+                        assert_eq!(mark["bytes"], 0);
+                        let detail = &mark["send"];
+                        assert_eq!(
+                            detail.as_object().map(|d| d.len()),
+                            Some(6),
+                            "missing send detail"
+                        );
+                        assert_eq!(detail["request"], true);
+                        for key in ["builder", "connect", "timeout", "body"] {
+                            assert_eq!(detail[key], false, "{key}");
+                        }
+                        assert!(matches!(
+                            detail["io"].as_str(),
+                            Some("none" | "unexpected-eof" | "reset" | "aborted")
+                        ));
                     } else {
-                        assert_eq!(mark["phase"], "delivered");
-                        assert_eq!(mark["bytes"], json!("private-body".len()));
+                        assert!(mark.get("send").is_none());
+                        assert_eq!(mark["status"], 403);
+                        if truncated {
+                            assert_eq!(mark["phase"], "response-body");
+                        } else {
+                            assert_eq!(mark["phase"], "delivered");
+                            assert_eq!(mark["bytes"], json!("private-body".len()));
+                        }
                     }
                     let plain: Value =
                         serde_json::from_slice(&page.observe_remote(&origin, b"{}", 0)?).unwrap();
@@ -257,7 +324,8 @@ fn observe_fetch_and_xhr_delivery_without_recording_request_data() -> PortResult
                 thread::sleep(Duration::from_millis(2))
             }
         }
-        worker.join().unwrap();
+        let _ = terminal.send(());
+        assert!(worker.join().unwrap(), "unexpected additional connection");
     }
     Ok(())
 }
