@@ -39,6 +39,7 @@ for (const c of active) {
       'tests/performance/android/src/main/java/dev/domport/performance/ExtraLabels.java',
       'tests/performance/android/src/main/java/dev/domport/performance/FontStack.java',
       'tests/performance/android/cadence.mjs',
+      'tests/performance/engine/accounting.mjs',
       'tests/performance/android/index.mjs','tests/performance/android/observe-fonts.js',
       'tests/performance/web/visual.mjs','tests/performance/web/calibration.mjs',
       'tests/performance/android/control.mjs',
