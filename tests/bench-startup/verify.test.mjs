@@ -145,6 +145,32 @@ test('the PSS channel checks only the admitted process and rejects PID reuse on 
   } finally {rmSync(dir,{recursive:true,force:true})}
 })
 
+test('WebView PSS rejects a renderer replaced during the parent sample',async()=>{
+  const app='dev.domport.startup.r0123456789abcdef'
+  let child=452
+  const shell=script=>{
+    const result=[]
+    for(const line of script.split('\n')){
+      if(line.startsWith('dumpsys meminfo --local ')){
+        const pid=Number(line.split(' ')[3])
+        if(pid===431)child=455
+        result.push('TOTAL PSS: '+pid)
+      } else if(line.startsWith('echo '))result.push(line.slice(5))
+      else if(line.startsWith('dumpsys activity services ')){
+        result.push('ACTIVITY MANAGER SERVICES',
+          '  * ServiceRecord{a u0 '+app+'/org.chromium.content.app.SandboxedProcessService0:0}',
+          '    app=ProcessRecord{abc '+child+':com.google.android.webview:sandboxed_process0/u0a390i42}',
+          '    * Client AppBindRecord{abc ProcessRecord{abc 431:'+app+'/u0a390}}')
+      }
+    }
+    return result.join('\n')+'\n'
+  }
+  const swapped=await readMemory(shell,app,431,'webview','settled',false)
+  assert.equal(swapped.complete,false,'parent and renderer must share a stable binding')
+  const stable=await readMemory(shell,app,431,'webview','settled',false)
+  assert.deepEqual(stable,{self:431*1024,children:[455*1024],complete:true})
+})
+
 test('PSS snapshots bind both ends of every batch and reject changed renderers',async()=>{
   const app='dev.domport.startup.r0123456789abcdef'
   const services='ACTIVITY MANAGER SERVICES (dumpsys activity services)\n'
@@ -160,18 +186,38 @@ test('PSS snapshots bind both ends of every batch and reject changed renderers',
     assert.deepEqual(commands.filter(c=>c.startsWith('dumpsys meminfo ')),
       ids.map(id=>'dumpsys meminfo --local '+id+' || exit 12'))
     assert.equal(commands.at(-2),'dumpsys activity services '+app+' || exit 13')
-    const separator=commands.find(c=>c.startsWith('echo ')).slice(5)
-    return ids.map(id=>'TOTAL PSS: '+id+'\n'+separator+'\n').join('')+services+children.map(renderer).join('')
+    const separator=commands.find(c=>c.startsWith('echo '))?.slice(5)
+    const bindings=children===null?'unavailable':services+children.map(renderer).join('')
+    return ids.map(id=>'TOTAL PSS: '+id+'\n'+separator+'\n').join('')+bindings
   }
   const read=(shell,host='webview',key='settled',primed=false)=>readMemory(shell,app,431,host,key,primed)
-  const single=[[431],[]], group=[[431],[454,452,452]], stable=[[452,454],[452,454]]
+  const single=[[431],[]], empty=[[],[]]
+  const group=[[],[454,452,452]], stable=[[431,452,454],[452,454]]
+  const complete={self:431*1024,children:[452*1024,454*1024],complete:true}
   assert.deepEqual(await read(samples(single),'native'),{self:431*1024,children:[],complete:true})
-  assert.deepEqual(await read(samples(group,stable)),{self:431*1024,children:[452*1024,454*1024],complete:true})
-  assert(!(await read(samples(group,[[452,454],[452,455]]))).complete)
-  assert(!(await read(samples(group,stable),'domport')).complete)
-  assert(!(await read(samples(single))).complete)
+  assert.deepEqual(await read(samples(group,stable)),complete)
+  for(const changed of [[452,455],[452],[452,454,456],[]]){
+    const data=await read(samples(group,[[431,452,454],changed]))
+    assert.equal(data.complete,false,'renderer set changed')
+    assert.deepEqual(data.children,[],'discard readings with uncertain ownership')
+  }
+  assert(!(await read(samples([[431],[452]]),'domport')).complete)
+  assert(!(await read(samples(empty,single))).complete)
+  assert(!(await read(samples(empty,single),'webview','settled',true)).complete)
   assert(!(await read(samples(group,stable),'webview','idle')).complete)
   assert((await read(samples(group,stable),'webview','idle',true)).complete)
+  assert((await read(samples(empty,single),'webview','idle')).complete)
+  assert((await read(samples(empty,single),'webview','idle',true)).complete)
+  const missing=samples(group,stable)
+  assert.deepEqual(await read(cmd=>missing(cmd).replace('TOTAL PSS: 452','unavailable')),
+    {self:431*1024,children:[454*1024],complete:false})
+  const unreadable=[[],null], unreadableAfter=[[431],null]
+  for(const replies of [[unreadable,single],[empty,unreadableAfter]]){
+    const invalid=await read(samples(...replies),'webview','idle',true)
+    assert.equal(invalid.complete,false,'an unavailable binding list is not an empty list')
+  }
+  const parentMissing=samples(group,stable)
+  assert(!(await read(cmd=>parentMissing(cmd).replace('TOTAL PSS: 431','unavailable'))).complete)
   await assert.rejects(()=>read(()=>services))
   await assert.rejects(()=>readMemory(()=>assert.fail(),app+'; echo',431,'native','idle',false),/match/)
   await assert.rejects(()=>readMemory(()=>assert.fail(),app,'431; echo','native','idle',false),/SafeInteger/)
