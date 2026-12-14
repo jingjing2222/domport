@@ -67,7 +67,16 @@ test('automatic input rejects every human claim and the wrong device record', ()
     const expected = plan('b'.repeat(40), mode)
     const raw = { ...expected, reason: 'automated', rows: [], build: 'unknown', model: 'unknown' }
     for (const name of ['confirmed', 'perceived', 'execution-complete']) {
-      assert.throws(() => verify({ ...raw, rows: [{ name }] }, expected, 'android'), /operator confirmation/)
+      let readBuild = false, reason
+      try {
+        verify({ ...raw, rows: [{ name }], get build() { readBuild = true; return raw.build } }, expected, 'android')
+      } catch (error) {
+        if (!(error instanceof assert.AssertionError)) throw error
+        reason = error.message
+      }
+      // A later build mismatch must not hide acceptance of a human claim.
+      assert.equal(readBuild, false, 'Human claim reached Android build validation')
+      assert.equal(reason, 'Automated captures cannot include operator confirmation')
     }
     assert.throws(() => verify(raw, expected, 'android'), /unknown/)
     assert.throws(() => verify({ ...raw, reason: 'complete' }, expected, 'android'), /automated/)

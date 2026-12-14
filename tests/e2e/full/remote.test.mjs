@@ -57,7 +57,15 @@ test('shared suite receipts can live directly in their directory without permitt
   const bytes=Buffer.from(JSON.stringify({stage,sha})+'\n')
   const file='execution.json'
   const ref={path:file,sha256:digest(bytes)}
-  assert.throws(()=>store(out,file,bytes,true),/Missing checkpoint/)
+  let reason
+  try {
+    store(out,file,bytes,true)
+  } catch (error) {
+    if (!(error instanceof assert.AssertionError)) throw error
+    reason=error.message
+  }
+  // The root itself is a valid parent. Only the absent file should fail.
+  assert.equal(reason,'Missing checkpoint '+file)
   assert(!existsSync(join(out,file)))
   assert.deepEqual(store(out,file,bytes),ref)
   assert.deepEqual(store(out,file,bytes,true),ref)

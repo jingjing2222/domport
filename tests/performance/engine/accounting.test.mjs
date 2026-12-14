@@ -12,7 +12,15 @@ const mount = () => ({
   revision:1,ops:4,opsHash:'d'.repeat(64),created:['box','text'],creations:2,
   cost:request(),idle:cost({flushes:1}),wireBytes:102
 })
-const reject = (fn,message) => assert.throws(fn,{code:'ERR_ASSERTION',message})
+function reject(fn,message) {
+  let reason
+  try { fn() } catch (error) {
+    if (!(error instanceof assert.AssertionError)) throw error
+    reason={code:error.code,message:error.message}
+  }
+  // Failing on a later counter cannot prove the original field was validated.
+  assert.deepEqual(reason,{code:'ERR_ASSERTION',message})
+}
 const max = Number.MAX_SAFE_INTEGER
 
 test('engine costs preserve exact sums through the last safe integer',()=>{
