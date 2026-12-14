@@ -75,9 +75,10 @@ pub struct Entry {
     pub fragments: Vec<Frame>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Version {
     revision: Revision,
+    viewport: Viewport,
     mutation: u64,
     scroll: u64,
     semantics: u64,
@@ -87,6 +88,7 @@ impl Version {
     fn current(doc: &Document, editors: &Editors) -> Self {
         Self {
             revision: doc.applied_revision(),
+            viewport: doc.viewport(),
             mutation: doc.mutation_version(),
             scroll: doc.scroll_version(),
             semantics: doc.semantics_version,
@@ -107,6 +109,7 @@ pub struct Request {
 
 #[derive(Default)]
 pub struct Tree {
+    integer_scroll: bool,
     last: Option<Version>,
     sequence: u64,
     entries: Vec<Entry>,
@@ -114,6 +117,30 @@ pub struct Tree {
 }
 
 impl Tree {
+    /// Use this for native hosts whose offsets are whole device pixels.
+    pub fn with_integer_scroll() -> Self {
+        Self {
+            integer_scroll: true,
+            ..Self::default()
+        }
+    }
+
+    /// Check the original owner and publication before deriving a page step.
+    /// Non-scroll actions do not require layout or a scroll destination.
+    pub fn action_step(
+        &self,
+        doc: &mut Document,
+        editors: &Editors,
+        request: Request,
+    ) -> PortResult<[f32; 2]> {
+        self.validate(doc, editors, request)?;
+        if matches!(request.action, action::FORWARD | action::BACKWARD) {
+            project::page_for_action(doc, request.node, self.integer_scroll)
+        } else {
+            Ok([0., 0.])
+        }
+    }
+
     pub fn snapshot<T>(
         &mut self,
         doc: &mut Document,
@@ -124,9 +151,15 @@ impl Tree {
         if version.revision == 0 || self.last == Some(version) {
             return Ok(None);
         }
-        let rows = project::entries(doc, editors)?;
+        let rows = project::entries(doc, editors, self.integer_scroll)?;
         let version = Version::current(doc, editors);
-        if self.last.is_some_and(|v| v.revision == version.revision) && self.entries == rows {
+        // A resize can change the available scroll page or its pixel range
+        // without changing a single mounted view.
+        if self
+            .last
+            .is_some_and(|v| v.revision == version.revision && v.viewport == version.viewport)
+            && self.entries == rows
+        {
             self.last = Some(version);
             return Ok(None);
         }
