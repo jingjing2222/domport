@@ -206,8 +206,9 @@ export function checkTrace(row,assets) {
 
 function footprint(snapshot) {
   assert.equal(snapshot.complete,true,'Incomplete child-process attribution')
-  assert(Array.isArray(snapshot.children)&&snapshot.children.every(number))
-  assert(number(snapshot.self))
+  const bytes=n=>Number.isSafeInteger(n)&&n>0
+  assert(Array.isArray(snapshot.children)&&snapshot.children.every(bytes))
+  assert(bytes(snapshot.self))
   return count(snapshot.self+sum(snapshot.children))
 }
 
@@ -326,11 +327,14 @@ export function observation(row,t,schedule,assets) {
     if(schedule.physical)assert.equal(webview,runners.android.physical.webview)
   }else if(!environment.webKitExecutable)missing.push('system WebKit executable identity')
   assert.equal(memory.metric,schedule.platform==='ios'?'phys_footprint':'pss')
-  if(memory.idle.complete!==true||memory.settled.complete!==true)
-    missing.push('incomplete child-process attribution')
+  // A different missing measurement must not mask a contradictory
+  // snapshot that claims to include every process.
+  const idle=memory.idle.complete===true?footprint(memory.idle):null
+  const settled=memory.settled.complete===true?footprint(memory.settled):null
+  if(settled!==null && t.host==='webview')
+    assert(memory.settled.children.length>0,'A WebView needs child-process memory')
+  if(idle===null||settled===null)missing.push('incomplete child-process attribution')
   if(missing.length)throw new MissingMeasurement(missing,frames.stratum)
-  const idle=footprint(memory.idle),settled=footprint(memory.settled)
-  if(t.host==='webview')assert(memory.settled.children.length>0,'A WebView needs child-process memory')
   return {...measured,...frames,memory:settled-idle,settled,network:row.server.requests.length}
 }
 
