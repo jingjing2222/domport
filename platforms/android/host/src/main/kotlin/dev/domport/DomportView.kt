@@ -269,13 +269,15 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             require(it.tree.surface == surface && it.tree.generation == restore)
         }
         val nextTree = incoming?.tree?.restored(next) ?: MountTree(surface, next)
+        val evicted = parked?.takeUnless { it === incoming }
         parked = if (park == 0L) null else Parked(
             requireNotNull(tree), views.filterKeys { it != 1L }, params.toMap(),
             List(childCount) { getChildAt(it) }, creationCount,
             (background as? android.graphics.drawable.ColorDrawable)?.color ?: Color.TRANSPARENT,
             scroll?.park().orEmpty(),
         )
-        clearViews()
+        clearViews(retain = parked != null)
+        evicted?.viewports?.values?.forEach { it.discard() }
         views[1] = this
         tree = nextTree
         if (incoming != null) {
@@ -289,10 +291,10 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         creationCount = incoming?.created ?: 0
         presented = false
     }
-    private fun clearViews() {
+    private fun clearViews(retain: Boolean = false) {
         semantics?.clear()
         editors?.clear()
-        scroll?.clear()
+        val viewports = scroll?.clear().orEmpty()
         tree?.let { extensions?.close(it.generation) }
         views.values.forEach { view ->
             // The surface survives document replacement. Android may already
@@ -303,6 +305,9 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             view.setOnTouchListener(null)
         }
         removeAllViews()
+        // Parked roots keep their content planes intact for history
+        // restoration. Release the other planes only after window detach.
+        if (!retain) viewports.forEach { it.discard() }
         setBackgroundColor(Color.TRANSPARENT)
         params.clear()
         views.clear()
@@ -492,8 +497,10 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         mainThread()
         if (disposed) return
         disposed = true
+        val evicted = parked
         parked = null
         clearViews()
+        evicted?.viewports?.values?.forEach { it.discard() }
         runtime?.dispose()
         runtime = null
         extensions = null
