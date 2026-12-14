@@ -150,6 +150,30 @@ function memoryChannel(serial) {
   }}
 }
 
+// One launch, one command. A failed command may already have delivered
+// input. Consume its slot before dispatch so it cannot be repeated.
+export function tapCommand(index) {
+  assert(Number.isSafeInteger(index)&&index>=0)
+  let used=false,acknowledged=false,sealed=false
+  return {
+    issue(id,send) {
+      assert.equal(id,index,'Wrong tap trial')
+      assert(!used,'Duplicate tap command')
+      used=true
+      send()
+      acknowledged=true
+      return {tapIndex:index}
+    },
+    finish(row) {
+      assert(!sealed,'Duplicate tap result')
+      assert.equal(row.trial.index,index,'Wrong tap result')
+      if(row.status==='PASS')assert(acknowledged,'No successful tap command')
+      used=true
+      sealed=true
+    }
+  }
+}
+
 function bridge(serial,appId) {
   const adb=(...args)=>{
     const result=spawnSync('adb',['-s',serial,...args],{encoding:'utf8',timeout:60000,maxBuffer:12<<20})
@@ -203,7 +227,7 @@ export async function runAndroid({out,assets,sha,physical,appId,onBatch,onRow}) 
   }else assert.match(serial??'',/^emulator-\d+$/)
   const io=bridge(serial,appId)
   const nonce=randomBytes(32).toString('hex')
-  let next=0,received=0,child=0,remote,channel
+  let next=0,received=0,child=0,remote,channel,tap
   let pending=[]
   async function handle(message) {
     const {op,pid,data}=message
@@ -231,10 +255,11 @@ export async function runAndroid({out,assets,sha,physical,appId,onBatch,onRow}) 
       assert(['idle','settled'].includes(data.key)&&trial.host===data.host)
       return {measurement:await readMemory(channel.run,appId,pid,trial.host,data.key,trial.scenario==='url-warm')}
     }
-    if(op==='tap'){io.tap(pid,data.x,data.y);return {}}
+    if(op==='tap')return tap.issue(data.index,()=>io.tap(pid,data.x,data.y))
     assert.equal(op,'row')
     assert.equal(data.sha,sha)
     assert.deepEqual(data.trial,trial)
+    tap.finish(data)
     appendFileSync(join(out,'android-trials.jsonl'),JSON.stringify(data)+'\n',{mode:0o600})
     onRow(data)
     pending.push(data)
@@ -253,6 +278,7 @@ export async function runAndroid({out,assets,sha,physical,appId,onBatch,onRow}) 
   const execute=async session=>{
     child=0
     const index=next
+    tap=tapCommand(index)
     await session.launch()
     const timeout=performance.now()+90000
     while(!child&&performance.now()<timeout){

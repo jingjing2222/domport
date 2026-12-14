@@ -306,6 +306,10 @@ export function observation(row,t,schedule,assets) {
   assert.deepEqual(row.trial,t,'Reordered, missing or substituted trial')
   assert.equal(row.sha,schedule.sha)
   assert.equal(row.status,'PASS',row.reason)
+  if(schedule.platform==='android') {
+    assert.deepEqual(row.tap,{requested:true,ackIndex:t.index,down:1,up:1,cancel:0},
+      'Missing, cancelled or repeated Android tap')
+  }
   // Missing memory must not conceal bad OTA ordering, page generations or
   // failed user-visible responses. Validate those independent signals first.
   checkTrace(row,assets)

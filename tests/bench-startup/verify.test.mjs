@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cells, plan, hosts } from './plan.mjs'
 import { checkTrace, comparison, frameStats, nearestRank, observation, timing, verifyCell } from './verify.mjs'
-import { focused, launcherFocused, pss, webChildren, readMemory } from './android/control.mjs'
+import { focused, launcherFocused, pss, webChildren, readMemory, tapCommand } from './android/control.mjs'
 
 const sha='0'.repeat(40)
 const hardware={sha,platform:'android',physical:true,stage:'w13'}
@@ -344,7 +344,7 @@ test('a fresh URL or acquisition requires a real body before any conditional rep
   assert.throws(()=>checkTrace(make('url-warm',[conditional,ok]),assets))
 })
 
-test('a variable display cannot hide an invalid completed memory snapshot',()=>{
+function androidRow() {
   const schedule=plan({...hardware,physical:false})
   const trial=schedule.trials.find(t=>t.host==='webview' && t.scenario==='bundled-first-install')
   const payload={version:1,html:'a'.repeat(64)}
@@ -353,6 +353,7 @@ test('a variable display cannot hide an invalid completed memory snapshot',()=>{
     samples:1,earliestNs,sampleStartNs:earliestNs,latestNs})
   const entry='1000',body='3000',input='4500',response='6000'
   const row={sha,status:'PASS',trial,unavailable:[],lostInput:0,cleanProfile:true,jank:0,
+    tap:{requested:true,ackIndex:trial.index,down:1,up:1,cancel:0},
     server:{index:trial.index,payload,requests:[],events:[],connections:0,before:null,after:null,freezeNs:'400'},
     widths:[],lifecycle:[],presentedGenerations:[],primed:null,
     environment:{viewport:[360,780],scale:2,textScale:1,fonts:[],thermal:'nominal',power:'ac',webview:'local'},
@@ -362,6 +363,29 @@ test('a variable display cannot hide an invalid completed memory snapshot',()=>{
       after:panel('#ffaa00',190,input,response)},
     memory:{metric:'pss',idle:{self:100,children:[],complete:true},
       settled:{self:200,children:[50,50],complete:true}}}
+  return {row,trial,schedule,assets}
+}
+
+test('a successful Android startup proves one acknowledged tap and one complete touch',()=>{
+  const {row,trial,schedule,assets}=androidRow()
+  const verify=value=>verifyCell([value],[trial],schedule,assets).status
+  const baseline=structuredClone(row)
+  baseline.clock.periods[0]='16666667'
+  assert.equal(observation(baseline,trial,schedule,assets).memory,200)
+  assert.equal(verify(row),'BLOCKED')
+  // Even a blocked refresh-rate comparison must first reject missing,
+  // stale, cancelled, duplicated and unrelated input observations.
+  for(const tap of [undefined,null,...[
+    {requested:false},{requested:1},{ackIndex:null},{ackIndex:String(trial.index)},
+    {ackIndex:trial.index+1},{down:0},{down:2},{down:true},{up:0},{up:2},
+    {cancel:1},{cancel:null},{x:32}
+  ].map(changes=>({...row.tap,...changes}))]){
+    assert.equal(verify({...row,tap}),'FAIL')
+  }
+})
+
+test('a variable display cannot hide an invalid completed memory snapshot',()=>{
+  const {row,trial,schedule,assets}=androidRow()
   const status=memory=>verifyCell([{...row,memory}],[trial],schedule,assets).status
   const {idle,settled}=row.memory
   const partial={self:null,children:[],complete:false}
@@ -409,4 +433,30 @@ test('display proof requires sampled edge, dispatched input and bounded memory s
   assert.equal(check(row).onTime,true)
   row.clock.settledEnd='5500003001'
   assert.equal(check(row).onTime,false)
+})
+
+test('the Android driver never issues a second tap or reuses an acknowledgement',()=>{
+  const trial={index:0}
+  const pass={trial,status:'PASS'}
+  const gate=tapCommand(trial.index)
+  let calls=0
+  const send=()=>{calls++}
+  for (const id of [1,-1,null,'0'])assert.throws(()=>gate.issue(id,send),/Wrong tap trial/)
+  assert.equal(calls,0)
+  assert.deepEqual(gate.issue(0,send),{tapIndex:0})
+  assert.throws(()=>gate.issue(0,send),/Duplicate tap command/)
+  assert.throws(()=>gate.finish({trial:{index:1},status:'PASS'}),/Wrong tap result/)
+  gate.finish(pass)
+  assert.throws(()=>gate.finish(pass),/Duplicate tap result/)
+  assert.equal(calls,1)
+
+  const interrupted=tapCommand(0)
+  assert.throws(()=>interrupted.issue(0,()=>{calls++;throw new Error('focus lost')}),/focus lost/)
+  assert.throws(()=>interrupted.issue(0,send),/Duplicate tap command/)
+  assert.throws(()=>interrupted.finish(pass),/No successful tap command/)
+  const early=tapCommand(0)
+  assert.throws(()=>early.finish(pass),/No successful tap command/)
+  early.finish({trial,status:'FAIL',reason:'stopped before input'})
+  assert.throws(()=>early.issue(0,send),/Duplicate tap command/)
+  assert.equal(calls,2)
 })

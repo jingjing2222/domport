@@ -85,6 +85,24 @@ internal class Driver(private val activity: Activity) {
         send("ready", record("count" to trials.length(), "sha" to sha, "emptyRoot" to true))
     }) { ready(it.getInt("index")) }
 
+    // Both operations run on the same FIFO worker. A fast input response
+    // can reach the UI before the host acknowledgement returns to the app.
+    private var tapIndex: Int? = null
+
+    fun tap(action: JSONObject): JSONObject {
+        check(tapIndex == null)
+        val reply = send("tap",action)
+        val acknowledged = reply.opt("tapIndex")
+        check(acknowledged is Int && acknowledged == action.getInt("index"))
+        tapIndex = acknowledged
+        return reply
+    }
+
+    fun submit(row: JSONObject): JSONObject {
+        row.getJSONObject("tap").put("ackIndex",tapIndex ?: JSONObject.NULL)
+        return send("row",row)
+    }
+
     fun send(op: String, payload: JSONObject): JSONObject {
         check(Looper.myLooper() != Looper.getMainLooper())
         val request = record("nonce" to config.getString("nonce"), "op" to op, "pid" to Process.myPid(), "data" to payload)

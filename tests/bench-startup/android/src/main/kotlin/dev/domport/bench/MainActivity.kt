@@ -54,7 +54,7 @@ class MainActivity : Activity() {
                 current = null
                 driver.enqueue({
                     row.put("server", Bench.invoke("trace", "index" to index))
-                    val response = driver.send("row", row)
+                    val response = driver.submit(row)
                     check(dir.deleteRecursively())
                     response
                 }) { ack ->
@@ -70,9 +70,7 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_UP) {
-            current?.touch(event.eventTimeNanos, now(), window.decorView.display?.displayId ?: -1)
-        }
+        current?.observeTouch(event)
         return super.dispatchTouchEvent(event)
     }
 
@@ -107,6 +105,9 @@ private class Trial(
     private val presentation = JSONArray()
     private val unavailable = JSONArray()
     private var expected = false
+    private var down = 0
+    private var up = 0
+    private var cancel = 0
     private var document: View? = null
     private var live = true
     private var priming = false
@@ -280,7 +281,7 @@ private class Trial(
             val xy=IntArray(2)
             root.getLocationOnScreen(xy)
             val action=record("index" to index, "x" to xy[0]+pixels(32),"y" to xy[1]+pixels(24))
-            driver.enqueue({ driver.send("tap",action) }) {}
+            driver.enqueue({ driver.tap(action) }) {}
         }
         if (!timersDone || !changed) return
         if (host=="native" && !nativeResponse) { fail("Unexpected native dispatch"); return }
@@ -297,11 +298,27 @@ private class Trial(
             "lifecycle" to events, "widths" to widths, "presentedGenerations" to presentation,
             "jank" to display.jank,"lostInput" to 0,"unavailable" to unavailable,"primed" to primed)
         close()
+        finishWithInput(row)
+    }
+
+    // Only the temporary trial counts its own armed input. Never store
+    // coordinates, device IDs, MotionEvents or the contents of other views.
+    fun observeTouch(event: MotionEvent) {
+        if (!live) return
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> if (expected) down = minOf(2,down+1)
+            MotionEvent.ACTION_CANCEL -> if (expected) cancel = minOf(2,cancel+1)
+            MotionEvent.ACTION_UP -> touch(event.eventTimeNanos,now(),activity.window.decorView.display?.displayId ?: -1)
+        }
+    }
+
+    private fun finishWithInput(row: JSONObject) {
+        row.put("tap",record("requested" to expected,"down" to down,"up" to up,"cancel" to cancel))
         finish(row)
     }
 
-    fun touch(time: Long, dispatch: Long, displayId: Int) {
-        if (!live) return
+    private fun touch(time: Long, dispatch: Long, displayId: Int) {
+        if (expected) up = minOf(2,up+1)
         if (!activity.hasWindowFocus() || displayId != 0 || root.display?.displayId != 0) {
             fail("Input outside the focused benchmark")
             return
@@ -321,7 +338,7 @@ private class Trial(
     private fun fail(reason: String) {
         if (!live) return
         close()
-        finish(record("trial" to trial,"status" to "FAIL","sha" to driver.sha,"reason" to reason,
+        finishWithInput(record("trial" to trial,"status" to "FAIL","sha" to driver.sha,"reason" to reason,
             "lifecycle" to events,"widths" to widths,"clock" to clocks,"display" to captures,
             "lostInput" to if (expected && !changed) 1 else 0))
     }
