@@ -6,7 +6,7 @@ import { withReferenceBrowsers } from '../../harness/services.mjs'
 import { verifyPlain } from '../plain/reference.mjs'
 import { matrix, run, sha256 } from './assets.mjs'
 import { cases } from './site.mjs'
-import { verifySite } from './verify.mjs'
+import { fixtureFailure, verifySite } from './verify.mjs'
 
 const { values } = parseArgs({ options: Object.fromEntries(
   ['platform', 'stage', 'sha', 'out', 'base', 'head'].map(name => [name, { type: 'string' }])) })
@@ -79,9 +79,7 @@ try {
 } catch (error) {
   // Assertion arguments, Playwright call logs and HTTP URLs may contain tokens.
   const status = point[0] === 'provision' ? 'BLOCKED' : 'FAIL'
-  const frame = String(error.stack).split('\n').map(line =>
-    line.match(/\/(browser|site|gateway|assets|verify|run|reference|frame)\.mjs:\d+:\d+/)?.[0]).find(Boolean)
-  const failure = { sha, platform, stage, status, point, error: error.name, frame }
+  const failure = { sha, platform, stage, status, point, ...fixtureFailure(error) }
   json('result.json', failure)
   console.error(JSON.stringify(failure))
   if (status === 'FAIL') process.exitCode = 1
