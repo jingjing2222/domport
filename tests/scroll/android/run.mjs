@@ -3,6 +3,7 @@ import { overflowPixels, stickyPixels } from '../pixel.mjs'
 import { androidImage } from '../../harness/evidence.mjs'
 import assert from 'node:assert/strict'
 import { gestureTiming, verifyInjection } from './gesture.mjs'
+import { verifySender } from './sender.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -65,6 +66,8 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
     const device = { abi, osBuild, screen, density, name: pin.model,
       avd: prop('ro.boot.qemu.avd_name') }
     json('emulator.json', device)
+    save('gesture-tests.log', execFileSync(process.execPath, ['--test', '--test-reporter=tap',
+      'tests/scroll/android/gesture.test.mjs', 'tests/scroll/android/sender.test.mjs']))
     const log = openSync(join(out, 'build.log'), 'wx')
     try {
       execFileSync('platforms/android/gradlew', ['-p', 'platforms/android', '--no-daemon', '--max-workers=2',
@@ -118,10 +121,13 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
     assert.match(report, /INSTRUMENTATION_CODE: -1/)
     const sent = JSON.parse(report.match(/^INSTRUMENTATION_RESULT: samples=(\[.*\])$/m)?.[1])
     json('injection.json', sent)
+    const phases = JSON.parse(report.match(/^INSTRUMENTATION_RESULT: phases=(\[.*\])$/m)?.[1])
+    json('sender-phases.json', phases)
     const result = await phase('Finished')
     assert.deepEqual(result.nativeViewports, [2, 5, 75, 80])
     const injection = verifyInjection(sent, result.motion, { from: Number(from), to: Number(to), requestedMs })
-    const timing = { requestedMs, ...injection, ...gestureTiming(result.motion, result.density) }
+    const sender = verifySender(sent, phases, requestedMs)
+    const timing = { requestedMs, ...injection, ...sender, ...gestureTiming(result.motion, result.density) }
     // Retain timing even when the subsequent inertia assertion fails.
     json('gesture.json', timing)
     capture('final')
