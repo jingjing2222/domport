@@ -175,6 +175,10 @@ export async function withGateway(upstream, use) {
     }).finally(() => pending.delete(task))
     pending.add(task)
   })
+  // Preserve the five-second HTTP hint. Allow for mobile clients that pool
+  // a socket for 30 seconds between asset bursts, in both live and replay.
+  server.keepAliveTimeout = 5_000
+  server.keepAliveTimeoutBuffer = 35_000
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   origin = 'https://127.0.0.1:' + server.address().port

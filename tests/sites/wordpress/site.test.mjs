@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { X509Certificate } from 'node:crypto'
+import { channel } from 'node:diagnostics_channel'
 import { once } from 'node:events'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:https'
+import { Agent, createServer, get } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -95,6 +96,50 @@ test('secrets, raw dynamic parameters and foreign origins do not pass evidence c
   assert.throws(() => safePath('https://example.invalid/', origin))
   assert.throws(() => checkSecrets({ password: 'private-value' }, ['private-value']))
   assert.throws(() => checkSecrets({ cookie: 'wordpress_logged_in_abc' }, []))
+})
+
+test('private HTTPS keeps a five second hint and protects idle sockets in live and replay', async t => {
+  const tls = certificates()
+  let hits = 0
+  const upstream = createServer(tls, (_req, res) => {
+    hits++
+    res.end('original')
+  })
+  upstream.listen(0, '127.0.0.1')
+  await once(upstream, 'listening')
+  t.after(() => upstream.close())
+  const url = 'https://127.0.0.1:' + upstream.address().port
+  await withGateway({ url, ca: tls.ca }, async ({ origin, ca, pair }) => {
+    const agent = new Agent({ ca, keepAlive: true, maxSockets: 1 })
+    const port = Number(new URL(origin).port)
+    const connections = []
+    const starts = channel('http.server.request.start')
+    const observe = ({ request }) => {
+      if (request.socket.localPort === port) connections.push(request.socket)
+    }
+    starts.subscribe(observe)
+    try {
+      await pair(async mode => {
+        const call = get(origin + '/asset.js', { agent })
+        const [response] = await once(call, 'response')
+        let body = ''
+        for await (const chunk of response) body += chunk
+        assert.equal(body, 'original')
+        assert.equal(response.headers['keep-alive'], 'timeout=5')
+        assert.equal(call.reusedSocket, mode === 'replay')
+        // Inspect the active timer after the real response, without sleeping at its boundary.
+        const socket = connections.at(-1)
+        assert.ok(socket && !socket.destroyed)
+        assert.equal(socket.timeout, 40_000)
+      })
+      assert.equal(connections.length, 2)
+      assert.ok(connections[0] === connections[1])
+      assert.equal(hits, 1)
+    } finally {
+      starts.unsubscribe(observe)
+      agent.destroy()
+    }
+  })
 })
 
 test('strict per-origin TLS, immutable replay, request matching and in-memory teardown', async () => {
