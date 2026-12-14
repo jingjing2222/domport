@@ -31,6 +31,11 @@ pub trait ScriptPolicy {
         true
     }
     fn check_inline(&self, script: InlineScript<'_>) -> PortResult<()>;
+    /// An installed entry can designate its own signed synchronous and
+    /// deferred parser scripts as required for native initialization.
+    fn startup_script(&self, _source: Option<&Url>) -> bool {
+        false
+    }
     fn allow_replacement(&self) -> bool {
         false
     }

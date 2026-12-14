@@ -32,6 +32,7 @@ class NativeRuntime(
     private val stopped = AtomicBoolean(false)
     private val active = AtomicLong(0)
     private val presentation = BodyPresentation()
+    private var apps: AppRegistration? = null
     var onNavigation: ((DomportNavigation) -> Unit)? = null
     // Main thread, including completions delivered by arbitrary provider threads.
     private var extensions: DomportExtensions? = null
@@ -41,6 +42,7 @@ class NativeRuntime(
     // Remaining state belongs exclusively to the document Looper.
     private var trusted = false
     private var framework = false
+    private val principals = mutableMapOf<String, TrustedExtensionHost>()
     private val retired = mutableMapOf<ExtensionOperation, Long>()
     private var handle = 0L
     private var remote: RemoteNavigation? = null
@@ -95,6 +97,30 @@ class NativeRuntime(
         if (handle == 0L) deferred.addLast(action) else action()
     }
 
+    fun observeStartup(observer: DomportLaunchObserver?) = whenReady {
+        val status = RecoveryNative.observe(handle, observer?.let(::MarkerSink))
+        if (status != OK) error(status, "recoveryObserver")
+    }
+
+    /** Only for a native diagnostic matching the exact launch attempt. */
+    fun confirmStartupCrash(appId: String, ticket: String) = whenReady {
+        val status = RecoveryNative.crash(handle, appId.encodeToByteArray(), ticket.encodeToByteArray())
+        if (status != OK) error(status, "recoveryCrash")
+    }
+
+    fun documentDidEnterBackground() {
+        val generation = active.get()
+        whenReady {
+            val status = RecoveryNative.background(handle, generation)
+            if (status < 0) error(status, "recoveryBackground", generation)
+        }
+    }
+
+    fun readLaunchLog(appId: String, completion: (ByteArray?) -> Unit) = whenReady {
+        val log = RecoveryNative.history(handle, appId.encodeToByteArray())
+        main.post { if (!stopped.get()) completion(log) }
+    }
+
     override fun resize(viewport: HostViewport) = schedule {
         if (handle == 0L) {
             val value = SurfaceNative.create(id, viewport.width, viewport.height, viewport.scale)
@@ -120,13 +146,58 @@ class NativeRuntime(
         whenReady { navigation().configure(directory, account, copied, scripting) }
     }
 
+    /** Register only native configuration acquired independently of page or RN JS. */
+    fun registerApp(configJSON: ByteArray) {
+        checkMain()
+        check(!stopped.get())
+        val catalog = apps ?: AppRegistration(checkNotNull(view.get())) { generation ->
+            schedule {
+                val status = AppNative.background(handle, generation)
+                if (status < 0 && status != STALE) error(status, "background", generation)
+            }
+        }.also { apps = it }
+        val data = configJSON.copyOf()
+        val principal = try { catalog.register(data) } catch (error: Exception) {
+            data.fill(0)
+            throw IllegalArgumentException("Invalid native registration", error)
+        }
+        whenReady {
+            val status = try { AppNative.command(handle, false, data) } finally { data.fill(0) }
+            if (status != OK) {
+                main.post { apps?.failed(principal.app) }
+                error(status, "registerApp")
+            } else principals[principal.app] = principal
+        }
+    }
+
+    private fun presented(host: DomportView, frame: HostEvent) {
+        if (stopped.get() || active.get() != frame.generation || host.generation != frame.generation) return
+        if (apps != null) schedule {
+            if (active.get() != frame.generation) return@schedule
+            val status = AppNative.presented(handle, frame.generation, frame.revision, frame.monotonicNs)
+            if (status < 0 && status != STALE) error(status, "presented", frame.generation)
+        }
+        try { host.contentPresented(frame) }
+        catch (_: RuntimeException) { error(FAILED, "observer", frame.generation) }
+    }
+
     private fun acceptNavigation(event: DomportNavigation) {
         if (event.kind == DomportNavigation.Kind.COMMIT) {
             if (event.generation <= active.get()) return
-            committed(event.generation, HTML, null, fromRemote = true, park = event.park, restore = event.restore)
+            // A matching URL or even an earlier open is insufficient. Only
+            // this committed VM can supply the registered extension principal.
+            val status = intArrayOf(EMPTY)
+            val bytes = if (principals.isEmpty()) null else AppNative.owner(handle, event.generation, status)
+            val principal = if (status[0] == OK && bytes != null)
+                principals[bytes.decodeToString()] else null
+            committed(event.generation, HTML, principal, fromRemote = true, park = event.park, restore = event.restore)
+            if (status[0] != EMPTY && principal == null) {
+                error(if (status[0] == OK) FAILED else status[0], "appExtensionOwner", event.generation)
+            }
         }
         main.post {
             if (!stopped.get() && (event.kind == DomportNavigation.Kind.START ||
+                    event.kind == DomportNavigation.Kind.DOWNLOADING ||
                     event.generation == 0L || (active.get() == event.generation &&
                     view.get()?.generation == event.generation))) {
                 onNavigation?.invoke(event)
@@ -140,7 +211,14 @@ class NativeRuntime(
             is HostRequest.Navigate, HostRequest.Back, HostRequest.Forward,
             HostRequest.Retry, HostRequest.Cancel ->
                 whenReady { navigation().navigate(request) { remoteDirectory.absolutePath } }
-            else -> error(-1, "source")
+            is HostRequest.Open -> {
+                checkMain()
+                require(apps?.accepts(request.appId) == true) { "Unknown native app" }
+                whenReady {
+                    val status = AppNative.command(handle, true, request.appId.encodeToByteArray())
+                    if (status == OK) navigation().startedApp() else error(status, "open")
+                }
+            }
         }
     }
 
@@ -204,10 +282,7 @@ class NativeRuntime(
                 host?.registrations?.forEach { accessByOperation[it.operation] = it.access }
                 if (restore != 0L) {
                     presentation.schedule(document, HostEvent(id, generation, document.revision, System.nanoTime())) { frame ->
-                        if (!stopped.get() && active.get() == frame.generation) {
-                            try { document.contentPresented(frame) }
-                            catch (_: RuntimeException) { error(FAILED, "observer", frame.generation) }
-                        }
+                        presented(document, frame)
                     }
                 }
             }
@@ -522,10 +597,7 @@ class NativeRuntime(
                 val mounted = applied
                 if (mounted != null && host != null && !stopped.get()) {
                     presentation.schedule(host, mounted) { frame ->
-                        if (!stopped.get() && active.get() == frame.generation) {
-                            try { host.contentPresented(frame) }
-                            catch (_: RuntimeException) { error(FAILED, "observer", frame.generation) }
-                        }
+                        presented(host, frame)
                     }
                 }
                 schedule {
@@ -553,6 +625,8 @@ class NativeRuntime(
         checkMain()
         if (!stopped.compareAndSet(false, true)) return
         presentation.stop()
+        apps?.dispose()
+        apps = null
         onNavigation = null
         view.clear()
         pending.clear()

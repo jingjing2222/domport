@@ -204,6 +204,11 @@ pub(super) fn install(ctx: &Ctx<'_>) -> JsResult<()> {
 }
 
 impl<D: DocumentPort + 'static> Vm<D> {
+    #[cfg(feature = "framework-fixtures")]
+    pub(crate) fn fixture_source(&self, resolver: Arc<FixtureSource>) {
+        self.web.modules.0.borrow_mut().fixture = Some(resolver);
+    }
+
     pub(crate) fn install_script_map(
         &self,
         map: crate::scripts::maps::ImportMap,
@@ -241,11 +246,6 @@ impl<D: DocumentPort + 'static> Vm<D> {
         graph.metadata.insert(key, url);
         Ok(())
     }
-    #[cfg(feature = "framework-fixtures")]
-    pub(crate) fn fixture_source(&self, resolver: Arc<FixtureSource>) {
-        self.web.modules.0.borrow_mut().fixture = Some(resolver);
-    }
-
     pub fn set_script_base(&self, url: &str) -> PortResult<()> {
         self.with_document(|_| Ok(()))?;
         let next = absolute(url)?;

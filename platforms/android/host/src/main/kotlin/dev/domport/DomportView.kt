@@ -235,6 +235,10 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         viewport?.let(port::resize)
     }
     fun nativeView(id: Long): View? { mainThread(); return views[id] }
+    internal fun anyDocumentView(test: (View) -> Boolean): Boolean {
+        mainThread()
+        return views.any { (id, view) -> id != 1L && test(view) }
+    }
     fun commitGeneration(surface: Long, next: Long) = commitGeneration(surface, next, 0, 0)
     internal fun commitGeneration(surface: Long, next: Long, park: Long, restore: Long) {
         mainThread()

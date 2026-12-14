@@ -34,19 +34,28 @@ import UIKit
         firstTick = nil
     }
 
-    private func visible(_ view: UIView, inside viewport: CGRect, window: UIWindow) -> Bool {
+    private static func visible(_ view: UIView, in host: DomportView, inside viewport: CGRect, window: UIWindow) -> Bool {
         guard !view.isHidden, view.alpha > 0.01 else { return false }
         let frame = view.convert(view.bounds, to: window).intersection(viewport)
-        if !frame.isEmpty {
-            if let label = view as? UILabel,
+        if !frame.isEmpty, host.isMounted(view) {
+            if let label = view as? UILabel, label.textColor.cgColor.alpha > 0.01,
                !(label.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
             if let image = view as? UIImageView, image.image != nil { return true }
-            if view is UITextView || view is UIControl { return true }
+            if let text = view as? UITextView, text.hasText { return true }
+            if let field = view as? UITextField, field.hasText || field.borderStyle != .none ||
+                !(field.placeholder ?? "").isEmpty { return true }
+            if let button = view as? UIButton, button.currentImage != nil ||
+                !(button.currentTitle ?? "").isEmpty { return true }
             if let color = view.backgroundColor?.resolvedColor(with: view.traitCollection),
                color.cgColor.alpha > 0.01 { return true }
         }
         let clip = view.clipsToBounds ? frame : viewport
-        return !clip.isEmpty && view.subviews.contains { visible($0, inside: clip, window: window) }
+        return !clip.isEmpty && view.subviews.contains { visible($0, in: host, inside: clip, window: window) }
+    }
+
+    static func hasBody(_ host: DomportView, viewport: CGRect, window: UIWindow) -> Bool {
+        !viewport.isEmpty && host.revision > 0 &&
+            host.subviews.contains(where: { visible($0, in: host, inside: viewport, window: window) })
     }
 
     @objc private func tick(_ link: CADisplayLink) {
@@ -62,8 +71,7 @@ import UIKit
             }
             parent = ancestor.superview
         }
-        guard !viewport.isEmpty, host.revision > 0,
-              host.subviews.contains(where: { visible($0, inside: viewport, window: window) }) else {
+        guard Self.hasBody(host, viewport: viewport, window: window) else {
             // A later mount re-arms observation when the body acquires content.
             stop()
             return

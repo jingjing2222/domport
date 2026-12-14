@@ -43,6 +43,25 @@ impl ExtensionSession {
         host: Host,
         requirements: &Requirements,
     ) -> PortResult<Self> {
+        Self::start(vm, Some(script), host, requirements)
+    }
+
+    /// An admitted package executes ordinary scripts and modules at lifecycle
+    /// checkpoints. Bind its generated methods before the first author turn.
+    pub(crate) fn install(
+        vm: &Rc<Vm<Document>>,
+        host: Host,
+        requirements: &Requirements,
+    ) -> PortResult<Self> {
+        Self::start(vm, None, host, requirements)
+    }
+
+    fn start(
+        vm: &Rc<Vm<Document>>,
+        script: Option<&str>,
+        host: Host,
+        requirements: &Requirements,
+    ) -> PortResult<Self> {
         let grants = host.grants(requirements)?;
         let registry = Rc::new(RefCell::new(Registry {
             document: vm.identity(),
@@ -55,7 +74,10 @@ impl ExtensionSession {
         let mut entered = false;
         let entry = vm.first_turn(|ctx| {
             entered = true;
-            bridge::run(ctx, &registry, script)
+            match script {
+                Some(source) => bridge::run(ctx, &registry, source),
+                None => bridge::install(ctx, &registry),
+            }
         });
         if let Err(error) = entry {
             // Only a script that actually entered this realm may clean it up.

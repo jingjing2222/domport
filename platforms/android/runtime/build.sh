@@ -27,7 +27,7 @@ case "$profile" in
   release) args+=(--release) ;;
   *) echo "Expected debug or release" >&2; exit 2 ;;
 esac
-sources=(platforms/android/runtime/src/main/cpp/*.c)
+sources=(platforms/android/runtime/src/main/cpp/*.c platforms/android/recovery/src/main/cpp/*.c)
 if [[ "${4:-default}" == "framework-fixtures" ]]; then
     args+=(--features framework-fixtures)
     sources+=(-Icrates/domport-ffi/src/frameworks tests/frameworks/android/fixture.c)
@@ -41,10 +41,11 @@ mkdir -p "$out"
 "$cc" -std=c17 -O2 -Wall -Wextra -Werror -fPIC -shared -fvisibility=hidden \
     -Wl,--exclude-libs,ALL -Wl,--gc-sections -Wl,-z,defs -Wl,-z,max-page-size=16384 \
     -Wl,-soname,libdomport_android.so -Icontracts/include \
-    -Icrates/domport-ffi/src/extensions -Icrates/domport-ffi/src/text \
+    -Icrates/domport-ffi/src/extensions -Icrates/domport-ffi/src/text -Icrates/domport-ffi/src/recovery \
     -Iplatforms/android/text/src/main/cpp \
     -Icrates/domport-ffi/src/pointer platforms/android/scroll/src/main/cpp/*.c \
     -Icrates/domport-ffi/src/remote platforms/android/remote/src/main/cpp/*.c \
+    -Icrates/domport-ffi/src/sources platforms/android/appsource/src/main/cpp/*.c \
     -Icrates/domport-ffi/src/images -Iplatforms/android/images/src/main/cpp \
     -Icrates/domport-ffi/src/forms platforms/android/editing/src/main/cpp/*.c \
     "${sources[@]}" \

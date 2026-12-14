@@ -7,7 +7,7 @@ import DomportRemoteCore
 /// new generation. All callbacks are delivered on the main actor.
 public struct DomportNavigation: Sendable {
     public enum Kind: UInt32, Sendable {
-        case start = 1, commit, fragment, complete, noContent, download, failed, cancelled
+        case start = 1, commit, fragment, complete, noContent, download, failed, cancelled, downloading
     }
     public let request: UInt64
     public let generation: UInt64
@@ -38,6 +38,7 @@ enum RemoteCommand: Sendable {
 /// Owned by Session on the document thread. Never wait for a network result.
 struct RemoteNavigation {
     private var configured: Bool?
+    private var fromApp = false
     private var activeRequest: UInt64?
     private(set) var wake: Date?
 
@@ -53,14 +54,19 @@ struct RemoteNavigation {
             configured = status == DP_OK
             return status
         }
-        if configured == nil {
+        // Keep app polling and cancellation live until an ordinary URL
+        // has actually been admitted. Never reuse app trust for its URL.
+        let needsProfile: Bool
+        if case .navigate = command { needsProfile = true }
+        else { needsProfile = !fromApp }
+        if configured == nil && needsProfile {
             let path = URL.applicationSupportDirectory.appendingPathComponent("Domport/Remote").path
             guard let profile = try? RemoteCommand.profile(directory: path, account: "default",
                                                            testRootPEM: nil, scripting: true) else { return DP_INVALID }
             let status = send(.configure(profile), handle: handle)
             guard status == DP_OK else { return status }
         }
-        guard configured == true else { return DP_DENIED }
+        guard !needsProfile || configured == true else { return DP_DENIED }
         var request: UInt64 = 0
         let status: DpStatus
         switch command {
@@ -72,15 +78,24 @@ struct RemoteNavigation {
         case .cancel: status = dp_cancel(handle, 0)
         case .configure: return DP_INVALID
         }
-        if status == DP_OK { wake = .distantPast }
+        if status == DP_OK {
+            if case .navigate = command { fromApp = false }
+            wake = .distantPast
+        }
         return status
     }
 
+    mutating func startedApp() {
+        fromApp = true
+        wake = .distantPast
+    }
+
     mutating func pollAfterInput() {
-        if configured == true { wake = .distantPast }
+        if configured == true || fromApp { wake = .distantPast }
     }
 
     mutating func replaced() {
+        fromApp = false
         activeRequest = nil
         wake = nil
     }
@@ -108,9 +123,9 @@ struct RemoteNavigation {
         // The live page can traverse locally while its response body is
         // still arriving. A fragment has its own ID and leaves that stream live.
         if kind != .fragment {
-            if kind == .start { activeRequest = raw.request }
+            if kind == .start || kind == .downloading { activeRequest = raw.request }
             if let request = activeRequest, request != raw.request { return (DP_OK, nil) }
-            if kind != .start && kind != .commit { activeRequest = nil }
+            if kind != .start && kind != .commit && kind != .downloading { activeRequest = nil }
         }
         return (DP_OK, DomportNavigation(request: raw.request, generation: raw.generation, kind: kind,
                                          httpStatus: Int(raw.http_status), url: url,

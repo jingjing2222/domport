@@ -254,6 +254,9 @@ impl Page {
     pub fn take_resource_trace(&mut self) -> Vec<crate::resources::Trace> {
         self.graph.borrow_mut().drain_trace().collect()
     }
+    pub(crate) fn startup_result(&self) -> Option<bool> {
+        self.scripts.startup_result()
+    }
     pub fn take_script_trace(&self) -> Vec<crate::scripts::Trace> {
         self.scripts.take_trace()
     }

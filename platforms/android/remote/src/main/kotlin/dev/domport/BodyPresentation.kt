@@ -4,7 +4,6 @@ import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.view.View
-import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.EditText
 import android.widget.ImageView
@@ -23,19 +22,25 @@ internal class BodyPresentation {
         cancel = null
     }
 
-    private fun visible(view: View, viewport: Rect): Boolean {
-        if (view.visibility != View.VISIBLE || view.alpha <= 0.01f) return false
+    private fun visible(view: View, host: DomportView, viewport: Rect): Boolean {
+        if (!view.isShown || view.alpha <= 0.01f) return false
+        var ancestor = view.parent
+        while (ancestor !== host) {
+            if (ancestor !is View || ancestor.alpha <= 0.01f) return false
+            ancestor = ancestor.parent
+        }
         val area = Rect()
         if (view.getGlobalVisibleRect(area) && area.intersect(viewport)) {
             if (view is TextView && view.text.isNotBlank() && view.currentTextColor ushr 24 > 0) return true
-            if (view is EditText || (view is ImageView && view.drawable != null)) return true
+            if (view is EditText && (view.hint?.isNotBlank() == true || view.background != null)) return true
+            if (view is ImageView && view.drawable != null && view.imageAlpha > 0) return true
             val background = view.background
             if (background is ColorDrawable && background.color ushr 24 > 0) return true
         }
-        return view is ViewGroup && (0 until view.childCount).any { visible(view.getChildAt(it), viewport) }
+        return false
     }
 
-    private fun hasContent(host: DomportView): Boolean {
+    internal fun hasContent(host: DomportView): Boolean {
         if (!host.isAttachedToWindow || !host.isShown || host.windowVisibility != View.VISIBLE) return false
         var parent: View? = host
         while (parent != null) {
@@ -44,7 +49,7 @@ internal class BodyPresentation {
         }
         val viewport = Rect()
         if (!host.getGlobalVisibleRect(viewport) || viewport.isEmpty) return false
-        return (0 until host.childCount).any { visible(host.getChildAt(it), viewport) }
+        return host.anyDocumentView { visible(it, host, viewport) }
     }
 
     fun schedule(host: DomportView, mount: HostEvent, presented: (HostEvent) -> Unit) {

@@ -9,6 +9,7 @@ val frameworks = providers.gradleProperty("domportFrameworkFixtures").orNull
 val layoutProbe = providers.gradleProperty("domportLayoutProbe").isPresent
 val lifecycleProbe = providers.gradleProperty("domportLifecycleProbe").orNull
 val urlProbe = providers.gradleProperty("domportURLProbe").orNull
+val sourceProbe = providers.gradleProperty("domportSourceProbe").orNull
 android {
     namespace = "dev.domport.example"
     compileSdk = 36
@@ -16,6 +17,7 @@ android {
     defaultConfig {
         applicationId = when {
             imeProbe -> "dev.domport.imeprobe"
+            sourceProbe != null -> "dev.domport.sourceprobe"
             lifecycleProbe != null -> "dev.domport.lifecycleprobe"
             scrollProbe -> "dev.domport.scrollprobe"
             frameworks != null -> "dev.domport.frameworks"
@@ -38,12 +40,18 @@ android {
         val runtimeSample = file("../../platforms/android/runtime/sample")
         val provisional = project.providers.gradleProperty("domportProvisional").isPresent
         require(listOf(provisional, lifecycleProbe != null, layoutProbe, scrollProbe, frameworks != null,
-            urlProbe != null, bridgeProbe, imeProbe).count { it } <= 1)
+            urlProbe != null, bridgeProbe, imeProbe, sourceProbe != null).count { it } <= 1)
         when {
             imeProbe -> {
                 require(!provisional && !scrollProbe && !bridgeProbe && !layoutProbe && frameworks == null && urlProbe == null)
                 assets.srcDir("../../tests/ime/assets")
                 java.srcDir("../../tests/ime/android")
+            }
+            sourceProbe != null -> {
+                require(!provisional && !layoutProbe && !bridgeProbe && urlProbe == null && lifecycleProbe == null)
+                require(project.hasProperty("domportRemoteTestCA") && file(sourceProbe).resolve("entry.json").isFile)
+                assets.srcDir(sourceProbe)
+                java.srcDir("../../tests/ota/source/hosts/android")
             }
             lifecycleProbe != null -> {
                 require(!provisional && !layoutProbe && !bridgeProbe && urlProbe == null && project.hasProperty("domportRemoteTestCA"))
