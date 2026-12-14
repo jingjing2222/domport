@@ -409,6 +409,7 @@ test('reader scroll geometry matches the installed Android viewport in pixels', 
   verifyReader(readerFixture(), 'android', false)
   verifyReader(androidReader(readerRows(), [[787, 1100], [788, 1062], [787, 1061]]), 'android', false)
   invalidReader(s => { delete s.viewport })
+  invalidReader((s, all) => { all[0].viewport.screen[1] = '377' })
   invalidReader(s => { s.viewport.screen[1] = '377' })
   invalidReader(s => { s.viewport.client[0] = 1079 })
   invalidReader(s => { s.viewport.client[1]++ })
