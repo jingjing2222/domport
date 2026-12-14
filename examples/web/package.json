@@ -1,0 +1,19 @@
+{
+  "name": "@domport/example-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { "./bundle": "./bundle.mjs" },
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node build.mjs --check",
+    "test": "node --test ../../tests/bundle/*.test.mjs"
+  },
+  "devDependencies": {
+    "@domport/android": "workspace:*",
+    "@domport/haptics": "workspace:*",
+    "@domport/ios": "workspace:*",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3"
+  }
+}

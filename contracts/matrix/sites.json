@@ -1,0 +1,21 @@
+{
+  "wordpress": {
+    "version": "6.8.2",
+    "tarSHA256": "d85a72e392bfe866816b3c2ebc6a44699072aa50cc3a620f1c4ed2f13b645e2b",
+    "server": "wordpress:6.8.2-php8.3-apache@sha256:09ac1315368f234db7559e4f9dcca3178a5efc6f2193b88289252abe18551522",
+    "php": "8.3.26",
+    "db": "mariadb:11.4.8@sha256:bc474f00629f0123c10f9e1bca193a45d18af15a274cf0656acda64f1086c3b6",
+    "cli": "wordpress:cli-php8.3@sha256:06b0e31efc424ad870f9c536eb9cf9f10073d854ef8fa7f33d3702d340218df8",
+    "classic": {"slug":"twentytwentyone","version":"2.4","sha256":"bb483c83733cf3ea2047ea66ad37958b6016a2cc6053429cf8e86aacd4abe7ef"},
+    "block": {"slug":"twentytwentyfive","version":"1.3","sha256":"209467fc310c3d01c2329d0d2d660ef77271dad99251a50b9d892319f26f0288"},
+    "layouts": {"root":["/","/"],"blog":["/blog/","/blog/"],"split":["/","/wp/"]},
+    "components": {"fixturePlugin":"1.0.1","seedSchema":1,"coreJQuery":"3.7.1"},
+    "fixtureLock": "S06 must record content, plugin and configuration digests before a live or replay run. Never hash ephemeral credentials as fixture inputs."
+  },
+  "tls": {
+    "proxy": "nginx:1.29-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de",
+    "protocols":["TLSv1.2","TLSv1.3"], "trust":"per-run test CA, scope restricted to the isolated test host"
+  },
+  "web": {"react":"19.3.1","react-dom":"19.3.1","vue":"3.5.47","react-native":"0.89.0","esbuild":"0.28.2","typescript":"5.9.3","webidl2":"24.5.0"},
+  "runtime": {"node":"24.18.0","pnpm":"11.17.0","rust":"1.96.1","rquickjs":"0.15.0","abi":1}
+}

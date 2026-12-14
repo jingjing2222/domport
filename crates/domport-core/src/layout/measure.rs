@@ -1,0 +1,250 @@
+use super::ImageSize;
+use crate::{
+    contract::{Paragraph, PortResult},
+    style::ComputedStyle,
+    text::{NativeTextPort, ParagraphLayout},
+};
+use std::{collections::HashMap, rc::Rc};
+use taffy::{NodeId, TaffyTree, geometry::Size, style::AvailableSpace};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Constraint {
+    Min,
+    Max,
+    Pixels(u32),
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Request {
+    node: NodeId,
+    width: Option<u32>,
+    height: Option<u32>,
+    available: Constraint,
+}
+
+/// Foreign frames must stay on the original document thread stack. In
+/// particular, ART validates every JNI transition against that stack. Ask
+/// Taffy for the missing constraints, measure them back on the caller stack,
+/// then invalidate only the leaves for which an answer has arrived. These
+/// intermediate layouts never reach geometry readers or the mount queue.
+#[derive(Default)]
+pub(super) struct Measurements {
+    values: HashMap<Request, Option<Size<f32>>>,
+    pending: Vec<Request>,
+}
+impl Measurements {
+    pub fn solve(
+        &mut self,
+        tree: &mut TaffyTree<Content>,
+        root: NodeId,
+        dimensions: Size<AvailableSpace>,
+        stack: usize,
+        text: &mut NativeTextPort,
+    ) -> PortResult<()> {
+        use crate::contract::PortError;
+        for _ in 0..32 {
+            stacker::maybe_grow(stack, stack, || {
+                for request in self.pending.drain(..) {
+                    tree.mark_dirty(request.node)?;
+                }
+                tree.compute_layout_with_measure(
+                    root,
+                    dimensions,
+                    |params, node, content, style| {
+                        taffy::compute_leaf_layout(
+                            params,
+                            style,
+                            |_, _| 0.,
+                            |known, available| match content {
+                                None => Size::ZERO,
+                                Some(Content::Image(size)) => intrinsic(*size, known),
+                                Some(Content::Text { .. }) => {
+                                    self.lookup(node, known, available.width)
+                                }
+                            },
+                        )
+                    },
+                )
+            })
+            .map_err(super::internal)?;
+            if self.pending.is_empty() {
+                return Ok(());
+            }
+            if self.values.len() > 1 << 18 {
+                return Err(PortError::Quota);
+            }
+            // A later pass may reveal a new width after intrinsic sizing.
+            for request in &self.pending {
+                let known = Size {
+                    width: request.width.map(f32::from_bits),
+                    height: request.height.map(f32::from_bits),
+                };
+                let available = match request.available {
+                    Constraint::Min => AvailableSpace::MinContent,
+                    Constraint::Max => AvailableSpace::MaxContent,
+                    Constraint::Pixels(bits) => AvailableSpace::Definite(f32::from_bits(bits)),
+                };
+                let data = tree
+                    .get_node_context_mut(request.node)
+                    .ok_or(PortError::Invalid)?;
+                let measured = data.measure(known, available, text)?;
+                self.values.insert(*request, Some(measured));
+            }
+        }
+        Err(PortError::Quota)
+    }
+    fn lookup(
+        &mut self,
+        node: NodeId,
+        known: Size<Option<f32>>,
+        width: AvailableSpace,
+    ) -> Size<f32> {
+        let request = Request {
+            node,
+            width: known.width.map(f32::to_bits),
+            height: known.height.map(f32::to_bits),
+            available: match width {
+                AvailableSpace::MinContent => Constraint::Min,
+                AvailableSpace::MaxContent => Constraint::Max,
+                AvailableSpace::Definite(px) => Constraint::Pixels(px.to_bits()),
+            },
+        };
+        self.values
+            .entry(request)
+            .or_insert_with(|| {
+                self.pending.push(request);
+                None
+            })
+            .unwrap_or(Size::ZERO)
+    }
+}
+
+fn intrinsic(size: ImageSize, known: Size<Option<f32>>) -> Size<f32> {
+    let ratio = size.width as f32 / size.height as f32;
+    Size {
+        width: known
+            .width
+            .unwrap_or_else(|| known.height.map_or(size.width as f32, |h| h * ratio)),
+        height: known
+            .height
+            .unwrap_or_else(|| known.width.map_or(size.height as f32, |w| w / ratio)),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Content {
+    Text {
+        paragraph: Paragraph,
+        fixed_line: Option<f32>,
+        nowrap: bool,
+    },
+    Image(ImageSize),
+}
+impl Content {
+    pub fn text(data: &str, css: &ComputedStyle, locale: &str, revision: u64) -> Option<Self> {
+        if data.trim().is_empty()
+            && !matches!(css.get("white-space"), "pre" | "pre-wrap" | "break-spaces")
+        {
+            return None;
+        }
+        let size = css.font_size();
+        if size <= 0. {
+            return None;
+        }
+        let line = css.get("line-height");
+        let fixed_line = line
+            .strip_suffix("px")
+            .and_then(|px| px.parse::<f32>().ok())
+            .or_else(|| line.parse::<f32>().ok().map(|v| v * size))
+            .filter(|n| n.is_finite() && *n > 0.);
+        Some(Self::Text {
+            paragraph: Paragraph {
+                text: data.into(),
+                family: css.native_families(),
+                size,
+                width: 0.,
+                locale: locale.into(),
+                rtl: css.get("direction") == "rtl",
+                font_revision: revision,
+            },
+            fixed_line,
+            nowrap: matches!(css.get("white-space"), "pre" | "nowrap"),
+        })
+    }
+    pub fn shape(
+        &mut self,
+        width: f32,
+        text: &mut NativeTextPort,
+    ) -> PortResult<Option<Rc<ParagraphLayout>>> {
+        let Self::Text {
+            paragraph,
+            fixed_line,
+            nowrap,
+        } = self
+        else {
+            return Ok(None);
+        };
+        let old = paragraph.width;
+        paragraph.width = if *nowrap {
+            1_000_000.
+        } else {
+            width.clamp(0., 1_000_000.)
+        };
+        let result = text.layout(paragraph);
+        paragraph.width = old;
+        let mut result = result?;
+        if let Some(h) = fixed_line {
+            for (idx, line) in Rc::make_mut(&mut result).lines.iter_mut().enumerate() {
+                let offset = line.baseline - line.frame.y + (*h - line.frame.height) * 0.5;
+                line.frame.y = idx as f32 * *h;
+                line.frame.height = *h;
+                line.baseline = line.frame.y + offset;
+            }
+        }
+        Ok(Some(result))
+    }
+    fn measure(
+        &mut self,
+        known: Size<Option<f32>>,
+        available: AvailableSpace,
+        text: &mut NativeTextPort,
+    ) -> PortResult<Size<f32>> {
+        let width = known.width.unwrap_or(match available {
+            AvailableSpace::Definite(width) => width,
+            _ => 1_000_000.,
+        });
+        let measured = self.shape(width, text)?.unwrap();
+        if known.width.is_none()
+            && available == AvailableSpace::MinContent
+            && let Self::Text {
+                paragraph,
+                nowrap: false,
+                ..
+            } = self
+        {
+            // Derive the longest unbreakable run from native cluster advances.
+            // Do not shape each individual word in isolation.
+            let mut longest = 0_f32;
+            let mut offset = 0;
+            let mut last = 0;
+            let mut clusters = measured.clusters.iter().peekable();
+            for (idx, _) in unicode_linebreak::linebreaks(&paragraph.text) {
+                offset += paragraph.text[last..idx].encode_utf16().count() as u32;
+                last = idx;
+                let mut length = 0.;
+                while clusters.peek().is_some_and(|c| c.utf16.end <= offset) {
+                    let cluster = clusters.next().unwrap();
+                    length += (cluster.trailing - cluster.leading).abs();
+                }
+                longest = longest.max(length);
+            }
+            return Ok(Size {
+                width: longest,
+                height: measured.height(),
+            });
+        }
+        Ok(Size {
+            width: known.width.unwrap_or_else(|| measured.width()),
+            height: known.height.unwrap_or_else(|| measured.height()),
+        })
+    }
+}

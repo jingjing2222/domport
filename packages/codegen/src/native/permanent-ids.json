@@ -1,0 +1,45 @@
+{
+  "domport.android.probe@1": {
+    "methods": {
+      "1": {
+        "name": "ping",
+        "signature": "63f629c8b12a644eaa345e8da6bf2c32cf5709b1dd25dd42ede807feff262f0d"
+      }
+    },
+    "minor": 0,
+    "retired": [],
+    "targets": [
+      "android"
+    ],
+    "testOnly": true
+  },
+  "domport.haptics@1": {
+    "methods": {
+      "1": {
+        "name": "selectionChanged",
+        "signature": "129f0e7a38a6e987f3d1c7e347c64a19e6f5c82ef4a384a156ce53da9aaade03"
+      }
+    },
+    "minor": 0,
+    "retired": [],
+    "targets": [
+      "ios",
+      "android"
+    ],
+    "testOnly": false
+  },
+  "domport.ios.probe@1": {
+    "methods": {
+      "1": {
+        "name": "ping",
+        "signature": "63f629c8b12a644eaa345e8da6bf2c32cf5709b1dd25dd42ede807feff262f0d"
+      }
+    },
+    "minor": 0,
+    "retired": [],
+    "targets": [
+      "ios"
+    ],
+    "testOnly": true
+  }
+}

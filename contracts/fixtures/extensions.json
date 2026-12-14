@@ -1,0 +1,8 @@
+{
+  "format": 1,
+  "contracts": [
+    {"id":"domport.haptics","major":1,"minor":0,"targets":["ios","android"],"methods":[{"id":1,"name":"selectionChanged","scope":"haptics.selection","thread":"ui"}]},
+    {"id":"domport.ios.probe","major":1,"minor":0,"targets":["ios"],"testOnly":true,"methods":[{"id":1,"name":"ping","scope":"probe.ping","thread":"ui"}]},
+    {"id":"domport.android.probe","major":1,"minor":0,"targets":["android"],"testOnly":true,"methods":[{"id":1,"name":"ping","scope":"probe.ping","thread":"ui"}]}
+  ]
+}

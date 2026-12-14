@@ -1,0 +1,14 @@
+{
+  "name": "@domport/ota",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./index.js",
+  "dependencies": {
+    "acorn": "8.19.2",
+    "acorn-walk": "8.3.5",
+    "css-tree": "3.2.1",
+    "parse-srcset": "1.0.2",
+    "parse5": "8.1.1"
+  }
+}

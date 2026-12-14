@@ -1,0 +1,11 @@
+* { box-sizing: border-box; }
+html, body, main, section, h1, button, input, #hint { display: block; margin: 0; padding: 0; border: 0; }
+body { background: #f8f7f2; color: #213335; font-family: system-ui, sans-serif; }
+main { padding: 20px; }
+.counter { width: 300px; padding: 16px; background: #e2ebe7; }
+h1 { font-size: 22px; height: 48px; line-height: 40px; }
+input { background: white; width: 240px; height: 44px; font-size: 16px; margin-bottom: 12px; }
+button { height: 52px; background-color: #89c8b2; font-size: 18px; }
+button.wide { width: 224px; }
+button.narrow { width: 176px; }
+#hint { width: 96px; height: 32px; margin-top: 8px; background: #f8d494; font-size: 14px; line-height: 32px; text-align: center; }

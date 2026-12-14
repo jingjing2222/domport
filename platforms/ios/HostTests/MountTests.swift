@@ -1,0 +1,355 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import Domport
+#if canImport(UIKit)
+import UIKit
+#endif
+
+// Build independent transactions in addition to replaying the Rust fixtures.
+private func le<T: FixedWidthInteger>(_ value: T) -> Data {
+    withUnsafeBytes(of: value.littleEndian) { Data($0) }
+}
+private func packet(_ ops: [Data], surface: UInt64 = 7, generation: UInt64 = 1,
+                    base: UInt64 = 0) -> Data {
+    var bytes = Data("DPM1".utf8)
+    bytes += le(UInt32(ops.count))
+    for field in [surface, generation, base, base + 1] { bytes += le(field) }
+    for op in ops { bytes += op }
+    return bytes
+}
+private func op(_ tag: UInt8, _ id: UInt64) -> Data { Data([tag]) + le(id) }
+private func insert(_ id: UInt64, _ parent: UInt64, _ index: UInt32, move: Bool = false) -> Data {
+    op(move ? 4 : 2, id) + le(parent) + le(index)
+}
+private func frame(_ x: Float, _ y: Float, _ width: Float, _ height: Float) -> Data {
+    [x, y, width, height].reduce(into: Data()) { $0 += le($1.bitPattern) }
+}
+private func create(_ id: UInt64, _ kind: UInt8 = 1) -> Data { op(1, id) + Data([kind, 0]) }
+private func text(_ id: UInt64, _ value: String) -> Data {
+    let data = Data(value.utf8)
+    return op(3, id) + Data([4]) + le(UInt32(data.count)) + data
+}
+private func first() -> Data {
+    var box = op(1, 2) + Data([1, 3])
+    box += frame(0, 0, 300, 48)
+    box += le(UInt32(65535))
+    return packet([box, insert(2, 1, 0)])
+}
+private func second() -> Data { packet([op(3, 2) + Data([1]) + frame(0, 0, 200, 48)], base: 1) }
+private func third() -> Data { packet([op(5, 2), op(6, 2)], base: 2) }
+
+#if os(macOS)
+@Test func binaryFixturesRemainIdentical() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("../../../contracts/fixtures")
+    for (index, expected) in [first(), second(), third()].enumerated() {
+        let actual = try Data(contentsOf: root.appendingPathComponent("mount-\(index + 1).bin"))
+        #expect(actual == expected)
+    }
+}
+#endif
+
+@Test func rejectsMalformedPacketsAndEveryTruncation() throws {
+    let data = first()
+    for length in 0..<data.count {
+        #expect(throws: MountError.self) { try MountBatch.decode(data.prefix(length)) }
+    }
+    var broken = data
+    broken[0] = 0
+    var hugeCount = data
+    hugeCount.replaceSubrange(4..<8, with: le(UInt32.max))
+    var backward = data
+    backward.replaceSubrange(24..<32, with: le(UInt64(2)))
+    var zero = data
+    zero.replaceSubrange(32..<40, with: le(UInt64(0)))
+    let invalid: [Data] = [
+        data + Data([1]), broken, hugeCount, backward, zero, packet([]),
+        packet([create(2)], surface: 0), packet([create(2)], generation: 0),
+        packet([create(0)]), packet([create(2, 7)]), packet([op(0, 1)]),
+        packet([insert(3, 3, 0)]), packet([insert(3, 0, 0)]),
+        packet([op(3, 2) + Data([0x80])]),
+        packet([op(3, 2) + Data([4]) + le(UInt32.max)]),
+        packet([op(3, 2) + Data([4, 2, 0, 0, 0, 0xc0, 0x80])]),
+        packet([op(3, 2) + Data([1]) + frame(0, 0, -1, 1)]),
+        packet([op(3, 2) + Data([1]) + frame(0, 0, 1, -1)]),
+        packet([op(3, 2) + Data([1]) + frame(.infinity, 0, 1, 1)]),
+        packet([op(3, 2) + Data([1]) + frame(0, .nan, 1, 1)])
+    ]
+    for bad in invalid { #expect(throws: MountError.self) { try MountBatch.decode(bad) } }
+}
+
+@Test func fontNegotiationRejectsStaleOrMalformedFaces() throws {
+    func font(_ kind: UInt8 = 2, revision: UInt64 = 7 << 32, size: Float = 19,
+              family: Data = Data("serif".utf8)) -> Data {
+        var bytes = op(1, 2) + Data([kind, 32])
+        bytes += le(revision) + le(size.bitPattern)
+        bytes += le(UInt32(family.count)) + family
+        return packet([bytes])
+    }
+    let valid = font()
+    #expect(throws: MountError.self) { try MountBatch.decode(valid, layout: true) }
+    let batch = try MountBatch.decode(valid, layout: true, fonts: true)
+    guard case let .create(_, _, props) = batch.operations.first else {
+        Issue.record("expected a text creation")
+        return
+    }
+    #expect(props.font?.family == "serif")
+    #expect(props.font?.size == 19)
+    for length in 0..<valid.count {
+        #expect(throws: MountError.self) { try MountBatch.decode(valid.prefix(length), fonts: true) }
+    }
+    for bad in [font(1), font(revision: 0), font(revision: (7 << 32) + 1),
+                font(size: .nan), font(size: -1), font(size: .infinity),
+                font(family: Data([255])), font(family: Data(count: 4097)), font(family: Data([0]))] {
+        #expect(throws: MountError.self) { try MountBatch.decode(bad, fonts: true) }
+    }
+}
+
+@Test func layoutFieldsRequireNegotiationAndValidateEveryComponent() throws {
+    func image(_ key: UInt64, kind: UInt8 = 3) -> Data {
+        op(1, 2) + Data([kind, 8]) + le(key)
+    }
+    func matrix(_ value: Float) -> Data {
+        let values: [Float] = [1, 0, 0, 1, 12, value]
+        return op(3, 2) + Data([16]) + values.reduce(into: Data()) { $0 += le($1.bitPattern) }
+    }
+    let packetBytes = packet([image(7), matrix(17)])
+    #expect(throws: MountError.self) { try MountBatch.decode(packetBytes) }
+    let batch = try MountBatch.decode(packetBytes, layout: true)
+    #expect(batch.imageKeys == [7])
+    guard case let .update(_, properties) = batch.operations.last else {
+        Issue.record("missing transform")
+        return
+    }
+    #expect(properties.transform == CGAffineTransform(translationX: 12, y: 17))
+    for length in 0..<packetBytes.count {
+        #expect(throws: MountError.self) { try MountBatch.decode(packetBytes.prefix(length), layout: true) }
+    }
+    for bad in [image(0), image(UInt64.max), image(1, kind: 1), matrix(.infinity),
+                matrix(.nan), op(3, 2) + Data([32])] {
+        #expect(throws: MountError.self) { try MountBatch.decode(packet([bad]), layout: true) }
+    }
+    let clear = try MountBatch.decode(packet([op(3, 2) + Data([8]) + le(UInt64(0))]), layout: true)
+    #expect(clear.imageKeys.isEmpty)
+    for axes: UInt8 in 0...3 {
+        let update = packet([op(3, 2) + Data([64, axes])])
+        #expect(throws: MountError.self) { try MountBatch.decode(update, layout: true) }
+        let decoded = try MountBatch.decode(update, layout: true, clipping: true)
+        guard case let .update(_, mask) = decoded.operations.first else {
+            Issue.record("missing clip update")
+            return
+        }
+        #expect(mask.clipping == axes)
+    }
+    for bad in [op(3, 2) + Data([64]), op(3, 2) + Data([64, 4]),
+                op(3, 2) + Data([128, 1]), op(1, 3) + Data([2, 64, 1])] {
+        #expect(throws: MountError.self) { try MountBatch.decode(packet([bad]), layout: true, clipping: true) }
+    }
+}
+
+@Test func decodesUnalignedSlicesAndUnicode() throws {
+    let id = UInt64.max
+    let value = "한글 · 🫧\0"
+    let padded = Data([0, 0, 0]) + packet([create(id, 2), text(id, value)])
+    let batch = try MountBatch.decode(padded.dropFirst(3))
+    guard case let .update(decoded, props) = batch.operations.last else {
+        Issue.record("missing text update")
+        return
+    }
+    #expect(decoded == id)
+    #expect(props.text == value)
+    #expect(props.background == nil)
+}
+
+@Test func invalidOperationsRollBackEntireBatch() throws {
+    var tree = MountTree()
+    try tree.accept(.decode(first()), surface: 7, generation: 1)
+    let invalid: [[Data]] = [
+        [create(1)], [create(2)], [op(5, 1)], [op(6, 1)], [op(6, 2)], [op(5, 9)],
+        [text(9, "invalid")], [insert(2, 1, 0)], [insert(2, 1, 1, move: true)],
+        [insert(2, 3, 0, move: true)], [create(3), insert(3, 1, 0, move: true)],
+        [create(3), insert(3, 1, 2)], [create(3), insert(1, 3, 0)],
+        [op(5, 2), op(6, 2), create(2)], [create(3), op(6, 3), create(3)],
+        [create(3), insert(3, 2, 0), insert(2, 3, 0, move: true)],
+        [create(3), insert(3, 2, 0), op(5, 2), op(6, 2)]
+    ]
+    for bad in invalid {
+        let prefix = op(3, 2) + Data([1]) + frame(0, 0, 5, 5)
+        let batch = try MountBatch.decode(packet([prefix] + bad, base: 1))
+        #expect(throws: MountError.hierarchy) { try tree.accept(batch, surface: 7, generation: 1) }
+        #expect(tree.revision == 1)
+        #expect(tree.nodes.count == 2)
+        #expect(tree.nodes[2]?.frame.width == 300)
+        #expect(tree.nodes[2]?.parent == 1)
+        #expect(tree.nodes[1]?.children == [2])
+    }
+    for stale in [first(), packet([op(5, 2)], surface: 8, base: 1),
+                  packet([op(5, 2)], generation: 2, base: 1), third()] {
+        #expect(throws: MountError.stale) {
+            try tree.accept(.decode(stale), surface: 7, generation: 1)
+        }
+    }
+    try tree.accept(.decode(second()), surface: 7, generation: 1)
+    try tree.accept(.decode(third()), surface: 7, generation: 1)
+    #expect(tree.revision == 3)
+    #expect(tree.nodes.count == 1)
+    try tree.accept(.decode(packet([create(2), insert(2, 1, 0)], base: 3)), surface: 7, generation: 1)
+    #expect(tree.nodes[2]?.parent == 1)
+}
+
+@Test func alignsAbsoluteEdgesAcrossParentsAndNegativeHalfPixels() {
+    let value = CGRect(x: -0.5, y: 0, width: 0.5, height: 0.5)
+    let result = MountTree.aligned(value, parent: CGPoint(x: 0.25, y: 0.25), scale: 2)
+    #expect(result == CGRect(x: -1, y: 0, width: 1, height: 0.5))
+}
+
+#if canImport(UIKit)
+@Test @MainActor func realViewsStayAtomicAndRetainIdentity() throws {
+    let host = DomportView(surfaceId: 7)
+    var mounts: [HostEvent] = []
+    var presented: [HostEvent] = []
+    host.onFirstMount = { mounts.append($0) }
+    host.onFirstContentPresented = { presented.append($0) }
+    try host.commit(generation: 1)
+    try host.apply(first())
+    let view = try #require(host.mountedView(id: 2))
+    #expect(view.backgroundColor == UIColor(red: 0, green: 0, blue: 1, alpha: 1))
+    #expect(host.subviews.count == 1)
+    #expect(view.frame.width == 300)
+    let bad = packet([text(2, "must not apply"), create(3), op(5, 2), op(6, 99)], base: 1)
+    #expect(throws: MountError.hierarchy) { try host.apply(bad) }
+    #expect(view.accessibilityLabel == nil)
+    #expect(host.mountedView(id: 3) == nil)
+    #expect(host.revision == 1)
+    #expect(view.superview === host)
+    try host.apply(second())
+    #expect(host.mountedView(id: 2) === view)
+    #expect(view.frame.width == 200)
+    #expect(host.creationCount == 1)
+    #expect(mounts.count == 1)
+    #expect(presented.isEmpty)
+    host.contentPresented(mounts[0])
+    host.contentPresented(mounts[0])
+    #expect(presented.count == 1)
+    try host.apply(third())
+    #expect(view.superview == nil)
+    #expect(host.mountedView(id: 2) == nil)
+    let red = op(3, 1) + Data([2]) + le(UInt32(0xff0000ff))
+    try host.apply(packet([red, create(2), insert(2, 1, 0)], base: 3))
+    #expect(host.backgroundColor == UIColor(red: 1, green: 0, blue: 0, alpha: 1))
+    #expect(host.mountedView(id: 2) !== view)
+    #expect(host.creationCount == 2)
+    try host.commit(generation: 2)
+    #expect(host.backgroundColor == nil && host.mountedView(id: 2) == nil)
+    #expect(throws: MountError.stale) { try host.apply(first()) }
+    #expect(throws: MountError.stale) { try host.commit(generation: 2) }
+    host.contentPresented(mounts[0])
+    #expect(presented.count == 1)
+    host.dispose()
+    host.dispose()
+    #expect(throws: MountError.disposed) { try host.commit(generation: 3) }
+    #expect(throws: MountError.disposed) { try host.apply(first()) }
+}
+
+@Test @MainActor func preservesNativeObjectsAcrossMoveAndReinsert() throws {
+    let host = DomportView(surfaceId: 7)
+    try host.commit(generation: 1)
+    var ops: [Data] = []
+    for kind in UInt8(1)...6 {
+        ops += [create(UInt64(kind)+1, kind), insert(UInt64(kind)+1, 1, UInt32(kind)-1)]
+    }
+    ops.append(text(3, "한글"))
+    try host.apply(packet(ops))
+    let label = try #require(host.mountedView(id: 3) as? UILabel)
+    #expect(label.text == "한글")
+    #expect(host.mountedView(id: 4) is UIImageView)
+    #expect(host.mountedView(id: 5) is UITextField)
+    #expect(host.mountedView(id: 6) is UIButton)
+    #expect(host.mountedView(id: 7) is UIScrollView)
+    try host.apply(packet([insert(3, 1, 5, move: true)], base: 1))
+    #expect(host.subviews.last === label)
+    try host.apply(packet([insert(3, 2, 0, move: true)], base: 2))
+    #expect(label.superview === host.mountedView(id: 2))
+    try host.apply(packet([op(5, 3)], base: 3))
+    #expect(label.superview == nil)
+    #expect(host.mountedView(id: 3) === label)
+    try host.apply(packet([insert(3, 1, 0)], base: 4))
+    #expect(host.subviews.first === label)
+    #expect(host.creationCount == 6)
+}
+
+
+@MainActor private final class RuntimeSpy: DomportRuntime {
+    weak var host: DomportView?
+    var receivedPort = false
+    var events: [String] = []
+    var sizes: [HostViewport] = []
+
+    func attach(to host: DomportView, extensions: (any DomportExtensionPort)?) {
+        self.host = host
+        receivedPort = extensions != nil
+    }
+    func enqueue(_ request: HostRequest) throws {
+        switch request {
+        case .open: events.append("open")
+        case .load: events.append("load")
+        case .navigate: events.append("navigate")
+        case .back: events.append("back")
+        case .forward: events.append("forward")
+        case .retry: events.append("retry")
+        case .cancel: events.append("cancel")
+        }
+    }
+    func click(_ tap: NativeTap) { events.append("tap") }
+    func resize(_ viewport: HostViewport) { sizes.append(viewport) }
+    func dispose() { events.append("close") }
+}
+
+@MainActor private final class ExtensionSpy: DomportExtensionPort {
+    var closed: [UInt64] = []
+    func submit(_ request: ExtensionRequest, completion: @escaping @MainActor (ExtensionResponse) -> Void) {
+        Issue.record("Attaching or navigating must not invoke a capability")
+    }
+    func cancel(generation: UInt64, requestId: UInt64) {}
+    func close(generation: UInt64) { closed.append(generation) }
+}
+
+@Test @MainActor func routesDocumentCommandsAndRevokesOldGenerations() throws {
+    let url = try #require(URL(string: "https://example.invalid/"))
+    let missing = DomportView(surfaceId: 7)
+    #expect(throws: HostFailure.self) { try missing.loadURL(url) }
+    let runtime = RuntimeSpy()
+    let extensions = ExtensionSpy()
+    let host = DomportView(surfaceId: 7, runtime: runtime, extensions: extensions)
+    #expect(runtime.host === host && runtime.receivedPort)
+    host.frame = CGRect(x: 0, y: 0, width: 320, height: 600)
+    host.layoutIfNeeded()
+    host.setNeedsLayout()
+    host.layoutIfNeeded()
+    #expect(runtime.sizes.count == 1)
+    #expect(runtime.sizes.first?.size == host.bounds.size)
+    try host.open("app")
+    try host.load(LocalDocument(baseURL: url, content: Data()))
+    try host.commit(generation: 1)
+    try host.apply(first())
+    try host.loadURL(url)
+    try host.back()
+    try host.forward()
+    try host.retry()
+    try host.cancel()
+    #expect(host.generation == 1 && host.subviews.count == 1)
+    try host.commit(generation: 2)
+    #expect(host.revision == 0 && host.subviews.isEmpty)
+    var errors: [String] = []
+    host.onError = { errors.append($0.code) }
+    host.report(HostFailure(generation: 1, code: "stale"))
+    host.report(HostFailure(generation: 2, code: "active"))
+    #expect(errors == ["active"])
+    host.dispose()
+    host.dispose()
+    #expect(throws: MountError.disposed) { try host.retry() }
+    #expect(extensions.closed == [1, 2])
+    #expect(runtime.events == ["open", "load", "navigate", "back", "forward", "retry", "cancel", "close"])
+}
+#endif
