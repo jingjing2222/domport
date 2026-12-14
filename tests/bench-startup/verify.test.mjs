@@ -48,6 +48,50 @@ test('frame duration requires direct evidence and retains jank and duplicate cal
   assert.throws(()=>frameStats({periods:direct.map(String),expectedPeriods:[]},0))
 })
 
+test('the five percent refresh band includes its endpoints for direct and missed frames',()=>{
+  for(const [hz,p,upper,lowerTriple] of [
+    [60,16666667,17500000,47500000],
+    [120,8333333,8750000,23750000]
+  ]) {
+    const direct=Array(5).fill(p)
+    const measure=(values,missed=0,target=p)=>frameStats({
+      periods:values.map(String),expectedPeriods:values.map(()=>String(target))
+    },missed)
+    const edge=measure([p,p,upper,upper,upper])
+    assert.equal(edge.stratum,hz)
+    assert.equal(edge.period,upper)
+    assert.equal(measure(direct,0,upper).stratum,hz)
+    assert.equal(measure(direct,0,upper+1).stratum,'variable')
+    assert.equal(measure([...direct,upper+1]).stratum,'variable')
+    assert.equal(measure([...direct,upper*2],1).stratum,hz)
+    assert.equal(measure([...direct,upper*2+1],1).stratum,'variable')
+    assert.equal(measure([...direct,lowerTriple],1).stratum,hz)
+    assert.equal(measure([...direct,lowerTriple-1],1).stratum,'variable')
+    // Normalized periods alone cannot supply the five direct samples.
+    assert.equal(measure([p,p,p,p,upper*2],1).stratum,'variable')
+    assert.equal(measure([...direct,...Array(7).fill(upper*2)],7).period,p)
+    // At 9.5 periods a tie rounds up to ten. One ns earlier rounds to
+    // nine, which leaves the normalized period outside the allowed band.
+    const tie=19*(p+1)/2
+    assert.equal(measure([...direct,tie],1,p+1).stratum,hz)
+    assert.equal(measure([...direct,tie-1],1,p+1).stratum,'variable')
+  }
+})
+
+test('safe integer clock values retain both half-nanosecond jank boundaries',()=>{
+  const check=(expected,period,jank)=>frameStats({
+    periods:[...Array(5).fill('16666667'),String(period)],
+    expectedPeriods:[...Array(5).fill('16666667'),String(expected)]
+  },jank)
+  // Each input is safe as a Number, but the unrounded 1.5x threshold
+  // lies between adjacent representable integers.
+  assert.equal(check(4000000000000001,6000000000000000,1).stratum,'variable')
+  assert.equal(check(4000000000000003,6000000000000006,0).stratum,'variable')
+  assert.throws(()=>check(4000000000000001,5999999999999999,1),/Jank counter/)
+  assert.throws(()=>check(4000000000000003,6000000000000007,0),/Jank counter/)
+  assert.throws(()=>check(16666667,'9007199254740993',1))
+})
+
 test('a rounding tie cannot erase a definite miss or create another missed frame',()=>{
   const inspect=(hz,extra,jank)=>{
     const ticks=Math.round(1e9/hz)
