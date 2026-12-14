@@ -444,6 +444,8 @@ test('scroll turns retain the original native position across coalescing', () =>
   }
   scrollFault(e => { e[7].view = 5 }, /target changed/)
   scrollFault(e => { e[10].y++ }, /offset changed/)
+  // Position 3 has no worker response to expose a sequence error indirectly.
+  scrollFault(e => { e[5].sequence = '3' }, /native position sequence/)
   scrollFault(e => { e[7].sequence = '5' }, /native position sequence/)
   scrollFault(e => { e[5].sequence = 4 }, /native position sequence/)
   scrollFault(e => { e[8].sequence = 7 }, /native position sequence/)
@@ -462,7 +464,12 @@ test('scroll turns require every nested end exactly once in sequence', () => {
   scrollFault(e => { e[4].operation = 'processed' }, /Unexpected scroll end/)
   scrollFault(e => { e[3].operation = 'processedEnd' }, /Unexpected scroll end/)
   scrollFault(e => { e[4].y = 36 }, /offset changed/)
-  scrollFault((_, rows) => { rows.splice(5, 0, structuredClone(rows[4])) }, /repeated or reordered/)
+  scrollFault((_, rows) => {
+    const duplicate = structuredClone(rows[4])
+    duplicate.data.time = '7'
+    duplicate.data.duration = '0'
+    rows.splice(5, 0, duplicate)
+  }, /repeated or reordered/)
   scrollFault((_, rows) => {
     const earlier = structuredClone(rows[5])
     earlier.data.operation = 'processed'
@@ -495,8 +502,8 @@ test('only the first outer inertial crossing can prove busy scrolling', () => {
     scrollFault(e => { e[7].operation = phase }, /first outer inertial crossing/)
   }
   scrollFault(e => { e[7].y = e[10].y = 170 }, /first outer inertial crossing/)
-  scrollFault(e => { e[10].duration = '199999999' }, /first outer inertial crossing/)
   scrollFault(e => { e[6].y = e[9].y = 174 }, /first outer inertial crossing/)
+  scrollFault(e => { e[10].duration = '199999999' }, /first outer inertial crossing/)
   scrollFault(e => { e[7].view = e[10].view = 5; e[8].view = e[11].view = 5 }, /No long outer/)
 })
 
