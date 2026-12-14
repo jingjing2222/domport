@@ -96,6 +96,18 @@ test('nearest-rank bounds never resolve an ambiguous p95 as a pass',()=>{
   assert(failed.reasons.includes('median memory delta')&&failed.reasons.includes('p99 additional periods'))
 })
 
+test('PSS totals must be unique, complete KiB counts on the same line',()=>{
+  assert.equal(pss('  TOTAL  8317  91\n  TOTAL PSS: 8,317  TOTAL RSS: 19000'),8317*1024)
+  assert.equal(pss('TOTAL PSS: 12,340,000\r\n'),12340000*1024)
+  assert.equal(pss('  TOTAL   19032  191\n'),19032*1024)
+  for(const invalid of [
+    'TOTAL PSS: 1,','TOTAL PSS: 15,00','TOTAL PSS: 2,,234','TOTAL PSS: 9123KiB',
+    'TOTAL PSS: 19.5','TOTAL PSS:\n 45','TOTAL PSS: 12\nTOTAL PSS: 12',
+    'TOTAL   77  66\nTOTAL PSS: unavailable','TOTAL PSS: 0',
+    'TOTAL PSS: 12 TOTAL PSS: 12','TOTAL  248  91\nTOTAL PSS: 8317','TOTAL PSS: 8796093022208','TOTAL  123  0\nTOTAL  456  1'
+  ])assert.equal(pss(invalid),null,invalid)
+})
+
 test('the WebView PSS collector requires a renderer bound to the exact host',()=>{
   const app='dev.domport.startup.r0123456789abcdef'
   const block=(client,id)=>'  * ServiceRecord{a u0 '+app+'/org.chromium.content.app.SandboxedProcessService0:0}\n'+
@@ -194,14 +206,19 @@ test('PSS snapshots bind both ends of every batch and reject changed renderers',
   const single=[[431],[]], empty=[[],[]]
   const group=[[],[454,452,452]], stable=[[431,452,454],[452,454]]
   const complete={self:431*1024,children:[452*1024,454*1024],complete:true}
-  assert.deepEqual(await read(samples(single),'native'),{self:431*1024,children:[],complete:true})
+  for(const host of ['native','domport'])for(const ids of [[],[452],null]){
+    const sample=samples([[431],ids])
+    let calls=0
+    const data=await read(cmd=>{calls++;return sample(cmd)},host)
+    assert.equal(calls,1)
+    assert.deepEqual(data,{self:431*1024,children:[],complete:ids?.length===0})
+  }
   assert.deepEqual(await read(samples(group,stable)),complete)
-  for(const changed of [[452,455],[452],[452,454,456],[]]){
+  for(const changed of [[452,455],[452],[452,454,456],[],null]){
     const data=await read(samples(group,[[431,452,454],changed]))
     assert.equal(data.complete,false,'renderer set changed')
     assert.deepEqual(data.children,[],'discard readings with uncertain ownership')
   }
-  assert(!(await read(samples([[431],[452]]),'domport')).complete)
   assert(!(await read(samples(empty,single))).complete)
   assert(!(await read(samples(empty,single),'webview','settled',true)).complete)
   assert(!(await read(samples(group,stable),'webview','idle')).complete)
@@ -216,8 +233,15 @@ test('PSS snapshots bind both ends of every batch and reject changed renderers',
     const invalid=await read(samples(...replies),'webview','idle',true)
     assert.equal(invalid.complete,false,'an unavailable binding list is not an empty list')
   }
+  const sole=samples([[],[452]],[[431,452],[452]])
+  assert.deepEqual(await read(cmd=>sole(cmd).replace('TOTAL PSS: 452','unavailable')),
+    {self:431*1024,children:[],complete:false})
   const parentMissing=samples(group,stable)
-  assert(!(await read(cmd=>parentMissing(cmd).replace('TOTAL PSS: 431','unavailable'))).complete)
+  assert.deepEqual(await read(cmd=>parentMissing(cmd).replace('TOTAL PSS: 431','unavailable')),
+    {...complete,self:null,complete:false})
+  const truncated=samples(group,stable)
+  await assert.rejects(()=>read(cmd=>truncated(cmd).replace('__DOMPORT_MEMORY_BOUNDARY__','')),
+    /Incomplete Android PSS snapshot/)
   await assert.rejects(()=>read(()=>services))
   await assert.rejects(()=>readMemory(()=>assert.fail(),app+'; echo',431,'native','idle',false),/match/)
   await assert.rejects(()=>readMemory(()=>assert.fail(),app,'431; echo','native','idle',false),/SafeInteger/)

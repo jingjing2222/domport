@@ -13,10 +13,23 @@ import { withPhysicalApp,inspectDevice } from '../../e2e/full/devices/index.mjs'
 const component='dev.domport.bench.MainActivity'
 const escape=s=>s.replace(/[.*+?^$()|[\]\\]/g,'\\$&')
 export function pss(text) {
-  const total=text.match(/^\s*TOTAL PSS:\s*([\d,]+)/m)??text.match(/^\s*TOTAL\s+([\d,]+)\s+/m)
-  if(!total)return null
-  const bytes=Number(total[1].replaceAll(',',''))*1024
-  return Number.isSafeInteger(bytes)&&bytes>0?bytes:null
+  // A single meminfo report may contain both the table and the app summary.
+  // Both describe the same PSS. Do not turn a truncated token into a sample.
+  const seen=new Set()
+  let bytes=null
+  for(const line of text.split(/\r?\n/)){
+    const header=line.match(/^[ \t]*TOTAL[ \t]+(?:(PSS):[ \t]*|(?=[\d,]))/)
+    if(!header)continue
+    const rest=line.slice(header[0].length)
+    const value=rest.split(/[ \t]/,1)[0]
+    if(seen.has(header[1])||/\bTOTAL[ \t]+PSS:/.test(rest))return null
+    if(!/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(value))return null
+    const count=Number(value.replaceAll(',',''))*1024
+    if(!Number.isSafeInteger(count)||count<=0||bytes!==null&&count!==bytes)return null
+    seen.add(header[1])
+    bytes=count
+  }
+  return bytes
 }
 
 // Only attribute a renderer process with a live service binding back to
