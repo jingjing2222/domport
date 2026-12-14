@@ -4,6 +4,22 @@ import { join } from 'node:path'
 import { channel } from 'node:diagnostics_channel'
 import { matrix } from '../../harness/evidence.mjs'
 import { labels } from './verify.mjs'
+import { wordpressFailure } from '../../harness/wordpress.mjs'
+
+// A partial run still needs a terminal result. Otherwise a later review cannot
+// distinguish a failed deployment from a suite that was never launched.
+export function recordFailure({out,sha,stage,platform},key,error) {
+  assert.match(sha,/^[a-f0-9]{40}$/)
+  assert(['w13','integration',...matrix.stages].includes(stage))
+  assert(matrix.platforms.includes(platform))
+  assert(key===null || matrix.wordpressCases.includes(key))
+  // Only the WordPress harness can attach command metadata. Never serialize
+  // an exception, its message, a command line, or a response from a host.
+  const command = wordpressFailure(error)
+  const phase = key===null ? 'Remote host' : 'WordPress '+key+(command ? ' '+command.step : '')
+  const result = {sha,stage,platform,status:'FAIL',phase,command}
+  writeFileSync(join(out,'result.json'),JSON.stringify(result)+'\n',{flag:'wx',mode:0o600})
+}
 
 const incoming = channel('http.server.request.start')
 const number = value => Number.isFinite(value) ? value : null

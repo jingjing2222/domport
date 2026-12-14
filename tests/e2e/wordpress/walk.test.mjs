@@ -6,7 +6,8 @@ import { test } from 'node:test'
 import { createServer, request } from 'node:https'
 import { certificates } from '../../sites/wordpress/gateway.mjs'
 import { once } from 'node:events'
-import { journal } from './diagnostics.mjs'
+import { journal,recordFailure } from './diagnostics.mjs'
+import { checkedOutput } from '../../harness/wordpress.mjs'
 import { exercise,permissions } from './walk.mjs'
 import { open } from '../remote/surface.mjs'
 import { verifyResponse } from './verify.mjs'
@@ -624,5 +625,46 @@ test('one reveal preserves the original target and deadline before a tap',async 
         assert.deepEqual(calls,['reveal'])
       }
     } finally { await host.close() }
+  }
+})
+
+test('remote failures retain a single typed command result without accounts or response data', t => {
+  const out = mkdtempSync(join(tmpdir(), 'domport-result-'))
+  t.after(() => rmSync(out, { recursive:true, force:true }))
+  const settings = { out, sha:'a'.repeat(40), stage:'w13', platform:'android', other:'CANARY' }
+  const file = join(out, 'result.json')
+  const failed = (step, options) => {
+    try { checkedOutput(step, { stderr:'CANARY', ...options }) } catch (error) {
+      error.ref = 'CANARY'
+      return error
+    }
+    assert.fail('Expected a rejected fixture')
+  }
+  const cause = failed('up', { error:{ code:'ETIMEDOUT', message:'CANARY' } })
+  for (const change of [{ sha:'x' }, { platform:'CANARY' }, { stage:'CANARY' }]) {
+    assert.throws(() => recordFailure({ ...settings, ...change }, 'block-blog', cause))
+  }
+  assert.throws(() => recordFailure(settings, '../invalid', cause))
+  assert(!existsSync(file))
+  recordFailure(settings, 'block-blog', cause)
+  const bytes = readFileSync(file, 'utf8')
+  assert(!bytes.includes('CANARY'))
+  assert.equal(statSync(file).mode & 0o077, 0)
+  assert.deepEqual(JSON.parse(bytes), { sha:settings.sha, stage:'w13', platform:'android', status:'FAIL',
+    phase:'WordPress block-blog up', command:{ step:'up', code:'ETIMEDOUT' } })
+  assert.throws(() => recordFailure(settings, 'block-blog', failed('php', { status:1 })), { code:'EEXIST' })
+  assert.equal(readFileSync(file, 'utf8'), bytes)
+})
+
+test('untrusted exceptions cannot impersonate WordPress command receipts', t => {
+  for (const key of [null, 'classic-root']) {
+    const out = mkdtempSync(join(tmpdir(), 'domport-result-'))
+    t.after(() => rmSync(out, { recursive:true, force:true }))
+    const settings = { out, sha:'f'.repeat(40), stage:'integration', platform:'ios' }
+    const error = Object.assign(new Error('CANARY'), { step:'up', code:'ETIMEDOUT', command:{ step:'up' } })
+    recordFailure(settings, key, error)
+    const stored = JSON.parse(readFileSync(join(out, 'result.json'), 'utf8'))
+    assert.deepEqual(stored, { sha:settings.sha, platform:'ios', stage:'integration', status:'FAIL',
+      phase:key ? 'WordPress classic-root' : 'Remote host' })
   }
 })

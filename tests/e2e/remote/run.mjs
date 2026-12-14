@@ -9,6 +9,7 @@ import { orderControls } from './order.mjs'
 import { withHosts } from './devices.mjs'
 import { frameworks,plainControls,scrollControl } from './independent.mjs'
 import { runSite } from '../wordpress/suite.mjs'
+import { recordFailure } from '../wordpress/diagnostics.mjs'
 import { cases } from '../../sites/wordpress/site.mjs'
 import { artifact,digest,matrix,validateProof } from '../../harness/evidence.mjs'
 
@@ -31,6 +32,7 @@ settings.origins = originPlan(settings)
 mkdirSync(out,{recursive:true})
 const save = (name,value) => writeFileSync(join(out,name),JSON.stringify(value)+'\n',{flag:'wx'})
 const evidence = 'observations.json'
+let activeSite = null
 const observations = await withHosts(settings,async devices=>{
   assert.deepEqual(devices.map(d=>d.kind),['native','rn'])
   const smoke = devices.some(d=>d.smoke)
@@ -46,6 +48,7 @@ const observations = await withHosts(settings,async devices=>{
   const order = await orderControls(settings,devices[0])
   const wordpress = []
   for (const key of cases) {
+    activeSite = key
     const rows = await runSite(settings,key,devices)
     for (const {proof:ref,mode,adapter} of rows) {
       const bytes = artifact(out,ref.path)
@@ -57,12 +60,16 @@ const observations = await withHosts(settings,async devices=>{
     assert.equal(new Set(rows.map(r=>r.adapter+'/'+r.mode)).size,4)
     wordpress.push(...rows)
     save(key+'.json',rows)
+    activeSite = null
     console.log('PASS',platform,key,rows.length,'verified native and RN proofs')
   }
   assert.equal(wordpress.length,24)
   assert.equal(wordpress.reduce((n,row)=>n+row.frames,0),696)
   return {sha,stage,platform,smoke,device:devices[0].device,osBuild:devices[0].osBuild,
     reactNative:JSON.parse(readFileSync(join(out,platform+'-rn.json'))),plain,scroll,counters,images,order,wordpress}
+}).catch(error=>{
+  recordFailure(settings,activeSite,error)
+  throw error
 })
 checkHead()
 if (settings.origins) observations.endpoints = verifyOrigins(settings,observations)
