@@ -108,7 +108,7 @@ export function verifyOrigins(settings,observations) {
           const frames=views.filter(v=>v.scripting===scripting)
           at(frames,'home',urls.url)
           const observation={frames,events:logs[index]}
-          const site={origin:new URL(urls.url).origin,url:urls.url,coreURL:urls.core}
+          const site={key:name,origin:new URL(urls.url).origin,url:urls.url,coreURL:urls.core}
           const visit={responses:responses[index],observation}
           verifyHTTP(visit,site,scripting)
           verifyWalk(observation,site,scripting)
