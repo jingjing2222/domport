@@ -350,6 +350,7 @@ test('offline verification binds global indices, input, image change, bounds and
       g=>{delete g.raster.advance},g=>{g.raster.advance=19},g=>{g.browserAdvance+=1/1024},
       g=>{g.raster.width=55},g=>{g.raster.candidates[0].advance=19},
       g=>{g.raster.candidates[0].advance+=1/32},
+      g=>{g.raster.candidates[1].advance=-1},
       g=>{
         // Internally consistent evidence from another display.
         Object.assign(g.raster,{scale:2.8125,size:45,advance:53.4375,width:148,height:184,baseline:90})
@@ -372,6 +373,17 @@ test('offline verification binds global indices, input, image change, bounds and
     diagnostic.row.environment.glyphs[0].dom.width=19.25
     diagnostic.row.unavailable.push('WebView text observation differs from the document range')
     assert.deepEqual(prepare(diagnostic,webPlan)(),[diagnostic.row])
+    // A valid mismatch must not hide malformed metadata on a later run.
+    const later=structuredClone(diagnostic)
+    later.row.environment.glyphs.push(structuredClone(web.row.environment.glyphs[0]))
+    const last=later.row.environment.glyphs.at(-1)
+    last.paintLanguage='ko,en-US'
+    assert.deepEqual(prepare(later,webPlan)(),[later.row])
+    for(const [key,value] of [['measureLanguage',42],['paintLanguage',null],['canvasLanguage',false],['paintLanguage',' ']]){
+      const changed=structuredClone(later)
+      changed.row.environment.glyphs.at(-1)[key]=value
+      assert.throws(prepare(changed,webPlan),assert.AssertionError)
+    }
     const wrapped=structuredClone(web)
     Object.assign(wrapped.row.environment.glyphs[0].dom,{width:10,fragments:2,exclusion:'fragments'})
     assert.deepEqual(prepare(wrapped,webPlan)(),[wrapped.row])
@@ -388,6 +400,18 @@ test('offline verification binds global indices, input, image change, bounds and
       size:42,weight:625,italic:true,advance:49.875,matched:true,language:'en',direction:'ltr',kerning:'auto',
       files:[{decodedSHA256:archive,ttcIndex:0,sfntSHA256:archive,resizedSHA256:hash,range:'1 1000'}]}
     assert.deepEqual(prepare(bound,webPlan)(),[bound.row])
+    // Even a failed raster comparison must describe a possible measurement.
+    const failed=structuredClone(bound)
+    const binding=failed.row.environment.glyphs[0].raster.binding
+    Object.assign(binding,{pixelSHA256:hash,matched:false,advance:0,direction:'rtl'})
+    failed.row.unavailable.push('WebView glyph raster could not be bound to one native font file set')
+    assert.deepEqual(prepare(failed,webPlan)(),[failed.row])
+    for(const [key,value] of [['language',42],['language',''],['size',0],['size',-1],['advance',-1],
+      ['direction','sideways'],['kerning','unset']]){
+      const changed=structuredClone(failed)
+      changed.row.environment.glyphs[0].raster.binding[key]=value
+      assert.throws(prepare(changed,webPlan),assert.AssertionError)
+    }
     const system=structuredClone(bound)
     const glyph=system.row.environment.glyphs[0]
     system.row.environment.faces=[]
@@ -414,6 +438,7 @@ test('offline verification binds global indices, input, image change, bounds and
       g=>{g.raster.binding.files[0].local.uniqueFaces=2},
       g=>{g.raster.binding.files[0].denied='ExampleSans-Regular'},
       g=>{delete g.raster.binding.byteReplay},
+      g=>{g.raster.binding.byteReplay.advance=-1},
       g=>{g.instances[0].axes[0].value=620},
       g=>{g.instances[0].systemPostScript='DifferentName'},
     ]){

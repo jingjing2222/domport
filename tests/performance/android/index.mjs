@@ -380,6 +380,10 @@ function corroborate(row,controls,viewport) {
       assert(Number.isSafeInteger(dom.fragments)&&dom.fragments>=1)
       assert([null,'fragments','vertical','case','spacing','features','whitespace','transform'].includes(dom.exclusion))
       assert.equal(dom.exclusion==='fragments',dom.fragments!==1)
+      for(const key of ['measureLanguage','canvasLanguage','paintLanguage']){
+        assert.equal(typeof run[key],'string')
+        assert(run[key].trim().length>0)
+      }
       // A one-line measurement can disprove a detached mask even if its
       // file replay agrees exactly. Keep excluded ranges as diagnostics.
       rangeMismatch||=dom.language!==run.measureLanguage||dom.language!==run.canvasLanguage||
@@ -405,7 +409,7 @@ function corroborate(row,controls,viewport) {
         assert.match(candidate.pixelSHA256,hash)
         assert.deepEqual(candidate.files,[...new Set(candidate.files)].sort())
         for(const file of candidate.files)assert.match(file,hash)
-        assert(Number.isFinite(candidate.advance)&&[0,1].includes(candidate.hinting))
+        assert(Number.isFinite(candidate.advance)&&candidate.advance>=0&&[0,1].includes(candidate.hinting))
         assert.equal(typeof candidate.variation,'boolean')
         assert.equal(typeof candidate.linear,'boolean')
         modes.add(candidate.hinting)
@@ -428,7 +432,11 @@ function corroborate(row,controls,viewport) {
       if(binding!==undefined){
         assert.equal(mask.matched,false)
         for(const item of [binding.pixelSHA256,binding.textSHA256])assert.match(item,hash)
-        assert(Number.isFinite(binding.advance)&&Number.isFinite(binding.size))
+        assert(Number.isFinite(binding.advance)&&binding.advance>=0)
+        assert(Number.isFinite(binding.size)&&binding.size>0)
+        assert(typeof binding.language==='string'&&binding.language.trim().length>0)
+        assert(['ltr','rtl'].includes(binding.direction))
+        assert(['auto','normal','none'].includes(binding.kerning))
         assert(validWeight(binding.weight)&&typeof binding.italic==='boolean')
         const faces=new Set(run.instances.map(i=>i.decodedSHA256+'/'+i.ttcIndex))
         const challenged=new Set()
@@ -462,7 +470,7 @@ function corroborate(row,controls,viewport) {
         }
         if(local.size){
           assert.match(binding.byteReplay.pixelSHA256,hash)
-          assert(Number.isFinite(binding.byteReplay.advance))
+          assert(Number.isFinite(binding.byteReplay.advance)&&binding.byteReplay.advance>=0)
         }else assert.equal(binding.byteReplay,undefined)
         assert.deepEqual(challenged,faces)
         const exact=mask.ink&&run.faceAvailable&&binding.textSHA256===run.textSHA256&&
