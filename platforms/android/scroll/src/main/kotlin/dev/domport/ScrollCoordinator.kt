@@ -61,7 +61,8 @@ internal class ScrollCoordinator(
         afterMount()
     }
 
-    fun clear() {
+    fun clear(): List<NativeViewport> {
+        val previous = scrolls.values.toList()
         host.removeCallbacks(this)
         scroller.forceFinished(true)
         velocity?.recycle()
@@ -83,6 +84,7 @@ internal class ScrollCoordinator(
         applied.clear()
         last.clear()
         sequence = 0
+        return previous
     }
 
     fun beforeMount() {
