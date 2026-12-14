@@ -47,6 +47,7 @@ for (const c of active) {
       'tests/lifecycle/verify.mjs','tests/lifecycle/article.js',
       'tests/scroll/android/gesture.mjs',
       'tests/scroll/android/sender.mjs',
+      'tests/scroll/android/terminal.mjs',
       'tests/bench-startup/android/src/main/kotlin/dev/domport/bench/TapSequence.kt',
       'tests/scroll/android/stops.mjs',
       'tests/url/hosts/markers.mjs',
