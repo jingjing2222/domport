@@ -188,4 +188,18 @@ import UIKit
         !readOnly
     }
 }
+
+// Text selection can use a recognizer that is not a UITapGestureRecognizer.
+// Restrict coexistence to the path from the hit view to this exact editor.
+@MainActor func allowsEditorTap(with peer: UIGestureRecognizer, input: UIView, hit: UIView) -> Bool {
+    guard input.isUserInteractionEnabled, let owner = peer.view,
+          owner === input || owner.isDescendant(of: input),
+          hit === owner || hit.isDescendant(of: owner) else { return false }
+    if let tap = peer as? UITapGestureRecognizer {
+        return tap.numberOfTapsRequired == 1 && tap.numberOfTouchesRequired == 1
+    }
+    return !(peer is UIPanGestureRecognizer || peer is UISwipeGestureRecognizer ||
+             peer is UILongPressGestureRecognizer || peer is UIPinchGestureRecognizer ||
+             peer is UIRotationGestureRecognizer)
+}
 #endif
