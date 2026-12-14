@@ -266,7 +266,8 @@ test('preload and module fetch replay use the original conditional representatio
   let hits = 0
   const server = createServer(crypto, (req, res) => {
     hits++
-    const unchanged = req.headers['if-none-match'] === tag || req.headers['if-modified-since'] === modified
+    const validator = req.headers['if-none-match']
+    const unchanged = validator === undefined ? req.headers['if-modified-since'] === modified : validator === tag
     res.writeHead(unchanged ? 304 : 200, {
       ETag: tag, 'Last-Modified': modified, 'X-Capture': String(hits),
       ...(unchanged ? {} : { 'Content-Type': 'application/javascript' })
@@ -296,6 +297,23 @@ test('preload and module fetch replay use the original conditional representatio
         await assert.rejects(pair(mode => get(mode === 'live' ? byTag : bad)), /Unrecorded replay/)
       }
       assert.equal(hits, 6)
+      // A stale ETag overrides a matching date. Two different dates must
+      // also retain their own request slots when replay order changes.
+      const staleDate = { 'If-Modified-Since': 'Sat, 05 Nov 1994 08:49:37 GMT' }
+      const staleTag = { ...byDate, 'If-None-Match': '"previous"' }
+      const variants = [byTag,staleTag,byDate,staleDate,{...byTag,...staleDate}]
+      const mixed = await pair(async mode => {
+        const order = mode === 'live' ? [0,1,2,3,4] : [3,4,1,2,0]
+        for (const i of order) {
+          const r = await get(variants[i])
+          const full = i === 1 || i === 3
+          assert.equal(r.status,full ? 200 : 304,'Wrong conditional status for request '+i)
+          assert.equal(r.body.toString(),full ? script : '')
+          assert.equal(r.headers['x-capture'],String(i+7),'Replayed another validator')
+        }
+      })
+      assert.equal(hits,11)
+      checkSecrets(mixed,[tag,modified,'"previous"',staleDate['If-Modified-Since']])
     })
   } finally {
     server.closeAllConnections()

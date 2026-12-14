@@ -47,6 +47,30 @@ function localHits(frames,origin) {
   return hits.size
 }
 
+// A route includes the private URL and is local to one visit. Inspect all
+// live responses, including those skipped when a preload wins the race.
+export function verifySharedRepresentations(rows) {
+  const routes = new Map()
+  for (const {capture,status,bytes,sha256,type} of rows) {
+    const {route,shareable} = capture
+    if (!routes.has(route)) routes.set(route,{shareable})
+    const file = routes.get(route)
+    assert.equal(file.shareable,shareable,'WordPress sharing policy changed within a route')
+    if (!shareable) continue
+    if (status === 200) {
+      file.body ??= {bytes,sha256,type}
+      assert.deepEqual(file.body,{bytes,sha256,type},'Shared WordPress representation changed')
+    }
+    if (status === 304 && type !== undefined) {
+      file.cached ??= type
+      assert.equal(file.cached,type,'WordPress validator changed content type')
+    }
+    if (file.body && file.cached !== undefined) {
+      assert.equal(file.body.type,file.cached,'WordPress validator changed content type')
+    }
+  }
+}
+
 export function verifyRecording(live,replay,origin) {
   const originals = live.responses
   const copies = replay.responses
@@ -58,6 +82,7 @@ export function verifyRecording(live,replay,origin) {
     revalidated:[0,0], sessionRuns:0, skippedRequests:0, extraRequests:0 } }
   const counts = report.immutable
   assert.ok(originals.length)
+  verifySharedRepresentations(originals)
   for (const [source,row] of originals.entries()) {
     const {route,request,variant,conditional} = row.capture
     assert.equal(row.reused,false)
