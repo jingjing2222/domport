@@ -80,9 +80,13 @@ function scrollProof(out, { sha, stage, platform }, pointer) {
   const trace = JSON.parse(checked(out, raw))
   assert.deepEqual([trace.sha, trace.digest, report.fixtureSha256, trace.generation, trace.same, trace.phase, trace.error],
     [sha, fixture, fixture, 1, true, 'Finished', ''])
+  const max = (1n << (platform === 'ios' ? 64n : 63n)) - 1n
   const ns = value => {
     assert(typeof value === 'string' && /^(?:0|[1-9]\d*)$/.test(value))
-    return BigInt(value)
+    assert(value.length <= 20)
+    const time = BigInt(value)
+    assert(time <= max, 'Invalid scroll timestamp')
+    return time
   }
   const { events } = trace
   const ends = new Map(), processed = new Map()
@@ -98,8 +102,35 @@ function scrollProof(out, { sha, stage, platform }, pointer) {
   }
   assert(ends.size > 0)
   assert.deepEqual(processed, ends)
+  // The UI publishes a sequence before the worker can consume it. Several
+  // positions can coalesce, so require a source for each observed turn,
+  // without requiring a turn for every position. The callback arrives on
+  // the UI thread later. Its timestamp is the start on the document thread.
+  const positions = new Map()
+  let prior = 0, free = 0n
+  for (const event of events) {
+    if (['drag', 'momentum', 'script'].includes(event.phase)) {
+      assert.equal(ns(event.duration), 0n)
+      positions.set(event.sequence, event)
+    }
+    if (event.phase !== 'processed') continue
+    const origin = positions.get(event.sequence)
+    assert(origin, 'Missing native position for scroll turn')
+    assert.deepEqual([event.view, event.x, event.y], [origin.view, origin.x, origin.y])
+    const time = ns(event.time), duration = ns(event.duration)
+    assert(event.sequence > prior, 'Repeated or reordered scroll turn')
+    assert(ns(origin.time) <= time, 'Scroll turn predates its input')
+    assert(time >= free, 'Overlapping document turns')
+    free = time + duration
+    assert(free <= max, 'Scroll turn exceeds the clock range')
+    prior = event.sequence
+  }
   const busy = events.find(e => e.view === 2 && e.phase === 'processed' && ns(e.duration) >= 200000000n)
   assert(busy)
+  // The pinned fixture starts the intentional delay only after the outer
+  // view passes 170 CSS pixels under inertia, beyond the short drag.
+  assert(positions.get(busy.sequence).phase === 'momentum' && busy.y > 170,
+    'Long turn is unrelated to the fixture trigger')
   assert.equal(report.longTurnNs, busy.duration)
   const start = ns(busy.time), stop = start + ns(busy.duration)
   const during = e => start < ns(e.time) && ns(e.time) < stop
@@ -110,6 +141,8 @@ function scrollProof(out, { sha, stage, platform }, pointer) {
     assert(samples.length >= 3 && samples.every((s, i) =>
       Number.isFinite(s.y) && s.main === true && (!i || ns(samples[i - 1].time) < ns(s.time))))
   }
+  // Both native probes append only on a change in the viewport offset.
+  assert(frames.every((s, i) => !i || s.y !== frames[i - 1].y), 'Repeated scroll position')
   assert.equal(report.framesDuringJS, frames.length)
   assert.equal(report.nativeMomentumSamples, motion.length)
   const distance = frames.at(-1).y - frames[0].y

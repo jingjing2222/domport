@@ -37,10 +37,13 @@ test('W07 binds each end acknowledgement and counts distinct native samples duri
   const trace = { sha, digest: fixtureSha256, generation: 1, phase: 'Finished', error: '', same: true,
     events: [sample('end', 1, 5, 88, -5), sample('processedEnd', 1, 5, 88, -4),
       sample('end', 2, 5, 37, -3), sample('processedEnd', 2, 5, 37, -2),
-      sample('drag', 3, 80, 18, -1), sample('processed', 4, 2, 20, 0, report.longTurnNs),
-      ...[0, 2, 5, 7, 201000000].map((ms, i) => sample('momentum', 4 + i, 2, 20 + i * 5, ms)),
-      sample('end', 9, 2, 40, 202000000), sample('processedEnd', 9, 2, 40, 203000000)],
-    frames: [1, 2, 3, 9].map((at, i) => ({ time: stamp(at), y: 18 + 4 * i, main: true })) }
+      sample('drag', 3, 80, 18, -1),
+      ...[0, 2, 5, 7, 201000000].map((at, i) => sample('momentum', 4 + i, 2, 180 + i * 5, at)),
+      // The consumer reports the turn after its origin and may skip
+      // coalesced positions. Its timestamp still marks the worker start.
+      sample('processed', 4, 2, 180, 0, report.longTurnNs),
+      sample('end', 9, 2, 200, 202000000), sample('processedEnd', 9, 2, 200, 203000000)],
+    frames: [1, 2, 3, 9].map((at, i) => ({ time: stamp(at), y: 178 + 4 * i, main: true })) }
   const verify = () => stepRecord(out, run.summary, 'W07')
   save('scroll', trace)
   const good = verify()
@@ -62,7 +65,31 @@ test('W07 binds each end acknowledgement and counts distinct native samples duri
   rejected(x => { x.frames[2].time = x.frames[1].time })
   rejected(x => { x.frames[2].time = '0' + x.frames[2].time })
   rejected(x => { x.frames[0].time = String(start) })
-  rejected(x => { x.events[9].time = stamp(201000000) })
+  rejected(x => { x.events[8].time = stamp(201000000) })
+  rejected(x => { x.events[10].sequence = 100 })
+  rejected(x => { x.events[10].sequence = '4' })
+  rejected(x => { x.events[10].x = 1 })
+  rejected(x => { x.events[10].y = 21 })
+  rejected(x => { x.events[5].view = 75 })
+  rejected(x => { x.events[5].phase = 'script' })
+  rejected(x => { x.events[5].duration = '1' })
+  rejected(x => { x.events[5].time = stamp(1) })
+  rejected(x => { x.frames[2].y = x.frames[1].y })
+  rejected(x => { x.events.splice(11, 0, { ...x.events[10] }) })
+  rejected(x => { x.events.splice(5, 0, x.events.splice(10, 1)[0]) })
+  rejected(x => { x.events.splice(5, 0, sample('processed', 3, 80, 18, -1, '2')) })
+  rejected(x => { x.events[5].time = '  ' + stamp(0) })
+  rejected(x => { x.events[5].time = '18446744073709551616' })
+  rejected(x => { x.events[10].y = x.events[5].y = 170 })
+  rejected(x => { x.events[5].phase = 'drag' })
+  rejected(x => { x.events.splice(11, 0, sample('processed', 4, 2, 180, 201000000)) })
+  rejected(x => { x.events.splice(11, 0, sample('processed', 3, 80, 18, 201000000)) })
+  rejected(x => { x.frames.push({ ...x.frames[0], time: '9223372036854775808' }) })
+  rejected(x => { x.events.splice(11, 0, sample('processed', 7, 2, 195, 201000000, '9223372036854775807')) })
+  const adjacent = structuredClone(trace)
+  adjacent.events.splice(11, 0, sample('processed', 7, 2, 195, 201000000, '1'))
+  save('scroll', adjacent)
+  verify()
   rejected(x => { x.events[0].sequence = 2 })
   rejected(x => { x.sha = '0'.repeat(40) })
   rejected(x => { x.digest = '0'.repeat(64) })
