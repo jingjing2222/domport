@@ -646,14 +646,22 @@ fn fractional_scrolling_changes_with_native_units_and_display_scale() -> PortRes
     let mut points = Tree::default();
     let mut editors = Editors::default();
     let mut earlier = None;
-    for scale in [2., 4., 3.] {
+    for scale in [2., 4., 5., 3.] {
         doc.resize(Viewport {
             scale,
             ..doc.viewport()
         })?;
         flush(&mut doc)?;
+        if let Some(old) = earlier {
+            // The new surface may have identical entries, yet input for
+            // the previous display scale must not run before publication.
+            assert_eq!(
+                pixels.action_step(&mut doc, &editors, old),
+                Err(PortError::Stale)
+            );
+        }
         points.snapshot(&mut doc, &mut editors, Ok)?;
-        pixels.snapshot(&mut doc, &mut editors, Ok)?;
+        assert!(pixels.snapshot(&mut doc, &mut editors, Ok)?.is_some());
         let page = |tree: &Tree| Request {
             action: action::FORWARD,
             ..request(&doc, tree, body)
@@ -667,11 +675,14 @@ fn fractional_scrolling_changes_with_native_units_and_display_scale() -> PortRes
             );
         }
         assert_eq!(
-            points.action_step(&mut doc, &editors, fractional)?,
-            [0., 640.]
+            points.action_step(&mut doc, &editors, fractional),
+            Ok([0., 640.])
         );
-        if scale == 4. {
-            assert_eq!(pixels.action_step(&mut doc, &editors, integer)?, [0., 640.]);
+        if scale >= 4. {
+            assert_eq!(
+                pixels.action_step(&mut doc, &editors, integer),
+                Ok([0., 640.])
+            );
             earlier = Some(integer);
         } else {
             assert!(pixels.entries.iter().all(|e| e.node != body));
