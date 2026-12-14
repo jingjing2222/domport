@@ -157,22 +157,36 @@ export function startupEvidence(log,report,filter,exit) {
   assert.equal(exit,failures.length?1:0)
   const task='> Task :testReleaseUnitTest'
   const lines=log.split(/\r?\n/)
-  assert.deepEqual(lines.filter(s=>s===task || s.startsWith(task+' ')),[task+(exit?' FAILED':'')])
+  // Gradle can print a task header while a slow test is still running.
+  // Only a failing task can then print a second line with its outcome.
+  const headers=lines.filter(s=>/^\s*>\s+Task\s+:testReleaseUnitTest(?:\s|$)/.test(s))
+  const expanded=exit===1 && headers.length===2
+  const outcome=task+(exit?' FAILED':'')
+  assert.deepEqual(headers,expanded?[task,outcome]:[outcome])
+  const start=lines.indexOf(headers[0]),end=lines.indexOf(outcome)
+  const stamp=lines.indexOf(marker[0])
+  assert(end<stamp,'Startup outcome after bytecode marker')
+  const boundary=expanded?end:stamp
+  assert(!lines.slice(start+1,boundary).some(s=>/^\s*>\s+Task\s/.test(s)),'Interleaved startup task')
   assert.deepEqual(lines.filter(s=>/^> Task .* FAILED$/.test(s)),exit?[task+' FAILED']:[])
   assert.deepEqual(lines.filter(s=>s.startsWith('Execution failed for task ')),
     exit?["Execution failed for task ':testReleaseUnitTest'."]:[])
   const builds=lines.filter(s=>/^BUILD /.test(s))
   assert.equal(builds.length,1)
-  assert(builds[0].startsWith(exit?'BUILD FAILED in ':'BUILD SUCCESSFUL in '))
+  const summary=/^BUILD (FAILED|SUCCESSFUL) in (?:\d+ms|\d+s|\d+m(?: \d+s)?)$/.exec(builds[0])
+  assert.equal(summary?.[1],exit?'FAILED':'SUCCESSFUL')
   const names=[]
   for(const [i,line] of lines.entries()) {
     const failed=/^(\w+) > (\w+) FAILED$/.exec(line)
     if(!failed)continue
+    assert(i>start && i+1<boundary,'Assertion outside startup task')
     assert.equal(failed[1],name+'Test')
     const trace=/^ +java\.lang\.AssertionError at (\w+)\.kt:[1-9]\d*$/.exec(lines[i+1])
     assert.equal(trace?.[1],name+'Test')
     names.push(owner+'.'+failed[2])
   }
+  const traces=lines.filter(line=>/^\s+java\.lang\.AssertionError at /.test(line))
+  assert.equal(traces.length,failures.length,'Unpaired startup assertion')
   assert.deepEqual(names.sort(),failures.map(r=>r.name).sort())
   return {code:fields[1],test:fields[2],filter}
 }

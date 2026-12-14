@@ -191,6 +191,48 @@ test('Rust diagnostics stop at the first test or test module',()=>{
   assert.equal(beforeRustControls(production+'#[test]'+check,check),false)
 })
 
+test('a Gradle test failure may show its start before publishing the failed outcome',()=>{
+  const task='> Task :testReleaseUnitTest', failed=task+' FAILED'
+  const filter='dev.domport.bench.FrameTimelineTest.deltas'
+  const code='2'.repeat(64),test='3'.repeat(64)
+  const marker=['DP_STARTUP_FRAME',code,test,filter].join(' ')
+  const trace=['FrameTimelineTest > deltas FAILED','    java.lang.AssertionError at FrameTimelineTest.kt:38']
+  const end=["Execution failed for task ':testReleaseUnitTest'.",'BUILD FAILED in 43s']
+  const report={complete:true,rows:[{name:filter,ok:false,assertion:true}]}
+  const check=lines=>startupEvidence(lines.join('\n'),report,filter,1)
+  const compact=[failed,...trace,marker,...end]
+  const expanded=[task,'',...trace,'',failed,'41 actionable tasks: 4 executed, 37 up-to-date',marker,...end]
+  assert.deepEqual(check(compact),{code,test,filter})
+  assert.deepEqual(check(expanded),check(compact))
+  assert.deepEqual(startupEvidence(expanded.join('\r\n'),report,filter,1),check(compact))
+  for(const duration of ['107ms','23s','1m','1m 32s'])
+    assert.deepEqual(check([...compact.slice(0,-1),'BUILD FAILED in '+duration]),check(compact))
+  for(const lines of [
+    [...compact.slice(0,-1),'BUILD FAILED in '],
+    [...compact.slice(0,-1),'BUILD FAILED in 3s (previous task)'],
+    [...compact.slice(0,-1),'BUILD FAILED in 0.5'],
+    [task+'\tFROM-CACHE',...compact], ['  '+task,...compact],
+    [failed,marker,...trace,...end],
+    [failed,'> Task :lintRelease UP-TO-DATE',...trace,marker,...end],
+    ['>  Task :testReleaseUnitTest FROM-CACHE',...compact],
+    [failed,...trace,'    java.lang.AssertionError at FrameTimelineTest.kt:39',marker,...end],
+    [task,...compact], [task,...trace,marker,...end], [task,...expanded],
+    [failed,...trace,task,marker,...end], [task,...trace,failed,failed,marker,...end],
+    [task+' FROM-CACHE',...trace,failed,marker,...end],
+    [task+' UP-TO-DATE',...trace,failed,marker,...end],
+    [task,'> Task :otherTest',...trace,failed,marker,...end],
+    [task,...trace,marker,failed,...end], [...trace,task,failed,marker,...end],
+    [task,...trace,task+' SKIPPED',marker,...end], [...expanded,'  '+task+' FAILED'],
+    [task,...trace,failed,marker,...end,'> Task :otherTest FAILED'],
+    [task,...trace,failed,marker,...end,'BUILD SUCCESSFUL in 9s']
+  ])assert.throws(()=>check(lines),assert.AssertionError)
+  const success={complete:true,rows:[{name:filter,ok:true}]}
+  const pass=[task,marker,'BUILD SUCCESSFUL in 2s']
+  assert.deepEqual(startupEvidence(pass.join('\n'),success,filter,0),{code,test,filter})
+  for(const bad of [[task,...pass],[failed,...pass],[...pass,failed]])
+    assert.throws(()=>startupEvidence(bad.join('\n'),success,filter,0),assert.AssertionError)
+})
+
 test('offline startup mutations bind the JUnit owner, marker and compiled class family',()=>{
   const task='> Task :testReleaseUnitTest'
   const owner='dev.domport.bench.FrameTimelineTest'
