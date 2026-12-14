@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync,rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { checkFunctional } from './archive.mjs'
 import { cells, plan, hosts } from './plan.mjs'
 import { checkTrace, comparison, frameStats, nearestRank, observation, timing, verifyCell } from './verify.mjs'
 import { focused, launcherFocused, pss, webChildren, readMemory, tapCommand } from './android/control.mjs'
@@ -382,6 +383,22 @@ test('a successful Android startup proves one acknowledged tap and one complete 
   ].map(changes=>({...row.tap,...changes}))]){
     assert.equal(verify({...row,tap}),'FAIL')
   }
+})
+
+test('a virtual Android rehearsal cannot pass with a missing or substituted tap',()=>{
+  const {row,trial,schedule,assets}=androidRow()
+  row.server.origin='https://127.0.0.1:43443'
+  const run=value=>checkFunctional([value],{...schedule,stage:'integration',
+    trials:[trial]},assets)
+  // Virtual hardware may lack a matched refresh rate, but the functional
+  // result still depends on the same touch receipt as the physical run.
+  assert.equal(run(row).status,'PASS')
+  for(const tap of [undefined,null,{...row.tap,ackIndex:trial.index-1},{...row.tap,cancel:1},
+    {...row.tap,down:0},{...row.tap,up:2},{...row.tap,requested:false},{...row.tap,x:1}])
+    assert.throws(()=>run({...row,tap}),/Missing, cancelled or repeated Android tap/)
+  assert.throws(()=>run({...row,status:'FAIL',reason:'lost input'}),/lost input/)
+  assert.throws(()=>run({...row,sha:'1'.repeat(40)}),assert.AssertionError)
+  assert.throws(()=>run({...row,trial:{...trial,index:trial.index+1}}),assert.AssertionError)
 })
 
 test('a variable display cannot hide an invalid completed memory snapshot',()=>{

@@ -302,7 +302,7 @@ export function frameStats(clock,jank) {
     stratum,jank,frames:positive.length,duplicates}
 }
 
-export function observation(row,t,schedule,assets) {
+export function checkTrial(row,t,schedule) {
   assert.deepEqual(row.trial,t,'Reordered, missing or substituted trial')
   assert.equal(row.sha,schedule.sha)
   assert.equal(row.status,'PASS',row.reason)
@@ -310,6 +310,10 @@ export function observation(row,t,schedule,assets) {
     assert.deepEqual(row.tap,{requested:true,ackIndex:t.index,down:1,up:1,cancel:0},
       'Missing, cancelled or repeated Android tap')
   }
+}
+
+export function observation(row,t,schedule,assets) {
+  checkTrial(row,t,schedule)
   // Missing memory must not conceal bad OTA ordering, page generations or
   // failed user-visible responses. Validate those independent signals first.
   checkTrace(row,assets)

@@ -9,7 +9,7 @@ import { inspectDevice } from '../e2e/full/devices/index.mjs'
 import { Unavailable } from '../e2e/full/devices/identity.mjs'
 import { cells, plan, ready } from './plan.mjs'
 import { startupProgress } from './progress.mjs'
-import { checkTrace, frameStats, timing, verifyRun } from './verify.mjs'
+import { checkTrial, checkTrace, frameStats, timing, verifyRun } from './verify.mjs'
 import { materialize, screen } from './assets.mjs'
 import { runIOS } from './ios/index.mjs'
 import { runAndroid } from './android/control.mjs'
@@ -27,14 +27,12 @@ const scenarioId=name=>({
   'bundled-first-install':'bundled','stable-reentry':'stable','new-candidate':'candidate'
 })[name]??name
 
-function checkFunctional(rows,schedule,assets) {
+export function checkFunctional(rows,schedule,assets) {
   assert.equal(rows.length,schedule.trials.length)
   let count=0
   for(const [index,row] of rows.entries()) {
     const trial=schedule.trials[index]
-    assert.deepEqual(row.trial,trial)
-    assert.equal(row.sha,schedule.sha)
-    assert.equal(row.status,'PASS',row.reason)
+    checkTrial(row,trial,schedule)
     assert.match(row.server.origin,/^https:\/\/127\.0\.0\.1:\d{1,5}$/)
     assert.equal(new URL(row.server.origin).origin,row.server.origin)
     checkTrace(row,assets)
