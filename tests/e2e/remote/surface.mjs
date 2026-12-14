@@ -168,13 +168,46 @@ export async function open(device,site,scripting,record = () => {}) {
   }
   async function fill(selector,value) {
     const item = await target(selector)
-    if (!item.focused) {
-      if (platform === 'android') await device.tap(item.cx,item.cy)
-      else await command('activate',{generation:item.generation,node:item.node})
-      await read('focus '+selector,[selector],p => p.generation === item.generation &&
-        p.nodes[selector]?.native?.focused,{timeout:6500,present:false,quiet:true})
+    const {generation,node,handle} = item
+    const android = platform === 'android'
+    function editor(page) {
+      const current = page.nodes[selector]
+      assert(page.generation===generation && current?.id===node && handle!=null &&
+        current.native?.handle===handle,'Stale editor '+selector)
+      return current.native
     }
-    const edited = await command('edit',{generation:item.generation,node:item.node,value})
+    let field = item
+    if (android) {
+      // An autofocus can resize the window before the first edit. The IME may
+      // remain open, but the field and its visible tap point must stop moving.
+      let previous
+      const stable = page => {
+        const view = editor(page)
+        const {x,y,w,h,cx,cy,focused} = view
+        const {host,window} = page.androidBounds
+        if (!view.tapReady || !view.attached || !view.visible ||
+            ![host,window,[x,y,x+w,y+h]].every(([l,t,r,b])=>l<=cx && cx<r && t<=cy && cy<b)) {
+          previous = undefined
+          return false
+        }
+        const sample = [page.revision,x,y,w,h,cx,cy,focused,...host,...window]
+        const settled = previous && sample.every((value,i)=>value===previous[i])
+        previous = sample
+        return settled
+      }
+      stable(snapshot)
+      field = editor(await read('editor '+selector,[selector],stable,{timeout:6000,present:false,quiet:true}))
+    }
+    if (!field.focused) {
+      if (android) await device.tap(field.cx,field.cy)
+      else await command('activate',{generation,node})
+      await read('focus '+selector,[selector],p => {
+        if (!android) return p.generation===generation && p.nodes[selector]?.native?.focused
+        const current = editor(p)
+        return current.attached && current.focused
+      },{timeout:6500,present:false,quiet:true})
+    }
+    const edited = await command('edit',{generation,node,value,...(android ? {handle} : {})})
     if (platform === 'android') {
       const settled = edited.events.at(-1)
       assert.equal(settled.type,'ime-hidden')
