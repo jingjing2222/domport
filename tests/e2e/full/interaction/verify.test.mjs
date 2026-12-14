@@ -380,6 +380,10 @@ test('each Android movement needs both callback and changed frame inside the bus
     callback(55, 53, 93), position(56, 93), callback(69, 68, 99), position(70, 99)]
   assert.deepEqual(verifyAndroidFrames(rows, turn), { callbacks: 4, moving: [rows[4], rows[6], rows[8]] })
   assert.deepEqual(verifyAndroidFrames(rows.slice(3), turn), { callbacks: 4, moving: [rows[6], rows[8]] })
+  // With a previous sample, the change at 39 is observable. Its frame at
+  // 41 is still ineligible because the callback preceded the turn.
+  const crossing = [callback(35, 34, 32), position(36, 32), ...rows]
+  assert.deepEqual(verifyAndroidFrames(crossing, turn), { callbacks: 4, moving: [rows[4], rows[6], rows[8]] })
 })
 
 test('Android animation receipts distinguish stationary frames from missing callbacks', () => {
