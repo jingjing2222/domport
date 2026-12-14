@@ -81,7 +81,11 @@ internal class Interaction(val activity: Activity, val host: DomportView, val st
                 record("access-edit", data("operation" to it.phase, "view" to it.viewId, "sequence" to it.sequence))
             }
         }
-        host.onAccessibilityObservation = { if (phase == "reader") reader.observe(it) }
+        host.onAccessibilityObservation = {
+            // Changing phase schedules a new document. The previous document
+            // can still publish its last semantics before that mount arrives.
+            if (host.generation == expectedGeneration && phase == "reader") reader.observe(it)
+        }
         host.onApplied = applied@{
             if (host.generation != expectedGeneration) return@applied
             if (rows.length() == 0) record("execution-start", data("mode" to input.getString("mode")))
