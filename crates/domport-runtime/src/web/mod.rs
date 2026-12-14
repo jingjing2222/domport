@@ -47,7 +47,11 @@ impl State {
             metadata: document::Metadata::default(),
             input: RefCell::default(),
             forms: Rc::default(),
-            accessibility: RefCell::default(),
+            accessibility: if cfg!(target_os = "android") {
+                RefCell::new(domport_core::accessibility::Tree::with_integer_scroll())
+            } else {
+                RefCell::default()
+            },
             resource_signals: Default::default(),
             script_signals: Default::default(),
             modules,

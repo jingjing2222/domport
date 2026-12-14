@@ -1,7 +1,7 @@
 (function installAccessibility(port, dom) {
   'use strict'
   const { wrap, dispatch, events } = dom
-  dom.assistiveAction = (node, action, time) => {
+  dom.assistiveAction = (node, action, time, stepX, stepY) => {
     const target = wrap(node)
     if (!target.isConnected || target.disabled || target.getAttribute('aria-disabled') === 'true') return
     function emit(name) {
@@ -35,8 +35,9 @@
       emit('change')
     } else if (action === 16 || action === 32) {
       const direction = action === 16 ? 1 : -1
-      if (target.scrollHeight > target.clientHeight) target.scrollTop += direction * target.clientHeight
-      else target.scrollLeft += direction * target.clientWidth
+      // CSSOM integer sizes can be equal even when a native pixel is reachable.
+      if (stepY > 0) target.scrollTop += direction * stepY
+      else target.scrollLeft += direction * stepX
       dom.nativeScroll(node, target === document.body, false, time)
       dom.nativeScroll(node, target === document.body, true, time)
     }

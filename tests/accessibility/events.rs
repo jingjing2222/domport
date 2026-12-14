@@ -193,3 +193,68 @@ fn indeterminate_checkbox_crosses_the_dom_and_wire_and_restores_after_cancellati
     assert!(vm.take_diagnostics().is_empty());
     Ok(())
 }
+
+#[test]
+fn assistive_scroll_uses_the_reachable_axis_before_css_pixel_rounding() -> PortResult<()> {
+    let document = DocumentId {
+        surface: 3,
+        generation: 8,
+    };
+    let mut doc = Document::new(
+        document,
+        Viewport {
+            width: 320.,
+            height: 680.,
+            scale: 2.,
+        },
+    )?;
+    doc.set_native_scroll(true)?;
+    let vm = Vm::new(doc)?;
+    vm.execute(
+        r#"
+        const pane = document.createElement('div')
+        const inside = document.createElement('div')
+        pane.style.cssText = 'width:190px;height:38px;overflow:auto'
+        inside.style.cssText = 'width:190px;height:38.25px'
+        pane.append(inside)
+        document.body.append(pane)
+    "#,
+    )?;
+    let mut sequence = 0;
+    let mut plan = |action| -> PortResult<Request> {
+        let revision = vm.with_document(|doc| {
+            if let Some(batch) = doc.flush()? {
+                doc.ack(8, batch.revision, true)?;
+            }
+            Ok(doc.applied_revision())
+        })?;
+        vm.editor_plan(Ok)?;
+        if let Some(bytes) = vm.accessibility_plan(Ok)? {
+            sequence = u64::from_le_bytes(bytes[32..40].try_into().unwrap());
+        }
+        Ok(Request {
+            document,
+            revision,
+            sequence,
+            node: 2,
+            action,
+            monotonic_ns: 1_100_000,
+        })
+    };
+    let initial = plan(action::FORWARD)?;
+    assert!(vm.eval::<bool>("pane.scrollHeight === pane.clientHeight")?);
+    vm.accessibility_action(initial)?;
+    assert_eq!(vm.eval::<f64>("pane.scrollTop")?, 0.25);
+    assert_eq!(vm.eval::<f64>("pane.scrollLeft")?, 0.);
+    vm.accessibility_action(plan(action::BACKWARD)?)?;
+    assert_eq!(vm.eval::<f64>("pane.scrollTop")?, 0.);
+    vm.execute("pane.style.overflowY = 'hidden'; inside.style.height = '60px'; inside.style.width = '190.25px'")?;
+    let horizontal = plan(action::FORWARD)?;
+    assert_eq!(vm.accessibility_action(initial), Err(PortError::Stale));
+    vm.accessibility_action(horizontal)?;
+    assert_eq!(vm.eval::<f64>("pane.scrollTop")?, 0.);
+    assert_eq!(vm.eval::<f64>("pane.scrollLeft")?, 0.25);
+    vm.accessibility_action(plan(action::BACKWARD)?)?;
+    assert_eq!(vm.eval::<f64>("pane.scrollLeft")?, 0.);
+    Ok(())
+}

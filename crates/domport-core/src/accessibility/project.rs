@@ -231,7 +231,51 @@ fn fragments(doc: &mut Document, id: NodeId) -> PortResult<Vec<Frame>> {
         .collect())
 }
 
-pub(super) fn entries(doc: &mut Document, editors: &mut Editors) -> PortResult<Vec<Entry>> {
+fn scroll_axes(root: bool, style: &crate::style::ComputedStyle) -> [bool; 2] {
+    ["overflow-x", "overflow-y"].map(|axis| match style.get(axis) {
+        "hidden" | "clip" => false,
+        "auto" | "scroll" | "overlay" => true,
+        _ => root,
+    })
+}
+
+// Android's ScrollView rounds the range once in physical pixels. UIKit can
+// move by fractional points. Never round the CSS endpoints separately.
+fn scroll_page(
+    doc: &mut Document,
+    id: NodeId,
+    axes: [bool; 2],
+    integer_scroll: bool,
+) -> PortResult<Option<[f32; 2]>> {
+    if !axes[0] && !axes[1] {
+        return Ok(None);
+    }
+    let [_, _, width, height, extent_x, extent_y] = doc.scroll_metrics(id)?;
+    let scale = doc.viewport().scale;
+    let reachable = |range: f32| range > 0. && (!integer_scroll || (range * scale).round() >= 1.);
+    Ok(if axes[1] && height > 0. && reachable(extent_y - height) {
+        Some([0., height])
+    } else if axes[0] && width > 0. && reachable(extent_x - width) {
+        Some([width, 0.])
+    } else {
+        None
+    })
+}
+
+pub(super) fn page_for_action(
+    doc: &mut Document,
+    id: NodeId,
+    integer_scroll: bool,
+) -> PortResult<[f32; 2]> {
+    let axes = scroll_axes(id == doc.body()?, doc.computed_style(id)?);
+    scroll_page(doc, id, axes, integer_scroll)?.ok_or(PortError::Stale)
+}
+
+pub(super) fn entries(
+    doc: &mut Document,
+    editors: &mut Editors,
+    integer_scroll: bool,
+) -> PortResult<Vec<Entry>> {
     let Ok(body) = doc.body() else {
         return Ok(Vec::new());
     };
@@ -258,7 +302,7 @@ pub(super) fn entries(doc: &mut Document, editors: &mut Editors) -> PortResult<V
             names.hidden.insert(id);
             continue;
         }
-        let mut scroll = id == body;
+        let mut scroll = false;
         if element {
             let style = doc.computed_style(id)?;
             if style.get("display") == "none" {
@@ -271,13 +315,8 @@ pub(super) fn entries(doc: &mut Document, editors: &mut Editors) -> PortResult<V
             if matches!(style.get("visibility"), "hidden" | "collapse") {
                 names.invisible.insert(id);
             }
-            scroll |= ["overflow-x", "overflow-y"]
-                .iter()
-                .any(|axis| matches!(style.get(axis), "auto" | "scroll" | "overlay"));
-            if scroll {
-                let [_, _, width, height, extent_x, extent_y] = doc.scroll_metrics(id)?;
-                scroll = extent_x > width || extent_y > height;
-            }
+            let axes = scroll_axes(id == body, style);
+            scroll = scroll_page(doc, id, axes, integer_scroll)?.is_some();
         }
         if !element && names.invisible.contains(&parent) {
             names.invisible.insert(id);
