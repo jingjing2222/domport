@@ -75,7 +75,9 @@ if (platform === 'ios') {
       for (const row of trees) {
         assert(!/WKWebView|UIWebView/.test(readFileSync(join(path, row.exportedFileName), 'utf8')))
       }
-      return { names, device, ...verify(JSON.parse(readFileSync(trace))) }
+      const observed = JSON.parse(readFileSync(trace))
+      assert.deepEqual(observed.taps, [2, 3, 4], 'One native tap per editor and report button')
+      return { names, device, ...verify(observed) }
     } catch (error) {
       try {
         const trace = join(sim('get_app_container', application, 'data'), 'Documents/ime.json')
