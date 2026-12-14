@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync,rmSync } from 'node:fs'
+import { mkdtempSync,readFileSync,rmSync,statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { checkFunctional } from './archive.mjs'
 import { cells, plan, hosts } from './plan.mjs'
 import { checkTrace, comparison, frameStats, nearestRank, observation, timing, verifyCell } from './verify.mjs'
-import { focused, launcherFocused, pss, webChildren, readMemory, tapCommand } from './android/control.mjs'
+import { focused, launcherFocused, pss, webChildren, readMemory, tapCommand, recordDispatch, reply } from './android/control.mjs'
 
 const sha='0'.repeat(40)
 const hardware={sha,platform:'android',physical:true,stage:'w13'}
@@ -461,12 +461,13 @@ test('the Android driver never issues a second tap or reuses an acknowledgement'
   const pass={trial,status:'PASS'}
   const gate=tapCommand(trial.index)
   let calls=0
-  const send=()=>{calls++}
+  const send=start=>{calls++;start()}
   for (const id of [1,-1,null,'0'])assert.throws(()=>gate.issue(id,send),/Wrong tap trial/)
   assert.equal(calls,0)
   assert.deepEqual(gate.issue(0,send),{tapIndex:0})
   assert.throws(()=>gate.issue(0,send),/Duplicate tap command/)
   assert.throws(()=>gate.finish({trial:{index:1},status:'PASS'}),/Wrong tap result/)
+  gate.queued(0)
   gate.finish(pass)
   assert.throws(()=>gate.finish(pass),/Duplicate tap result/)
   assert.equal(calls,1)
@@ -477,7 +478,112 @@ test('the Android driver never issues a second tap or reuses an acknowledgement'
   assert.throws(()=>interrupted.finish(pass),/No successful tap command/)
   const early=tapCommand(0)
   assert.throws(()=>early.finish(pass),/No successful tap command/)
-  early.finish({trial,status:'FAIL',reason:'stopped before input'})
   assert.throws(()=>early.issue(0,send),/Duplicate tap command/)
+  assert.throws(()=>early.finish(pass),/Duplicate tap result/)
+  const stopped=tapCommand(0)
+  stopped.finish({trial,status:'FAIL',reason:'stopped before input'})
+  assert.throws(()=>stopped.issue(0,send),/Duplicate tap command/)
   assert.equal(calls,2)
+})
+
+test('a rejected terminal result still seals its trial before another tap can reach the device',()=>{
+  const gate=tapCommand(7)
+  const row={status:'PASS',trial:{index:7}}
+  assert.throws(()=>gate.finish(row),/No successful tap command/)
+  let sent=false
+  assert.throws(()=>gate.issue(7,start=>{sent=true;start?.()}),/Duplicate tap command/)
+  assert.equal(sent,false)
+  assert.throws(()=>gate.finish({...row,status:'FAIL'}),/Duplicate tap result/)
+})
+
+test('the startup command log separates focus, issue, return and queuing without recording input',()=>{
+  const trial={index:12}
+  let n=100n
+  const make=()=>tapCommand(trial.index,()=>n++)
+  const ok=make()
+  const failure={trial,status:'FAIL'}
+  assert.throws(()=>ok.queued(12),/Invalid tap reply/)
+  assert.deepEqual(ok.issue(12,start=>start()),{tapIndex:12})
+  assert.throws(()=>ok.queued(0),/Invalid tap reply/)
+  assert.throws(()=>ok.queued('12'),/Invalid tap reply/)
+  ok.queued(12)
+  assert.throws(()=>ok.queued(12),/Invalid tap reply/)
+  ok.finish({trial,status:'PASS'})
+  const record=ok.receipt()
+  assert.deepEqual(record,{index:12,events:[
+    ['request','100'],['input','101'],['returned','102'],['reply-queued','103'],['row-pass-claim','104']
+  ]})
+  record.events[0][0]='changed'
+  assert.equal(ok.receipt().events[0][0],'request')
+  assert.throws(()=>ok.queued(12),/Invalid tap reply/)
+  for(const started of [false,true]){
+    const gate=make()
+    const fail=start=>{if(started)start();throw new Error('sensitive command data')}
+    assert.throws(()=>gate.issue(12,fail),/sensitive command data/)
+    assert.throws(()=>gate.issue(12,fail),/Duplicate tap command/)
+    assert.throws(()=>gate.queued(12),/Invalid tap reply/)
+    gate.finish(failure)
+    assert.deepEqual(gate.receipt().events.map(e=>e[0]),
+      started?['request','input','input-failed','row-fail']:['request','preflight-failed','row-fail'])
+    assert.doesNotMatch(JSON.stringify(gate.receipt()),/sensitive/)
+  }
+  const silent=make()
+  assert.throws(()=>silent.issue(12,()=>{}),/No input command/)
+  assert.throws(()=>silent.finish({trial,status:'PASS'}),/No successful tap command/)
+  const repeated=make()
+  assert.throws(()=>repeated.issue(12,start=>{start();start()}),/Duplicate input command/)
+  assert.throws(()=>repeated.queued(12),/Invalid tap reply/)
+  const disconnected=make()
+  disconnected.issue(12,start=>start())
+  assert.throws(()=>disconnected.finish({trial,status:'PASS'}),/No queued tap reply/)
+  assert.throws(()=>disconnected.queued(12),/Invalid tap reply/)
+  const stopped=make()
+  stopped.finish(failure)
+  assert.deepEqual(stopped.receipt().events.map(e=>e[0]),['row-fail'])
+})
+
+test('the first socket reply belongs to slot zero and is queued only after a successful write',()=>{
+  const queued=[]
+  const tap={queued:id=>queued.push(id)}
+  const writes=[]
+  const socket={write(data){writes.push(JSON.parse(data));return false}}
+  reply(socket,{index:0},tap)
+  assert.deepEqual(queued,[])
+  assert.throws(()=>reply({write(){throw new Error('closed')}},{tapIndex:0},tap),/closed/)
+  assert.deepEqual(queued,[])
+  reply(socket,{tapIndex:0},tap)
+  reply(socket,{tapIndex:17},tap)
+  assert.deepEqual(queued,[0,17])
+  assert.deepEqual(writes,[{ok:true,index:0},{ok:true,tapIndex:0},{ok:true,tapIndex:17}])
+})
+
+test('a partial startup dispatch is persisted exactly once without losing the original failure',async()=>{
+  const out=mkdtempSync(join(tmpdir(),'dp-taps-'))
+  const log=join(out,'android-tap-commands.jsonl')
+  const load=()=>readFileSync(log,'utf8').trimEnd().split('\n').map(s=>JSON.parse(s))
+  try {
+    const tap=tapCommand(0,()=>33n)
+    const cause=new Error('raw sensitive command data')
+    let calls=0
+    await assert.rejects(recordDispatch(out,sha,tap,async()=>{
+      tap.issue(0,start=>{calls++;start();throw cause})
+    }),e=>e===cause)
+    assert.equal(calls,1)
+    assert.equal(statSync(log).mode&0o777,0o600)
+    const expected={sha,index:0,events:[['request','33'],['input','33'],['input-failed','33']]}
+    assert.deepEqual(load(),[expected])
+    await assert.rejects(recordDispatch(out,sha,tap,async()=>{}),{code:'EEXIST'})
+    assert.deepEqual(load(),[expected])
+    const next=tapCommand(1,()=>34n)
+    await recordDispatch(out,sha,next,async()=>next.finish({trial:{index:1},status:'FAIL'}))
+    assert.deepEqual(load(),[expected,{sha,index:1,events:[['row-fail','34']]}])
+    const errors=[]
+    const prior=console.error
+    try {
+      console.error=(...args)=>errors.push(args)
+      await assert.rejects(recordDispatch(out,sha,tap,async()=>{throw cause}),e=>e===cause)
+    } finally {console.error=prior}
+    assert.deepEqual(errors,[['Could not preserve Android command history']])
+    assert.deepEqual(load(),[expected,{sha,index:1,events:[['row-fail','34']]}])
+  } finally {rmSync(out,{recursive:true,force:true})}
 })

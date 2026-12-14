@@ -85,6 +85,20 @@ device identifiers and event contents. Failure rows keep the counts and
 use null for a missing acknowledgement. An interrupted connection may
 prevent the app from submitting a row. No second tap is allowed.
 
+From the time it requests input, the activity requires exactly one contact
+on its own window. DOWN, any MOVE events and UP must carry the same pointer
+and down time. Event times must be nondecreasing. A cancellation, additional
+contact or out-of-order event fails the trial. Contact identity is transient.
+The existing display and response observations are still required.
+
+The separate `android-tap-commands.jsonl` journal stores the SHA, trial index
+and ordered host timestamps in nanoseconds. `input` precedes the system command,
+`returned` follows a normal return, and `reply-queued` means the socket write
+returned. The app must still confirm the acknowledgement and observe input.
+`row-pass-claim` records a claim before validation. A missing journal entry
+cannot establish whether a command reached the device. Compare times only
+within the same clock. No host timestamp contributes to app latency.
+
 | Key | Required value |
 | --- | --- |
 | sha, trial, status | Build SHA, exact plan row, PASS or FAIL |

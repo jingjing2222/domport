@@ -32,7 +32,7 @@ export async function build({assets,out,appId,sha,nonce}) {
   try {
     exec('bash',['platforms/android/runtime/build.sh','arm64-v8a',libraries,'release','startup-probe'])
     exec('platforms/android/gradlew',['-p',task,'--max-workers=2','--project-cache-dir',join(work,'project-cache'),
-      '-PdomportProvisional','-PbenchRoot='+work,'-PbenchId='+appId,':assembleRelease'])
+      '-PdomportProvisional','-PbenchRoot='+work,'-PbenchId='+appId,':testReleaseUnitTest',':assembleRelease'])
   } finally {closeSync(log)}
   const folder=join(work,'app-build','outputs','apk','release')
   const apks=readdirSync(folder).filter(n=>n.endsWith('.apk'))

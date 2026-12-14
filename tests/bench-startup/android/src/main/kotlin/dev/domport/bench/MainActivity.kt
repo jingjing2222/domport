@@ -104,17 +104,13 @@ private class Trial(
     private val widths = JSONArray()
     private val presentation = JSONArray()
     private val unavailable = JSONArray()
-    private var expected = false
-    private var down = 0
-    private var up = 0
-    private var cancel = 0
+    private val tap = TapSequence()
     private var document: View? = null
     private var live = true
     private var priming = false
     private var completed = false
     private var timersDone = false
     private var displayed = false
-    private var tapped = false
     private var changed = false
     private var nativeResponse = false
     private var primed: JSONObject? = null
@@ -272,18 +268,19 @@ private class Trial(
             root.postDelayed({ if (live) begin() },300)
             return
         }
-        if (!expected) {
+        if (!tap.requested) {
             if (!activity.hasWindowFocus() || root.display?.displayId != 0) {
                 fail("Benchmark lost default display focus")
                 return
             }
-            expected=true
             val xy=IntArray(2)
             root.getLocationOnScreen(xy)
             val action=record("index" to index, "x" to xy[0]+pixels(32),"y" to xy[1]+pixels(24))
+            tap.arm(now())
             driver.enqueue({ driver.tap(action) }) {}
         }
         if (!timersDone || !changed) return
+        if (!tap.complete) { fail("Incomplete touch sequence"); return }
         if (host=="native" && !nativeResponse) { fail("Unexpected native dispatch"); return }
         clocks.put("periods",display.intervals).put("expectedPeriods",display.expectedPeriods)
         val env=record("viewport" to JSONArray(listOf(root.width/density,root.height/density)),
@@ -305,27 +302,30 @@ private class Trial(
     // coordinates, device IDs, MotionEvents or the contents of other views.
     fun observeTouch(event: MotionEvent) {
         if (!live) return
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> if (expected) down = minOf(2,down+1)
-            MotionEvent.ACTION_CANCEL -> if (expected) cancel = minOf(2,cancel+1)
-            MotionEvent.ACTION_UP -> touch(event.eventTimeNanos,now(),activity.window.decorView.display?.displayId ?: -1)
+        val count = event.pointerCount
+        val id = if (count == 1) event.getPointerId(0) else -1
+        val time = event.eventTimeNanos
+        if (!tap.observe(event.actionMasked,event.downTime,time,count,id)) {
+            fail("Invalid touch sequence")
+            return
         }
+        if (tap.complete) touch(time,now(),activity.window.decorView.display?.displayId ?: -1)
     }
 
     private fun finishWithInput(row: JSONObject) {
-        row.put("tap",record("requested" to expected,"down" to down,"up" to up,"cancel" to cancel))
+        row.put("tap",record("requested" to tap.requested,"down" to tap.down,"up" to tap.up,"cancel" to tap.cancel))
         finish(row)
     }
 
     private fun touch(time: Long, dispatch: Long, displayId: Int) {
-        if (expected) up = minOf(2,up+1)
         if (!activity.hasWindowFocus() || displayId != 0 || root.display?.displayId != 0) {
             fail("Input outside the focused benchmark")
             return
         }
-        if (!expected || tapped) { fail("Unmatched input"); return }
-        tapped=true
-        check(time <= dispatch && time >= clocks.getString("body").toLong())
+        if (time > dispatch || time < clocks.getString("body").toLong()) {
+            fail("Input outside presentation window")
+            return
+        }
         clocks.put("input",time.toString()).put("inputDispatch",dispatch.toString())
         display.observe(time,width-50,true) { end, after ->
             clocks.put("response",end.toString())
@@ -340,7 +340,7 @@ private class Trial(
         close()
         finishWithInput(record("trial" to trial,"status" to "FAIL","sha" to driver.sha,"reason" to reason,
             "lifecycle" to events,"widths" to widths,"clock" to clocks,"display" to captures,
-            "lostInput" to if (expected && !changed) 1 else 0))
+            "lostInput" to if (tap.requested && !changed) 1 else 0))
     }
     fun close() {
         live=false
