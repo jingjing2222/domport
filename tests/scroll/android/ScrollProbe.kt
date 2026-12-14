@@ -30,6 +30,9 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
     private val trace = JSONArray()
     private val frames = JSONArray()
     private val taps = JSONArray()
+    private val session = activity.intent.getStringExtra("terminalPan")
+    private val terminal = session != null
+    private val contacts = JSONArray()
     private var initial: View? = null
     private var panelStarted = false
     private var initialBorder: JSONArray? = null
@@ -43,12 +46,18 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
     private val main get() = Looper.myLooper() == Looper.getMainLooper()
     private fun origin(view: View) = IntArray(2).also { view.getLocationOnScreen(it) }
 
-    // Only observe the final test gesture. MotionEvent timestamps use
+    // The normal launch observes only the final gesture. MotionEvent timestamps use
     // uptime, which lets us separate delivery lag from gaps in the swipe.
     private val windowCallback = requireNotNull(activity.window.callback)
     private var motion = JSONArray()
     private val observer = object : Window.Callback by windowCallback {
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            if (terminal && phase == "Ready" && !stopped) {
+                contacts.put(JSONObject().put("action", event.actionMasked).put("history", event.historySize)
+                    .put("pointers", event.pointerCount).put("pointer", event.getPointerId(0))
+                    .put("x", event.rawX).put("y", event.rawY)
+                    .put("down", event.downTime).put("time", event.eventTime))
+            }
             if (phase == "Script" && !stopped) {
                 val received = SystemClock.uptimeMillis()
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) motion = JSONArray()
@@ -77,7 +86,13 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
                 count = host.creationCount
             }
             val title = (host.nativeView(8) as? TextView)?.text?.toString().orEmpty()
-            if (title.startsWith("{")) { output = title; setPhase("Finished") }
+            if (terminal && title.startsWith("terminal:")) {
+                output = title.removePrefix("terminal:")
+                setPhase("Terminal")
+            } else if (title.startsWith("{")) {
+                output = title
+                setPhase("Finished")
+            }
         }
         Choreographer.getInstance().postFrameCallback(this)
         runtime.loadScriptForTesting(script)
@@ -141,9 +156,13 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
             .put("same", initial != null && host.nativeView(2) === initial)
             .put("borderGeometry", initialBorder ?: borderGeometry())
             .put("originX", x).put("originY", y).put("density", density)
+        if (terminal) {
+            data.put("contacts", contacts).put("session", session)
+                .put("slop", android.view.ViewConfiguration.get(activity).scaledTouchSlop)
+        }
         val file = File(activity.filesDir, "scroll.tmp")
         file.writeText(data.toString())
-        check(file.renameTo(File(activity.filesDir, "scroll.json")))
+        check(file.renameTo(File(activity.filesDir, if (terminal) "terminal.json" else "scroll.json")))
     }
 
     override fun finish() {
