@@ -46,6 +46,9 @@ function sendDetails(row) {
   if (row.phase!=='network-or-tls' && row.phase!=='timeout') return
   if (!(counter(row.ticket)>0 && counter(row.sequence)>0) ||
       row.status!==0 || row.bytes!==0 || row.local!==false) return
+  return classifiedSend(row)
+}
+function classifiedSend(row) {
   const {builder,connect,timeout,request,body,io}=row.send ?? {}
   if (![builder,connect,timeout,request,body].every(v=>typeof v==='boolean')) return
   if (!ioKinds.has(io) || timeout!==(row.phase==='timeout')) return
@@ -67,6 +70,19 @@ function loadSummary(traces) {
   const resources=traces.resources ?? []
   const scripts=traces.scripts ?? []
   const failure = code=>resourceFailures.has(code)?code:'unknown'
+  function failedResource(r) {
+    const row={
+      ticket:counter(r.ticket),request:counter(r.request),element:counter(r.element),
+      cause:r.event==='Cancelled'?'cancelled':failure(r.failure)
+    }
+    if (row.ticket>0 && row.request>0 && counter(r.sequence)>0 && r.status===undefined &&
+        (row.cause==='network-or-tls' || row.cause==='network-timeout')) {
+      const phase=row.cause==='network-timeout'?'timeout':'network-or-tls'
+      const send=classifiedSend({phase,send:r.send})
+      if (send) row.send=send
+    }
+    return row
+  }
   function role(file) {
     const matches=resources.filter(r=>typeof r.address?.path==='string' && r.address.path.endsWith('/'+file))
     const first=matches.find(r=>r.event==='Discovered')
@@ -77,10 +93,7 @@ function loadSummary(traces) {
       finished:execution.filter(s=>s.event==='Finished').length}
   }
   return {styles:role('notes.css'),jquery:role('jquery.min.js'),footer:role('footer.js'),
-    failures:resources.filter(r=>r.event==='Failed'||r.event==='Cancelled').map(r=>({
-      ticket:counter(r.ticket),request:counter(r.request),element:counter(r.element),
-      cause:r.event==='Cancelled'?'cancelled':failure(r.failure)
-    })),
+    failures:resources.filter(r=>r.event==='Failed'||r.event==='Cancelled').map(failedResource),
     exceptions:scripts.filter(r=>r.event==='Exception'||r.event==='Failed').map(r=>counter(r.element))}
 }
 
@@ -119,6 +132,39 @@ function traffic({live,replay},scripting) {
   return {live:project(live),replay:project(replay)}
 }
 
+// A socket ordinal distinguishes a fresh connection from a reused one.
+// Count every request on that socket, including paths that aren't retained.
+// A gateway ordinal has no implied relation to a client request ID.
+function observeAssets(site,assets) {
+  const sockets=new WeakMap()
+  let serial=0
+  const roles=new Map()
+  if (site.coreURL) {
+    const prefix=new URL(site.coreURL).pathname
+    roles.set(prefix+'wp-includes/js/jquery/jquery.min.js','jquery')
+    roles.set(prefix+'wp-content/mu-plugins/field-notes/notes.css','styles')
+    roles.set(prefix+'wp-content/mu-plugins/field-notes/footer.js','footer')
+  }
+  return (request,response,mode)=>{
+    const {socket,url}=request
+    if (!sockets.has(socket)) sockets.set(socket,{conn:++serial,n:0})
+    const c=sockets.get(socket)
+    const ordinal=++c.n
+    if (request.method!=='GET' || typeof url!=='string' ||
+        /[\x00-\x20\x7f\\#]|%(?![a-f0-9]{2})/i.test(url)) return
+    const role=roles.get(url.split('?',1)[0])
+    if (!role) return
+    const row={mode,role,conn:c.conn,ordinal,ns:process.hrtime.bigint().toString(),
+      closedNs:null,status:null,finished:false}
+    assets.push(row)
+    response.once('finish',()=>{row.finished=true})
+    response.once('close',()=>{
+      row.closedNs=process.hrtime.bigint().toString()
+      row.status=response.headersSent?number(response.statusCode):null
+    })
+  }
+}
+
 // Commit diagnostic samples as the host responds. A later login, verification
 // or replay failure must not discard the native evidence from the first load.
 // Project a fixed set of numeric/boolean fields. Never serialize a native
@@ -145,10 +191,13 @@ export function journal({out,sha},site,device,scripting) {
   // client receipt, DOM publication or a successful permission check.
   const requests = []
   const visits = new Map()
+  const assets = []
+  const observeAsset = observeAssets(site,assets)
   function started({request,response}) {
     if (request.socket?.localPort!==port) return
     if (!visits.has(phase)) return
     visits.set(phase,visits.get(phase)+1)
+    observeAsset(request,response,phase)
     const path = request.url?.split('?',1)[0] ?? ''
     const channel = /^\/(?:blog\/|wp\/)?wp-json\/field-notes\/v1\/notebook\/?$/.test(path) ? 'rest' :
       /^\/(?:blog\/|wp\/)?wp-admin\/admin-ajax\.php$/.test(path) ? 'ajax' : null
@@ -215,7 +264,11 @@ export function journal({out,sha},site,device,scripting) {
       write({event:'verifying'})
     },
     finish(passed) {
-      if (observe) incoming.unsubscribe(started)
+      if (observe) {
+        incoming.unsubscribe(started)
+        writeFileSync(join(folder,'scripts-assets.json'),JSON.stringify({sha,assets})+'\n',
+          {flag:'wx',mode:0o600})
+      }
       for (const [mode,count] of visits) write({event:'gateway-requests',mode,count})
       for (const row of requests) write(row)
       write({event:passed?'verified':'failed',phase})

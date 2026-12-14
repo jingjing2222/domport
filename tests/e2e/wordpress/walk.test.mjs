@@ -1187,3 +1187,125 @@ test('partial reader loads retain counts and closed failure categories before a 
     {ticket:98,request:99,element:306,cause:'cancelled'}
   ])
 })
+
+test('resource send categories require an unambiguous pre-header failure', t=>{
+  const out=mkdtempSync(join(tmpdir(),'domport-resource-send-'))
+  t.after(()=>rmSync(out,{recursive:true,force:true}))
+  const trace=journal({out,sha:'6'.repeat(40)},stylesSite,{platform:'ios',kind:'rn'},true)
+  const sample=trace.visit('live')
+  const secret='private-credential'
+  const detail={builder:false,connect:true,timeout:false,request:true,body:false,io:'reset'}
+  const timeout={...detail,timeout:true,io:'timed-out'}
+  const base={event:'Failed',ticket:6,sequence:9,request:17,element:49,
+    failure:'network-or-tls',send:{...detail,url:secret,cookie:secret}}
+  const frame=readerFrame()
+  const rows=frame.page.traces.resources=[
+    base,{...base,sequence:10},{...base,failure:'network-timeout',send:timeout},
+    ...[
+      {event:'Cancelled'},{failure:'network-timeout'},{failure:'network-mime'},{status:200},
+      {ticket:0},{ticket:'6'},{request:0},{request:'17'},{sequence:0},{sequence:0.5},
+      {send:{...detail,timeout:true}},{send:{...detail,io:[detail.io]}},
+      {send:{...detail,body:1}},{send:{...detail,io:secret}},{send:null}
+    ].map(change=>({...base,...change}))
+  ]
+  sample(frame.label,frame)
+  trace.finish(false)
+  const raw=readFileSync(join(out,'diagnostics',stylesSite.key,'ios-rn','scripts.jsonl'),'utf8')
+  assert(!raw.includes(secret))
+  const {loads:{failures}}=JSON.parse(raw.trim().split('\n').at(-2))
+  assert.equal(failures.length,rows.length)
+  const failed={ticket:6,request:17,element:49,cause:'network-or-tls',send:detail}
+  assert.deepEqual(failures.slice(0,3),[failed,failed,{...failed,cause:'network-timeout',send:timeout}])
+  assert.equal(failures[3].cause,'cancelled')
+  for (const [i,row] of failures.entries()) {
+    if (i>=3) assert(!Object.hasOwn(row,'send'),'unexpected detail at '+i)
+  }
+})
+
+test('script asset observations bind exact routes and visits to socket reuse', {timeout:30_000},async t=>{
+  const out=mkdtempSync(join(tmpdir(),'domport-script-assets-'))
+  t.after(()=>rmSync(out,{recursive:true,force:true}))
+  const tls=certificates()
+  const agent=new Agent({keepAlive:true,maxSockets:1})
+  t.after(()=>agent.destroy())
+  const secret='private-query'
+  const css='/wp-content/mu-plugins/field-notes/notes.css'
+  const footer='/wp-content/mu-plugins/field-notes/footer.js'
+  const jquery='/wp-includes/js/jquery/jquery.min.js'
+  const pending=[]
+  let open
+  async function listener() {
+    const server=createServer(tls,(req,res)=>{
+      pending.push(new Promise(resolve=>res.once('close',resolve)))
+      if (req.headers['x-test']==='abort') return res.destroy()
+      res.writeHead(req.headers['x-test']==='missing'?404:200,{'Content-Length':1,'Set-Cookie':secret})
+      if (req.headers['x-test']==='pause') {
+        open=res
+        return res.write('x')
+      }
+      res.end('x')
+    })
+    server.listen(0,'127.0.0.1')
+    await once(server,'listening')
+    t.after(()=>{server.close();server.closeAllConnections()})
+    return server.address().port
+  }
+  const port=await listener(),other=await listener()
+  const hit=(port,path,action='ok',method='GET')=>new Promise((resolve,reject)=>{
+    const req=request({agent,port,host:'127.0.0.1',ca:tls.ca,method,path:path+'?token='+secret,
+      headers:{Cookie:secret,'X-Test':action}},res=>{
+      res.on('error',reject)
+      res.resume()
+      res.once('end',resolve)
+    })
+    req.on('error',reject)
+    req.end()
+  })
+  for (const [layout,base] of [['blog','/blog'],['split','/wp'],['root','']]) {
+    const key='classic-'+layout
+    const sha='9'.repeat(40)
+    const site={key,port:String(port),coreURL:'https://site.test'+base+'/'}
+    const trace=journal({out,sha},site,{kind:'rn',platform:'android'},true)
+    try {
+      await hit(port,base+jquery)
+      trace.visit('live')
+      await hit(other,base+footer)
+      await hit(port,'/wrong'+base+jquery)
+      await hit(port,base+jquery+'.map')
+      await hit(port,base+jquery+'?bad=%ZZ')
+      await hit(port,base+jquery,'ok','POST')
+      await hit(port,base+css)
+      await hit(port,base+jquery,'missing')
+      trace.visit('replay')
+      await assert.rejects(hit(port,base+footer,'abort'),{code:'ECONNRESET'})
+      await hit(port,base+jquery)
+      await Promise.all(pending)
+      await hit(port,base+footer,'pause')
+    } finally {trace.finish(false)}
+    const file=join(out,'diagnostics',key,'android-rn','scripts-assets.json')
+    const raw=readFileSync(file,'utf8')
+    open.end()
+    await Promise.all(pending)
+    assert.equal(readFileSync(file,'utf8'),raw)
+    assert.equal(statSync(file).mode & 0o777,0o600)
+    assert(!raw.includes(secret)&&!raw.includes('wp-')&&!raw.includes('127.0.0.1'))
+    const snapshot=JSON.parse(raw)
+    assert.deepEqual(Object.keys(snapshot).sort(),['assets','sha'])
+    assert.equal(snapshot.sha,sha)
+    assert.deepEqual(snapshot.assets.map(({ns,closedNs,...row},i)=>{
+      assert.match(ns,/^[1-9]\d*$/)
+      if (i===4) assert.equal(closedNs,null)
+      else {
+        assert.match(closedNs,/^[1-9]\d*$/)
+        assert(BigInt(closedNs)>=BigInt(ns))
+      }
+      return row
+    }),[
+      {mode:'live',role:'styles',conn:1,ordinal:5,status:200,finished:true},
+      {mode:'live',role:'jquery',conn:1,ordinal:6,status:404,finished:true},
+      {mode:'replay',role:'footer',conn:1,ordinal:7,status:null,finished:false},
+      {mode:'replay',role:'jquery',conn:2,ordinal:1,status:200,finished:true},
+      {mode:'replay',role:'footer',conn:2,ordinal:2,status:null,finished:false}
+    ])
+  }
+})

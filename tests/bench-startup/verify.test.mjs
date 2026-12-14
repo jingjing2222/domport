@@ -122,6 +122,123 @@ test('a rounding tie cannot erase a definite miss or create another missed frame
   assert.throws(()=>frameStats({...clock,expectedPeriods:[...clock.expectedPeriods.slice(1),'9007199254740993']},0))
 })
 
+test('a duplicated callback does not shift the expected period of a later jank sample',()=>{
+  const clock={periods:['0',...Array(5).fill('16666667')],
+    expectedPeriods:['8333333',...Array(5).fill('16666667')]}
+  assert.throws(()=>frameStats(clock,1),/Jank counter mismatch/)
+  assert.deepEqual(frameStats(clock,0),{period:16666667,stratum:'variable',jank:0,frames:5,duplicates:1})
+})
+
+function matchedRound(domPeriod,nativePeriod,domLatency,nativeLatency) {
+  const measure=(period,ns,memory)=>({content:{lo:ns,hi:ns},latency:{lo:ns,hi:ns},
+    period,memory,apiWait:0,settled:10000,jank:0,dispatchNs:2,settledNs:5000000000,
+    frames:300,network:0,duplicates:0})
+  return {domport:measure(domPeriod,domLatency,1),native:measure(nativePeriod,nativeLatency,1),
+    webview:measure(domPeriod,1000000000,2)}
+}
+const ranks=(high,count=100)=>Array.from({length:100},(_,i)=>i<count?
+  structuredClone(high):matchedRound(16666667,16666667,20000000,20000000))
+
+test('the native p95 limit includes an exact half period',()=>{
+  const rows=ranks(matchedRound(16666666,16666666,16666672,8333339))
+  const verdict=comparison(rows)
+  assert.equal(verdict.status,'PASS')
+  assert.equal(verdict.periods.max.p95,0.5)
+  for(const r of rows)r.domport.latency.hi++
+  assert.equal(comparison(rows).status,'BLOCKED')
+  for(const r of rows)r.domport.latency.lo++
+  assert.deepEqual(comparison(rows).reasons,['p95 additional periods'])
+})
+
+test('the native p99 limit includes an exact whole period on the second slowest round',()=>{
+  const rows=ranks(matchedRound(8333333,8333333,16666672,8333339),2)
+  const verdict=comparison(rows)
+  assert.equal(verdict.status,'PASS')
+  assert.equal(verdict.periods.max.p99,1)
+  assert.equal(verdict.periods.max.p95,0)
+  for(const r of rows.slice(0,2))r.domport.latency.hi++
+  assert.deepEqual(comparison(rows).unresolved,['p99 display interval crosses threshold'])
+  for(const r of rows.slice(0,2))r.domport.latency.lo++
+  assert.deepEqual(comparison(rows).reasons,['p99 additional periods'])
+  rows.reverse()
+  assert.equal(comparison(rows).status,'FAIL')
+  rows[99]=rows[0]
+  assert.equal(comparison(rows).status,'PASS')
+})
+
+test('a one-unit cross-product excess cannot round down to the allowed latency',()=>{
+  // Both ratios in each pair use measured periods within one 60 Hz stratum.
+  // Dividing the inputs first yields exactly 0.5 or 1 in binary64.
+  for(const [d,n,x,y,k,count,q] of [
+    [16666655,16666679,267013702,258680747,1,6,'p95'],
+    [16666641,16666642,533332513,516665903,2,2,'p99'],
+    // Adding whole periods preserves the difference but moves the cross
+    // products outside the safe integer range for binary64.
+    [16666655,16666679,567013492,558680969,1,6,'p95'],
+    [16666641,16666642,566665795,549999187,2,2,'p99']
+  ]) {
+    const product=BigInt(d)*BigInt(n)
+    const diff=BigInt(x)*BigInt(n)-BigInt(y)*BigInt(d)
+    assert.equal(diff,BigInt(k)*product/2n+1n)
+    const rows=ranks(matchedRound(d,n,x,y),count)
+    const fail=comparison(rows)
+    assert.deepEqual(fail.reasons,[q+' additional periods'])
+    assert(fail.periods.min[q]>k/2)
+    for(const r of rows.slice(0,count))r.domport.latency.lo--
+    assert.equal(comparison(rows).status,'BLOCKED')
+    for(const r of rows.slice(0,count))r.domport.latency.hi--
+    assert.equal(comparison(rows).status,'PASS')
+  }
+})
+
+test('matched response percentiles retain round identity and both measured periods',()=>{
+  const p=16666667
+  const rows=ranks(matchedRound(p,p,3*p,p),50)
+  for(let i=50;i<100;i++)rows[i]=matchedRound(p,p,p,3*p)
+  assert.deepEqual(comparison(rows).periods.max,{n:100,p50:-2,p95:2,p99:2})
+  const cross=ranks(matchedRound(16666000,16667000,3*16666000,3*16667000))
+  assert.equal(comparison(cross).periods.max.p99,0)
+  const sample=cross[0]
+  sample.domport.latency.lo=0
+  sample.native.latency.lo=0
+  const bounds=comparison(Array(100).fill(sample)).periods
+  assert.equal(bounds.max.p95,3)
+  assert.equal(bounds.min.p95,-3)
+})
+
+test('rank comparisons normalize every denominator before ordering the tail',()=>{
+  const a=16666668,b=16666664
+  const rows=ranks(matchedRound(b,b,b*1.5+1,b),5)
+  rows[5]=matchedRound(a,a,a*1.5,a)
+  const result=comparison(rows)
+  assert.equal(result.status,'PASS')
+  assert.equal(result.periods.max.p95,0.5)
+  assert(result.periods.min.p99>0.5)
+  const ordered=Array.from({length:100},(_,i)=>{
+    const k=37*i%100,p=16666660+i%16
+    return matchedRound(p,p,(k+1)*p,(100-k)*p)
+  })
+  for(const set of [ordered,ordered.toReversed()]) {
+    assert.deepEqual(comparison(set).periods.min,{n:100,p50:-1,p95:89,p99:97})
+  }
+})
+
+test('the paired clock accepts zero latency but rejects invalid durations and periods',()=>{
+  const sample=matchedRound(16666667,16666667,0,0)
+  assert.equal(comparison(ranks(sample)).periods.max.p99,0)
+  for(const peer of ['native','domport']) {
+    const bad=structuredClone(sample)
+    bad[peer].period=0
+    assert.throws(()=>comparison(ranks(bad)),/positive display periods/)
+    for(const value of [-1,0.5,2**53,'1']) {
+      const row=structuredClone(sample)
+      row[peer].latency.lo=value
+      assert.throws(()=>comparison(ranks(row)),/nonnegative count/)
+    }
+  }
+  assert.throws(()=>comparison([]),/No paired measurements/)
+})
+
 test('nearest-rank bounds never resolve an ambiguous p95 as a pass',()=>{
   const sample=Array.from({length:100},(_,i)=>100-i)
   assert.equal(nearestRank(sample,.95),95)
