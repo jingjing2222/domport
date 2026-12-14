@@ -40,7 +40,10 @@ private class FrameParams(var css: CssFrame = CssFrame(0f, 0f, 0f, 0f)) : FrameL
         height = pixel(absoluteY + css.height, scale) - top
         // A fractional origin change can move a descendant by a whole pixel
         // even when the parent's rounded size and position are unchanged.
-        if (previousX != absoluteX || previousY != absoluteY) child.forceLayout()
+        // A reattached subtree can keep its measured size while Android clears
+        // isLaidOut on every descendant. Revisit those children even when the
+        // cached specs and the CSS origin still match.
+        if (!child.isLaidOut || previousX != absoluteX || previousY != absoluteY) child.forceLayout()
         child.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
     }
