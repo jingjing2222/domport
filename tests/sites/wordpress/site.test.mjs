@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { Agent, createServer, get } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { finished } from 'node:stream/promises'
 import { test } from 'node:test'
 import { checkedOutput, publicationDelay, wordpressFailure } from '../../harness/wordpress.mjs'
 import { fixtureLock, read } from './assets.mjs'
@@ -98,7 +99,7 @@ test('secrets, raw dynamic parameters and foreign origins do not pass evidence c
   assert.throws(() => checkSecrets({ cookie: 'wordpress_logged_in_abc' }, []))
 })
 
-test('private HTTPS keeps a five second hint and protects idle sockets in live and replay', async t => {
+test('private HTTPS keeps a five second hint and protects idle sockets in live and replay', { timeout: 30_000 }, async t => {
   const tls = certificates()
   let hits = 0
   const upstream = createServer(tls, (_req, res) => {
@@ -114,8 +115,12 @@ test('private HTTPS keeps a five second hint and protects idle sockets in live a
     const port = Number(new URL(origin).port)
     const connections = []
     const starts = channel('http.server.request.start')
-    const observe = ({ request }) => {
-      if (request.socket.localPort === port) connections.push(request.socket)
+    const observe = ({ request, response }) => {
+      const { socket } = request
+      if (socket.localPort !== port) return
+      // The last body byte can reach the client before the server finishes its write.
+      const sent = finished(response, { cleanup: true }).then(() => true, () => false)
+      connections.push({ socket, sent })
     }
     starts.subscribe(observe)
     try {
@@ -124,16 +129,17 @@ test('private HTTPS keeps a five second hint and protects idle sockets in live a
         const [response] = await once(call, 'response')
         let body = ''
         for await (const chunk of response) body += chunk
+        assert.equal(response.statusCode, 200)
         assert.equal(body, 'original')
         assert.equal(response.headers['keep-alive'], 'timeout=5')
         assert.equal(call.reusedSocket, mode === 'replay')
-        // Inspect the active timer after the real response, without sleeping at its boundary.
-        const socket = connections.at(-1)
-        assert.ok(socket && !socket.destroyed)
+        assert.equal(connections.length, mode === 'live' ? 1 : 2)
+        const { socket, sent } = connections.at(-1)
+        assert.ok(await sent, 'Gateway response did not finish')
+        assert.ok(!socket.destroyed)
         assert.equal(socket.timeout, 40_000)
       })
-      assert.equal(connections.length, 2)
-      assert.ok(connections[0] === connections[1])
+      assert.ok(connections[0].socket === connections[1].socket)
       assert.equal(hits, 1)
     } finally {
       starts.unsubscribe(observe)
