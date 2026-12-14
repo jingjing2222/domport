@@ -66,7 +66,7 @@ for (const c of active) {
       'tests/e2e/remote/request_probe.rs','tests/e2e/remote/send_probe.rs','tests/e2e/remote/stage.mjs',
       'tests/e2e/remote/page.rs',
       'tests/e2e/wordpress/verify.mjs','tests/e2e/wordpress/diagnostics.mjs','tests/e2e/wordpress/walk.mjs',
-      'tests/e2e/wordpress/transitions.mjs',
+      'tests/e2e/wordpress/transitions.mjs','tests/e2e/wordpress/recordings.mjs',
       'tests/performance/ios/instruments.mjs',
       'tests/performance/ios/scenes/verify.mjs',
       'tests/bench-startup/android/control.mjs','tests/bench-startup/verify.mjs',

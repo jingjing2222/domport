@@ -335,7 +335,7 @@ export function verifyEventHistory(frames,events,scripting) {
 const emptyBody=digest(Buffer.alloc(0))
 export function verifyWordpressPackets(rows) {
   const routes=new Map()
-  for (const {bytes,sha256,schedule,status,capture,method,path} of rows) {
+  for (const {bytes,sha256,schedule,status,capture,method,path,type} of rows) {
     assert(Number.isSafeInteger(bytes) && bytes>=0,'Invalid WordPress body size')
     if (status===304) {
       assert(method==='GET' || method==='HEAD','Unexpected method for a 304 response')
@@ -361,6 +361,12 @@ export function verifyWordpressPackets(rows) {
     assert.deepEqual(seen.identity,identity,'WordPress capture route changed')
     if (!shareable) continue
     assert(method==='GET' && (status===200 || status===304),'Invalid shared WordPress response')
+    // A validation can arrive before the full response. Only a 304
+    // may omit its type without changing the shared representation.
+    if (status===200 || type!==undefined) {
+      seen.media??={type}
+      assert.deepEqual(seen.media,{type},'Shared WordPress content type changed')
+    }
     if (status===200) {
       seen.body??={bytes,sha256}
       assert.deepEqual(seen.body,{bytes,sha256},'Shared WordPress body changed')

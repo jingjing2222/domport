@@ -214,6 +214,27 @@ test('WordPress archive chunks match the gateway at exact and partial block boun
   reject([block,{...tail,atMs:3}],'Incorrect WordPress chunk time')
 })
 
+test('WordPress archives preserve a shared content type even when validation finishes first',()=>{
+  const capture={route:12,shareable:true}
+  const js={method:'GET',path:'/wp-includes/module.js?v',status:200,type:'text/javascript',
+    capture,bytes:1,sha256:digest('a'),schedule:[{offset:0,size:1,atMs:0}]}
+  const cached={...js,status:304,bytes:0,sha256:digest(''),type:undefined,schedule:[],
+    capture:{...capture,conditional:true}}
+  const plain={...js,type:'text/plain'}
+  const invalid={...cached,type:plain.type}
+  const message='Shared WordPress content type changed'
+  verifyWordpressPackets([cached,js,{...cached,type:js.type},js])
+  verifyWordpressPackets([js,{...plain,capture:{...capture,route:13}}])
+  const mutable={...capture,shareable:false}
+  verifyWordpressPackets([{...js,capture:mutable},{...plain,capture:mutable}])
+  rejectPackets([js,plain],message)
+  rejectPackets([js,{...js,type:undefined}],message)
+  rejectPackets([{...js,type:undefined},js],message)
+  rejectPackets([invalid,js],message)
+  rejectPackets([js,invalid],message)
+  rejectPackets([invalid,{...cached,type:js.type}],message)
+})
+
 test('WordPress route labels preserve shared bodies without merging private requests',()=>{
   const first={status:200,method:'GET',path:'/wp-includes/a.js?v',bytes:1,sha256:digest('a'),
     schedule:[{offset:0,size:1,atMs:0}],capture:{route:4,shareable:true}}
