@@ -74,6 +74,17 @@ Only batches matching the plan and delivered rows count as complete. A device
 interruption cannot mask a failed trial in a previous cell or in a pending
 Android batch. Partial captures are diagnostic only.
 
+Android rows also include `tap`. A successful row requires `requested: true`,
+an integer `ackIndex` equal to the trial index, `down: 1`, `up: 1` and
+`cancel: 0`. The host sends the acknowledgement only after the command
+returns successfully. The app records it on the same serial worker that
+submits the row. Acknowledgement alone cannot establish input delivery.
+The activity counts its own touch events from the request until the trial
+ends. A count of 2 means two or more. The record excludes coordinates,
+device identifiers and event contents. Failure rows keep the counts and
+use null for a missing acknowledgement. An interrupted connection may
+prevent the app from submitting a row. No second tap is allowed.
+
 | Key | Required value |
 | --- | --- |
 | sha, trial, status | Build SHA, exact plan row, PASS or FAIL |
