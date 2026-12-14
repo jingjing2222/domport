@@ -5,7 +5,7 @@ import { gestureTiming, verifyInjection } from './gesture.mjs'
 import { verifySender } from './sender.mjs'
 import { terminalContacts, verifyTerminal } from './terminal.mjs'
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
@@ -92,9 +92,11 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
     // Exercise terminal movement independently of the continuous drag and
     // momentum checks. The second launch gets a fresh runtime and trace.
     const component = pkg + '/dev.domport.example.MainActivity'
-    save('terminal-launch.log', shell('am', 'start', '-W', '--ez', 'terminalPan', 'true', '-n', component))
+    const session = randomBytes(16).toString('hex')
+    save('terminal-launch.log', shell('am', 'start', '-W', '--es', 'terminalPan', session, '-n', component))
     const ready = await phase('Ready', 'terminal.json')
     json('terminal-ready.json', ready)
+    assert.equal(ready.session, session)
     assert.equal(ready.sha, sha)
     assert.equal(ready.digest, createHash('sha256').update(embedded).digest('hex'))
     for (const [from, to] of terminalContacts(ready)) {

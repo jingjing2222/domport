@@ -52,7 +52,18 @@ const stats = {
   innerMax: 0, beforeOuter: null, afterScript: null, clicks: 0, focus: false,
   blockedMs: 0, stickyError: 0, finalPosition: 0, output: 0
 }
-shortPanel.onpointerdown = event => { if (event.isTrusted) stats.shortDown++ }
+// The isolated Android launch puts three release-only contacts between
+// the two border controls. The normal sequence taps both controls first.
+let terminal
+shortPanel.onpointerdown = event => {
+  if (!event.isTrusted) return
+  stats.shortDown++
+  if (stats.edgeDown.length !== 1 || terminal) return
+  terminal = []
+  for (const type of ['pointermove', 'pointerup', 'pointercancel']) {
+    document.addEventListener(type, e => { if (e.isTrusted) terminal.push(e.type) })
+  }
+}
 turnedTarget.onpointerdown = event => {
   if (event.isTrusted) {
     stats.afterShort = outer.scrollTop
@@ -62,7 +73,16 @@ turnedTarget.onpointerdown = event => {
 rotated.addEventListener('scroll', () => { stats.rotatedMax = Math.max(stats.rotatedMax, rotated.scrollTop) })
 const edgeTarget = event => event.target === edgeChild ? 'child' : event.target === edge ? 'border' : 'other'
 edge.onpointerdown = event => { if (event.isTrusted) stats.edgeDown.push(edgeTarget(event)) }
-edge.onclick = event => { if (event.isTrusted) stats.edgeClicks.push(edgeTarget(event)) }
+edge.onclick = event => {
+  if (!event.isTrusted) return
+  stats.edgeClicks.push(edgeTarget(event))
+  if (terminal && stats.edgeClicks.length === 2) {
+    result.textContent = 'terminal:' + JSON.stringify({
+      events: terminal, controls: stats.edgeClicks, short: stats.shortDown,
+      locked: stats.down, captured: stats.capture, released: stats.released, rotated: stats.turnedDown
+    })
+  }
+}
 panel.addEventListener('scroll', () => {
   stats.panelMax = Math.max(stats.panelMax, panel.scrollTop)
   stats.panelDrift = Math.max(stats.panelDrift, Math.abs(panel.scrollLeft - 24))

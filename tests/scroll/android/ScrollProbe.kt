@@ -30,7 +30,8 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
     private val trace = JSONArray()
     private val frames = JSONArray()
     private val taps = JSONArray()
-    private val terminal = activity.intent.getBooleanExtra("terminalPan", false)
+    private val session = activity.intent.getStringExtra("terminalPan")
+    private val terminal = session != null
     private val contacts = JSONArray()
     private var initial: View? = null
     private var panelStarted = false
@@ -77,10 +78,7 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
         status.text = phase
         host.attach(runtime)
         host.onError = { failure = it.code; setPhase("Failed") }
-        host.onTap = {
-            taps.put(it.viewId)
-            if (terminal && it.viewId == 77L) setPhase("Terminal")
-        }
+        host.onTap = { taps.put(it.viewId) }
         host.onScrollObservation = ::observe
         host.onApplied = {
             if (initial == null) {
@@ -88,7 +86,13 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
                 count = host.creationCount
             }
             val title = (host.nativeView(8) as? TextView)?.text?.toString().orEmpty()
-            if (title.startsWith("{")) { output = title; setPhase("Finished") }
+            if (terminal && title.startsWith("terminal:")) {
+                output = title.removePrefix("terminal:")
+                setPhase("Terminal")
+            } else if (title.startsWith("{")) {
+                output = title
+                setPhase("Finished")
+            }
         }
         Choreographer.getInstance().postFrameCallback(this)
         runtime.loadScriptForTesting(script)
@@ -152,7 +156,10 @@ private class ScrollProbe(val activity: Activity, val host: DomportView, val sta
             .put("same", initial != null && host.nativeView(2) === initial)
             .put("borderGeometry", initialBorder ?: borderGeometry())
             .put("originX", x).put("originY", y).put("density", density)
-        if (terminal) data.put("contacts", contacts)
+        if (terminal) {
+            data.put("contacts", contacts).put("session", session)
+                .put("slop", android.view.ViewConfiguration.get(activity).scaledTouchSlop)
+        }
         val file = File(activity.filesDir, "scroll.tmp")
         file.writeText(data.toString())
         check(file.renameTo(File(activity.filesDir, if (terminal) "terminal.json" else "scroll.json")))
