@@ -171,17 +171,21 @@ test('a full-stage site receipt must bind the CLI to the measured evidence',asyn
 // Validator-only controls. Keep async scripts unordered unless a real resource
 // barrier or an execution requirement establishes the dependency.
 function rejectPackets(rows,message) {
-  assert.throws(()=>verifyWordpressPackets(rows),error=>
-    error.code==='ERR_ASSERTION' && error.message.split('\n')[0]===message)
+  assert.throws(()=>verifyWordpressPackets(rows),{
+    code:'ERR_ASSERTION',message:new RegExp('^'+message+'(?:\\n|$)')
+  })
 }
 
 test('WordPress archives bind an empty digest and a conditional 304 to the body size',()=>{
   const response={status:304,method:'GET',path:'/wp-includes/app.js',capture:{route:1,shareable:true,conditional:true},
     bytes:0,sha256:digest(''),schedule:[]}
   const one={...response,status:200,bytes:1,sha256:digest('a'),schedule:[{offset:0,size:1,atMs:0}]}
-  verifyWordpressPackets([one,response])
+  verifyWordpressPackets([one,response,one])
+  const private304={...response,method:'HEAD',capture:{...response.capture,shareable:false}}
+  verifyWordpressPackets([private304])
   verifyWordpressPackets([{...response,status:204,capture:{route:2,shareable:false,conditional:false}}])
   const reject=(row,message)=>rejectPackets([row],message)
+  reject({...private304,method:'POST'},'Unexpected method for a 304 response')
   reject({...one,status:304},'A 304 has no response body')
   reject({...response,capture:{...response.capture,conditional:false}},'A 304 requires a validator')
   reject({...response,sha256:one.sha256},'WordPress empty body digest mismatch')

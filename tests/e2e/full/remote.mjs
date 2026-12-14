@@ -329,9 +329,6 @@ export function verifyEventHistory(frames,events,scripting) {
   }
 }
 
-// Re-evaluate the real server exchanges and native actions on archive review.
-// File identity alone cannot establish that a tap fired once or that a session
-// was denied after expiry. All wire credentials have already been redacted.
 // Live and replay can agree on an impossible transfer. Check the public
 // fields against the gateway's byte schedule before comparing the two runs.
 // These are planned offsets, not measurements of packet arrival times.
@@ -341,6 +338,7 @@ export function verifyWordpressPackets(rows) {
   for (const {bytes,sha256,schedule,status,capture,method,path} of rows) {
     assert(Number.isSafeInteger(bytes) && bytes>=0,'Invalid WordPress body size')
     if (status===304) {
+      assert(method==='GET' || method==='HEAD','Unexpected method for a 304 response')
       assert.equal(bytes,0,'A 304 has no response body')
       assert.equal(capture.conditional,true,'A 304 requires a validator')
     }
@@ -370,6 +368,9 @@ export function verifyWordpressPackets(rows) {
   }
 }
 
+// Re-evaluate the real server exchanges and native actions on archive review.
+// File identity alone cannot establish that a tap fired once or that a session
+// was denied after expiry. All wire credentials have already been redacted.
 export function verifyWordpressCapture({input,hierarchy,logs,responses,trace},site) {
   assert.equal(input.url,site.url)
   assert.equal(input.contentHash,site.contentHash)
