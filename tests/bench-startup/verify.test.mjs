@@ -739,7 +739,8 @@ test('Android frame endpoints and counted callbacks bind the interval tape',()=>
     {firstFrameNs:'799'},{firstFrameNs:'801'},{lastFrameNs:String(BigInt(clock.lastFrameNs)-1n)},
     {lastFrameNs:String(BigInt(clock.lastFrameNs)+1n)},
     {periods:['1','2','3','4','5','6'],firstFrameNs:'979',lastFrameNs:'1000'},
-    {periods:Array(6).fill('0'),firstFrameNs:'2000',lastFrameNs:'2000'}
+    // Keep callback delivery valid so only the non-advancing clock can reject this tape.
+    {periods:Array(6).fill('0'),firstFrameNs:'2000',firstCallbackNs:'2020',lastFrameNs:'2000'}
   ]) assert.throws(()=>verify(change),assert.AssertionError,JSON.stringify(change))
 })
 
