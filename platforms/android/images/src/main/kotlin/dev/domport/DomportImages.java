@@ -23,7 +23,17 @@ public final class DomportImages {
         }
     }
 
+    // Check the actual codec before the DOM reports success. Bounds alone
+    // can be available even if the compressed pixel stream is unusable.
     public static long inspect(byte[] data) {
+        Bitmap decoded = decode(data);
+        if (decoded == null) return 0;
+        long size = ((long)decoded.getWidth() << 32) | decoded.getHeight();
+        decoded.recycle();
+        return size;
+    }
+
+    static long bounds(byte[] data) {
         if (data == null || data.length == 0 || data.length > MAX_BYTES) return 0;
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inJustDecodeBounds = true;
@@ -38,7 +48,7 @@ public final class DomportImages {
     }
 
     public static Bitmap decode(byte[] data) {
-        long size = inspect(data);
+        long size = bounds(data);
         if (size == 0) return null;
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inScaled = false;

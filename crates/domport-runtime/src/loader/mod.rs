@@ -199,6 +199,8 @@ impl HtmlLoader {
         source: &str,
         filename: &str,
     ) -> PortResult<()> {
+        #[cfg(feature = "startup-probe")]
+        crate::startup_probe::record("evaluate", 0, source.len() as u64, None);
         self.stream.begin(point)?;
         let result = self
             .vm

@@ -3,11 +3,11 @@
   "../../../contracts/matrix/runners.json": "3fb08f5e41ee513dfddb39ad1da0b7019424e04fa2ea242fc39abd7e08e89d11",
   "../../../contracts/matrix/sites.json": "33f44a53a6c0eb4dfcffdcfbab6a137e583fa00d835eb6c19a9bdf22d3c110d4",
   "../../harness/wordpress.mjs": "28341ff04d777b59a58fd3ab5678a3b57bb5844e08066629f18ff829293cb30b",
-  "../plain/site.mjs": "3888488022e1e25d5d4d15db6151c5f5f9491ac2d0b836a43a9e6b97b0ded830",
+  "../plain/site.mjs": "6457d668a22bfbaaa394f69971e8a4a74cdebf6d4dfd6cbfd9b6083427a4d236",
   "assets.mjs": "94f6a6da7ffe705d8c269c1de00d9f0d071d11bc37e7a340d84fb6eb7b14a258",
   "bootstrap/install.php": "2580fdb28556f54e342e6d21ac197076cf58e1d997c77ecb75f4b3eedcfb2ce6",
   "bootstrap/site.php": "036bfa336b5ff8266985ececada1eecd14d0891dda818237bf76819dbd5bd2b2",
-  "gateway.mjs": "83b01e1ff41891ef9c7dfbf53d15d9bac1dbe4f24e0fc81a6e6b73c3939d7cab",
+  "gateway.mjs": "db974f23e8a0dbdbde537e469fa1f1d0ad97569b717a94366bfb9a90d37b5103",
   "plugin/async.js": "28b5b9e39641cad678fb196c6cda107a93637e818b79c5422d3aa1d5b18ccb45",
   "plugin/counter.mjs": "7a688628d43fba6d463f49e8f1189ceb593caaee75659bd4790105f156e07475",
   "plugin/deferred.js": "3690d87dd270cf1fc932bf98d06b93d1f9c9805af1fce5c48f74a65d24f91f9e",
@@ -17,5 +17,5 @@
   "plugin/header.js": "204eca61ca8988697b488225c81157615ba2082c91efc39db2a5199c66789feb",
   "plugin/notes.css": "acc0f5997ce1757f4c3ab1352826e8deff95ecb46d3bfa64febd2091017b8750",
   "seed.json": "3ce2fad0baf888a33a3f7670cd025b11182b9aeff2ab613c4538098943d32a37",
-  "site.mjs": "750c08dc27202bfba08bc4f5e18186c5986ab887228c852486fe669a7cb947cd"
+  "site.mjs": "1c2cfffc79fe74bca6b5645e08474f0292a34e7aaef7a92531ede9a9ca98a425"
 }

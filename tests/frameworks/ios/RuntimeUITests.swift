@@ -10,8 +10,10 @@ import UIKit
             app.launchEnvironment["FRAMEWORK_FIXTURE"] = name
             app.launch()
             let status = app.staticTexts["phase"]
-            let action = app.buttons["action"]
-            let note = app.textFields["note"]
+            let action = app.buttons.matching(NSPredicate(
+                format: "identifier BEGINSWITH 'domport.node.' AND label BEGINSWITH 'Count '")).firstMatch
+            let note = app.textFields.matching(NSPredicate(
+                format: "identifier BEGINSWITH 'domport.node.' AND label == 'Note'")).firstMatch
             func observe(_ label: String) {
                 let ready = expectation(for: NSPredicate(format: "label == %@ OR label BEGINSWITH 'failed'", label),
                                         evaluatedWith: status)

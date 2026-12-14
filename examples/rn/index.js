@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react'
-import { AppRegistry, Pressable, Text, View } from 'react-native'
+import { AppRegistry, Platform, Pressable, Text, View } from 'react-native'
 import { DomportView } from '@domport/react-native'
 
 function Button({ label, press }) {
@@ -19,7 +19,7 @@ function App({ inputJSON }) {
   const source = useMemo(() => input.kind === 'document'
     ? { ...input, content: new Uint8Array(input.content) } : input, [input])
   return (
-    <View style={{ flex: 1, backgroundColor: '#fff', paddingTop: 62 }}>
+    <View style={{ flex: 1, backgroundColor: '#fff', paddingTop: Platform.OS === 'ios' ? 62 : 0 }}>
       <View style={{ padding: 10, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
         <Button label="Reload" press={() => setRevision(n => n + 1)} />
         <Button label="Dispose" press={() => document.current?.dispose()} />

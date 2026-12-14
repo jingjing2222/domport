@@ -215,6 +215,49 @@ test('replay comparison rejects changed payloads, cookie headers, redirect order
   }
 })
 
+test('session observation keeps equality and cookie attributes without exporting secret material', async () => {
+  const crypto = certificates()
+  const secrets = ['login-secret', 'nonce-one', 'nonce-two', 'ajax-secret', 'test-user', 'test-password']
+  const server = createServer(crypto, (req, res) => {
+    res.writeHead(200, { 'Set-Cookie': [
+      'wordpress_logged_in_site=login-secret; Path=/blog/; HttpOnly; Secure',
+      'other=test-password; Path=/'
+    ] })
+    res.end('ok')
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const url = 'https://127.0.0.1:' + server.address().port
+  try {
+    await withGateway({ url, ca: crypto.ca }, async ({ origin, ca, pair }) => {
+      const run = async () => {
+        for (const nonce of ['nonce-one','nonce-one','nonce-two']) {
+          await exchange(origin + '/blog/wp-json/notes', ca, { headers: {
+            Cookie:'wordpress_logged_in_site=login-secret', 'X-WP-Nonce':nonce
+          } })
+        }
+        await exchange(origin + '/blog/wp-admin/admin-ajax.php', ca, { method:'POST' },
+          'confirmation=ajax-secret&user=test-user&pass=test-password')
+      }
+      const result = await pair(run, { sessions:true })
+      checkSecrets(result, secrets)
+      assert.deepEqual(result.live, result.replay)
+      const rows = result.live.responses.map(r => r.session)
+      assert.deepEqual(rows.map(r => r.rest), [1,1,2,undefined])
+      assert.deepEqual(rows[0].issued, [{ id:1,path:'/blog/',secure:true,httpOnly:true }])
+      assert.deepEqual(rows[0].sent,[1])
+      assert.deepEqual(rows[3].sent,[])
+      assert.equal(rows[3].ajax,1)
+      const plain = await pair(run)
+      assert.ok(plain.live.responses.every(r => !Object.hasOwn(r,'session')))
+      checkSecrets(plain,secrets)
+    })
+  } finally {
+    server.closeAllConnections()
+    await new Promise(resolve => server.close(resolve))
+  }
+})
+
 test('preload and module fetch replay use the original conditional representation', async () => {
   const crypto = certificates()
   const tag = '"opaque-module-v1"'
@@ -223,7 +266,8 @@ test('preload and module fetch replay use the original conditional representatio
   let hits = 0
   const server = createServer(crypto, (req, res) => {
     hits++
-    const unchanged = req.headers['if-none-match'] === tag || req.headers['if-modified-since'] === modified
+    const validator = req.headers['if-none-match']
+    const unchanged = validator === undefined ? req.headers['if-modified-since'] === modified : validator === tag
     res.writeHead(unchanged ? 304 : 200, {
       ETag: tag, 'Last-Modified': modified, 'X-Capture': String(hits),
       ...(unchanged ? {} : { 'Content-Type': 'application/javascript' })
@@ -253,6 +297,23 @@ test('preload and module fetch replay use the original conditional representatio
         await assert.rejects(pair(mode => get(mode === 'live' ? byTag : bad)), /Unrecorded replay/)
       }
       assert.equal(hits, 6)
+      // A stale ETag overrides a matching date. Two different dates must
+      // also retain their own request slots when replay order changes.
+      const staleDate = { 'If-Modified-Since': 'Sat, 05 Nov 1994 08:49:37 GMT' }
+      const staleTag = { ...byDate, 'If-None-Match': '"previous"' }
+      const variants = [byTag,staleTag,byDate,staleDate,{...byTag,...staleDate}]
+      const mixed = await pair(async mode => {
+        const order = mode === 'live' ? [0,1,2,3,4] : [3,4,1,2,0]
+        for (const i of order) {
+          const r = await get(variants[i])
+          const full = i === 1 || i === 3
+          assert.equal(r.status,full ? 200 : 304,'Wrong conditional status for request '+i)
+          assert.equal(r.body.toString(),full ? script : '')
+          assert.equal(r.headers['x-capture'],String(i+7),'Replayed another validator')
+        }
+      })
+      assert.equal(hits,11)
+      checkSecrets(mixed,[tag,modified,'"previous"',staleDate['If-Modified-Since']])
     })
   } finally {
     server.closeAllConnections()

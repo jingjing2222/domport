@@ -16,10 +16,11 @@ fn budget(bytes: u64) -> Budget {
 }
 fn next(c: &mut Connection) -> Event {
     runtime().unwrap().block_on(async {
-        tokio::time::timeout(MAX_WAIT, c.receiver.recv())
+        let (_, event) = tokio::time::timeout(MAX_WAIT, c.receiver.recv())
             .await
             .unwrap()
-            .unwrap()
+            .unwrap();
+        event
     })
 }
 fn stalled(budget: &Budget, value: u8) -> Connection {

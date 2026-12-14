@@ -40,7 +40,7 @@
   }
   function create(handle) {
     const kind = port.kind(handle)
-    if (kind === 9) return document
+    if (kind === 9 && handle === root) return document
     const node = api.factory ? api.factory(handle, kind) : kind === 1 ? new HTMLElement(token)
       : kind === 3 ? new Text(token)
       : new Node(token)
@@ -82,6 +82,11 @@
       link(handle, node)
     }
   }
+  function created(owner, handle) {
+    if (owner !== document) port.adopt(id(owner), handle)
+    return wrap(handle)
+  }
+  api.created = created
   function report(error) {
     try { port.report(String(error)) } catch { port.report('Uncaught exception') }
   }
@@ -91,7 +96,7 @@
       if (!arguments.length) throw new TypeError('Event type required')
       events.set(this, {
         type: String(type), bubbles: !!init?.bubbles, cancelable: !!init?.cancelable,
-        composed: !!init?.composed, timeStamp: Date.now(), target: null, currentTarget: null,
+        composed: !!init?.composed, timeStamp: api.eventNow?.() ?? Date.now(), target: null, currentTarget: null,
         phase: 0, dispatching: false, trusted: false, path: [], canceled: false,
         passive: false, stop: false, immediate: false
       })
@@ -290,7 +295,10 @@
       const name = this.prefix ? this.prefix + ':' + this.localName : this.localName
       return this.namespaceURI === 'http://www.w3.org/1999/xhtml' ? name.replace(/[a-z]/g, c => c.toUpperCase()) : name
     }
-    get ownerDocument() { return this === document ? null : document }
+    get ownerDocument() {
+      if (this.nodeType === 9) return null
+      return port.nodeDocument ? wrap(port.nodeDocument(id(this))) : document
+    }
     get parentNode() { return this === document ? null : wrap(port.parent(id(this))) }
     get parentElement() { const parent = this.parentNode; return parent?.nodeType === 1 ? parent : null }
     get childNodes() { return port.children(id(this)).map(wrap) }
@@ -308,7 +316,7 @@
     }
     get isConnected() {
       for (let node = this; node; node = node.parentNode) {
-        if (node === document || (!ids.has(document) && node === document.body)) return true
+        if (node.nodeType === 9 || (!ids.has(document) && node === document.body)) return true
       }
       return false
     }
@@ -330,7 +338,7 @@
       return false
     }
   }
-  for (const [name, value] of Object.entries({ ELEMENT_NODE: 1, TEXT_NODE: 3, COMMENT_NODE: 8, DOCUMENT_NODE: 9, DOCUMENT_FRAGMENT_NODE: 11 })) {
+  for (const [name, value] of Object.entries({ ELEMENT_NODE: 1, ATTRIBUTE_NODE: 2, TEXT_NODE: 3, COMMENT_NODE: 8, DOCUMENT_NODE: 9, DOCUMENT_FRAGMENT_NODE: 11 })) {
     for (const target of [Node, Node.prototype]) Object.defineProperty(target, name, { value })
   }
   class Text extends Node {
@@ -364,8 +372,11 @@
     click() { this.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true })) }
   }
   class Document extends Node {
-    get defaultView() { return globalThis }
-    get body() { return wrap(port.body()) }
+    get defaultView() { return this === document ? globalThis : null }
+    get body() {
+      return this === document ? wrap(port.body())
+        : this.documentElement?.children.find(n => n.localName === 'body' || n.localName === 'frameset') ?? null
+    }
     get documentElement() { return this.childNodes.find(child => child.nodeType === 1) ?? null }
     get head() { return this.documentElement?.children.find(child => child.localName === 'head') ?? null }
     get childNodes() {
@@ -374,9 +385,9 @@
     }
     createElement(name) {
       if (!arguments.length) throw new TypeError('Tag name required')
-      return wrap(port.create(String(name)))
+      return created(this, port.create(String(name)))
     }
-    createTextNode(value) { return wrap(port.text(String(value))) }
+    createTextNode(value) { return created(this, port.text(String(value))) }
     getElementById(value) {
       const key = String(value)
       if (!key || !this.documentElement) return null

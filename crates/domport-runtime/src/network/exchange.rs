@@ -8,7 +8,7 @@ use crate::{
     policy::{Realm, Reservation, Resource as Metric, network_url},
     storage::{Bucket, digest},
 };
-use std::{cell::RefCell, collections::VecDeque, rc::Rc};
+use std::{cell::RefCell, collections::VecDeque, rc::Rc, time::Instant};
 use url::Url;
 
 fn name_valid(s: &str) -> bool {
@@ -147,9 +147,11 @@ pub(super) struct Exchange {
     preflight: Option<Vec<String>>,
     effective: Headers,
     connection: Option<Connection>,
+    observed: Option<Instant>,
+    headers_at: Option<Instant>,
     replay: VecDeque<Event>,
     ready: VecDeque<ResponsePart>,
-    cache_key: Option<String>,
+    cache_key: Option<cache::Key>,
     previous: Option<cache::Entry>,
     storing: Option<cache::Entry>,
     from_cache: bool,
@@ -161,6 +163,10 @@ pub(super) struct Exchange {
     _body: Reservation,
 }
 impl Exchange {
+    #[cfg(test)]
+    pub(super) fn transport_finished(&self) -> bool {
+        self.connection.as_ref().is_some_and(Connection::finished)
+    }
     pub(super) fn variant(&mut self, client: &Client) -> Rc<Variant> {
         let variant = Rc::new(Variant {
             owner: client.queue(),
@@ -214,6 +220,9 @@ impl Exchange {
             form: self.opts.form,
         })
     }
+    pub(super) fn locally_served(&self) -> bool {
+        self.from_cache
+    }
     pub fn id(&self) -> RequestId {
         self.r.request.id
     }
@@ -262,6 +271,8 @@ impl Exchange {
             preflight: None,
             effective: vec![],
             connection: None,
+            observed: None,
+            headers_at: None,
             replay: VecDeque::new(),
             ready: VecDeque::new(),
             cache_key: None,
@@ -635,7 +646,7 @@ impl Exchange {
             if entry.allowed() {
                 self.storing = Some(entry)
             } else if (200..300).contains(&status) {
-                let _ = areas.http.put(key, None);
+                key.remove(&areas.http);
             }
         }
         let hidden = self.opaque && self.exposes_web();
@@ -676,7 +687,7 @@ impl Exchange {
                 if let Some(key) = &self.cache_key
                     && let Some(areas) = &c.areas
                 {
-                    let _ = areas.http.put(key, None);
+                    key.remove(&areas.http);
                 }
             } else {
                 entry.body.extend_from_slice(&bytes)
@@ -726,6 +737,15 @@ impl Exchange {
         self.ready.push_back(ResponsePart::End);
         Ok(())
     }
+    pub(super) fn received(&self, part: &ResponsePart) -> Instant {
+        // Integrity-gated responses may release the original headers and
+        // the end marker together. Retain the final hop's header time.
+        match part {
+            ResponsePart::Head { .. } => self.headers_at,
+            _ => self.observed,
+        }
+        .unwrap_or_else(Instant::now)
+    }
     pub fn next(&mut self, c: &Client) -> Option<ResponsePart> {
         if let Some(part) = self.ready.pop_front() {
             return Some(part);
@@ -757,10 +777,15 @@ impl Exchange {
                 _ => return Some(ResponsePart::Failed("service worker".into())),
             }
         }
-        let event = self
+        let (received, event) = self
             .replay
             .pop_front()
+            .map(|event| (Instant::now(), event))
             .or_else(|| self.connection.as_mut()?.take())?;
+        self.observed = Some(received);
+        if matches!(event, Event::Head(..)) {
+            self.headers_at = Some(received);
+        }
         let result = match event {
             Event::Head(status, h) => self.head(c, status, h),
             Event::Bytes(bytes) => self.bytes(c, bytes),

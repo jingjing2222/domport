@@ -115,6 +115,47 @@ fn view(batch: &MountBatch, text: &str) -> NodeId {
 }
 
 #[test]
+fn resource_timing_keeps_network_order_while_the_document_turn_is_busy() -> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/index.html"))?;
+    f.feed(
+        r#"<script defer src="/a.js"></script><script defer src="/b.js"></script>"#,
+        true,
+    )?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/a.js") && s.requested("/b.js"))
+    })?;
+    // Drain neither request until both I/O tasks have finished. Each short
+    // response fits in the transport queue. No timer guesses at scheduling.
+    for (i, name) in ["/b.js", "/a.js"].iter().enumerate() {
+        server.send(name, 200, "Content-Type: text/javascript\r\n", b"void 0");
+        server.until(|_| Ok::<_, PortError>(f.page.realm.client.finished_transports() == i + 1))?;
+    }
+    let before_poll = f.page.vm()?.eval::<f64>("performance.now()")?;
+    f.drain()?;
+    let times = f.page.vm()?.eval::<Vec<f64>>(
+        r#"
+        ['b.js','a.js'].flatMap(file => {
+            const entry=performance.getEntriesByType('resource').find(r=>r.name.endsWith('/'+file));
+            return [entry.startTime,entry.responseStart,entry.responseEnd]
+        })
+    "#,
+    )?;
+    assert_eq!(times.len(), 6);
+    assert!(
+        times[0] <= times[1]
+            && times[1] <= times[2]
+            && times[3] <= times[4]
+            && times[4] <= times[5]
+    );
+    assert!(times[2] < times[4]);
+    assert!(times[5] <= before_poll);
+    assert!(f.page.complete());
+    Ok(())
+}
+
+#[test]
 fn open_stream_commits_the_first_body_and_signals_before_async_and_eof() -> PortResult<()> {
     let mut server = Server::new();
     let mut f = Fixture::new(&server.url("/index.html"))?;
@@ -166,7 +207,7 @@ fn open_stream_commits_the_first_body_and_signals_before_async_and_eof() -> Port
         "/hold.js",
         200,
         "Content-Type: text/javascript\r\n",
-        b"mark('async')",
+        b"globalThis.asyncTime=performance.now(); mark('async')",
     );
     server.until(|_| {
         f.drain()?;
@@ -187,7 +228,9 @@ fn open_stream_commits_the_first_body_and_signals_before_async_and_eof() -> Port
     );
     assert!(f.page.vm()?.eval::<bool>(r#"
       performance.getEntriesByType('resource').map(x=>x.name.split('/').pop()).join()==='ack.png,hold.js' &&
-      performance.getEntriesByType('resource')[0].responseEnd < performance.getEntriesByType('resource')[1].responseEnd
+      performance.getEntriesByType('resource')[0].responseEnd < performance.getEntriesByType('resource')[1].responseEnd &&
+      performance.getEntriesByType('resource')[1].responseEnd <= asyncTime &&
+      asyncTime <= performance.now()
     "#)?);
     println!(
         "Early native batch acknowledged before EOF and held async. Real image GET and incremental update observed."
@@ -305,9 +348,15 @@ fn persisted_restore_reuses_vm_dom_ack_and_timer_without_reinitializing() -> Por
     f.page.ack(DOC.generation, first.revision, true)?;
     let retained = f.page.vm()?;
     let deadline = retained.next_timer_ns()?.unwrap();
+    let timeline = f.page.realm.time_origin.clone();
+    let origin = retained.eval::<f64>("performance.timeOrigin")?;
+    let start = timeline.now_ms();
     let elapsed = retained.eval::<f64>("performance.now()")?;
-    assert!(elapsed < 1. && deadline > f.time);
+    assert!(start <= elapsed && elapsed <= timeline.now_ms());
+    assert!(deadline > f.time && deadline - f.time <= 20_000_000);
     f.page.hide(true, f.time)?;
+    let frozen = timeline.now_ms();
+    assert!(elapsed <= frozen);
     f.time += 4_000_000_000;
     assert_eq!(f.page.pump(f.time), Err(PortError::Stale));
     assert_eq!(
@@ -319,9 +368,14 @@ fn persisted_restore_reuses_vm_dom_ack_and_timer_without_reinitializing() -> Por
         retained.eval::<bool>("document.hidden"),
         Err(PortError::Stale)
     );
+    assert_eq!(timeline.now_ms(), frozen);
+    let before_restore = std::time::Instant::now();
     f.page.restore(f.time)?;
     assert_eq!(retained.next_timer_ns()?, Some(deadline + 4_000_000_000));
-    assert_eq!(retained.eval::<f64>("performance.now()")?, elapsed);
+    assert_eq!(retained.eval::<f64>("performance.timeOrigin")?, origin);
+    let restored = retained.eval::<f64>("performance.now()")?;
+    assert!(restored >= frozen);
+    assert!(restored - frozen <= before_restore.elapsed().as_secs_f64() * 1000.);
     assert_eq!(f.page.restore(f.time), Err(PortError::Stale));
     assert!(Rc::ptr_eq(&retained, &f.page.vm()?));
     assert!(retained.eval::<bool>("!document.hidden&&saved===document.querySelector('button')")?);
@@ -331,7 +385,12 @@ fn persisted_restore_reuses_vm_dom_ack_and_timer_without_reinitializing() -> Por
         monotonic_ns: f.time,
         ..click(&first, view(&first, "same"))
     })?;
-    assert!(retained.eval::<bool>("tapTime[0]===tapTime[1]&&tapTime[0]<1&&tapTime[2]")?);
+    let sample = retained.eval::<f64>("tapTime[0]")?;
+    assert!(sample >= frozen && sample <= timeline.now_ms());
+    assert!(
+        retained
+            .eval::<bool>("tapTime[0]<=tapTime[1]&&tapTime[1]<=performance.now()&&tapTime[2]")?
+    );
     f.time += 21_000_000;
     f.drain()?;
     assert_eq!(
@@ -416,6 +475,47 @@ fn replacement_from_a_timer_after_load_invalidates_old_input_and_ack() -> PortRe
     let batch = f.commit()?;
     view(&batch, "after");
     assert!(f.page.complete());
+    Ok(())
+}
+
+#[test]
+fn measurements_advance_within_one_host_turn_and_input_keeps_the_sample_instant() -> PortResult<()>
+{
+    let mut f = Fixture::new(URL)?;
+    f.feed(
+        r#"<!doctype html><body><button>same</button><script>
+        globalThis.clicks=[];
+        document.querySelector('button').onclick=e=>clicks.push(e.timeStamp)
+        globalThis.frameSamples=[]
+        requestAnimationFrame(t=>frameSamples.push(t))
+        requestAnimationFrame(t=>frameSamples.push(t))
+        </script>"#,
+        true,
+    )?;
+    let first = f.commit()?;
+    let vm = f.page.vm()?;
+    let before = f.page.realm.time_origin.now_ms();
+    assert!(vm.eval::<bool>(r#"(()=>{
+        const first=performance.now()
+        const counts=Array.from({length:16},()=>new Event('test').timeStamp)
+        const last=performance.now()
+        return frameSamples.length===2 && frameSamples[0]===frameSamples[1] && frameSamples[0]<=first &&
+            first<=counts[0] && counts.every((n,i)=>i===0||counts[i-1]<=n) &&
+            counts[15]<=last && first<last
+    })()"#)?);
+    // No additional scheduler tick. The delay between these input samples
+    // must not include either the time in JS or native queueing.
+    for instant in [f.time - 1_000, f.time, f.time] {
+        f.page.click(Tap {
+            monotonic_ns: instant,
+            ..click(&first, view(&first, "same"))
+        })?;
+    }
+    let stamps = vm.eval::<Vec<f64>>("clicks")?;
+    assert_eq!(stamps.len(), 3);
+    assert!((stamps[1] - stamps[0] - 0.001).abs() < 1e-6);
+    assert_eq!(stamps[1], stamps[2]);
+    assert!(stamps[2] <= before);
     Ok(())
 }
 

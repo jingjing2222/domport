@@ -36,7 +36,7 @@ function bootstrap(project, config, resources) {
   return cli
 }
 
-export async function withSite(key, use) {
+export async function withSite(key, use, listenPort = 0) {
   assert.ok(cases.includes(key), 'Unknown site')
   const [type, layout] = key.split('-')
   const [homePath, corePath] = pin.layouts[layout]
@@ -91,7 +91,7 @@ export async function withSite(key, use) {
       coreFiles: resources.coreFiles, coreSHA256: resources.coreSHA256, tarSHA256: pin.tarSHA256,
       lock: resources.lock, contentHash, caSHA256: sha256(ca), wrongCARejected: true }
     return use({ key, origin, url, coreURL, ca, port, manifest, state, reset, pair, fetch, withAccount })
-  }), { memoryStorage: true })
+  },listenPort), { memoryStorage: true })
 }
 
 export async function withAndroidOrigin(serial, ports, use) {

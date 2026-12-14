@@ -76,7 +76,7 @@
   dom.attributes = node => port.attributeList ? port.attributeList(id(node))
     : node.getAttributeNames().map(name => ['', name, name, node.getAttribute(name)])
   const template = new WeakMap()
-  const nameInfo = (ns, raw) => {
+  const nameInfo = dom.nameInfo = (ns, raw) => {
     const parts = raw.split(':')
     const prefix = parts.length === 2 ? parts[0] : null
     const name = parts.at(-1)
@@ -88,6 +88,45 @@
     return { prefix, name, ns: ns || null }
   }
   class SVGElement extends Element {}
+  class HTMLAnchorElement extends HTMLElement {
+    get text() { return this.textContent }
+    set text(value) { this.textContent = String(value) }
+  }
+  class HTMLAreaElement extends HTMLElement {}
+  define(Node.prototype, {
+    get baseURI() {
+      if (this.nodeType !== 9) return this.ownerDocument.baseURI
+      const fallback = this.URL || 'about:blank'
+      const base = this.querySelector('base[href]')?.getAttribute('href')
+      return base == null ? fallback : port.hyperlink(fallback, base, 'href', null) ?? fallback
+    }
+  })
+  for (const C of [HTMLAnchorElement, HTMLAreaElement]) {
+    define(C.prototype, {
+      get href() {
+        const raw = this.getAttribute('href')
+        return raw === null ? '' : port.hyperlink(this.baseURI, raw, 'href', null) ?? raw
+      },
+      set href(value) { this.setAttribute('href', value) },
+      toString() { return this.href }
+    })
+    for (const key of ['origin','protocol','host','hostname','port','username','password','pathname','search','hash']) {
+      Object.defineProperty(C.prototype, key, {
+        configurable: true, enumerable: true,
+        get() {
+          const raw = this.getAttribute('href')
+          const fallback = key === 'protocol' ? ':' : ''
+          return raw === null ? fallback : port.hyperlink(this.baseURI, raw, key, null) ?? fallback
+        },
+        set: key === 'origin' ? undefined : function (value) {
+          const raw = this.getAttribute('href')
+          if (raw === null) return
+          const updated = port.hyperlink(this.baseURI, raw, key, String(value))
+          if (updated !== undefined && updated !== null) this.setAttribute('href', updated)
+        }
+      })
+    }
+  }
   class HTMLTemplateElement extends HTMLElement {
     get content() {
       if (!template.has(this)) template.set(this, wrap(port.template(id(this))) ?? document.createDocumentFragment())
@@ -101,8 +140,11 @@
     set checked(v) { if (port.setChecked) port.setChecked(id(this), !!v); else this._checked = !!v }
     get defaultValue() { return this.getAttribute('value') ?? '' }
     set defaultValue(v) { this.setAttribute('value', v) }
-    get indeterminate() { return this._indeterminate ?? false }
-    set indeterminate(v) { this._indeterminate = !!v }
+    get indeterminate() { return port.indeterminate?.(id(this)) ?? this._indeterminate ?? false }
+    set indeterminate(v) {
+      if (port.setIndeterminate) port.setIndeterminate(id(this), !!v)
+      else this._indeterminate = !!v
+    }
     get defaultChecked() { return this.hasAttribute('checked') }
     set defaultChecked(v) { this.toggleAttribute('checked', !!v) }
     setSelectionRange(start, end, direction = 'none') {
@@ -158,6 +200,7 @@
     }})
   }
   const specialized = new Map([
+    ['a', HTMLAnchorElement], ['area', HTMLAreaElement],
     ['template', HTMLTemplateElement], ['input', HTMLInputElement], ['textarea', HTMLTextAreaElement],
     ['button', HTMLButtonElement], ['iframe', HTMLIFrameElement], ['form', HTMLFormElement],
     ['select', HTMLSelectElement], ['option', HTMLOptionElement]
@@ -187,12 +230,14 @@
   for (const C of [Document, Element]) define(C.prototype, find)
   let active = null
   define(Document.prototype, {
-    get activeElement() { return active?.isConnected ? active : document.body ?? document.documentElement },
+    get URL() { return 'about:blank' },
+    get documentURI() { return this.URL },
+    get activeElement() { return active?.ownerDocument === this && active.isConnected ? active : this.body ?? this.documentElement },
     createElementNS(namespace, qualifiedName) {
       const info = nameInfo(namespace, qualifiedName)
       const handle = port.createNS ? port.createNS(info.ns ?? '', info.name) : port.create(info.name)
       explicit.set(handle, info)
-      return wrap(handle)
+      return dom.created(this, handle)
     },
     getElementsByName(name) { return dom.list(() => descendants(this).filter(n => n.getAttribute('name') === String(name))) },
     get scripts() { return this.getElementsByTagName('script') },
@@ -208,7 +253,7 @@
     get visibilityState() { return 'visible' },
     get hidden() { return false },
     get scrollingElement() { return this.documentElement },
-    hasFocus() { return !!this.activeElement }
+    hasFocus() { return this === document && !!this.activeElement }
   })
 
   const voids = new Set('area base br col embed hr img input link meta param source track wbr'.split(' '))
@@ -292,6 +337,7 @@
       active?.blur()
       active = this
       port.focus?.(id(this), true)
+      dom.editorFocus?.(this, true)
       this.dispatchEvent(new Event('focus'))
       this.dispatchEvent(new Event('focusin', { bubbles: true }))
     },
@@ -299,6 +345,7 @@
       if (active !== this) return
       active = null
       port.focus?.(id(this), false)
+      dom.editorFocus?.(this, false)
       this.dispatchEvent(new Event('blur'))
       this.dispatchEvent(new Event('focusout', { bubbles: true }))
     },

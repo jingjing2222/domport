@@ -38,7 +38,7 @@
       get(obj, key, receiver) {
         if (index(key)) return read()[key]
         if (key in obj || !named || typeof key !== 'string') return Reflect.get(obj, key, receiver)
-        return receiver.namedItem(key) ?? undefined
+        return (named === 'attributes' ? receiver.getNamedItem(key) : receiver.namedItem(key)) ?? undefined
       },
       set(obj, key, value, receiver) { return !index(key) && Reflect.set(obj, key, value, receiver) },
       has(obj, key) { return index(key) ? +key < read().length : key in obj },
@@ -98,7 +98,7 @@
     return fragment
   }
   function validate(parent, child, replaceAll = false, replace = null) {
-    if (child.contains(parent) || child.nodeType === 9 || ![1,9,11].includes(parent.nodeType)) failure('HierarchyRequestError')
+    if (child.contains(parent) || child.nodeType === 2 || child.nodeType === 9 || ![1,9,11].includes(parent.nodeType)) failure('HierarchyRequestError')
     if (parent.nodeType === 9) {
       let root = !replaceAll && parent.documentElement && parent.documentElement !== replace && parent.documentElement !== child
       for (const n of child.nodeType === 11 ? child.childNodes : [child]) {
@@ -132,6 +132,7 @@
     },
     cloneNode(deep) {
       let clone
+      const document = this.ownerDocument
       switch (this.nodeType) {
         case 1:
           clone = document.createElementNS(this.namespaceURI, this.prefix ? this.prefix + ':' + this.localName : this.localName)
@@ -279,7 +280,7 @@
   Object.setPrototypeOf(Text, CharacterData)
   define(Text.prototype, {
     splitText(offset) {
-      const next = document.createTextNode(this.substringData(offset, this.length))
+      const next = this.ownerDocument.createTextNode(this.substringData(offset, this.length))
       this.parentNode?.insertBefore(next, this.nextSibling)
       this.deleteData(offset, this.length)
       return next
@@ -292,12 +293,32 @@
       return result
     }
   })
-  Object.assign(globalThis, { NodeList, HTMLCollection, CharacterData, Comment, DocumentFragment })
+  const implementations = new WeakMap()
+  const implementationBrands = brands.DOMImplementation = new WeakSet()
+  class DOMImplementation {
+    constructor(secret) {
+      if (secret !== token) throw new TypeError('Illegal constructor')
+      implementationBrands.add(this)
+    }
+    createHTMLDocument(title) {
+      const doc = wrap(port.inertDocument())
+      const html = doc.appendChild(doc.createElement('html'))
+      const head = html.appendChild(doc.createElement('head'))
+      if (title !== undefined) head.appendChild(doc.createElement('title')).textContent = title
+      html.appendChild(doc.createElement('body'))
+      return doc
+    }
+  }
+  Object.assign(globalThis, { NodeList, HTMLCollection, CharacterData, Comment, DocumentFragment, DOMImplementation })
   for (const C of [Document, DocumentFragment, Element]) define(C.prototype, parent)
   for (const C of [Element, CharacterData]) define(C.prototype, child)
   define(Document.prototype, {
-    createComment(value) { return wrap(port.comment(value)) },
-    createDocumentFragment() { return wrap(port.fragment()) },
+    get implementation() {
+      if (!implementations.has(this)) implementations.set(this, new DOMImplementation(token))
+      return implementations.get(this)
+    },
+    createComment(value) { return dom.created(this, port.comment(value)) },
+    createDocumentFragment() { return dom.created(this, port.fragment()) },
     createEvent(name) {
       const type = name.toLowerCase()
       const C = { event: Event, events: Event, htmlevents: Event, customevent: CustomEvent,
@@ -307,7 +328,16 @@
       events.get(event).uninitialized = true
       return event
     },
-    importNode(node, deep) { return node.cloneNode(deep) }
+    adoptNode(node) {
+      if (node.nodeType === 9) failure('NotSupportedError')
+      if (brands.Attr.has(node)) return dom.adoptAttribute(this, node)
+      port.adopt(id(this), id(node))
+      return node
+    },
+    importNode(node, deep) {
+      const copy = node.cloneNode(deep)
+      return copy.ownerDocument === this ? copy : this.adoptNode(copy)
+    }
   })
   dom.descendants = function descendants(root) {
     const result = []
@@ -326,6 +356,7 @@
       case 1: return dom.element(handle)
       case 3: return new NativeText(token)
       case 8: return new Comment(token)
+      case 9: return new Document(token)
       case 11: return new DocumentFragment(token)
       default: return new Node(token)
     }

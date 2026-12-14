@@ -32,6 +32,9 @@ dependencies {
 // Each adapter owns an independent source directory. The native runtime may
 // provide its own packaging configuration when the real binary is linked.
 android.sourceSets.named("main") {
+    if (project.hasProperty("domportImeProbe")) {
+        java.srcDir("../../../tests/ime/viewport")
+    }
     if (project.hasProperty("domportRecoveryProbe")) {
         require(project.hasProperty("domportRemoteTestCA"))
         java.srcDir("../../../tests/ota/activation/probe")

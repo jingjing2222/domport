@@ -469,9 +469,12 @@ dependencies = [
 name = "domport-ffi"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "bindgen",
+ "crc32fast",
  "domport-core",
  "domport-runtime",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",

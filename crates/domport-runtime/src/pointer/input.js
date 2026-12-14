@@ -224,10 +224,10 @@
   // Native recognizers choose whether a click occurred. The pointer path
   // never synthesizes a second click on up.
   const click = dom.click
-  dom.click = (nodes, x, y, time) => {
+  dom.click = (nodes, x, y, time, assistive = false) => {
     let target = wrap(nodes[0])
-    const completed = lastTap
-    lastTap = null
+    const completed = assistive ? null : lastTap
+    if (!assistive) lastTap = null
     if (target.nodeType !== 1) target = target.parentElement ?? target
     if (completed && completed.initial === target && Math.abs(time - completed.time) < 750) {
       if (completed.suppress) return false
