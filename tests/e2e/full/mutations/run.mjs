@@ -60,7 +60,7 @@ for (const c of active) {
       'tests/performance/ios/instruments.mjs',
       'tests/performance/ios/scenes/verify.mjs',
       'tests/bench-startup/android/control.mjs','tests/bench-startup/verify.mjs',
-      'tests/bench-startup/progress.mjs',
+      'tests/bench-startup/progress.mjs','tests/bench-startup/archive.mjs',
       'tests/ordering/validate.mjs','tests/sites/wordpress/module-order.mjs','tests/sites/wordpress/browser.mjs',
       'tests/harness/wordpress.mjs','tests/sites/wordpress/verify.mjs',
       'tests/sites/wordpress/gateway.mjs','tests/performance/scenes/verify.mjs','tests/performance/scenes/journal.mjs',
