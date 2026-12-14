@@ -6,7 +6,7 @@ import { dirname,join } from 'node:path'
 import test from 'node:test'
 import { digest,matrix } from '../../harness/evidence.mjs'
 import { assertScrollWindow } from '../remote/scroll-window.mjs'
-import { remote,store,verifyEventHistory,verifyFrameLinks,verifyIndependentCapture,verifyOrderPainting,verifyRemotePair,verifyScriptComparison } from './remote.mjs'
+import { remote,store,verifyEventHistory,verifyFrameLinks,verifyIndependentCapture,verifyOrderPainting,verifyRemotePair,verifyScriptComparison,verifyWordpressPackets } from './remote.mjs'
 
 const sha=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()
 const stage='w13'
@@ -170,6 +170,61 @@ test('a full-stage site receipt must bind the CLI to the measured evidence',asyn
 
 // Validator-only controls. Keep async scripts unordered unless a real resource
 // barrier or an execution requirement establishes the dependency.
+function rejectPackets(rows,message) {
+  assert.throws(()=>verifyWordpressPackets(rows),error=>
+    error.code==='ERR_ASSERTION' && error.message.split('\n')[0]===message)
+}
+
+test('WordPress archives bind an empty digest and a conditional 304 to the body size',()=>{
+  const response={status:304,method:'GET',path:'/wp-includes/app.js',capture:{route:1,shareable:true,conditional:true},
+    bytes:0,sha256:digest(''),schedule:[]}
+  const one={...response,status:200,bytes:1,sha256:digest('a'),schedule:[{offset:0,size:1,atMs:0}]}
+  verifyWordpressPackets([one,response])
+  verifyWordpressPackets([{...response,status:204,capture:{route:2,shareable:false,conditional:false}}])
+  const reject=(row,message)=>rejectPackets([row],message)
+  reject({...one,status:304},'A 304 has no response body')
+  reject({...response,capture:{...response.capture,conditional:false}},'A 304 requires a validator')
+  reject({...response,sha256:one.sha256},'WordPress empty body digest mismatch')
+  reject({...one,sha256:response.sha256},'WordPress empty body digest mismatch')
+  for (const bytes of ['1',-1,0.5,Number.MAX_SAFE_INTEGER+1])
+    reject({...one,bytes},'Invalid WordPress body size')
+  reject({...response,schedule:[{atMs:0,offset:0,size:0}]},'Incorrect WordPress chunk count')
+  reject({...response,schedule:[{atMs:0,offset:0,size:0.5},{atMs:2,offset:0.5,size:-0.5}]},
+    'Incorrect WordPress chunk count')
+})
+
+test('WordPress archive chunks match the gateway at exact and partial block boundaries',()=>{
+  const block={atMs:0,offset:0,size:16384},tail={atMs:2,offset:16384,size:1}
+  const base={status:200,method:'GET',path:'/',capture:{route:1,shareable:false},bytes:16385,
+    sha256:digest(Buffer.alloc(16385)),schedule:[block,tail]}
+  verifyWordpressPackets([base,{...base,bytes:16384,schedule:[block],sha256:digest(Buffer.alloc(16384))}])
+  const reject=(schedule,message)=>rejectPackets([{...base,schedule}],message)
+  reject([block],'Incorrect WordPress chunk count')
+  reject([block,tail,{offset:16385,size:0,atMs:4}],'Incorrect WordPress chunk count')
+  reject([{...block,size:16383},tail],'Incorrect WordPress chunk size')
+  reject([{...block,size:16383},{...tail,offset:16383,size:2}],'Incorrect WordPress chunk size')
+  reject([block,{...tail,size:2}],'Incorrect WordPress chunk size')
+  reject([block,{...tail,offset:16383}],'Incorrect WordPress chunk offset')
+  reject([block,{...tail,atMs:3}],'Incorrect WordPress chunk time')
+})
+
+test('WordPress route labels preserve shared bodies without merging private requests',()=>{
+  const first={status:200,method:'GET',path:'/wp-includes/a.js?v',bytes:1,sha256:digest('a'),
+    schedule:[{offset:0,size:1,atMs:0}],capture:{route:4,shareable:true}}
+  const other={...first,sha256:digest('b')}
+  const privateRow={...first,method:'POST',capture:{route:4,shareable:false}}
+  verifyWordpressPackets([first,{...other,capture:{route:5,shareable:true}},first])
+  verifyWordpressPackets([privateRow,{...privateRow,sha256:other.sha256}])
+  rejectPackets([privateRow,{...privateRow,method:'GET'}],'WordPress capture route changed')
+  const reject=(row,message)=>rejectPackets([first,row],message)
+  reject(other,'Shared WordPress body changed')
+  reject({...first,bytes:2,schedule:[{offset:0,size:2,atMs:0}]},'Shared WordPress body changed')
+  reject({...first,path:'/wp-includes/b.js'},'WordPress capture route changed')
+  reject({...first,capture:{route:4,shareable:false}},'WordPress capture route changed')
+  assert.throws(()=>verifyWordpressPackets([{...first,method:'POST'}]),/Invalid shared WordPress response/)
+  assert.throws(()=>verifyWordpressPackets([{...first,status:302}]),/Invalid shared WordPress response/)
+})
+
 test('script review rejects shuffled events, changed assets and inverted HTTP barriers',()=>{
   const events=['loading','config','classic:123px:false:classic.js','classic-microtask','error:missing',
     'recovered','write-start','written','write-end','dynamic-inline:sync','after-dynamic-inline',

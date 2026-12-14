@@ -332,6 +332,44 @@ export function verifyEventHistory(frames,events,scripting) {
 // Re-evaluate the real server exchanges and native actions on archive review.
 // File identity alone cannot establish that a tap fired once or that a session
 // was denied after expiry. All wire credentials have already been redacted.
+// Live and replay can agree on an impossible transfer. Check the public
+// fields against the gateway's byte schedule before comparing the two runs.
+// These are planned offsets, not measurements of packet arrival times.
+const emptyBody=digest(Buffer.alloc(0))
+export function verifyWordpressPackets(rows) {
+  const routes=new Map()
+  for (const {bytes,sha256,schedule,status,capture,method,path} of rows) {
+    assert(Number.isSafeInteger(bytes) && bytes>=0,'Invalid WordPress body size')
+    if (status===304) {
+      assert.equal(bytes,0,'A 304 has no response body')
+      assert.equal(capture.conditional,true,'A 304 requires a validator')
+    }
+    assert.equal(sha256===emptyBody,bytes===0,'WordPress empty body digest mismatch')
+    const chunkSize=16384
+    assert.equal(schedule.length,Math.ceil(bytes/chunkSize),'Incorrect WordPress chunk count')
+    for (const [i,chunk] of schedule.entries()) {
+      const offset=i*chunkSize
+      assert.equal(chunk.offset,offset,'Incorrect WordPress chunk offset')
+      assert.equal(chunk.size,Math.min(chunkSize,bytes-offset),'Incorrect WordPress chunk size')
+      assert.equal(chunk.atMs,2*i,'Incorrect WordPress chunk time')
+    }
+
+    // A route is local to this visit. Distinct private URLs can have the
+    // same redacted path, so never use the path as a reverse lookup key.
+    const {route,shareable}=capture
+    const identity={method,path,shareable}
+    if (!routes.has(route)) routes.set(route,{identity})
+    const seen=routes.get(route)
+    assert.deepEqual(seen.identity,identity,'WordPress capture route changed')
+    if (!shareable) continue
+    assert(method==='GET' && (status===200 || status===304),'Invalid shared WordPress response')
+    if (status===200) {
+      seen.body??={bytes,sha256}
+      assert.deepEqual(seen.body,{bytes,sha256},'Shared WordPress body changed')
+    }
+  }
+}
+
 export function verifyWordpressCapture({input,hierarchy,logs,responses,trace},site) {
   assert.equal(input.url,site.url)
   assert.equal(input.contentHash,site.contentHash)
@@ -348,6 +386,7 @@ export function verifyWordpressCapture({input,hierarchy,logs,responses,trace},si
     const scripting=index!==0
     const frames=hierarchy.filter(frame=>frame.scripting===scripting)
     verifyEventHistory(frames,events,scripting)
+    verifyWordpressPackets(responses[index])
     verifyHTTP({responses:responses[index]},fixture,scripting)
     verifyWalk({frames,events},fixture,scripting)
   }
