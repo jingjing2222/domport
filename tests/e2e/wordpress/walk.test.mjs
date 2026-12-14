@@ -982,6 +982,7 @@ test('reader scripts require a complete load and execution on the same document 
     (p,r,s)=>s[1].sequence=s[0].sequence,
     (p,r,s)=>s[1].sequence=s[0].sequence+0.5,
     (p,r,s)=>p.traces.scripts.push({...s[2],sequence:703}),
+    (p,r,s)=>p.traces.scripts.push({...s[2],event:'Exception',failure:secret,sequence:703}),
     (p,r,s)=>p.traces.scripts.find(x=>x.element===307).queue='Blocking',
     (p,r,s)=>p.traces.scripts.find(x=>x.element===303).queue='Deferred',
     p=>delete p.traces.scripts,
