@@ -353,6 +353,33 @@ class MissingMeasurement extends Error {
   }
 }
 
+// Rank paired differences before rounding. Dividing each latency first
+// can move a value on either side of an inclusive half- or full-frame limit.
+function extraPeriods(rounds,domEdge,nativeEdge) {
+  const ratios=rounds.map(({native,domport})=>{
+    const d=BigInt(count(domport.period)), n=BigInt(count(native.period))
+    assert(d>0n && n>0n,'Expected positive display periods')
+    const x=BigInt(count(domport.latency[domEdge]))
+    const y=BigInt(count(native.latency[nativeEdge]))
+    return {num:x*n-y*d,den:d*n}
+  })
+  // Only the sign of this exact cross product enters the sort.
+  ratios.sort((a,b)=>Number(a.num*b.den-b.num*a.den))
+  const ranked={}, summary={n:ratios.length}
+  for(const percentile of [50,95,99]) {
+    const q='p'+percentile
+    const value=ratios[Math.ceil(percentile*ratios.length/100)-1]
+    ranked[q]=value
+    summary[q]=Number(value.num)/Number(value.den)
+  }
+  return {summary,exceeds(q,limit) {
+    const {num,den}=ranked[q]
+    // The frozen protocol expresses both limits in whole half periods.
+    assert(Number.isSafeInteger(2*limit))
+    return 2n*num>BigInt(2*limit)*den
+  }}
+}
+
 export function comparison(rounds) {
   const summary={}
   for(const host of hosts) {
@@ -369,9 +396,9 @@ export function comparison(rounds) {
     }
   }
   const dom=summary.domport,web=summary.webview
-  const added=rounds.map(({native,domport})=>domport.latency.hi/domport.period-native.latency.lo/native.period)
-  const minimum=rounds.map(({native,domport})=>domport.latency.lo/domport.period-native.latency.hi/native.period)
-  const periods={max:describe(added),min:describe(minimum)}
+  const added=extraPeriods(rounds,'hi','lo')
+  const minimum=extraPeriods(rounds,'lo','hi')
+  const periods={max:added.summary,min:minimum.summary}
   const threshold=protocol.pass
   const reasons=[],unresolved=[]
   for(const key of ['content','response']) {
@@ -383,8 +410,8 @@ export function comparison(rounds) {
   }
   for(const q of ['p95','p99']) {
     const max=threshold.nativeAdditionalDisplayPeriodsMax[q]
-    if(periods.min[q]>max)reasons.push(q+' additional periods')
-    else if(periods.max[q]>max)unresolved.push(q+' display interval crosses threshold')
+    if(minimum.exceeds(q,max))reasons.push(q+' additional periods')
+    else if(added.exceeds(q,max))unresolved.push(q+' display interval crosses threshold')
   }
   if(dom.deltaBytes.p50>=web.deltaBytes.p50)reasons.push('median memory delta')
   return {status:reasons.length?'FAIL':unresolved.length?'BLOCKED':'PASS',summary,periods,reasons,unresolved}
