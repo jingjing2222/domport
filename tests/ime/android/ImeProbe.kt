@@ -6,11 +6,14 @@ import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.ContentInfo
+import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import dev.domport.DomportView
 import dev.domport.EditorObservation
@@ -157,6 +160,74 @@ private class ImeProbe(val activity: Activity, val host: DomportView, val status
         "middle", "delete", "paste", "end", "rapid",
         "emoji prefix", "compound final", "split final", "compound commit", "replace vowel", "flag paste")
 
+    private val resizeProof = JSONArray()
+
+    // Cross the scroll threshold in both directions while "각" is still
+    // composing. A lost connection must not be repaired by another tap.
+    private fun resizeWhileComposing(field: EditText) {
+        val original = host.layoutParams as LinearLayout.LayoutParams
+        val tall = host.height
+        val small = LinearLayout.LayoutParams(original).apply {
+            weight = 0f
+            height = Math.round(115 * host.resources.displayMetrics.density)
+        }
+        val editable = field.text
+        val sequence = lastSent
+        fun state() = manualState(field).apply { remove("ns") }.toString()
+        val before = state()
+        fun scrollable() = generateSequence(field.parent) { it.parent }.takeWhile { it !== host }
+            .any { it is ScrollView && (it.canScrollVertically(1) || it.canScrollVertically(-1)) }
+        var detached = 0
+        val listener = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) = Unit
+            override fun onViewDetachedFromWindow(view: View) { detached++ }
+        }
+        field.addOnAttachStateChangeListener(listener)
+        fun record(): Boolean {
+            val same = host.nativeView(2) === field && field.text === editable
+            val intact = field.isFocused && field.isAttachedToWindow && same && detached == 0 &&
+                state() == before && lastSent == sequence && lastApplied == sequence
+            resizeProof.put(JSONObject().put("height", host.height).put("scrollable", scrollable())
+                .put("same", same).put("focused", field.isFocused).put("detached", detached)
+                .put("intact", intact).put("revision", host.revision))
+            return intact
+        }
+        if (!record() || scrollable() || editable.toString() != "각" ||
+            BaseInputConnection.getComposingSpanStart(editable) != 0) return fail("resize baseline")
+
+        val prior = host.onScrollObservation
+        var compact = true
+        var planned = false
+        fun goal() = if (compact) small.height else tall
+        host.onScrollObservation = { event ->
+            prior?.invoke(event)
+            if (event.phase == "plan" && host.height == goal()) planned = true
+        }
+        val checkFrame = object : Runnable {
+            override fun run() {
+                if (stopped || failure.isNotEmpty()) return
+                if (detached == 0 && (!planned || host.height != goal() || host.isLayoutRequested)) {
+                    host.postOnAnimation(this)
+                    return
+                }
+                if (!record() || scrollable() != compact) {
+                    fail("IME resize")
+                } else if (compact) {
+                    compact = false
+                    planned = false
+                    host.layoutParams = original
+                    host.postOnAnimation(this)
+                    return
+                }
+                host.onScrollObservation = prior
+                field.removeOnAttachStateChangeListener(listener)
+                if (failure.isEmpty()) this@ImeProbe.run(field, 3)
+            }
+        }
+        host.layoutParams = small
+        host.postOnAnimation(checkFrame)
+    }
+
     private fun run(field: EditText, step: Int, retries: Int = 100) {
         if (stopped || failure.isNotEmpty()) return
         val plain = field === reference
@@ -166,6 +237,7 @@ private class ImeProbe(val activity: Activity, val host: DomportView, val status
             else fail("missing editor acknowledgment " + lastSent)
             return
         }
+        if (!plain && step == 3 && resizeProof.length() == 0) return resizeWhileComposing(field)
         val editable = field.text
         if (step < operations.size) {
             val state = JSONObject().put("step", operations[step]).put("value", editable.toString())
@@ -229,7 +301,7 @@ private class ImeProbe(val activity: Activity, val host: DomportView, val status
         val origin = IntArray(2).also { host.getLocationOnScreen(it) }
         val trace = JSONObject().put("sha", activity.getString(dev.domport.R.string.domport_build_sha))
             .put("digest", digest).put("phase", phase).put("events", events).put("automated", automated)
-            .put("rollover", rollover)
+            .put("rollover", rollover).put("resize", resizeProof)
             .put("baseline", baseline).put("hosted", hosted).put("output", output).put("error", failure)
             .put("generation", host.generation).put("revision", host.revision)
             .put("same", first != null && host.nativeView(2) === first && host.nativeView(3) === second)
