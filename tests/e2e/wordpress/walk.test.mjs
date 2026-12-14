@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -174,7 +174,20 @@ test('a permanently clipped link still fails the initial deadline without scroll
   assert.deepEqual(args.ops,['open','inspect','inspect','dispose'])
 })
 
-test('permission diagnostics distinguish a missing request, a sent reply and an aborted connection by visit', async t=>{
+test('permission diagnostics distinguish a missing request, a sent reply and an aborted connection by visit', t=>checkPermissionJournal(t,false))
+test('permission diagnostics track the decimal port returned by the WordPress URL', t=>checkPermissionJournal(t,true))
+
+test('permission diagnostics reject malformed ports before creating a journal', t=>{
+  const out=mkdtempSync(join(tmpdir(),'domport-progress-'))
+  t.after(()=>rmSync(out,{recursive:true,force:true}))
+  for(const port of ['','0','08123',' 8123','8123x','8e3','65536',-1,0,80.5,null,true]) {
+    assert.throws(()=>journal({out,sha:'a'.repeat(40)},{key:'block-split',port},
+      {kind:'native',platform:'android'},true),/canonical WordPress gateway port/)
+  }
+  assert(!existsSync(join(out,'diagnostics')))
+})
+
+async function checkPermissionJournal(t,urlPort) {
   const out=mkdtempSync(join(tmpdir(),'domport-progress-'))
   t.after(()=>rmSync(out,{recursive:true,force:true}))
   const secret='private-fragment'
@@ -201,7 +214,8 @@ test('permission diagnostics distinguish a missing request, a sent reply and an 
     req.end(method==='POST' ? secret : '')
   })
   const url='/blog/wp-json/field-notes/v1/notebook'
-  const trace=journal({out,sha:'a'.repeat(40)},{key:'classic-blog',port},
+  const sitePort=urlPort ? new URL('https://127.0.0.1:'+port).port : port
+  const trace=journal({out,sha:'a'.repeat(40)},{key:'classic-blog',port:sitePort},
     {kind:'rn',platform:'android'},true)
   trace.visit('live')
   await hit(unrelated,url)
@@ -229,7 +243,7 @@ test('permission diagnostics distinguish a missing request, a sent reply and an 
     {mode:'replay',channel:'ajax',status:null,finished:false}
   ])
   assert.deepEqual(rows.at(-1),{event:'failed',phase:'replay'})
-})
+}
 
 test('a pending REST measurement retains only its private numeric progress after timeout', t=>{
   const out=mkdtempSync(join(tmpdir(),'domport-session-'))
