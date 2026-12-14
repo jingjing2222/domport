@@ -65,9 +65,11 @@ function instrument(project) {
   stage('request_probe.rs', rust + 'src/network/request_probe.rs')
   append(rust + 'src/network/bindings.rs', cfg + '\n#[path = "request_probe.rs"] mod request_probe;')
   const state = 'pub(super) struct State {'
-  patch(bindings,state,state+'\n    '+cfg+'\n    probe: RefCell<request_probe::RequestProbe>,')
+  patch(bindings,state,state+'\n    '+cfg+'\n    probe: RefCell<request_probe::RequestProbe>,'+
+    '\n    '+cfg+'\n    resource_sends: RefCell<request_probe::ResourceSends>,')
   const init = 'requests: RefCell::default(),'
-  patch(bindings,init,init+'\n            '+cfg+'\n            probe: RefCell::default(),')
+  patch(bindings,init,init+'\n            '+cfg+'\n            probe: RefCell::default(),'+
+    '\n            '+cfg+'\n            resource_sends: RefCell::default(),')
   patch(bindings,'let id = self.start_with(r, opts)?;',cfg+`
                 self.web.probe.borrow_mut().begin(&r);
                 let attempt = self.start_with(r, opts);

@@ -183,7 +183,16 @@ impl Page {
                     }
                     Phase::Applied => "Applied",
                     Phase::Failed(ref error) => {
-                        item["failure"] = json!(failure_class(error));
+                        let cause = failure_class(error);
+                        item["failure"] = json!(cause);
+                        if matches!(cause, "network-or-tls" | "network-timeout")
+                            && item.get("address").is_some()
+                            && let Some(detail) = self
+                                .active_client()
+                                .observed_resource_send(row.document, row.request)
+                        {
+                            item["send"] = detail;
+                        }
                         "Failed"
                     }
                     Phase::Cancelled => "Cancelled",
