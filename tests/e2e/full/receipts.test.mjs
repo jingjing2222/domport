@@ -78,6 +78,7 @@ test('W07 binds each end acknowledgement and counts distinct native samples duri
   rejected(x => { x.events.splice(11, 0, { ...x.events[10] }) })
   rejected(x => { x.events.splice(5, 0, x.events.splice(10, 1)[0]) })
   rejected(x => { x.events.splice(5, 0, sample('processed', 3, 80, 18, -1, '2')) })
+  rejected(x => { x.events.splice(5, 0, sample('processed', 3, 80, 18, -2, '1')) })
   rejected(x => { x.events[5].time = '  ' + stamp(0) })
   rejected(x => { x.events[5].time = '18446744073709551616' })
   rejected(x => { x.events[10].y = x.events[5].y = 170 })
