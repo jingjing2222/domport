@@ -106,7 +106,15 @@ test('automatic iOS interaction cannot run on a handset or in a release stage', 
     assert.throws(() => verify(simulated, raw, 'ios'), /Unexpected simulator build/)
     assert.throws(() => verify(simulated, raw, 'android'), { code: 'ERR_ASSERTION' })
     for (const name of ['confirmed', 'perceived', 'execution-complete']) {
-      assert.throws(() => verify({ ...simulated, rows: [{ name }] }, raw, 'ios'), /operator confirmation/)
+      let readSimulator=false, reason
+      try {
+        verify({ ...simulated, rows: [{ name }], get simulated() { readSimulator=true; return true } }, raw, 'ios')
+      } catch (error) {
+        if (!(error instanceof assert.AssertionError)) throw error
+        reason=error.message
+      }
+      assert.equal(readSimulator,false,'Human claim reached simulator validation')
+      assert.equal(reason,'Automated captures cannot include operator confirmation')
     }
   } finally { rmSync(out, { recursive: true, force: true }) }
 })
@@ -646,7 +654,16 @@ test('scroll turns retain the original native position across coalescing', () =>
   scrollFault(e => { e[8].sequence = 7 }, /native position sequence/)
   scrollFault(e => { e[10].sequence = '5' }, /No native input/)
   scrollFault(e => { e[10].sequence = 100 }, /No native input/)
-  scrollFault(e => { e[1].duration = '1' }, /before completion/)
+  // This row also cannot claim a worker duration. Check that ordering
+  // itself fails first, without wrapping an unrelated later assertion.
+  const early = scrollTranscript()
+  early[1].data.duration = '1'
+  let first
+  try { verifyScrollTurns(early, 'android') } catch (error) {
+    if (!(error instanceof assert.AssertionError)) throw error
+    first = error.message
+  }
+  assert.equal(first, 'Scroll observed before completion')
   scrollFault((e, rows) => { e[8].duration = '1'; rows[8].ns = '12' }, /claims worker time/)
   scrollFault((e, rows) => { rows[5].phase = 'reader' }, /scroll/)
   scrollFault(e => { e[9].operation = 'receipt' }, /Unknown scroll/)

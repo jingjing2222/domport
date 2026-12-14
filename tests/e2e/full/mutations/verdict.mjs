@@ -23,17 +23,25 @@ export function parseNode(log) {
     const bounded=lines[1]==='  ---' && lines.lastIndexOf('  ---')===1 &&
       end>1 && end===lines.lastIndexOf('  ...')
     const fields=bounded?lines.slice(2,end):[]
-    const codes=fields.filter(s=>s.startsWith('  code: '))
-    const names=fields.filter(s=>s.startsWith('  name: '))
-    const assertion=codes.length===1 && names.length===1 &&
-      /^  code: (['"]?)ERR_ASSERTION\1$/.test(codes[0]) &&
-      /^  name: (['"]?)AssertionError\1$/.test(names[0])
+    const codes=fields.filter(s=>s.startsWith('  code:'))
+    const names=fields.filter(s=>s.startsWith('  name:'))
     const field=(key,value)=>{
       const hits=fields.filter(s=>s.startsWith('  '+key+':'))
       return hits.length===1 && hits[0]==="  "+key+": '"+value+"'"
     }
-    const missingThrows=assertion && field('failureType','testCodeFailure') &&
-      field('operator','throws') && field('error','Missing expected exception.')
+    // A regex mismatch can carry a second error field even when the
+    // caught Error has no explicit name. Do not credit that exception.
+    const errors=fields.filter(s=>s.startsWith('  error:'))
+    const message=errors[0]?.slice('  error:'.length).trim()
+    const hasMessage=message && message!=="''" && message!=='""' &&
+      (!/^[|>][+-]?$/.test(message) ||
+        /^    \S/.test(fields[fields.indexOf(errors[0])+1]??''))
+    const assertion=result==='not ok' && field('failureType','testCodeFailure') &&
+      errors.length===1 && Boolean(hasMessage) && codes.length===1 && names.length===1 &&
+      /^  code: (['"]?)ERR_ASSERTION\1$/.test(codes[0]) &&
+      /^  name: (['"]?)AssertionError\1$/.test(names[0])
+    const missingThrows=assertion && field('operator','throws') &&
+      field('error','Missing expected exception.')
     return {name,ok:result==='ok',assertion,missingThrows,detail}
   })
   const count = field=>{

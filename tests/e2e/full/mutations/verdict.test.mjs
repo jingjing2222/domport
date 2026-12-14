@@ -84,7 +84,8 @@ function rust(failed = '', message = 'assertion failed: order.is_empty()') {
 function tap(code = '',extra = '') {
   const log = [
     'TAP version 13', (code?'not ':'')+'ok 1 - ordering',
-    ...(code?['  ---',"  code: '"+code+"'","  name: 'AssertionError'",'  ...']:[]),
+    ...(code?['  ---',"  failureType: 'testCodeFailure'","  error: 'Expected ordering'",
+      "  code: '"+code+"'","  name: 'AssertionError'",'  ...']:[]),
     'ok 2 - sibling','1..2','# tests 2','# pass '+(code?1:2),'# fail '+(code?1:0),
     '# cancelled 0','# skipped 0','# todo 0',extra,
   ].join('\n')
@@ -99,9 +100,13 @@ test('a wrapped engine exception is not an assertion kill in a Node transcript',
       '1..2','# tests 2','# pass 1','# fail 1','# cancelled 0','# skipped 0','# todo 0'].join('\n')
     return status({exit:1,testFailure:1,...parseNode(log)},tap(),tap())
   }
-  const assertion=["  code: 'ERR_ASSERTION'","  name: 'AssertionError'"]
+  const assertion=["  failureType: 'testCodeFailure'","  error: 'Mismatch'",
+    "  code: 'ERR_ASSERTION'","  name: 'AssertionError'"]
   assert.equal(verdictFor([...assertion,'  actual:',"    name: 'collection'"]),'KILLED')
   for(const lines of [
+    [...assertion,"  error: 'A different rejection'"],
+    [...assertion,"  failureType: 'testTimeoutFailure'"],
+    assertion.filter(line=>!line.startsWith('  error:')),
     [...assertion,'  actual:',"  error: 'not iterable'","  name: 'TypeError'","  operator: 'throws'"],
     [...assertion,"  name: 'ReferenceError'"],
     [...assertion,"  code: 'ERR_TEST_FAILURE'"],
@@ -141,6 +146,7 @@ test('Node distinguishes a missing check from an incidental TypeError with real 
     assert.equal(status(missing,before,after,'input'),'KILLED')
     assert.equal(status(wrong,before,after,'input'),'INVALID')
     assert.equal(verdict(before,missing,after,'input','missing-throws').status,'KILLED')
+    assert.equal(status(mismatch,before,after,'input'),'INVALID')
     assert.equal(verdict(before,mismatch,after,'input','missing-throws').status,'INVALID')
   } finally {rmSync(temp,{recursive:true,force:true})}
 })

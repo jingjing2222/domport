@@ -71,7 +71,9 @@ test('only the failing test diagnostic block can identify a Node assertion',()=>
   const code="  code: 'ERR_ASSERTION'",name="  name: 'AssertionError'"
   const open='  ---',end='  ...'
   const check=body=>{
-    const transcript=['TAP version 13','not ok 1 - ordering',...body,
+    const framed=body.flatMap((line,i)=>line===open && i===0
+      ?[line,"  failureType: 'testCodeFailure'","  error: 'Mismatch'"]:[line])
+    const transcript=['TAP version 13','not ok 1 - ordering',...framed,
       'ok 2 - sibling','1..2','# tests 2','# pass 1','# fail 1','# cancelled 0','# skipped 0','# todo 0'].join('\n')
     const result=parseNode(transcript)
     assert.equal(result.complete,true)
@@ -80,14 +82,51 @@ test('only the failing test diagnostic block can identify a Node assertion',()=>
   }
   assert.equal(check([open,code,name,'  expected:',"    code: 'WRONG'","    name: 'TypeError'",end]),true)
   for (const lines of [
-    [open,'  error: boom',end,code,name],
+    [open,end,code,name],
     [open,code,name],
     [code,name,end],
     [open,code,open,name,end],
     [open,code,name,end,end],
     [open,code,code,name,end],
     [open,code,name,name,end],
+    [open,code,name,"  error: 'Another error'",end],
+    [open,code,name,"  failureType: 'testCodeFailure'",end],
     [open,"  code: 'ERR_ASSERTION' suffix",name,end],
     [open,code,"  name: 'AssertionError\"",end],
   ])assert.equal(check(lines),false)
+})
+
+test('a Node assertion belongs to a failed test with a single direct error message',()=>{
+  const failure="  failureType: 'testCodeFailure'"
+  const error="  error: 'field: rejected'"
+  const code="  code: 'ERR_ASSERTION'",name="  name: 'AssertionError'"
+  const failed=(fields,result='not ok')=>{
+    const count=Number(result==='not ok')
+    const log=['TAP version 13',result+' 1 - check','  ---',...fields,'  ...','1..1',
+      '# tests 1','# pass '+(1-count),'# fail '+count,'# cancelled 0','# skipped 0','# todo 0',''].join('\n')
+    const parsed=parseNode(log)
+    assert.equal(parsed.complete,true)
+    return parsed.rows[0].assertion
+  }
+  const direct=[failure,error,code,name]
+  assert.equal(failed(direct),true)
+  assert.equal(failed([failure,'  error: |-','    detail: a:b',code,name]),true)
+  assert.equal(failed([failure,error,code,name,'  expected:',"    error: 'result'"]),true)
+  assert.equal(failed(direct,'ok'),false)
+  for(const lines of [
+    [failure,code,name],
+    [failure,error,code,name,error],
+    [failure,error,code,name,'  error:'],
+    [failure,code,name,"  error: ''"],
+    [failure,code,name,'  error: ""'],
+    [failure,code,name,'  error: '],
+    [failure,'  error: |-',code,name],
+    [failure,code,name,'  error: >-'],
+    [failure,code,name,'  error: |-','    '],
+    [error,code,name],
+    ["  failureType: 'hookFailed'",error,code,name],
+    [...direct,'  name:'],
+    [...direct,'  code:'],
+    [...direct,'  failureType:']
+  ])assert.equal(failed(lines),false)
 })
