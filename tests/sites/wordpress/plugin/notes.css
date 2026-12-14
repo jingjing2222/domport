@@ -1,0 +1,11 @@
+@font-face {
+  font-family: 'Trail Sans';
+  src: url('../../themes/twentytwentyfive/assets/fonts/fira-code/FiraCode-VariableFont_wght.woff2') format('woff2');
+  font-display: swap;
+}
+#field-notes { max-width: 48rem; margin: 1rem auto; padding: 1rem; background: #f0f6ef; color: #173224; }
+#field-notes a { color: #13432f; }
+#recent-walks { font-family: 'Trail Sans', monospace; }
+#field-notes button, #take-step { color: white; background: #195437; padding: .5rem; margin: .25rem; }
+#field-notes input { max-width: 100%; min-height: 2rem; }
+#field-notes iframe, #field-notes img { vertical-align: middle; border: 0; }
