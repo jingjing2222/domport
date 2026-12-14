@@ -47,3 +47,11 @@ node tests/e2e/full/mutations/review.mjs --uikit --isolate --sha "$sha" --out "$
 ```
 
 Omit `--isolate` on both commands and choose a fresh directory for the full-suite comparison.
+
+The startup contact mutations run the release benchmark's JVM tests without
+installing an application. The runner checks the Gradle task, test filter and
+failing method against the JUnit report. A Kotlin assertion must fail in the
+named test. Compilation failures and reused task output do not qualify.
+The original and restored class digests must match. The mutated instrument
+must have a different digest, with the same compiled test class. These checks
+exercise input accounting. They do not supply evidence of a physical touch.

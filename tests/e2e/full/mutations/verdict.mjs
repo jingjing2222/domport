@@ -102,6 +102,47 @@ export function parseJUnit(suites,expected) {
   return parsed(valid?[rows.length-failed,failed]:[],rows)
 }
 
+// A stale JUnit XML, a different Gradle task failure or a cached run
+// cannot prove that the instrument was compiled and the assertion ran.
+export function touchEvidence(log,report,filter,exit) {
+  const owner='dev.domport.bench.TapSequenceTest'
+  assert(report.complete && report.rows.length>0)
+  assert(report.rows.every(r=>r.name.startsWith(owner+'.')))
+  if(filter!==owner)assert.deepEqual(report.rows.map(r=>r.name),[filter])
+  const marker=log.split(/\r?\n/).filter(s=>s.startsWith('DP_STARTUP_TOUCH'))
+  assert.equal(marker.length,1)
+  const fields=/^DP_STARTUP_TOUCH ([0-9a-f]{64}) ([0-9a-f]{64}) ([\w.]+)$/.exec(marker[0])
+  assert(fields && fields[3]===filter)
+  const failures=report.rows.filter(r=>!r.ok)
+  assert(failures.every(r=>r.assertion))
+  assert.equal(exit,failures.length?1:0)
+  const task='> Task :testReleaseUnitTest'
+  const lines=log.split(/\r?\n/)
+  assert.deepEqual(lines.filter(s=>s===task || s.startsWith(task+' ')),[task+(exit?' FAILED':'')])
+  assert.deepEqual(lines.filter(s=>/^> Task .* FAILED$/.test(s)),exit?[task+' FAILED']:[])
+  assert.deepEqual(lines.filter(s=>s.startsWith('Execution failed for task ')),
+    exit?["Execution failed for task ':testReleaseUnitTest'."]:[])
+  const builds=lines.filter(s=>/^BUILD /.test(s))
+  assert.equal(builds.length,1)
+  assert(builds[0].startsWith(exit?'BUILD FAILED in ':'BUILD SUCCESSFUL in '))
+  const names=[]
+  for(const [i,line] of lines.entries()) {
+    const failed=/^TapSequenceTest > (\w+) FAILED$/.exec(line)
+    if(!failed)continue
+    assert.match(lines[i+1],/^ +java\.lang\.AssertionError at TapSequenceTest\.kt:[1-9]\d*$/)
+    names.push(owner+'.'+failed[1])
+  }
+  assert.deepEqual(names.sort(),failures.map(r=>r.name).sort())
+  return {code:fields[1],test:fields[2],filter}
+}
+
+export function touchBuilds(before,mutant,after) {
+  assert.deepEqual(before,after,'Restored startup bytecode changed')
+  assert.equal(before.test,mutant.test,'Startup test bytecode changed')
+  assert.equal(before.filter,mutant.filter,'Startup test selection changed')
+  assert.notEqual(before.code,mutant.code,'Startup bytecode did not change')
+}
+
 function parsed(counts,rows) {
   const passed = rows.filter(r=>r.ok).length
   const complete = rows.length>0 && new Set(rows.map(r=>r.name)).size===rows.length &&
