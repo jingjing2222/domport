@@ -455,12 +455,18 @@ test('an idle gateway reports zero requests per visit only when script observati
   t.after(()=>rmSync(out,{recursive:true,force:true}))
   const device={kind:'rn',platform:'android'}
   const key='classic-root'
-  for (const scripting of [true,false]) {
-    const trace=journal({out,sha:'a'.repeat(40)},{key,port:'8123'},device,scripting)
+  const sha='a'.repeat(40)
+  const folder=join(out,'diagnostics',key,'android-rn')
+  // Use the deployment order. A document must leave the asset file for the scripts visit.
+  for (const scripting of [false,true]) {
+    const trace=journal({out,sha},{key,port:'8123'},device,scripting)
     trace.visit('live')
     trace.visit('replay')
     trace.finish(false)
-    const path=join(out,'diagnostics',key,'android-rn',scripting?'scripts.jsonl':'document.jsonl')
+    const assets=join(folder,'scripts-assets.json')
+    assert.equal(existsSync(assets),scripting)
+    if (scripting) assert.deepEqual(JSON.parse(readFileSync(assets,'utf8')),{sha,assets:[]})
+    const path=join(folder,scripting?'scripts.jsonl':'document.jsonl')
     const rows=readFileSync(path,'utf8').trim().split('\n').map(line=>JSON.parse(line))
     assert.deepEqual(rows.slice(3,-1),scripting ? [
       {event:'gateway-requests',mode:'live',count:0},
