@@ -397,6 +397,34 @@ internal class ScrollCoordinator(
         contacts.clear()
     }
 
+    // The first sample outside touch slop can be the final UP. Decide
+    // ownership before forwarding it, without synthesizing a MOVE. Only
+    // drag() or release() may consume the displacement.
+    private fun recognizePan(event: MotionEvent, x: Float, y: Float, native: (MotionEvent) -> Boolean) {
+        if (intercept) return
+        val dx = x - startX
+        val dy = y - startY
+        if (max(abs(dx), abs(dy)) <= configuration.scaledTouchSlop) return
+        active = owner(dx, dy)
+        if (active != 0L) {
+            intercept = true
+            cancel(event.eventTime * 1_000_000L)
+            host.parent?.requestDisallowInterceptTouchEvent(true)
+        }
+        // A touch-action:none drag remains visible to JS without turning
+        // into a native click. Leave unclaimed editor selection to Android.
+        if (!nativeCancelled && (intercept || views[target] !is android.widget.EditText)) {
+            nativeCancelled = true
+            val cancellation = MotionEvent.obtain(event)
+            try {
+                cancellation.action = MotionEvent.ACTION_CANCEL
+                deliver(cancellation, native)
+            } finally {
+                cancellation.recycle()
+            }
+        }
+    }
+
     /** Send ACTION_CANCEL to Android exactly when a pan takes ownership.
      * Native click and accessibility activation remain the only tap sources. */
     fun dispatch(event: MotionEvent, native: (MotionEvent) -> Boolean): Boolean {
@@ -427,24 +455,7 @@ internal class ScrollCoordinator(
                 if (current >= 0) {
                     val x = event.getX(current)
                     val y = event.getY(current)
-                    val dx = x - startX
-                    val dy = y - startY
-                    if (!intercept && max(abs(dx), abs(dy)) > configuration.scaledTouchSlop) {
-                        active = owner(dx, dy)
-                        if (active != 0L) {
-                            intercept = true
-                            cancel(event.eventTime * 1_000_000L)
-                            host.parent?.requestDisallowInterceptTouchEvent(true)
-                        }
-                        if (!nativeCancelled && (intercept || views[target] !is android.widget.EditText)) {
-                            // A touch-action:none drag remains visible to JS
-                            // without turning into a native PerformClick on up.
-                            nativeCancelled = true
-                            val cancellation = MotionEvent.obtain(event)
-                            try { cancellation.action = MotionEvent.ACTION_CANCEL; deliver(cancellation, native) }
-                            finally { cancellation.recycle() }
-                        }
-                    }
+                    recognizePan(event, x, y, native)
                     if (intercept) {
                         // The first accepted motion includes the distance
                         // accumulated before the recognizer crossed slop.
@@ -458,6 +469,9 @@ internal class ScrollCoordinator(
                 if (!intercept) for (i in 0 until event.pointerCount) pointer(event, i, 2)
             }
             MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
+                if (action == MotionEvent.ACTION_UP && event.getPointerId(index) == primary) {
+                    recognizePan(event, event.x, event.y, native)
+                }
                 if (!intercept) pointer(event, index, 3)
                 if (action == MotionEvent.ACTION_UP && intercept) release(event)
                 if (action == MotionEvent.ACTION_POINTER_UP && event.getPointerId(index) == primary) {
