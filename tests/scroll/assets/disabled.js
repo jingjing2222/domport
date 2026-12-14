@@ -10,6 +10,10 @@ control.id = 'subject'
 control.style.cssText = 'display:block;width:58px;height:44px;margin:0'
 fieldset.append(first, second)
 document.body.append(fieldset)
+const mouseLog = []
+for (const type of ['mousemove', 'mousedown', 'mouseup']) {
+  control.addEventListener(type, event => mouseLog.push(type + ':' + event.isTrusted))
+}
 const observations = []
 for (const name of ['click', 'input', 'change']) {
   control.addEventListener(name, event => observations.push([event.type, control.checked, event.isTrusted].join(':')))
