@@ -7,7 +7,7 @@ import { mkdtempSync,rmSync,writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { sourcePatch } from './isolate.mjs'
+import { sourcePatch,beforeRustControls } from './isolate.mjs'
 import { parseNode,verdict } from './verdict.mjs'
 
 test('isolated and grouped patches retain full object IDs when the repository grows',t=>{
@@ -159,4 +159,20 @@ test('a Node assertion belongs to a failed test with a single direct error messa
     [...direct,'  code:'],
     [...direct,'  failureType:']
   ])assert.equal(failed(lines),false)
+})
+
+test('Rust diagnostics stop at the first test or test module',()=>{
+  const production='fn capture() {}'
+  const check='fn rejects_missing_headers() {}'
+  for (const marker of ['#[test]','#[cfg(test)]','#[ cfg ( test ) ]','#[ test ]']) {
+    const source=production+marker+'\n'+check+'\n#[cfg(test)] mod more {}'
+    assert.equal(beforeRustControls(source,production),true)
+    for (const from of [marker,check,production+'#','fn missing']) {
+      assert.equal(beforeRustControls(source,from),false)
+    }
+    assert.equal(beforeRustControls(marker+check,check),false)
+    assert.equal(beforeRustControls(production+marker+check,production),true)
+  }
+  assert.equal(beforeRustControls(production,production),false)
+  assert.equal(beforeRustControls(production+'#[test]'+check,check),false)
 })

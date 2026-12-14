@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { parseRust,parseNode,parseSwift,parseUIKit,parseJUnit,verdict,select,touchEvidence,touchBuilds } from './verdict.mjs'
 
-import { assertSource,restoreSource,batches,checkOnly,sourcePatch } from './isolate.mjs'
+import { assertSource,beforeRustControls,restoreSource,batches,checkOnly,sourcePatch } from './isolate.mjs'
 import { verifyRollover } from './ime-evidence.mjs'
 
 const root = realpathSync(fileURLToPath(new URL('../../../../',import.meta.url)))
@@ -209,8 +209,7 @@ try {
     assertSource(source,test)
     if (instruments && test.path.endsWith('.rs')) {
       // The inline test modules are controls, never mutation targets.
-      const boundary=source.indexOf('#[cfg(test)]')
-      assert(boundary>0 && source.indexOf(test.from)+test.from.length<=boundary)
+      assert(beforeRustControls(source,test.from),'Mutation reaches Rust controls for '+test.id)
     }
   }
   // Several Rust integration tests spawn real JS fixture servers. Give

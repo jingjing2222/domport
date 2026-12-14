@@ -26,6 +26,14 @@ export function assertSource(source,{id,from,to}) {
   assert(!/[ \t]+\r?$/m.test(lines),'Trailing whitespace in mutation '+id)
 }
 
+// Staged Rust probes have both standalone tests and cfg-gated modules.
+// A missing boundary must fail closed even if the target text is present.
+export function beforeRustControls(source,from) {
+  const boundary=source.search(/#\s*\[\s*(?:cfg\s*\(\s*test\s*\)|test)\s*\]/)
+  const start=source.indexOf(from)
+  return boundary>0 && start>=0 && start+from.length<=boundary
+}
+
 // A patch rejected before the private commit can leave an unstaged
 // edit even though HEAD is unchanged. Restore just the affected file.
 export function restoreSource(git,base,path) {

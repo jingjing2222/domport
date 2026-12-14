@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync,spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { assertSource,restoreSource,only,batches,checkOnly } from './isolate.mjs'
+import { assertSource,beforeRustControls,restoreSource,only,batches,checkOnly } from './isolate.mjs'
 import { suites } from './catalog.mjs'
 import { suites as uiSuites } from './uikit.mjs'
 
@@ -65,7 +65,11 @@ test('every declared fault has one unambiguous source location in this checkout'
       assert(inventory.suites[fault.suite]?.command?.length, 'Unknown suite for '+fault.id)
       if (!inputs.has(fault.path)) inputs.set(fault.path,
         readFileSync(new URL('../../../../'+fault.path,import.meta.url),'utf8'))
-      assertSource(inputs.get(fault.path),fault)
+      const source=inputs.get(fault.path)
+      assertSource(source,fault)
+      if (name==='instruments' && fault.path.endsWith('.rs')) {
+        assert(beforeRustControls(source,fault.from),fault.id)
+      }
     }
   }
 })
