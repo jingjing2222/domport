@@ -8,6 +8,7 @@ import { artifact, digest, fullStages, matrix, runners, validateProof } from '..
 import { inspectDevice } from '../e2e/full/devices/index.mjs'
 import { Unavailable } from '../e2e/full/devices/identity.mjs'
 import { cells, plan, ready } from './plan.mjs'
+import { startupProgress } from './progress.mjs'
 import { checkTrace, frameStats, timing, verifyRun } from './verify.mjs'
 import { materialize, screen } from './assets.mjs'
 import { runIOS } from './ios/index.mjs'
@@ -196,6 +197,7 @@ export async function startup({out,sha,platform,stage,physical=stage!=='integrat
   const identity={sha,platform,physical,stage}
   const schedule=plan(identity)
   const groups=cells(schedule)
+  const progress=startupProgress(groups,sha,platform)
   mkdirSync(out,{mode:0o700})
   mkdirSync(join(out,'samples'),{mode:0o700})
   const command='node tests/e2e/startup/run.mjs --stage '+stage+' --platform '+platform+' --sha '+sha+
@@ -224,11 +226,13 @@ export async function startup({out,sha,platform,stage,physical=stage!=='integrat
     record.assets=save(out,'payloads.json',payloads)
     const run=platform==='android'?runAndroid:runIOS
     const built=await run({...identity,out,assets,appId:'dev.domport.startup.r'+randomBytes(16).toString('hex'),
+      onRow:progress.onRow,
       onBatch:async rows=>{
         const cell=record.samples.length
-        record.samples.push(save(out,'samples/'+cell+'.json',rows))
+        const sample=save(out,'samples/'+cell+'.json',rows)
+        progress.finish(rows)
+        record.samples.push(sample)
         log('cell',{cell,count:rows.length,failed:rows.filter(r=>r.status!=='PASS').length})
-        assert.deepEqual(rows.map(r=>r.trial),groups[cell])
         await onProgress({cell,rows:rows.length,cells:groups.length,sha})
       }})
     assert.equal(git('rev-parse','HEAD'),sha)
@@ -249,12 +253,12 @@ export async function startup({out,sha,platform,stage,physical=stage!=='integrat
     validateStartup(out,identity)
     return result('PASS','proof.json')
   } catch(error){
-    const status=error instanceof Unavailable?'BLOCKED':'FAIL'
-    const reason=error instanceof Unavailable?error.message:
-      'Startup validation or collection failed at cell '+record.samples.length
-    log('incomplete',{status,reason})
-    save(out,'failure.json',{...identity,status,reason,completed:record.samples,
-      source:error.stack?.split('\n').find(s=>s.includes('/tests/bench-startup/'))?.split('/tests/').pop()?.slice(0,120)})
-    return result(status,'failure.json',{reason})
+    const interrupted=progress.interruption(error instanceof Unavailable)
+    const {status,completedCells}=interrupted
+    const reason=status==='BLOCKED'?'Startup device unavailable at cell '+completedCells:
+      'Startup validation or collection failed at cell '+completedCells
+    log('incomplete',{...interrupted,reason})
+    save(out,'failure.json',{...identity,...interrupted,reason,completed:record.samples})
+    return result(status,'failure.json',{reason,acceptance:false})
   } finally {rmSync(work,{recursive:true,force:true})}
 }
