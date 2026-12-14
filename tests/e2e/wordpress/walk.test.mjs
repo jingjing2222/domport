@@ -721,6 +721,24 @@ test('a clipped answer is revealed once and recorded only after a fresh visible 
 })
 
 test('a permission button cannot serve as its own output even if it has matching text',async t=>{
+  // Use a stable, visible result. If alias detection is removed the read
+  // resolves immediately, without a second guard or a timeout intervening.
+  const page={generation:4,revision:3,complete:true,viewCount:2,webViews:0,
+    policy:{realm:'Web',installed:false,grants:0,dispatched:0},
+    nodes:{'#ajax-result':{id:26,native:{visible:true}}}}
+  const host=await open({platform:'android',kind:'rn',start:async()=>({kind:'rn'}),
+    async command(op) {
+      if(op==='dispose')return
+      assert.equal(op,'inspect')
+      return {page,events:[{type:'present',generation:4}],generation:4,revision:3}
+    }},{url:'https://example.test/'},true)
+  try {
+    const read=control=>host.read('answer',['#ajax-result'],undefined,
+      {reveal:'#ajax-result',origin:{generation:4,node:26,control},quiet:true})
+    assert.equal(await read(25),page)
+    await assert.rejects(read(26),{code:'ERR_ASSERTION',message:'Control and response share an identity'})
+  } finally { await host.close() }
+
   const scenario=edgeScenario(t,page=>{
     if (page.revision>2) page.nodes['#ajax-result'].id=page.nodes['#ajax'].id
   })
@@ -825,6 +843,7 @@ test('Android waits for the same post-edit window and control coordinates before
 test('Android edits only the same stable field after focus, including with an open keyboard',async()=>{
   const key='#user_login',baseline={generation:6,revision:4}
   async function run(samples,expected,stale=false) {
+    let extraReads=0
     const actions=[],events=[{type:'present',generation:6}]
     const host=await open({
       platform:'android',kind:'rn',start:async()=>({kind:'rn'}),
@@ -838,7 +857,10 @@ test('Android edits only the same stable field after focus, including with an op
         }
         assert.equal(op,'inspect')
         assert.equal(data.query.selectors[0],key)
-        assert(samples.length)
+        if (!samples.length) {
+          extraReads++
+          throw new Error('Unexpected inspection after the final editor sample')
+        }
         const [cy,focused=false,id=12,handle=11,tapReady=true,height=1205]=samples.shift()
         const native={x:20,y:cy-34,w:100,h:68,cx:70,cy,handle,ready:false,tapReady,
           attached:true,visible:true,focused}
@@ -850,9 +872,14 @@ test('Android edits only the same stable field after focus, including with an op
     },{url:'https://example.test/'},true)
     try {
       const fill=host.fill(key,'fixture')
-      if (stale) await assert.rejects(fill,/Stale editor/)
-      else await fill
+      const [result]=await Promise.allSettled([fill])
+      assert.equal(extraReads,0,'A replaced editor must stop observation immediately')
       assert.deepEqual(actions,expected)
+      if (stale) {
+        assert.equal(result.status,'rejected')
+        assert.equal(result.reason.code,'ERR_ASSERTION')
+        assert.equal(result.reason.message,'Stale editor '+key)
+      } else if (result.status==='rejected') throw result.reason
     } finally { await host.close() }
   }
   const tap=['tap',70,310,1], edit=['edit',6,12,11,0]
@@ -869,8 +896,9 @@ test('Android edits only the same stable field after focus, including with an op
 test('one reveal preserves the original target and deadline before a tap',async t=>{
   let now=0
   t.mock.method(performance,'now',()=>now)
-  for (const change of ['none','generation','node','revision','late','hidden','detached']) {
-    const calls=[]
+  for (const change of ['none','generation','node','revision','late','hidden','detached','last-tick','expired-reply']) {
+    const calls=[],inspections=[]
+    const start=now
     const device={platform:'android',kind:'rn',start:async()=>({kind:'rn'}),
       tap:async(x,y)=>calls.push([x,y]),
       command:async(op,data)=>{
@@ -879,18 +907,20 @@ test('one reveal preserves the original target and deadline before a tap',async 
           assert.deepEqual(data,{generation:3,node:8})
           calls.push(op)
           if(change==='late') now+=4500
+          if(change==='last-tick'||change==='expired-reply') now+=4499
           return
         }
         assert.equal(op,'inspect')
         assert.equal(data.query.exchange,true)
         const revealed=calls.length>0
-        assert(!(revealed && change==='late'),'Inspection started after reveal deadline')
+        if(revealed)inspections.push(now-start)
+        if(revealed && change==='expired-reply')now++
         if (revealed && (change==='hidden'||change==='detached')) now+=3000
         const visible=revealed && change!=='hidden'
         const generation=visible&&change==='generation'?4:3
         const revision=!visible?7:change==='revision'?6:8
         const id=visible&&change==='node'?9:8
-        const native={attached:!revealed || change!=='detached',visible,x:15,y:visible?220:2500,w:80,h:32,cx:55,cy:236}
+        const native={attached:!revealed || change!=='detached',visible,x:15,y:visible?220:2500,w:80,h:32,cx:55,cy:visible?236:2516}
         const page={generation,revision,complete:true,address:{path:'/'},viewCount:2,webViews:0,
           policy:{realm:'Web',installed:false,grants:0,dispatched:0},
           nodes:{'#end':{id,native}}}
@@ -899,13 +929,18 @@ test('one reveal preserves the original target and deadline before a tap',async 
     const host=await open(device,{url:'https://example.test/'},true)
     try {
       const action=host.tap('#end',undefined,{watch:['#status']})
-      if(change==='none'){
-        await action
+      const [result]=await Promise.allSettled([action])
+      if(change==='none'||change==='last-tick'){
+        if(result.status==='rejected')throw result.reason
         assert.deepEqual(calls,['reveal',[55,236]])
+        assert.deepEqual(inspections,[change==='none'?0:4499])
       }else{
-        const timeout=['late','hidden','detached'].includes(change)
-        await assert.rejects(action,timeout?/Timed out on reveal/:/Stale reveal/)
-        assert.deepEqual(calls,['reveal'])
+        const timeout=['late','hidden','detached','expired-reply'].includes(change)
+        assert.deepEqual(calls,['reveal'],'A hidden, detached or stale target cannot be tapped')
+        if(change==='late')assert.deepEqual(inspections,[],'Deadline already reached')
+        if(change==='expired-reply')assert.deepEqual(inspections,[4499])
+        assert.equal(result.status,'rejected')
+        assert.match(result.reason.message,timeout?/^Timed out on reveal #end /:/^Stale reveal for #end$/)
       }
     } finally { await host.close() }
   }

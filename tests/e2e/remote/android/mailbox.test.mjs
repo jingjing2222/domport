@@ -73,9 +73,16 @@ test('a delayed response cannot pass the deadline or overwrite an active operati
   await h.send('hello')
   h.reply=()=>{h.now+=25000; return JSON.stringify(h.ack())}
   const pending=h.send('inspect')
-  await assert.rejects(h.send('open'),/Overlapping/)
-  await assert.rejects(pending,/inspect timed out at document .*polls 1/)
-  assert.equal(h.writes,2)
+  const overlap=h.send('open')
+  // Observe both completions before asserting. A timeout on the second
+  // command must not count as rejection before it reached the mailbox.
+  const [first,second]=await Promise.allSettled([pending,overlap])
+  assert.equal(h.writes,2,'Overlapping operation reached the Android mailbox')
+  assert.equal(h.requested.op,'inspect')
+  assert.equal(second.status,'rejected')
+  assert.equal(second.reason.message,'Overlapping Android operations')
+  assert.equal(first.status,'rejected')
+  assert.equal(first.reason.message,'Android inspect timed out at document (command 2, polls 1)')
   h.reply=()=>{h.now+=24999; return JSON.stringify(h.ack())}
   const result=await h.send('inspect')
   assert.equal(result.id,3)
