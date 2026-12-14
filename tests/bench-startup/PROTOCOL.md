@@ -69,7 +69,10 @@ integers, geometric values in CSS px, and scale in pixels per CSS px. Missing
 measurements must be null with an explanation in `unavailable`. Never use zero as
 a placeholder. Failure rows retain trial, sha, status FAIL and a reason.
 The app produces one JSON array per cell. Call `await onBatch(rows)` in the Node driver
-as each one arrives, retaining partial failures on interruption.
+as each one arrives. Android also calls `onRow` after appending each raw trial.
+Only batches matching the plan and delivered rows count as complete. A device
+interruption cannot mask a failed trial in a previous cell or in a pending
+Android batch. Partial captures are diagnostic only.
 
 | Key | Required value |
 | --- | --- |

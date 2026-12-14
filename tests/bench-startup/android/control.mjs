@@ -198,7 +198,7 @@ async function rehearsal(io,appId,artifact,run) {
   }finally{assert.match(io.adb('uninstall',appId),/Success/)}
 }
 
-export async function runAndroid({out,assets,sha,physical,appId,onBatch}) {
+export async function runAndroid({out,assets,sha,physical,appId,onBatch,onRow}) {
   applicationId(appId)
   assert.match(appId,/^dev\.domport\.startup\.r[a-f0-9]{16,64}$/)
   const plan=JSON.parse(readFileSync(join(assets,'plan.json')))
@@ -244,6 +244,7 @@ export async function runAndroid({out,assets,sha,physical,appId,onBatch}) {
     assert.equal(data.sha,sha)
     assert.deepEqual(data.trial,trial)
     appendFileSync(join(out,'android-trials.jsonl'),JSON.stringify(data)+'\n',{mode:0o600})
+    onRow(data)
     pending.push(data)
     received++
     next++
