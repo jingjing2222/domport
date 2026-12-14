@@ -171,7 +171,11 @@ test('a one-unit cross-product excess cannot round down to the allowed latency',
   // Dividing the inputs first yields exactly 0.5 or 1 in binary64.
   for(const [d,n,x,y,k,count,q] of [
     [16666655,16666679,267013702,258680747,1,6,'p95'],
-    [16666641,16666642,533332513,516665903,2,2,'p99']
+    [16666641,16666642,533332513,516665903,2,2,'p99'],
+    // Adding whole periods preserves the difference but moves the cross
+    // products outside the safe integer range for binary64.
+    [16666655,16666679,567013492,558680969,1,6,'p95'],
+    [16666641,16666642,566665795,549999187,2,2,'p99']
   ]) {
     const product=BigInt(d)*BigInt(n)
     const diff=BigInt(x)*BigInt(n)-BigInt(y)*BigInt(d)
@@ -200,6 +204,39 @@ test('matched response percentiles retain round identity and both measured perio
   const bounds=comparison(Array(100).fill(sample)).periods
   assert.equal(bounds.max.p95,3)
   assert.equal(bounds.min.p95,-3)
+})
+
+test('rank comparisons normalize every denominator before ordering the tail',()=>{
+  const a=16666668,b=16666664
+  const rows=ranks(matchedRound(b,b,b*1.5+1,b),5)
+  rows[5]=matchedRound(a,a,a*1.5,a)
+  const result=comparison(rows)
+  assert.equal(result.status,'PASS')
+  assert.equal(result.periods.max.p95,0.5)
+  assert(result.periods.min.p99>0.5)
+  const ordered=Array.from({length:100},(_,i)=>{
+    const k=37*i%100,p=16666660+i%16
+    return matchedRound(p,p,(k+1)*p,(100-k)*p)
+  })
+  for(const set of [ordered,ordered.toReversed()]) {
+    assert.deepEqual(comparison(set).periods.min,{n:100,p50:-1,p95:89,p99:97})
+  }
+})
+
+test('the paired clock accepts zero latency but rejects invalid durations and periods',()=>{
+  const sample=matchedRound(16666667,16666667,0,0)
+  assert.equal(comparison(ranks(sample)).periods.max.p99,0)
+  for(const peer of ['native','domport']) {
+    const bad=structuredClone(sample)
+    bad[peer].period=0
+    assert.throws(()=>comparison(ranks(bad)),/positive display periods/)
+    for(const value of [-1,0.5,2**53,'1']) {
+      const row=structuredClone(sample)
+      row[peer].latency.lo=value
+      assert.throws(()=>comparison(ranks(row)),/nonnegative count/)
+    }
+  }
+  assert.throws(()=>comparison([]),{code:'ERR_ASSERTION'})
 })
 
 test('nearest-rank bounds never resolve an ambiguous p95 as a pass',()=>{
