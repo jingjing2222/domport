@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, normalize } from 'node:path'
 import { artifact, digest, matrix, validateProof } from '../../harness/evidence.mjs'
 import { verifyArm64 } from './arm64.mjs'
@@ -65,6 +65,59 @@ export function include(options, check, directory, original) {
   return receipt(options, check, { ...qualify(proof), original: ref(options.out, join(from, 'proof.json')) })
 }
 
+// A process exit and summary counts cannot identify which view acknowledged
+// a scroll. Bind the raw W07 trace and replay its independent native clocks.
+function scrollProof(out, { sha, stage, platform }, pointer) {
+  assert.equal(pointer?.path, 'W07/observations.json')
+  const report = JSON.parse(checked(out, pointer))
+  assert.deepEqual([report.sha, report.stage, report.platform, report.engine, report.host, report.adapter],
+    [sha, stage, platform, 'domport', 'runtime', platform === 'ios' ? 'uikit' : 'android-view'])
+  assert.deepEqual([report.physical, report.physicalObservation, report.fallback, report.raw],
+    [false, 'NOT RUN', false, 'scroll.json'])
+  const fixture = digest(readFileSync(new URL('../../scroll/assets/fixture.js', import.meta.url)))
+  assert.equal(ref(out, 'W07/fixture.js').sha256, fixture)
+  const raw = ref(out, 'W07/scroll.json')
+  const trace = JSON.parse(checked(out, raw))
+  assert.deepEqual([trace.sha, trace.digest, report.fixtureSha256, trace.generation, trace.same, trace.phase, trace.error],
+    [sha, fixture, fixture, 1, true, 'Finished', ''])
+  const ns = value => {
+    assert(typeof value === 'string' && /^(?:0|[1-9]\d*)$/.test(value))
+    return BigInt(value)
+  }
+  const { events } = trace
+  const ends = new Map(), processed = new Map()
+  let sequence = 0
+  for (const event of events) {
+    const { phase, view, x, y } = event
+    assert(Number.isFinite(x) && Number.isFinite(y) && event.main === true)
+    if (['drag', 'momentum', 'end', 'script'].includes(phase)) assert.equal(event.sequence, ++sequence)
+    if (phase !== 'end' && phase !== 'processedEnd') continue
+    const rows = phase === 'end' ? ends : processed
+    assert(Number.isSafeInteger(view) && view > 0 && !rows.has(event.sequence))
+    rows.set(event.sequence, [view, x, y])
+  }
+  assert(ends.size > 0)
+  assert.deepEqual(processed, ends)
+  const busy = events.find(e => e.view === 2 && e.phase === 'processed' && ns(e.duration) >= 200000000n)
+  assert(busy)
+  assert.equal(report.longTurnNs, busy.duration)
+  const start = ns(busy.time), stop = start + ns(busy.duration)
+  const during = e => start < ns(e.time) && ns(e.time) < stop
+  const frames = trace.frames.filter(during)
+  const motion = events.filter(e => e.view === 2 && e.phase === 'momentum' && during(e))
+  // Frame callbacks and motion updates are separate streams.
+  for (const samples of [frames, motion]) {
+    assert(samples.length >= 3 && samples.every((s, i) =>
+      Number.isFinite(s.y) && s.main === true && (!i || ns(samples[i - 1].time) < ns(s.time))))
+  }
+  assert.equal(report.framesDuringJS, frames.length)
+  assert.equal(report.nativeMomentumSamples, motion.length)
+  const distance = frames.at(-1).y - frames[0].y
+  assert(distance > 5)
+  assert.equal(report.distanceDuringJS, distance)
+  return raw
+}
+
 export function stepRecord(out, summary, id) {
   const rows = summary.steps.filter(row => row.id === id)
   assert.equal(rows.length, 1, 'Missing or duplicate execution ' + id)
@@ -103,6 +156,7 @@ export function stepRecord(out, summary, id) {
     record.result = ref(out, target)
     record.evidence = ref(out, join(id, relative(result.evidence)))
   }
+  if (id === 'W07') record.scroll = scrollProof(out, summary, record.evidence)
   return record
 }
 
