@@ -40,10 +40,13 @@ internal fun reattachGeometry(activity: Activity, complete: (JSONObject) -> Unit
         return listOf(xy[0], xy[1], leaf.width, leaf.height)
     }
     surface.commitGeneration(13, 1)
+    val scale = surface.resources.displayMetrics.density
+    val side = 80f / scale
     val create = packet(0, 8)
     for (id in 2L..5L) {
         val parent = if (id == 5L) 1L else id - 1
-        create.put(1).putLong(id).put(1).put(1).putFloat(0f).putFloat(0f).putFloat(40f).putFloat(40f)
+        val x = if (id == 4L) 0.375f / scale else 0f
+        create.put(1).putLong(id).put(1).put(1).putFloat(x).putFloat(0f).putFloat(side).putFloat(side)
             .put(2).putLong(id).putLong(parent).putInt(0)
     }
     create.flip()
@@ -71,9 +74,19 @@ internal fun reattachGeometry(activity: Activity, complete: (JSONObject) -> Unit
             surface.requestLayout()
             nextDraw {
                 result.put("unchangedMeasures", leaf.measures - measured)
-                (surface.parent as ViewGroup).removeView(surface)
-                surface.dispose()
-                complete(result)
+                // Parent and middle box stay on the same pixel. The leaf's
+                // accumulated left edge crosses the half-pixel boundary.
+                result.put("beforeShift", leaf.left)
+                val shift = packet(2, 1).put(3).putLong(2).put(1)
+                    .putFloat(0.25f / scale).putFloat(0f).putFloat(side).putFloat(side)
+                shift.flip()
+                surface.applyBatch(shift)
+                nextDraw {
+                    result.put("afterShift", leaf.left).put("branchLeft", branch.left)
+                    (surface.parent as ViewGroup).removeView(surface)
+                    surface.dispose()
+                    complete(result)
+                }
             }
         }
     }
