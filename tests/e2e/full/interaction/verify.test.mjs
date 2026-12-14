@@ -7,7 +7,7 @@ import { runners } from '../../../harness/evidence.mjs'
 import { fixtures, plan, source, sha256 } from './assets.mjs'
 import { checkFocus, emulatorSerial, keycaps, verifyGboard, verifyGboardEvents, verifyGboardSteps } from './gboard.mjs'
 import { interaction } from './index.mjs'
-import { verify, verifyAndroidFrames, verifyAndroidFocus, verifyHaptics, verifyKeyboard, verifyReader, verifyReplacementEvents, verifySimulator, verifySimulatorCapture } from './verify.mjs'
+import { verify, verifyScroll, verifyScrollTurns, verifyAndroidFrames, verifyAndroidFocus, verifyHaptics, verifyKeyboard, verifyReader, verifyReplacementEvents, verifySimulator, verifySimulatorCapture } from './verify.mjs'
 
 test('staged fixtures include the unmodified haptic entry and linked React renderer', () => {
   const files = fixtures()
@@ -405,4 +405,133 @@ test('haptic evidence binds ordered calls, outcomes and disabled probes to feedb
         : [r => { r[1].data.request = '1' }, r => { r[2].data.statuses[1] = 'failed' }])
     ])
   }
+})
+
+function scrollTranscript() {
+  const rows = []
+  const add = (operation, sequence, view, y, time, duration = 0, seen = time + duration) => {
+    rows.push({ name: 'scroll', phase: 'scroll', ns: String(seen),
+      data: { operation, sequence, view, y, time: String(time), duration: String(duration) } })
+  }
+  add('plan', 0, 1, 0, 1)
+  add('script', 1, 5, 37, 2)
+  add('end', 2, 5, 37, 3)
+  add('processed', 1, 5, 37, 4, 2)
+  add('processedEnd', 2, 5, 37, 6, 1)
+  add('drag', 3, 2, 37, 8) // coalesced into position 4
+  add('drag', 4, 2, 150, 9)
+  add('momentum', 5, 2, 171, 10)
+  add('momentum', 6, 2, 220, 11)
+  // Both callbacks reach the UI after native scrolling has moved on.
+  add('processed', 4, 2, 150, 9, 1, 200000012)
+  add('processed', 5, 2, 171, 10, 200000000, 200000013)
+  add('processed', 6, 2, 220, 200000010, 3, 200000014)
+  add('end', 7, 2, 220, 200000015)
+  add('processedEnd', 7, 2, 220, 200000016, 3, 200000020)
+  return rows
+}
+
+const scrollFault = (change, pattern) => {
+  const rows = scrollTranscript()
+  change(rows.map(r => r.data), rows)
+  assert.throws(() => verifyScrollTurns(rows, 'android'), pattern)
+}
+
+test('scroll turns retain the original native position across coalescing', () => {
+  for (const platform of ['android', 'ios']) {
+    const rows = scrollTranscript()
+    assert.equal(verifyScrollTurns(rows, platform), rows[10].data)
+  }
+  scrollFault(e => { e[7].view = 5 }, /target changed/)
+  scrollFault(e => { e[10].y++ }, /offset changed/)
+  scrollFault(e => { e[7].sequence = '5' }, /native position sequence/)
+  scrollFault(e => { e[5].sequence = 4 }, /native position sequence/)
+  scrollFault(e => { e[8].sequence = 7 }, /native position sequence/)
+  scrollFault(e => { e[10].sequence = '5' }, /No native input/)
+  scrollFault(e => { e[10].sequence = 100 }, /No native input/)
+  scrollFault(e => { e[1].duration = '1' }, /before completion/)
+  scrollFault((e, rows) => { e[8].duration = '1'; rows[8].ns = '12' }, /claims worker time/)
+  scrollFault((e, rows) => { rows[5].phase = 'reader' }, /scroll/)
+  scrollFault(e => { e[9].operation = 'receipt' }, /Unknown scroll/)
+  scrollFault(e => { e[5].view = 0 }, { code: 'ERR_ASSERTION' })
+  scrollFault(e => { e[5].y = '37' }, { code: 'ERR_ASSERTION' })
+})
+
+test('scroll turns require every nested end exactly once in sequence', () => {
+  scrollFault((_, rows) => { rows.splice(4, 1) }, /Missing scroll end/)
+  scrollFault(e => { e[4].operation = 'processed' }, /Unexpected scroll end/)
+  scrollFault(e => { e[3].operation = 'processedEnd' }, /Unexpected scroll end/)
+  scrollFault(e => { e[4].y = 36 }, /offset changed/)
+  scrollFault((_, rows) => { rows.splice(5, 0, structuredClone(rows[4])) }, /repeated or reordered/)
+  scrollFault((_, rows) => {
+    const earlier = structuredClone(rows[5])
+    earlier.data.operation = 'processed'
+    earlier.data.time = '10'
+    earlier.ns = rows[9].ns
+    rows.splice(10, 0, earlier)
+  }, /repeated or reordered/)
+})
+
+test('scroll clocks order publication, worker completion and UI delivery separately', () => {
+  scrollFault(e => { e[5].time = '2' }, /moved backwards/)
+  scrollFault(e => { e[3].time = '1' }, /before publication/)
+  scrollFault(e => { e[11].time = '200000009' }, /overlap/)
+  scrollFault(e => { e[13].duration = '5' }, /before completion/)
+  for (const invalid of ['1.5', '03', '1e1', ' 3', '+3', '-1', '', '0'.repeat(70), 3]) {
+    scrollFault(e => { e[13].duration = invalid }, /Invalid scroll clock/)
+  }
+  const rows = scrollTranscript()
+  rows.at(-1).ns = String(1n << 63n)
+  assert.throws(() => verifyScrollTurns(rows, 'android'), /out of range/)
+  assert.equal(verifyScrollTurns(rows, 'ios'), rows[10].data)
+  rows.at(-1).ns = String((1n << 64n) - 1n)
+  assert.equal(verifyScrollTurns(rows, 'ios'), rows[10].data)
+  rows.at(-1).ns = String(1n << 64n)
+  assert.throws(() => verifyScrollTurns(rows, 'ios'), /out of range/)
+})
+
+test('only the first outer inertial crossing can prove busy scrolling', () => {
+  for (const phase of ['script', 'drag']) {
+    scrollFault(e => { e[7].operation = phase }, /first outer inertial crossing/)
+  }
+  scrollFault(e => { e[7].y = e[10].y = 170 }, /first outer inertial crossing/)
+  scrollFault(e => { e[10].duration = '199999999' }, /first outer inertial crossing/)
+  scrollFault(e => { e[6].y = e[9].y = 174 }, /first outer inertial crossing/)
+  scrollFault(e => { e[7].view = e[10].view = 5; e[8].view = e[11].view = 5 }, /No long outer/)
+})
+
+test('the interaction report binds visible movement to the original busy turn', () => {
+  const rows = scrollTranscript()
+  for (const r of rows.slice(-2)) {
+    r.data.sequence = 9
+    r.data.y = 280
+  }
+  const position = (sequence, y, time) => ({ name: 'scroll', ns: String(time), phase: 'scroll',
+    data: { view: 2, operation: 'momentum', sequence, y, time: String(time), duration: '0' } })
+  const frame = (ns, y) => ({ name: 'frame', ns: String(ns), phase: 'scroll',
+    data: { y, sticky: 0, same: true, count: 76 } })
+  rows.splice(9, 0, position(7, 240, 12), position(8, 280, 13), frame(20, 220), frame(30, 240), frame(40, 280))
+  rows.push({ name: 'scrolled', phase: 'scroll', ns: '200000021', data: {
+    same: true, count: 76, taps: [6, 6, 7], stats: {
+      down: 1, capture: 1, released: 1, clicks: 1, output: 1, moved: 1, focus: true,
+      nestedFocus: [false, true], contacts: [[40, 20, 100], [45, 25, 100]],
+      cancelled: 2, touchCancelled: 2, beforeOuter: 0, afterScript: 37, innerMax: 99,
+      stickyError: 0, hit: [90, 255, 20, 10], blockedMs: 200, finalPosition: 280
+    }
+  } })
+  verifyScroll(rows, false, 'ios')
+  const corrupt = (change, expectation) => {
+    const altered = structuredClone(rows)
+    change(altered)
+    assert.throws(() => verifyScroll(altered, false, 'ios'), expectation)
+  }
+  corrupt(r => { r[6].data.y = r[14].data.y = 171 }, /first outer inertial crossing/)
+  corrupt(r => { r[12].data.y = 220 }, /invalid moving frame/)
+  corrupt(r => { r[12].ns = '20' }, /invalid moving frame/)
+  corrupt(r => { r[12].phase = 'plain' }, /invalid moving frame/)
+  corrupt(r => { r[12].data.y = '240' }, /invalid moving frame/)
+  corrupt(r => { r[9].data.time = '11' }, /distinct native updates/)
+  corrupt(r => { r[11].ns = '10' }, /had 2 moving frames/)
+  corrupt(r => { r[13].ns = '200000010' }, /had 2 moving frames/)
+  corrupt(r => { r[7].data.y += 2 }, /offset changed/)
 })

@@ -132,7 +132,62 @@ export function verifyAndroidFrames(rows, during) {
   return callbacks
 }
 
-function verifyScroll(rows, android) {
+// Native positions may coalesce before the serial document thread runs.
+// Only the consumed positions need a reply, but every end must be delivered.
+// The row clock records the callback on the UI thread, not the start of work.
+export function verifyScrollTurns(rows, platform) {
+  const limit = (1n << (platform === 'ios' ? 64n : 63n)) - 1n
+  const ns = text => {
+    assert(typeof text === 'string' && /^(?:0|[1-9][0-9]{0,19})$/.test(text), 'Invalid scroll clock')
+    const value = BigInt(text)
+    assert(value <= limit, 'Scroll clock out of range')
+    return value
+  }
+  const origins = new Map(), ends = new Set()
+  let published = 0, consumed = 0, free = 0n, lastInput = 0n, busy
+  for (const row of rows) {
+    assert.equal(row.phase, 'scroll')
+    const e = row.data
+    const time = ns(e.time), duration = ns(e.duration)
+    assert(time + duration <= ns(row.ns), 'Scroll observed before completion')
+    assert(Number.isSafeInteger(e.view) && e.view > 0 && Number.isFinite(e.y))
+    if (e.operation === 'plan') continue
+    if (['drag', 'momentum', 'script', 'end'].includes(e.operation)) {
+      assert.equal(e.sequence, ++published, 'Unexpected native position sequence')
+      assert.equal(duration, 0n, 'Native position claims worker time')
+      assert(time >= lastInput, 'Native position clock moved backwards')
+      lastInput = time
+      origins.set(e.sequence, e)
+      if (e.operation === 'end') ends.add(e.sequence)
+      continue
+    }
+    assert(['processed', 'processedEnd'].includes(e.operation), 'Unknown scroll operation')
+    const input = origins.get(e.sequence)
+    assert(input, 'No native input for document turn')
+    assert.equal(input.view, e.view, 'Scroll target changed')
+    assert.equal(input.y, e.y, 'Scroll offset changed')
+    assert.equal(input.operation === 'end', e.operation === 'processedEnd', 'Unexpected scroll end')
+    assert(e.sequence > consumed, 'Scroll turn repeated or reordered')
+    assert(ns(input.time) <= time, 'Scroll handled before publication')
+    assert(time >= free, 'Document turns overlap')
+    consumed = e.sequence
+    free = time + duration
+    if (e.operation === 'processedEnd') {
+      ends.delete(e.sequence)
+    } else if (!busy && e.view === 2 && (e.y > 170 || duration >= 200000000n)) {
+      // The fixture blocks on the first outer scroll event beyond 170.
+      // A later stall must not substitute for a missing trigger.
+      assert(input.operation === 'momentum' && e.y > 170 && duration >= 200000000n,
+        'Long turn must start at the first outer inertial crossing')
+      busy = e
+    }
+  }
+  assert.equal(ends.size, 0, 'Missing scroll end receipt')
+  assert(busy, 'No long outer scroll turn')
+  return busy
+}
+
+export function verifyScroll(rows, android, platform) {
   const { stats, taps, count, same } = one(by(rows, 'scrolled'))
   assert(same && count >= 71)
   assert.deepEqual(taps, [6, 6, 7])
@@ -154,16 +209,21 @@ function verifyScroll(rows, android) {
   assert(stats.blockedMs >= 200 && stats.finalPosition > 170)
   const frames = by(rows, 'frame')
   assert(frames.every(({ data: r }) => r.same && r.count === count && Math.abs(r.sticky) < 1))
-  const scroll = by(rows, 'scroll').map(r => r.data)
-  const busy = scroll.find(r => r.view === 2 && r.operation === 'processed' && Number(r.duration) >= 200e6)
-  assert(busy && decimal(busy.time) && decimal(busy.duration))
+  const samples = by(rows, 'scroll')
+  const busy = verifyScrollTurns(samples, platform)
+  const scroll = samples.map(r => r.data)
   const start = BigInt(busy.time)
   const during = time => BigInt(time) > start && BigInt(time) < start + BigInt(busy.duration)
   const moving = frames.filter(r => during(r.ns))
   const callbacks = android ? verifyAndroidFrames(rows, during) : 'unmeasured'
   assert(moving.length >= 3 && moving.at(-1).data.y - moving[0].data.y > 5,
     `Busy interval ${busy.duration}ns had ${moving.length} moving frames and ${callbacks} distinct UI refreshes`)
-  assert(scroll.filter(r => r.view === 2 && r.operation === 'momentum' && during(r.time)).length >= 3)
+  assert(moving.every((r, i) => r.phase === 'scroll' && Number.isFinite(r.data.y) &&
+    (!i || (BigInt(r.ns) > BigInt(moving[i - 1].ns) && r.data.y !== moving[i - 1].data.y))),
+  'Repeated or invalid moving frame')
+  const momentum = scroll.filter(r => r.view === 2 && r.operation === 'momentum' && during(r.time))
+  assert(momentum.length >= 3 && momentum.every((r, i) => !i || BigInt(r.time) > BigInt(momentum[i - 1].time)),
+    'Not enough distinct native updates during the document turn')
   assert(scroll.some(r => r.view === 5 && r.operation === 'script' && Math.abs(r.y - 37) < 1))
   const end = scroll.find(r => r.view === 2 && r.operation === 'end')
   const done = scroll.find(r => r.view === 2 && r.operation === 'processedEnd')
@@ -371,7 +431,7 @@ export function verify(raw, plan, platform) {
     assert.equal(rows.at(-1).name, 'execution-complete')
     assert.equal(one(by(rows, 'execution-complete')).exit, 0)
   }
-  verifyScroll(rows, android)
+  verifyScroll(rows, android, platform)
   verifyReader(rows, platform, human)
   verifyHaptics(rows, platform, human)
 }
