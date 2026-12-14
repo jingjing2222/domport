@@ -72,6 +72,12 @@ end of that request qualifies. The separate native action, visible output,
 cookie, nonce and route checks still apply. These observations show what
 occurred in the interval. They do not identify arbitrary JS callbacks.
 
+Before the next action on a new document, the journal records load
+failures and fixed summaries for the page stylesheet, jQuery and the
+permission handlers. The scripted walk checks each required plugin and
+jQuery script against the resource ticket and the document's execution
+trace. A missing dependency cannot become a later gesture timeout.
+
 Before checking each pair, the harness writes a private traffic summary
 alongside the journal. Numeric labels connect gateway requests to resource
 events and local cache hits, including the logout and post-expiry pages.

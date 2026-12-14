@@ -759,6 +759,7 @@ test('one reveal preserves the original target and deadline before a tap',async 
           return
         }
         assert.equal(op,'inspect')
+        assert.equal(data.query.exchange,true)
         const revealed=calls.length>0
         assert(!(revealed && change==='late'),'Inspection started after reveal deadline')
         if (revealed && (change==='hidden'||change==='detached')) now+=3000
@@ -774,7 +775,7 @@ test('one reveal preserves the original target and deadline before a tap',async 
       }}
     const host=await open(device,{url:'https://example.test/'},true)
     try {
-      const action=host.tap('#end')
+      const action=host.tap('#end',undefined,{watch:['#status']})
       if(change==='none'){
         await action
         assert.deepEqual(calls,['reveal',[55,236]])
@@ -854,6 +855,7 @@ test('permission actions require a new web request and VM delivery of the matchi
   verifyExchanges(frames,responses)
   const changes=[
     (f,r)=>f.splice(0,2),
+    (f,r)=>{f.splice(0,2); r.splice(1,2)},
     (f,r)=>r.splice(1,1),
     (f,r)=>r[7].session.ajax=4,
     (f,r)=>r[7].session.rest='4',
@@ -864,6 +866,13 @@ test('permission actions require a new web request and VM delivery of the matchi
     f=>delete f[6].page.exchange.local,
     f=>f[6].page.exchange.unexpected=secret,
     f=>f[6].origin.exchange.sequence=-1,
+    f=>{
+      // Preserve both increments so that only the dirty starting sequence
+      // distinguishes this from a new client with no prior JS requests.
+      f[6].origin.exchange.sequence=1
+      f[6].page.exchange.sequence=f[7].origin.exchange.sequence=2
+      f[7].page.exchange.sequence=3
+    },
     f=>f[6].origin.exchange.ticket=-1,
     f=>f[6].origin.exchange.ticket=1,
     f=>f[6].origin.exchange.phase='pending',
@@ -882,6 +891,8 @@ test('permission actions require a new web request and VM delivery of the matchi
     f=>f[6].page.exchange.sequence=0,
     f=>f[6].page.exchange.sequence=2,
     f=>f[7].page.exchange.sequence=2.5,
+    f=>f[7].page.exchange.sequence=3,
+    f=>f[7].page.exchange.ticket=2**53,
     f=>f[6].page.exchange.ticket=2**53,
     f=>f[6].page.exchange.ticket='12',
     f=>f[6].page.exchange.ticket=0,
@@ -908,4 +919,110 @@ test('permission actions require a new web request and VM delivery of the matchi
       'Accepted '+change.toString())
   }
   verifyExchanges(frames,responses)
+})
+
+// Queue order belongs to each script element. Async and deferred work may
+// finish in another order. A new realm can reuse the same numeric elements.
+function readerFrame(label='second-subscriber',generation=9) {
+  const fixtures=[
+    ['wp-includes/js/jquery/jquery.min.js','Blocking'],
+    ['wp-includes/js/jquery/jquery-migrate.min.js','Blocking'],
+    ['wp-content/mu-plugins/field-notes/header.js','Blocking'],
+    ['wp-content/mu-plugins/field-notes/async.js','Async'],
+    ['wp-content/mu-plugins/field-notes/deferred.js','Deferred'],
+    ['wp-content/mu-plugins/field-notes/footer.js','Blocking'],
+    ['wp-content/mu-plugins/field-notes/counter.mjs','Deferred']
+  ]
+  const frame=assetFrame(label,generation)
+  const {page}=frame
+  const {resources}=page.traces
+  page.request=generation+100
+  page.traces.scripts=[]
+  for (const [index,[path,queue]] of fixtures.entries()) {
+    const ticket=101+index,element=301+index
+    for (const row of assetFrame(label,generation,[path]).page.traces.resources) {
+      resources.push({...row,ticket,element,sequence:resources.length+1,
+        destination:path.endsWith('.mjs')?'module':'script',request:row.request===null?null:ticket+400})
+    }
+    for (const event of ['Prepared','Started','Finished']) {
+      const rows=page.traces.scripts
+      rows.push({sequence:rows.length+1,request:page.request,generation,element,event,queue})
+    }
+  }
+  return frame
+}
+
+test('reader scripts require a complete load and execution on the same document and element',()=>{
+  const frames=[readerFrame('home',1),readerFrame()]
+  const next=inputs=>verifyDocumentAssets(inputs,stylesSite,true)
+  next(frames)
+  verifyDocumentAssets([assetFrame('home',1)],stylesSite,false)
+  next([assetFrame('first-login',2,loginStyles)])
+  const secret='private-script-message'
+  const changes=[
+    (p,r,s)=>p.traces.resources=p.traces.resources.filter(x=>x.ticket!==106),
+    (p,r,s)=>p.traces.scripts=p.traces.scripts.filter(x=>x.element!==306),
+    (p,r)=>r[3].event='Failed',
+    (p,r)=>r[1].element=17,
+    (p,r)=>r[2].status=503,
+    (p,r)=>r.forEach(x=>x.element=302),
+    (p,r)=>r.forEach(x=>x.element='306'),
+    (p,r)=>r.forEach(x=>x.destination='module'),
+    (p,r)=>r.forEach(x=>x.address.query=['ver',secret]),
+    (p,r)=>r.forEach(x=>x.address.fragment=secret),
+    (p,r)=>r.forEach(x=>x.address.path=x.address.path.replace('footer.js','header.js')),
+    (p,r)=>p.traces.resources.push(...r.map((x,i)=>({...x,ticket:205,element:802,sequence:100+i}))),
+    (p,r,s)=>s[1].event='Prepared',
+    (p,r,s)=>s[2].event='Exception',
+    (p,r,s)=>s[2].failure=secret,
+    (p,r,s)=>s[2].request--,
+    (p,r,s)=>s[2].generation=1,
+    (p,r,s)=>s.forEach(x=>x.queue='Async'),
+    (p,r,s)=>s[2].element=997,
+    (p,r,s)=>s[1].sequence=s[0].sequence,
+    (p,r,s)=>s[1].sequence=s[0].sequence+0.5,
+    (p,r,s)=>p.traces.scripts.push({...s[2],sequence:703}),
+    (p,r,s)=>p.traces.scripts.push({...s[2],event:'Exception',failure:secret,sequence:703}),
+    (p,r,s)=>p.traces.scripts.find(x=>x.element===307).queue='Blocking',
+    (p,r,s)=>p.traces.scripts.find(x=>x.element===303).queue='Deferred',
+    p=>delete p.traces.scripts,
+    p=>p.request=0
+  ]
+  for (const change of changes) {
+    const copy=structuredClone(frames)
+    const p=copy[1].page
+    change(p,p.traces.resources.filter(x=>x.ticket===106),p.traces.scripts.filter(x=>x.element===306))
+    assert.throws(()=>next(copy),e=>e.code==='ERR_ASSERTION'&&!e.message.includes(secret),'Accepted '+change)
+  }
+  next(frames)
+})
+
+test('partial reader loads retain counts and closed failure categories before a missing answer',t=>{
+  const out=mkdtempSync(join(tmpdir(),'domport-reader-'))
+  t.after(()=>rmSync(out,{recursive:true,force:true}))
+  const trace=journal({out,sha:'3'.repeat(40)},stylesSite,{platform:'android',kind:'native'},true)
+  const sample=trace.visit('replay')
+  const frame=readerFrame()
+  const {resources,scripts}=frame.page.traces
+  const secret='private-detail'
+  const css=resources.find(r=>r.ticket===1&&r.event==='Applied')
+  Object.assign(css,{event:'Failed',failure:'network-or-tls'})
+  resources.push({event:'Failed',ticket:0.6,request:secret,element:-1,failure:secret,address:{path:secret}})
+  resources.push({event:'Cancelled',ticket:98,request:99,element:306,failure:secret})
+  const end=scripts.find(s=>s.element===306&&s.event==='Finished')
+  Object.assign(end,{event:'Exception',failure:secret})
+  sample(frame.label,frame)
+  trace.finish(false)
+  const raw=readFileSync(join(out,'diagnostics',stylesSite.key,'android-native','scripts.jsonl'),'utf8')
+  assert(!raw.includes(secret)&&!raw.includes(stylesSite.origin)&&!raw.includes('wp-content'))
+  const {loads}=JSON.parse(raw.trim().split('\n').at(-2))
+  assert.deepEqual(loads.styles,{ticket:1,element:null,received:200,applied:0,finished:0})
+  assert.deepEqual(loads.jquery,{ticket:101,element:301,received:200,applied:1,finished:1})
+  assert.deepEqual(loads.footer,{ticket:106,element:306,received:200,applied:1,finished:0})
+  assert.deepEqual(loads.exceptions,[306])
+  assert.deepEqual(loads.failures,[
+    {ticket:1,request:21,element:null,cause:'network-or-tls'},
+    {ticket:null,request:null,element:null,cause:'unknown'},
+    {ticket:98,request:99,element:306,cause:'cancelled'}
+  ])
 })
