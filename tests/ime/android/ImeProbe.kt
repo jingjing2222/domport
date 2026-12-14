@@ -17,6 +17,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import dev.domport.DomportView
 import dev.domport.EditorObservation
+import dev.domport.EditorViewportProbe
 import dev.domport.NativeRuntime
 import org.json.JSONArray
 import org.json.JSONObject
@@ -79,6 +80,12 @@ private class ImeProbe(val activity: Activity, val host: DomportView, val status
             return
         }
         host.post {
+            try {
+                ownership = EditorViewportProbe.run(activity)
+            } catch (error: IllegalStateException) {
+                fail("viewport lifecycle: " + error.message)
+                return@post
+            }
             if (!reference.requestFocus()) fail("baseline focus")
             else host.postDelayed({ run(reference, 0) }, 200)
         }
@@ -160,6 +167,7 @@ private class ImeProbe(val activity: Activity, val host: DomportView, val status
         "middle", "delete", "paste", "end", "rapid",
         "emoji prefix", "compound final", "split final", "compound commit", "replace vowel", "flag paste")
 
+    private var ownership = JSONArray()
     private val resizeProof = JSONArray()
 
     // Cross the scroll threshold in both directions while "각" is still
@@ -301,7 +309,7 @@ private class ImeProbe(val activity: Activity, val host: DomportView, val status
         val origin = IntArray(2).also { host.getLocationOnScreen(it) }
         val trace = JSONObject().put("sha", activity.getString(dev.domport.R.string.domport_build_sha))
             .put("digest", digest).put("phase", phase).put("events", events).put("automated", automated)
-            .put("rollover", rollover).put("resize", resizeProof)
+            .put("rollover", rollover).put("resize", resizeProof).put("ownership", ownership)
             .put("baseline", baseline).put("hosted", hosted).put("output", output).put("error", failure)
             .put("generation", host.generation).put("revision", host.revision)
             .put("same", first != null && host.nativeView(2) === first && host.nativeView(3) === second)
