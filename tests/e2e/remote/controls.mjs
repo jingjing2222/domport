@@ -10,8 +10,11 @@ await withBuild(sha,async ({project}) => {
 name = "remote-controls"
 path = "../../tests/e2e/remote/controls.rs"
 `)
+  // The staged code must also be valid with all observation hooks compiled out.
+  execFileSync('cargo',['check','--locked','-p','domport-runtime','--lib','--no-default-features'],
+    {cwd:project,stdio:'inherit',timeout:600000})
   const common = ['test','--locked','-p','domport-runtime','--features','remote-observation']
-  execFileSync('cargo',[...common,'--lib','remote_failure_labels_never_include_untrusted_text'],
+  execFileSync('cargo',[...common,'--lib','remote_failure'],
     {cwd:project,stdio:'inherit',timeout:600000})
   execFileSync('cargo',[...common,'--test','remote-controls'],
     {cwd:project,stdio:'inherit',timeout:600000})

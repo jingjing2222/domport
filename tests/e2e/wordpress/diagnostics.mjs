@@ -40,12 +40,24 @@ const resourceFailures = new Set([
 const phases = new Set(['starting','rejected','pending','head','body','end','delivered',
   'cancelled','network-or-tls','connection-lost','timeout','response-body','cors','offline','failed'])
 const counter = value=>Number.isSafeInteger(value) && value>=0 ? value : null
+const ioKinds = new Set(['reset','unexpected-eof','broken-pipe','refused','aborted','not-connected',
+  'invalid-data','timed-out','other','none'])
+function sendDetails(row) {
+  if (row.phase!=='network-or-tls' && row.phase!=='timeout') return
+  if (!(counter(row.ticket)>0 && counter(row.sequence)>0) ||
+      row.status!==0 || row.bytes!==0 || row.local!==false) return
+  const {builder,connect,timeout,request,body,io}=row.send ?? {}
+  if (![builder,connect,timeout,request,body].every(v=>typeof v==='boolean')) return
+  if (!ioKinds.has(io) || timeout!==(row.phase==='timeout')) return
+  return {builder,connect,timeout,request,body,io}
+}
 function webRequest(row) {
   if (!row) return null
+  const send=sendDetails(row)
   return {sequence:counter(row.sequence),ticket:counter(row.ticket),
     kind:['fetch-get','xhr-post','other'].includes(row.kind) ? row.kind : null,
     phase:phases.has(row.phase) ? row.phase : null,status:counter(row.status),bytes:counter(row.bytes),
-    local:typeof row.local==='boolean' ? row.local : null}
+    local:typeof row.local==='boolean' ? row.local : null,...(send ? {send} : {})}
 }
 
 // Preserve evidence even if the next action times out and no complete tape
