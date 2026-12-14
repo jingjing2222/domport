@@ -38,7 +38,7 @@ android {
         val runtimeSample = file("../../platforms/android/runtime/sample")
         val provisional = project.providers.gradleProperty("domportProvisional").isPresent
         require(listOf(provisional, lifecycleProbe != null, layoutProbe, scrollProbe, frameworks != null,
-            urlProbe != null, bridgeProbe).count { it } <= 1)
+            urlProbe != null, bridgeProbe, sourceProbe != null).count { it } <= 1)
         when {
             sourceProbe != null -> {
                 require(!provisional && !layoutProbe && !bridgeProbe && urlProbe == null && lifecycleProbe == null)

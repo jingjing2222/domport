@@ -9,6 +9,8 @@ fn main() {
     println!("cargo:rerun-if-changed={extensions}");
     let text = "src/text/domport_text.h";
     println!("cargo:rerun-if-changed={text}");
+    let recovery = "src/recovery/domport_recovery.h";
+    println!("cargo:rerun-if-changed={recovery}");
     let remote = "src/remote/domport_remote.h";
     println!("cargo:rerun-if-changed={remote}");
     let sources = "src/sources/domport_sources.h";
@@ -20,6 +22,7 @@ fn main() {
         .header(extensions)
         .header(pointer)
         .header(text)
+        .header(recovery)
         .header(remote)
         .header(sources)
         .header(images)

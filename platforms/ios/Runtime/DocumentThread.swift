@@ -19,12 +19,15 @@ enum DocumentCommand: Sendable {
     case scroll(NativePosition)
     case ack(generation: UInt64, revision: UInt64, applied: Bool)
     case frame
-#if canImport(DomportAppCore) && canImport(DomportRemoteCore)
-    case app(AppCommand)
+#if canImport(DomportRecoveryCore)
+    case recovery(RecoveryCommand)
 #endif
 #if canImport(DomportFrameworkCore)
     case framework(Data)
     case inspect(UInt64, Data)
+#endif
+#if canImport(DomportAppCore) && canImport(DomportRemoteCore)
+    case app(AppCommand)
 #endif
 #if canImport(DomportRemoteCore)
     case remote(RemoteCommand)
@@ -181,6 +184,10 @@ private struct Session {
 
     mutating func perform(_ command: DocumentCommand) {
         switch command {
+#if canImport(DomportRecoveryCore)
+        case .recovery(let operation):
+            _ = check(operation.perform(handle), "recovery")
+#endif
 #if canImport(DomportAppCore) && canImport(DomportRemoteCore)
         case .app(let app):
             let result = app.perform(handle)

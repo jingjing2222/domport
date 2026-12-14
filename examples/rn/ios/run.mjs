@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { copyFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { boot } from './boot.mjs'
 import { extractFrameworks } from './artifacts.mjs'
 import { digest, logged, runners, text } from '../native.mjs'
 
@@ -17,17 +18,17 @@ function rubyForProject() {
 // boot as build setup, preserve its transcript and never issue a second boot
 // or change the state of a caller-provided simulator.
 export function prepareSimulator({ device, existing, app, out, sim, run = logged }) {
-  if (!existing) run(join(out, 'boot.log'), 'xcrun', ['simctl', 'bootstatus', device, '-b'])
+  if (!existing) boot(device, join(out, 'rn-boot.log'), run)
   assert.ok(!sim('listapps').includes(app), 'Application namespace occupied')
 }
 
-export async function ios({ sha, standard, work, out, app, sourceBytes, bundle }) {
+export async function ios({ sha, standard, work, out, app, sourceBytes, bundle, recovery = false }) {
   const ruby = rubyForProject()
   const { frameworks, dependencies } = extractFrameworks(work)
   logged(join(out, 'core.log'), 'platforms/ios/Runtime/build-xcframework.sh',
     [join(work, 'DomportCore.xcframework')])
   logged(join(out, 'project.log'), ruby, ['examples/rn/ios/project.rb',
-    work, frameworks, app, standard ? 'standard' : 'document', sha])
+    work, frameworks, app, recovery ? 'recovery' : standard ? 'standard' : 'document', sha])
   const xc = (...args) => {
     try { return text('xcrun', ...args) }
     catch (error) { throw new Error(args.slice(0, 2).join(' ') + ': ' + error.message, { cause: error }) }
@@ -63,6 +64,11 @@ export async function ios({ sha, standard, work, out, app, sourceBytes, bundle }
     assert.ok(readFileSync(join(installed, 'input.json')).equals(sourceBytes))
     assert.ok(readFileSync(join(installed, 'main.jsbundle')).equals(bundle))
     copyFileSync(join(sim('get_app_container', app, 'data'), 'Documents/trace.jsonl'), join(out, 'trace.jsonl'))
+    if (recovery) {
+      assert.ok(readFileSync(join(installed, 'bundled.dpk')).equals(readFileSync(join(work, 'assets/bundled.dpk'))))
+      const dir = sim('get_app_container', app, 'data')
+      copyFileSync(join(dir, 'Documents/launches.jsonl'), join(out, 'launches.jsonl'))
+    }
     const files = join(work, 'attachments')
     xc('xcresulttool', 'export', 'attachments', '--path', result, '--output-path', files)
     const inventory = JSON.parse(readFileSync(join(files, 'manifest.json')))
@@ -76,6 +82,16 @@ export async function ios({ sha, standard, work, out, app, sourceBytes, bundle }
     }
     return { device: pin.model + ' ' + device, osBuild: pin.build, sdk: pin.os, dependencies,
       binarySha256: digest(readFileSync(join(installed, 'DomportRN.debug.dylib'))), package: app }
+  } catch (error) {
+    if (recovery && attempted) {
+      for (const name of ['trace.jsonl', 'launches.jsonl']) {
+        try {
+          const data = sim('get_app_container', app, 'data')
+          copyFileSync(join(data, 'Documents', name), join(out, 'failure-' + name))
+        } catch {}
+      }
+    }
+    throw error
   } finally {
     if (!existing) {
       try { sim('shutdown') } finally { sim('delete') }

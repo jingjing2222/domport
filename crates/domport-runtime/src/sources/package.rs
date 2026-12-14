@@ -105,6 +105,7 @@ impl Selection {
             acknowledged: Cell::new(0),
             presented: Cell::new(false),
             initialized: Cell::new(false),
+            failed: Cell::new(false),
         })
     }
 }
@@ -117,11 +118,54 @@ pub(crate) struct Bound {
     extensions: RefCell<Option<Rc<ExtensionSession>>>,
     acknowledged: Cell<Revision>,
     initialized: Cell<bool>,
+    failed: Cell<bool>,
     presented: Cell<bool>,
 }
 impl Bound {
     pub fn is_initial(&self) -> bool {
         self.initial
+    }
+    pub fn startup_script(&self, document: DocumentId, source: Option<&Url>) -> bool {
+        self.initial
+            && self.document == document
+            && !self.initialized.get()
+            && source.is_none_or(|url| {
+                path(&self.package.lease, url)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|asset| asset.mime.starts_with("text/javascript;"))
+            })
+    }
+    pub fn failed(&self) -> bool {
+        self.failed.get()
+    }
+    pub fn fail_startup(&self) -> PortResult<()> {
+        if !self.initial || self.initialized.get() || self.failed.get() {
+            return Err(PortError::Stale);
+        }
+        self.signal(LaunchSignal::Failed("startup-script".into()), false)?;
+        self.failed.set(true);
+        self.package.launch.closed.set(true);
+        if let Some(session) = self.extensions.borrow_mut().take() {
+            session.close()
+        }
+        Ok(())
+    }
+    /// Recovery admits only a compatible installed predecessor, once. A
+    /// newer queued candidate must wait for the next explicit app entry.
+    pub fn fallback(&self, document: DocumentId) -> PortResult<Selection> {
+        if !self.failed() || self.package.lease.role() != versions::Role::Staged {
+            return Err(PortError::NotFound);
+        }
+        let app = self.package.app.clone();
+        let lease = app.gate.pin_fallback(document)?;
+        let selection = Selection::new(app, document, lease)?;
+        if selection.lease.role() == versions::Role::Staged
+            || selection.lease.release().digest == self.package.lease.release().digest
+        {
+            return Err(PortError::NotFound);
+        }
+        Ok(selection)
     }
     pub fn connect(
         self: &Rc<Self>,

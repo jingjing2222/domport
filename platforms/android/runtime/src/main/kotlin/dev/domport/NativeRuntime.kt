@@ -41,8 +41,8 @@ class NativeRuntime(
     private val revoked = mutableMapOf<ExtensionOperation, Long>()
     // Remaining state belongs exclusively to the document Looper.
     private var trusted = false
-    private val principals = mutableMapOf<String, TrustedExtensionHost>()
     private var framework = false
+    private val principals = mutableMapOf<String, TrustedExtensionHost>()
     private val retired = mutableMapOf<ExtensionOperation, Long>()
     private var handle = 0L
     private var remote: RemoteNavigation? = null
@@ -95,6 +95,30 @@ class NativeRuntime(
     }
     private fun whenReady(action: () -> Unit) = schedule {
         if (handle == 0L) deferred.addLast(action) else action()
+    }
+
+    fun observeStartup(observer: DomportLaunchObserver?) = whenReady {
+        val status = RecoveryNative.observe(handle, observer?.let(::MarkerSink))
+        if (status != OK) error(status, "recoveryObserver")
+    }
+
+    /** Only for a native diagnostic matching the exact launch attempt. */
+    fun confirmStartupCrash(appId: String, ticket: String) = whenReady {
+        val status = RecoveryNative.crash(handle, appId.encodeToByteArray(), ticket.encodeToByteArray())
+        if (status != OK) error(status, "recoveryCrash")
+    }
+
+    fun documentDidEnterBackground() {
+        val generation = active.get()
+        whenReady {
+            val status = RecoveryNative.background(handle, generation)
+            if (status < 0) error(status, "recoveryBackground", generation)
+        }
+    }
+
+    fun readLaunchLog(appId: String, completion: (ByteArray?) -> Unit) = whenReady {
+        val log = RecoveryNative.history(handle, appId.encodeToByteArray())
+        main.post { if (!stopped.get()) completion(log) }
     }
 
     override fun resize(viewport: HostViewport) = schedule {

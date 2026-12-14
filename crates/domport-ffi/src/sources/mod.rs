@@ -23,6 +23,11 @@ pub unsafe extern "C" fn dp_register_app(handle: DpHandle, config: DpBytes) -> D
                 unsafe { bytes(config)? },
                 cfg!(feature = "remote-test-ca"),
             )?;
+            // Both registries have one owner. Registration rejects an existing
+            // ID before installing a second observer or replacing its gate.
+            let id = app.app_id().to_owned();
+            let gate = app.recovery()?;
+            crate::recovery::attach(handle, &id, gate)?;
             surface.register_app(app)
         })
     })

@@ -8,6 +8,7 @@ use crate::{
     extensions::{ExtensionSession, Host},
     network::Profile,
     policy::{ApplicationPolicy, DocumentPolicy},
+    recovery::Recovery,
     updater,
     versions::{self, InstallMode, Lease, Store},
     vm::Vm,
@@ -37,21 +38,12 @@ fn port(e: versions::Error) -> PortError {
         Cancelled | Storage | Incomplete => PortError::Io,
     }
 }
-struct Verified(Store);
-impl StartupGate for Verified {
-    fn pin(&self, _: DocumentId) -> PortResult<Lease> {
-        self.0.pin().map_err(port)
-    }
-    fn signal(&self, _: DocumentId, _: &Lease, _: LaunchSignal, _: bool) -> PortResult<()> {
-        Ok(())
-    }
-}
-
 pub struct Application {
     store: Store,
     account: String,
     bundle: Option<PathBuf>,
     gate: Rc<dyn StartupGate>,
+    native_gate: std::rc::Weak<Recovery>,
     profile: Profile,
     updater: Option<updater::Updater>,
 }
@@ -71,8 +63,10 @@ impl Application {
         {
             return Err(PortError::Invalid);
         }
+        let gate = Rc::new(Recovery::new(store.clone())?);
         Ok(Self {
-            gate: Rc::new(Verified(store.clone())),
+            native_gate: Rc::downgrade(&gate),
+            gate,
             store,
             account,
             bundle,
@@ -86,7 +80,13 @@ impl Application {
     pub fn app_id(&self) -> &str {
         &self.store.registration().app
     }
+    /// The same gate that owns document evidence receives native diagnostics.
+    /// An explicit custom gate has no implicit second recovery controller.
+    pub fn recovery(&self) -> PortResult<Rc<Recovery>> {
+        self.native_gate.upgrade().ok_or(PortError::Denied)
+    }
     pub fn with_gate(mut self, gate: Rc<dyn StartupGate>) -> Self {
+        self.native_gate = std::rc::Weak::new();
         self.gate = gate;
         self
     }

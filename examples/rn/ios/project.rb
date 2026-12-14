@@ -38,10 +38,18 @@ end
 %w[AppDelegate.m Evidence.swift].each do |file|
   app.source_build_phase.add_file_reference(ref(project, File.join(__dir__, file)))
 end
-%w[main.jsbundle input.json].each do |file|
+resources = %w[main.jsbundle input.json]
+if sample == 'recovery'
+  resources += %w[registration.json bundled.dpk]
+  %w[integrations/ota/ios/RegisteredApps.swift tests/ota/activation/ios/RecoveryProbe.swift].each do |source|
+    app.source_build_phase.add_file_reference(ref(project, File.join(root, source)))
+  end
+end
+resources.each do |file|
   app.resources_build_phase.add_file_reference(ref(project, File.join(out, 'assets', file)))
 end
-tests.source_build_phase.add_file_reference(ref(project, File.join(root, 'tests/cli/RNUITests.swift')))
+suite = sample == 'recovery' ? 'tests/ota/activation/ios/RecoveryUITests.swift' : 'tests/cli/RNUITests.swift'
+tests.source_build_phase.add_file_reference(ref(project, File.join(root, suite)))
 
 [app, tests].each do |target|
   target.build_configurations.each do |config|
@@ -58,6 +66,7 @@ tests.source_build_phase.add_file_reference(ref(project, File.join(root, 'tests/
       settings['TEST_TARGET_NAME'] = app.name
       settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS'] = '$(inherited) DP_STANDARD' if sample == 'standard'
     else
+      settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS'] = '$(inherited) DP_RECOVERY' if sample == 'recovery'
       settings['INFOPLIST_KEY_UILaunchScreen_Generation'] = 'YES'
       settings['INFOPLIST_KEY_DOMPORT_BUILD_SHA'] = sha
       settings['CLANG_ENABLE_MODULES'] = 'YES'
