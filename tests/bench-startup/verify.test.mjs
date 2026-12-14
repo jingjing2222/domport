@@ -236,7 +236,7 @@ test('the paired clock accepts zero latency but rejects invalid durations and pe
       assert.throws(()=>comparison(ranks(row)),/nonnegative count/)
     }
   }
-  assert.throws(()=>comparison([]),{code:'ERR_ASSERTION'})
+  assert.throws(()=>comparison([]),/No paired measurements/)
 })
 
 test('nearest-rank bounds never resolve an ambiguous p95 as a pass',()=>{

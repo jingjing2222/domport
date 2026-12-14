@@ -381,6 +381,10 @@ function extraPeriods(rounds,domEdge,nativeEdge) {
 }
 
 export function comparison(rounds) {
+  assert(rounds.length>0,'No paired measurements')
+  const added=extraPeriods(rounds,'hi','lo')
+  const minimum=extraPeriods(rounds,'lo','hi')
+  const periods={max:added.summary,min:minimum.summary}
   const summary={}
   for(const host of hosts) {
     const values=rounds.map(round=>round[host])
@@ -396,9 +400,6 @@ export function comparison(rounds) {
     }
   }
   const dom=summary.domport,web=summary.webview
-  const added=extraPeriods(rounds,'hi','lo')
-  const minimum=extraPeriods(rounds,'lo','hi')
-  const periods={max:added.summary,min:minimum.summary}
   const threshold=protocol.pass
   const reasons=[],unresolved=[]
   for(const key of ['content','response']) {
