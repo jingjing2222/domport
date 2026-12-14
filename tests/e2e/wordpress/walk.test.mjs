@@ -487,6 +487,10 @@ test('a failed fetch retains only supported transport error categories for its o
   take({...observed,message:secret,url:secret,headers:[secret]})
   const timeout={...observed,connect:true,timeout:true,io:'timed-out'}
   take(timeout,{phase:'timeout'})
+  // A deadline can expire without an underlying I/O error. Retain only
+  // classes the transport actually observed, even for identical phases.
+  const deadline={...observed,timeout:true,io:'none'}
+  take(deadline,{phase:'timeout'})
   for (const malformed of [null,[],secret,{io:'reset',request:{secret}}]) take(malformed)
   const invalid=[{io:secret},{io:['reset']},{connect:1},{builder:secret},{body:null},
     {request:undefined},{timeout:true}]
@@ -498,10 +502,11 @@ test('a failed fetch retains only supported transport error categories for its o
   const raw=readFileSync(join(out,'diagnostics',site.key,'android-native','scripts.jsonl'),'utf8')
   assert(!raw.includes(secret))
   const probes=raw.trim().split('\n').map(JSON.parse).filter(r=>r.event==='inspect').map(r=>r.probe.exchange)
-  assert.equal(probes.length,26)
+  assert.equal(probes.length,27)
   assert.deepEqual(probes[0],{...exchange,send:observed})
   assert.deepEqual(probes[1],{...exchange,phase:'timeout',send:timeout})
-  for(const p of probes.slice(2)) assert(!Object.hasOwn(p,'send'))
+  assert.deepEqual(probes[2],{...exchange,phase:'timeout',send:deadline})
+  for(const p of probes.slice(3)) assert(!Object.hasOwn(p,'send'))
 })
 
 test('a pending REST measurement retains only its private numeric progress after timeout', t=>{
