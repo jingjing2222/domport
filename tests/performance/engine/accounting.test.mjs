@@ -51,6 +51,11 @@ test('engine mounts count both submissions and idle passes, excluding the warmup
 test('engine creations require an ordered list of actual view kinds',()=>{
   const b = mount()
   submitted(b,null)
+  // With zero creations the length and iteration of an empty string
+  // agree with an empty array. Only the container check distinguishes them.
+  const empty = {...b,creations:0,created:[]}
+  submitted(empty,null)
+  reject(()=>submitted({...empty,created:''},null),'created views must be an array')
   for (const created of [{length:2},'ab',null]) {
     reject(()=>submitted({...b,created},null),'created views must be an array')
   }

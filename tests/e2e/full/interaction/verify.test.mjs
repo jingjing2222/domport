@@ -7,7 +7,7 @@ import { runners } from '../../../harness/evidence.mjs'
 import { fixtures, plan, source, sha256 } from './assets.mjs'
 import { checkFocus, emulatorSerial, keycaps, verifyGboard, verifyGboardEvents, verifyGboardSteps } from './gboard.mjs'
 import { interaction } from './index.mjs'
-import { verify, verifyAndroidFrames, verifyAndroidFocus, verifyHaptics, verifyKeyboard, verifyReader, verifyReplacementEvents, verifySimulator } from './verify.mjs'
+import { verify, verifyAndroidFrames, verifyAndroidFocus, verifyHaptics, verifyKeyboard, verifyReader, verifyReplacementEvents, verifySimulator, verifySimulatorCapture } from './verify.mjs'
 
 test('staged fixtures include the unmodified haptic entry and linked React renderer', () => {
   const files = fixtures()
@@ -83,7 +83,15 @@ test('automatic iOS interaction cannot run on a handset or in a release stage', 
       await assert.rejects(interaction({ ...request, stage }), /limited to W13/)
     }
     await assert.rejects(interaction({ ...request, platform: 'android' }), /limited to W13/)
-    const raw = { ...plan(request.sha, request.mode), reason: 'automated', rows: [], simulated: false }
+    const build = 'Version ' + runners.ios.simulator.os + ' (Build ' + runners.ios.simulator.build + ')'
+    const capture = { simulated: true, build }
+    verifySimulatorCapture(capture)
+    verifySimulatorCapture({ ...capture, build: '버전 ' + runners.ios.simulator.os + ' (빌드 ' + runners.ios.simulator.build + ')' })
+    assert.throws(() => verifySimulatorCapture({ ...capture, simulated: false }), /Expected an iOS simulator/)
+    for (const wrong of [build.slice(0,-1)+'0)', build.replace(' ' + runners.ios.simulator.build, ' X' + runners.ios.simulator.build),
+                         [build], [runners.ios.simulator.build], null, undefined, 'wrong'])
+      assert.throws(() => verifySimulatorCapture({ ...capture, build: wrong }), /Unexpected simulator build/)
+    const raw = { ...plan(request.sha, request.mode), reason: 'automated', rows: [], simulated: false, build }
     assert.throws(() => verify(raw, raw, 'ios'), /Expected an iOS simulator/)
     const simulated = { ...raw, simulated: true, build: 'wrong' }
     assert.throws(() => verify(simulated, raw, 'ios'), /Unexpected simulator build/)

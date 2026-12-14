@@ -290,6 +290,14 @@ export function verifySimulator(driver, plan, bytes) {
   else assert.deepEqual(names, ['testSimulatorInteraction()'])
 }
 
+export function verifySimulatorCapture(raw) {
+  assert.equal(raw.simulated, true, 'Expected an iOS simulator')
+  const build = runners.ios.simulator.build
+  // ProcessInfo localizes the labels. Match the complete trailing build
+  // token, independently of the language and XCUITest result metadata.
+  assert(typeof raw.build === 'string' && raw.build.endsWith(' ' + build + ')'), 'Unexpected simulator build')
+}
+
 export function verify(raw, plan, platform) {
   for (const key of ['appId', 'sha', 'mode', 'nonce', 'digest']) assert.equal(raw[key], plan[key], key)
   assert.equal(plan.digest, sha256(JSON.stringify(plan.scripts)))
@@ -307,8 +315,7 @@ export function verify(raw, plan, platform) {
       'Automated captures cannot include operator confirmation')
   }
   if (simulator) {
-    assert.equal(raw.simulated, true, 'Expected an iOS simulator')
-    assert(raw.build.includes(runners.ios.simulator.build), 'Unexpected simulator build')
+    verifySimulatorCapture(raw)
     assert.equal(by(rows, 'generated-gesture').length, 0)
   }
   if (android) {
