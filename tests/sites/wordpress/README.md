@@ -2,6 +2,8 @@
 
 The S06 runner uses the pinned ARM64 macOS Chromium and WebKit binaries. It checks the requested mobile target's provisioning and records that separately. S07 compares OS WebViews. S08 must supply actual Domport native acceptance and extension isolation on both targets.
 
+The private gateway advertises five seconds of HTTP keep-alive. On the pinned Node runtime it waits another 35 seconds before closing an idle socket, so the mobile client's 30-second pool can retire it first. This applies equally to live and replay traffic on both platforms. It changes neither the upstream request timeout nor the replay schedule. The gateway closes all remaining connections at teardown.
+
 From the repository root with the pinned Node, Playwright browsers, Docker Compose on a Linux Docker daemon, OpenSSL, curl and tar available, run the following commands. Use a dedicated emulator serial for the Android invocation.
 
 ```sh
