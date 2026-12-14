@@ -387,6 +387,26 @@ async function checkPermissionJournal(t,urlPort) {
   assert.deepEqual(rows.at(-1),{event:'failed',phase:'replay'})
 }
 
+test('an idle gateway reports zero requests per visit only when script observation is enabled', t=>{
+  const out=mkdtempSync(join(tmpdir(),'domport-idle-'))
+  t.after(()=>rmSync(out,{recursive:true,force:true}))
+  const device={kind:'rn',platform:'android'}
+  const key='classic-root'
+  for (const scripting of [true,false]) {
+    const trace=journal({out,sha:'a'.repeat(40)},{key,port:'8123'},device,scripting)
+    trace.visit('live')
+    trace.visit('replay')
+    trace.finish(false)
+    const path=join(out,'diagnostics',key,'android-rn',scripting?'scripts.jsonl':'document.jsonl')
+    const rows=readFileSync(path,'utf8').trim().split('\n').map(line=>JSON.parse(line))
+    assert.deepEqual(rows.slice(3,-1),scripting ? [
+      {event:'gateway-requests',mode:'live',count:0},
+      {event:'gateway-requests',mode:'replay',count:0}
+    ] : [])
+    assert.deepEqual(rows.at(-1),{event:'failed',phase:'replay'})
+  }
+})
+
 test('a pending REST measurement retains only its private numeric progress after timeout', t=>{
   const out=mkdtempSync(join(tmpdir(),'domport-session-'))
   t.after(()=>rmSync(out,{recursive:true,force:true}))
@@ -411,6 +431,7 @@ test('a pending REST measurement retains only its private numeric progress after
   const raw=readFileSync(join(out,'diagnostics',site.key,'android-rn','scripts.jsonl'),'utf8')
   const rows=raw.trim().split('\n').map(line=>JSON.parse(line))
   assert(!raw.includes(secret))
+  assert.deepEqual(rows.map(row=>row.event),['started','opening','inspect','inspect','inspect','failed'])
   assert.deepEqual(rows.at(-2).probe.exchange,{sequence:null,ticket:null,kind:null,status:null,
     bytes:null,phase:null,local:null})
   assert.deepEqual(rows.at(-3).probe.exchange,{sequence:2,ticket:15,kind:'fetch-get',status:403,
@@ -1015,7 +1036,9 @@ test('partial reader loads retain counts and closed failure categories before a 
   trace.finish(false)
   const raw=readFileSync(join(out,'diagnostics',stylesSite.key,'android-native','scripts.jsonl'),'utf8')
   assert(!raw.includes(secret)&&!raw.includes(stylesSite.origin)&&!raw.includes('wp-content'))
-  const {loads}=JSON.parse(raw.trim().split('\n').at(-2))
+  const rows=raw.trim().split('\n').map(line=>JSON.parse(line))
+  assert.deepEqual(rows.map(row=>row.event),['started','opening',frame.label,'failed'])
+  const {loads}=rows.at(-2)
   assert.deepEqual(loads.styles,{ticket:1,element:null,received:200,applied:0,finished:0})
   assert.deepEqual(loads.jquery,{ticket:101,element:301,received:200,applied:1,finished:1})
   assert.deepEqual(loads.footer,{ticket:106,element:306,received:200,applied:1,finished:0})
