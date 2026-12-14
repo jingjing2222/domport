@@ -58,7 +58,9 @@ export function parseNode(log) {
       /^  name: (['"]?)AssertionError\1$/.test(names[0])
     const missingThrows=assertion && expectsThrow &&
       field('error','Missing expected exception.')
-    return {name,ok:result==='ok',assertion,missingThrows,detail}
+    const missingRejection=assertion && field('operator','rejects') &&
+      field('error','Missing expected rejection.')
+    return {name,ok:result==='ok',assertion,missingThrows,missingRejection,detail}
   })
   const count = field=>{
     const matches = [...log.matchAll(new RegExp('^# '+field+' (\\d+)$','gm'))]
@@ -208,7 +210,7 @@ function parsed(counts,rows) {
 
 function inventory(report) { return report.rows.map(r=>r.name).sort() }
 export function verdict(before,mutant,after,target,expect='assertion') {
-  if (!['assertion','missing-throws'].includes(expect))
+  if (!['assertion','missing-throws','missing-rejection'].includes(expect))
     return {status:'INVALID',reason:'unknown expected failure'}
   const controls = [before,after]
   const valid = report=>report.complete && !report.signal && !report.error
@@ -222,8 +224,10 @@ export function verdict(before,mutant,after,target,expect='assertion') {
   if (mutant.exit===0 && !failed.length) return {status:'SURVIVED',failed:[]}
   // A rejection check is only broken if it returned without throwing.
   // A mismatched exception or an unrelated sibling crash is inconclusive.
-  if (expect==='missing-throws' && (failed.some(r=>!r.assertion) ||
-      !failed.some(r=>r.name===target && r.missingThrows===true)))
+  const expectedFailure=expect==='missing-throws'
+    ? failed.some(r=>r.name===target && r.missingThrows===true)
+    : failed.some(r=>r.name===target && r.missingRejection===true)
+  if (expect!=='assertion' && (failed.some(r=>!r.assertion) || !expectedFailure))
     return {status:'INVALID',reason:'expected a direct missing rejection',failed:failed.map(r=>r.name)}
   const kills = failed.filter(r=>r.name.includes(target) && r.assertion).map(r=>r.name)
   if (![1,65,101].includes(mutant.testFailure) || mutant.exit!==mutant.testFailure || !kills.length)

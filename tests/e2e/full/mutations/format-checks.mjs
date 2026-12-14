@@ -35,7 +35,7 @@ test('a missing-rejection mutation requires its own exact throws failure',()=>{
     'TAP version 13','ok 1 - ordering','ok 2 - sibling','1..2',
     '# tests 2','# pass 2','# fail 0','# cancelled 0','# skipped 0','# todo 0',''
   ].join('\n'))}
-  const check=(change=()=>{},target='ordering')=>{
+  const check=(change=()=>{},target='ordering',expect='missing-throws')=>{
     const fixture={
       lines:["  failureType: 'testCodeFailure'","  error: 'Missing expected exception.'",
         "  code: 'ERR_ASSERTION'","  name: 'AssertionError'","  operator: 'throws'"],
@@ -47,7 +47,7 @@ test('a missing-rejection mutation requires its own exact throws failure',()=>{
     const log=['TAP version 13','not ok 1 - ordering','  ---',...lines,'  ...',...tail,...sibling,'1..2',
       '# tests 2','# pass '+(2-count),'# fail '+count,'# cancelled 0','# skipped 0','# todo 0',''].join('\r\n')
     const parsed={exit:1,testFailure:1,...parseNode(log)}
-    return verdict(clean,parsed,clean,target,'missing-throws').status
+    return verdict(clean,parsed,clean,target,expect).status
   }
   assert.equal(check(),'KILLED')
   assert.equal(check(undefined,'order'),'INVALID')
@@ -70,6 +70,34 @@ test('a missing-rejection mutation requires its own exact throws failure',()=>{
     f=>{ f.sibling.push('  ---',f.lines.splice(1,1)[0],'  ...') },
     f=>{ f.sibling=['not ok 2 - sibling','  ---',"  name: 'TypeError'","  code: 'ERR_INVALID_ARG_TYPE'",'  ...'] }
   ])assert.equal(check(change),'INVALID',String(change))
+  const rejection=f=>{
+    f.lines[1]="  error: 'Missing expected rejection.'"
+    f.lines[4]="  operator: 'rejects'"
+  }
+  const asyncCheck=(alter=()=>{},target='ordering')=>check(f=>{
+    rejection(f)
+    alter(f)
+  },target,'missing-rejection')
+  assert.equal(asyncCheck(),'KILLED')
+  assert.equal(check(rejection),'INVALID')
+  assert.equal(check(undefined,'ordering','missing-rejection'),'INVALID')
+  assert.equal(asyncCheck(undefined,'order'),'INVALID')
+  for(const change of [
+    f=>{ f.lines[1]="  error: 'Missing expected rejection: custom message'" },
+    f=>{ f.lines[1]="  error: 'Missing expected exception.'" },
+    f=>{ f.lines[4]="  operator: 'throws'" },
+    f=>{ f.lines[4]="  operator: 'strictEqual'" },
+    f=>{ f.lines.push("  actual: 'unrelated'") },
+    f=>{ f.lines.push(f.lines[4]) },
+    f=>{ f.tail.push(f.lines.splice(1,1)[0]) },
+    f=>{ f.lines.push("  stack: |-","    "+f.lines.splice(1,1)[0]) },
+    f=>{ f.sibling=['not ok 2 - sibling','  ---',"  name: 'TypeError'","  code: 'ERR_INVALID_ARG_TYPE'",'  ...'] },
+    f=>{
+      f.sibling=['not ok 2 - sibling','  ---',...f.lines,'  ...']
+      f.lines[1]="  error: 'some other failure'"
+      f.lines[4]="  operator: 'strictEqual'"
+    }
+  ])assert.equal(asyncCheck(change),'INVALID',String(change))
   assert.equal(verdict(clean,clean,clean,'ordering','unknown').status,'INVALID')
 })
 
