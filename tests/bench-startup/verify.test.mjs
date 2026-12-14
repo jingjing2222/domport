@@ -48,6 +48,35 @@ test('frame duration requires direct evidence and retains jank and duplicate cal
   assert.throws(()=>frameStats({periods:direct.map(String),expectedPeriods:[]},0))
 })
 
+test('a rounding tie cannot erase a definite miss or create another missed frame',()=>{
+  const inspect=(hz,extra,jank)=>{
+    const ticks=Math.round(1e9/hz)
+    const periods=[...Array(5).fill(ticks),...extra].map(String)
+    return frameStats({periods,expectedPeriods:periods.map(()=>String(ticks))},jank)
+  }
+  for(const hz of [60,120]) {
+    const half=1.5*Math.round(1e9/hz)
+    const low=Math.floor(half),high=Math.ceil(half)
+    for(const near of [low-1,low,high,high+1]) {
+      assert.equal(inspect(hz,[near],0).jank,0)
+      assert.equal(inspect(hz,[near],1).jank,1)
+    }
+    assert.throws(()=>inspect(hz,[low-2],1),/Jank counter/)
+    assert.throws(()=>inspect(hz,[high+2],0),/Jank counter/)
+    assert.throws(()=>inspect(hz,[high],2),/Jank counter/)
+    assert.throws(()=>inspect(hz,[low,high+4],0),/Jank counter/)
+    assert.throws(()=>inspect(hz,Array(6).fill(high),12),/Jank counter/)
+    assert.equal(inspect(hz,[0,low,high+4],1).duplicates,1)
+    assert.throws(()=>inspect(hz,[0,low,high+4],3),/Jank counter/)
+  }
+  const mixed={periods:['16666667',...Array(5).fill('8333333'),'16666667'],
+    expectedPeriods:['16666667',...Array(6).fill('8333333')]}
+  assert.equal(frameStats(mixed,1).stratum,'variable')
+  assert.throws(()=>frameStats(mixed,0),/Jank counter/)
+  const clock={periods:Array(5).fill('8333333'),expectedPeriods:Array(5).fill('8333333')}
+  assert.throws(()=>frameStats({...clock,expectedPeriods:[...clock.expectedPeriods.slice(1),'9007199254740993']},0))
+})
+
 test('nearest-rank bounds never resolve an ambiguous p95 as a pass',()=>{
   const sample=Array.from({length:100},(_,i)=>100-i)
   assert.equal(nearestRank(sample,.95),95)
