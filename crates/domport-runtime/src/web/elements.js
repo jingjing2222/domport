@@ -292,6 +292,7 @@
       active?.blur()
       active = this
       port.focus?.(id(this), true)
+      dom.editorFocus?.(this, true)
       this.dispatchEvent(new Event('focus'))
       this.dispatchEvent(new Event('focusin', { bubbles: true }))
     },
@@ -299,6 +300,7 @@
       if (active !== this) return
       active = null
       port.focus?.(id(this), false)
+      dom.editorFocus?.(this, false)
       this.dispatchEvent(new Event('blur'))
       this.dispatchEvent(new Event('focusout', { bubbles: true }))
     },

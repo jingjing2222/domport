@@ -16,6 +16,7 @@ enum DocumentCommand: Sendable {
     case access(UInt64, RuntimeMethod, RuntimeAccess, UInt64)
     case tap(NativeTap)
     case pointer(NativePointer)
+    case edit(NativeEdit)
     case scroll(NativePosition)
     case ack(generation: UInt64, revision: UInt64, applied: Bool)
     case frame
@@ -44,6 +45,7 @@ enum DocumentOutput: Sendable {
     case registrationFailed(String)
 #endif
     case input(InputPlan)
+    case editors(EditorPlan)
     case processed(generation: UInt64, ScrollObservation)
 #if canImport(DomportRemoteCore)
     case navigation(DomportNavigation)
@@ -274,6 +276,18 @@ private struct Session {
             guard status != DP_STALE, check(status, "extensionAccess") else { return }
             accessRevisions[method] = revision
             observeRead()
+        case .edit(let edit):
+            let text = edit.text
+            let status = Data(text.value.utf8).withUnsafeBytes { raw in
+                dp_edit(handle, DpEdit(source: edit.source.native, sequence: edit.sequence, based_on: edit.basedOn,
+                    intent: edit.intent.rawValue, selection_start: UInt32(text.selection.lowerBound),
+                    selection_end: UInt32(text.selection.upperBound), backward: 0,
+                    marked_start: text.marked.map { UInt32($0.lowerBound) } ?? .max,
+                    marked_end: text.marked.map { UInt32($0.upperBound) } ?? .max,
+                    value: DpBytes(data: raw.bindMemory(to: UInt8.self).baseAddress, len: raw.count)))
+            }
+            guard status != DP_STALE, check(status, "edit") else { return }
+            observeRead()
         case .pointer(let pointer):
             let sample = DpPointerSample(hit: pointer.hit.native, pointer: pointer.pointer,
                                         phase: pointer.phase, device: pointer.device, buttons: pointer.buttons,
@@ -398,6 +412,19 @@ private struct Session {
                         sequence: observation.sequence, width: observation.width))
     }
 
+    func editorPlan() {
+        var buffer = DpBuffer()
+        let status = dp_editor_plan(handle, generation, &buffer)
+        guard status != DP_EMPTY, check(status, "editorPlan") else { return }
+        let bytes = buffer.data.map { Data(bytes: $0, count: buffer.len) }
+        guard check(dp_release_buffer(buffer.token), "editorRelease") else { return }
+        guard let bytes, let plan = try? EditorPlan.decode(bytes) else {
+            emit(.failed(generation: generation, operation: "editorDecode", status: DP_INVALID))
+            return
+        }
+        deliver(.editors(plan))
+    }
+
     func inputPlan() {
         var buffer = DpBuffer()
         let status = dp_input_plan(handle, generation, &buffer)
@@ -421,6 +448,7 @@ private struct Session {
         #endif
         if status == DP_EMPTY {
             inputPlan()
+            editorPlan()
             if requestedFrame { emit(.idle(generation: generation)) }
             requestedFrame = false
             return

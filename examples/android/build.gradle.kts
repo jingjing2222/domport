@@ -2,6 +2,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+val imeProbe = providers.gradleProperty("domportImeProbe").isPresent
 val scrollProbe = providers.gradleProperty("domportScrollProbe").isPresent
 val bridgeProbe = providers.gradleProperty("domportBridgeProbe").isPresent
 val frameworks = providers.gradleProperty("domportFrameworkFixtures").orNull
@@ -15,6 +16,7 @@ android {
     buildToolsVersion = "36.0.0"
     defaultConfig {
         applicationId = when {
+            imeProbe -> "dev.domport.imeprobe"
             sourceProbe != null -> "dev.domport.sourceprobe"
             lifecycleProbe != null -> "dev.domport.lifecycleprobe"
             scrollProbe -> "dev.domport.scrollprobe"
@@ -38,8 +40,13 @@ android {
         val runtimeSample = file("../../platforms/android/runtime/sample")
         val provisional = project.providers.gradleProperty("domportProvisional").isPresent
         require(listOf(provisional, lifecycleProbe != null, layoutProbe, scrollProbe, frameworks != null,
-            urlProbe != null, bridgeProbe, sourceProbe != null).count { it } <= 1)
+            urlProbe != null, bridgeProbe, imeProbe, sourceProbe != null).count { it } <= 1)
         when {
+            imeProbe -> {
+                require(!provisional && !scrollProbe && !bridgeProbe && !layoutProbe && frameworks == null && urlProbe == null)
+                assets.srcDir("../../tests/ime/assets")
+                java.srcDir("../../tests/ime/android")
+            }
             sourceProbe != null -> {
                 require(!provisional && !layoutProbe && !bridgeProbe && urlProbe == null && lifecycleProbe == null)
                 require(project.hasProperty("domportRemoteTestCA") && file(sourceProbe).resolve("entry.json").isFile)

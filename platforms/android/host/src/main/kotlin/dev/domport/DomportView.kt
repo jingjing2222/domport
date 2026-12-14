@@ -203,6 +203,9 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     var onApplied: ((HostEvent) -> Unit)? = null
     var onScrollObservation: ((ScrollObservation) -> Unit)? = null
     private var scroll: ScrollCoordinator? = null
+    private var editors: EditorCoordinator? = null
+    var onEditorObservation: ((EditorObservation) -> Unit)? = null
+    internal fun installEditors(plan: EditorPlan) = editors?.apply(plan)
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean =
         scroll?.dispatch(event) { super.dispatchTouchEvent(it) } ?: super.dispatchTouchEvent(event)
@@ -223,7 +226,10 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         mainThread()
         check(!disposed && runtime == null)
         runtime = port
-        if (port is NativeRuntime) scroll = ScrollCoordinator(this, port, views)
+        if (port is NativeRuntime) {
+            scroll = ScrollCoordinator(this, port, views)
+            editors = EditorCoordinator(this, port, views)
+        }
         extensions = providers
         port.attach(this, providers)
         viewport?.let(port::resize)
@@ -243,13 +249,15 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             require(it.tree.surface == surface && it.tree.generation == restore)
         }
         val nextTree = incoming?.tree?.restored(next) ?: MountTree(surface, next)
+        val evicted = parked?.takeUnless { it === incoming }
         parked = if (park == 0L) null else Parked(
             requireNotNull(tree), views.filterKeys { it != 1L }, params.toMap(),
             List(childCount) { getChildAt(it) }, creationCount,
             (background as? android.graphics.drawable.ColorDrawable)?.color ?: Color.TRANSPARENT,
             scroll?.park().orEmpty(),
         )
-        clearViews()
+        clearViews(retain = parked != null)
+        evicted?.viewports?.values?.forEach { it.discard() }
         views[1] = this
         tree = nextTree
         if (incoming != null) {
@@ -263,8 +271,9 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         creationCount = incoming?.created ?: 0
         presented = false
     }
-    private fun clearViews() {
-        scroll?.clear()
+    private fun clearViews(retain: Boolean = false) {
+        editors?.clear()
+        val viewports = scroll?.clear().orEmpty()
         tree?.let { extensions?.close(it.generation) }
         views.values.forEach { view ->
             // The surface survives document replacement. Android may already
@@ -275,6 +284,9 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             view.setOnTouchListener(null)
         }
         removeAllViews()
+        // Parked roots keep their content planes intact for history
+        // restoration. Release the other planes only after window detach.
+        if (!retain) viewports.forEach { it.discard() }
         setBackgroundColor(Color.TRANSPARENT)
         params.clear()
         views.clear()
@@ -285,7 +297,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             ViewKind.BOX -> NativeBox(context)
             ViewKind.TEXT -> TextView(context).apply { includeFontPadding = false }
             ViewKind.IMAGE -> ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_XY }
-            ViewKind.EDITOR -> EditText(context)
+            ViewKind.EDITOR -> if (editors == null) EditText(context) else DomportEditText(context)
             ViewKind.BUTTON -> Button(context)
             ViewKind.SCROLL -> MountedScrollView(context)
         }
@@ -352,7 +364,7 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             view.requestLayout()
         }
         props.rgba?.let { view.setBackgroundColor(Integer.rotateRight(it, 8)) }
-        props.text?.let { (view as TextView).text = it }
+        if (view !is DomportEditText) props.text?.let { (view as TextView).text = it }
         props.font?.let { font ->
             val label = view as TextView
             label.typeface = font.face ?: DomportText.systemTypeface(font.family)
@@ -464,8 +476,10 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         mainThread()
         if (disposed) return
         disposed = true
+        val evicted = parked
         parked = null
         clearViews()
+        evicted?.viewports?.values?.forEach { it.discard() }
         runtime?.dispose()
         runtime = null
         extensions = null
@@ -473,6 +487,8 @@ class DomportView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         onTap = null
         onScrollObservation = null
         scroll = null
+        editors = null
+        onEditorObservation = null
         onApplied = null
         onFirstMount = null
         onFirstContentPresented = null

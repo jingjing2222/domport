@@ -1,5 +1,6 @@
 -keep class dev.domport.SurfaceNative { *; }
 -keep class dev.domport.ScrollNative { *; }
+-keep class dev.domport.EditorNative { *; }
 -keep class dev.domport.RecoveryNative { *; }
 -keep class dev.domport.MarkerSink { *; }
 -keep class dev.domport.RemoteNative { *; }
