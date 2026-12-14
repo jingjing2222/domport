@@ -40,4 +40,7 @@ android {
     }
 }
 kotlin { jvmToolchain(17) }
-dependencies { implementation(project(":domport-android")) }
+dependencies {
+    implementation(project(":domport-android"))
+    testImplementation("junit:junit:4.13.2")
+}

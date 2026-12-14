@@ -172,26 +172,79 @@ function memoryChannel(serial) {
 
 // One launch, one command. A failed command may already have delivered
 // input. Consume its slot before dispatch so it cannot be repeated.
-export function tapCommand(index) {
+export function tapCommand(index,now=process.hrtime.bigint) {
   assert(Number.isSafeInteger(index)&&index>=0)
-  let used=false,acknowledged=false,sealed=false
+  let used=false,acknowledged=false,sealed=false,queued=false
+  // Record only the host side of this slot. These timestamps cannot be
+  // subtracted from the Activity clock, and a write does not prove delivery.
+  const events=[]
+  const mark=phase=>events.push([phase,now().toString()])
   return {
     issue(id,send) {
       assert.equal(id,index,'Wrong tap trial')
       assert(!used,'Duplicate tap command')
       used=true
-      send()
+      mark('request')
+      let started=false
+      try {
+        send(()=>{
+          assert(!started,'Duplicate input command')
+          started=true
+          mark('input')
+        })
+        assert(started,'No input command')
+      } catch(error) {
+        mark(started?'input-failed':'preflight-failed')
+        throw error
+      }
       acknowledged=true
+      mark('returned')
       return {tapIndex:index}
+    },
+    queued(id) {
+      assert(id===index && acknowledged && !queued && !sealed,'Invalid tap reply')
+      queued=true
+      mark('reply-queued')
     },
     finish(row) {
       assert(!sealed,'Duplicate tap result')
       assert.equal(row.trial.index,index,'Wrong tap result')
-      if(row.status==='PASS')assert(acknowledged,'No successful tap command')
+      // Even a malformed result for this slot must prevent a later command.
       used=true
       sealed=true
+      mark(row.status==='PASS'?'row-pass-claim':'row-fail')
+      if(row.status==='PASS'){
+        assert(acknowledged,'No successful tap command')
+        assert(queued,'No queued tap reply')
+      }
+    },
+    receipt() {return {index,events:structuredClone(events)}}
+  }
+}
+
+// The app's recorded tap is authoritative for delivery. The host journal
+// records dispatch only, including a partial request when no row arrives.
+export async function recordDispatch(out,sha,tap,execute) {
+  let completed=false
+  try {
+    await execute()
+    completed=true
+  } finally {
+    try {
+      const receipt=tap.receipt()
+      appendFileSync(join(out,'android-tap-commands.jsonl'),
+        JSON.stringify({sha,...receipt})+'\n',{mode:0o600,flag:receipt.index===0?'ax':'a'})
+    } catch(error) {
+      if(completed)throw error
+      // A full disk or failed write must not replace the original error.
+      console.error('Could not preserve Android command history')
     }
   }
+}
+
+export function reply(socket,result,tap) {
+  socket.write(JSON.stringify({ok:true,...result})+'\n')
+  if(Object.hasOwn(result,'tapIndex'))tap.queued(result.tapIndex)
 }
 
 function bridge(serial,appId) {
@@ -212,13 +265,14 @@ function bridge(serial,appId) {
       assert.match(appId,/^dev\.domport\.startup\.r[a-f0-9]{16,64}$/)
       assert.equal(command('pm','clear',appId),'Success','Could not reset private trial data')
     },
-    tap(pid,x,y) {
+    tap(pid,x,y,start) {
       own(pid)
       if(!focused(command('dumpsys','window','displays'),appId))
         throw new Unavailable('Only the focused benchmark activity can receive a tap')
       // This is the center of the leftmost 64 CSS px, including any safe-area
       // offset. Fail if the trial asks to interact outside the button area.
       assert(Number.isInteger(x)&&Number.isInteger(y)&&x>12&&x<280&&y>12&&y<500,'Invalid input geometry')
+      start()
       command('input','-d','0','tap',String(x),String(y))
     }
   }
@@ -275,7 +329,7 @@ export async function runAndroid({out,assets,sha,physical,appId,onBatch,onRow}) 
       assert(['idle','settled'].includes(data.key)&&trial.host===data.host)
       return {measurement:await readMemory(channel.run,appId,pid,trial.host,data.key,trial.scenario==='url-warm')}
     }
-    if(op==='tap')return tap.issue(data.index,()=>io.tap(pid,data.x,data.y))
+    if(op==='tap')return tap.issue(data.index,start=>io.tap(pid,data.x,data.y,start))
     assert.equal(op,'row')
     assert.equal(data.sha,sha)
     assert.deepEqual(data.trial,trial)
@@ -298,7 +352,6 @@ export async function runAndroid({out,assets,sha,physical,appId,onBatch,onRow}) 
   const execute=async session=>{
     child=0
     const index=next
-    tap=tapCommand(index)
     await session.launch()
     const timeout=performance.now()+90000
     while(!child&&performance.now()<timeout){
@@ -310,7 +363,7 @@ export async function runAndroid({out,assets,sha,physical,appId,onBatch,onRow}) 
         for await(const line of reader) {
           assert(line.length<=262144)
           const result=await handle(JSON.parse(line))
-          socket.write(JSON.stringify({ok:true,...result})+'\n')
+          reply(socket,result,tap)
           if(result.retired){
             assert.equal(next,index+1,'App did not complete one trial')
             return
@@ -345,7 +398,8 @@ export async function runAndroid({out,assets,sha,physical,appId,onBatch,onRow}) 
           await delay(200)
         }
       }
-      await execute(session)
+      tap=tapCommand(next)
+      await recordDispatch(out,sha,tap,()=>execute(session))
     }
   }
   try {
