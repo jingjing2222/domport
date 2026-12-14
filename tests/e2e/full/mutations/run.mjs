@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { isAbsolute,join,relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { parseRust,parseNode,parseSwift,parseUIKit,parseJUnit,verdict,select,touchEvidence,touchBuilds } from './verdict.mjs'
+import { parseRust,parseNode,parseSwift,parseUIKit,parseJUnit,verdict,select,startupTarget,startupEvidence,startupBuilds } from './verdict.mjs'
 
 import { assertSource,beforeRustControls,restoreSource,batches,checkOnly,sourcePatch } from './isolate.mjs'
 import { verifyRollover } from './ime-evidence.mjs'
@@ -33,6 +33,11 @@ assert(active.length && (!requested || requested.length===active.length),'No suc
 for (const c of active) {
   assert(/^[\w-]+$/.test(c.id) && c.test && c.defect && c.from && c.from!==c.to)
   if (instruments) {
+    const suite=suites[c.suite]
+    if (suite.startup) {
+      const {name}=startupTarget(suite.command.at(-1))
+      assert.equal(c.path,'tests/bench-startup/android/src/main/kotlin/dev/domport/bench/'+name+'.kt')
+    }
     assert([
       'tests/performance/android/src/main/java/dev/domport/performance/CallbackTimes.java',
       'tests/performance/android/src/main/java/dev/domport/performance/DisplayModes.java',
@@ -49,6 +54,7 @@ for (const c of active) {
       'tests/scroll/android/sender.mjs',
       'tests/scroll/android/terminal.mjs',
       'tests/bench-startup/android/src/main/kotlin/dev/domport/bench/TapSequence.kt',
+      'tests/bench-startup/android/src/main/kotlin/dev/domport/bench/FrameTimeline.kt',
       'tests/scroll/android/stops.mjs',
       'tests/url/hosts/markers.mjs',
       'platforms/ios/RuntimeTests/ui-install.mjs','tests/e2e/render/xcode.mjs','tests/e2e/render/report.mjs',
@@ -95,7 +101,7 @@ const keys = [...new Set(active.map(c=>c.suite))]
 let simulator
 function execute(suite,key) {
   const [cmd,...args]=suite.command
-  const junit=suite.tap ? 'tests/bench-startup/android/build/tap/app-build/test-results/testReleaseUnitTest' :
+  const junit=suite.startup ? 'tests/bench-startup/android/build/tap/app-build/test-results/testReleaseUnitTest' :
     'platforms/android/host/build/test-results/testDebugUnitTest'
   if (suite.format==='junit') rmSync(join(project,junit),{recursive:true,force:true})
   const destination = suite.ime ? {DOMPORT_MUTATION_IME:join(out,key+'-ime')} : suite.uikit ? {
@@ -128,7 +134,7 @@ function execute(suite,key) {
     const data=JSON.parse(run(project,'python3','tests/e2e/full/mutations/junit.py',junit))
     json(key+'-junit.json',data)
     parsed=parseJUnit(data,suite.classes)
-    if (suite.tap) native=touchEvidence(log,parsed,suite.command.at(-1),result.status)
+    if (suite.startup) native=startupEvidence(log,parsed,suite.command.at(-1),result.status)
   } else if (suite.format==='swift') parsed=parseSwift(log)
   else parsed=suite.group==='rust'?parseRust(log):parseNode(log)
   const report={command:suite.command,native,started,finished:new Date().toISOString(),log:key+'.log',sha256:hash(log),
@@ -191,7 +197,7 @@ function exercise(key,{suite,label,name,mutants}) {
   const after=execute(suite,controls.after)
   checkOnly(after,name)
   for (const {mutant,...record} of observations) {
-    if (suite.tap) touchBuilds(before.native,mutant.native,after.native)
+    if (suite.startup) startupBuilds(before.native,mutant.native,after.native)
     const result={...record,suite:key,...controls,...verdict(before,mutant,after,record.test,record.expect)}
     json(record.id+'-result.json',result)
     results.push(result)

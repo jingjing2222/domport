@@ -49,6 +49,7 @@ export function parseNode(log) {
     const matcher=operators.some(s=>/^  operator: ['"]?(throws|rejects)['"]?$/.test(s))
     const missingCall=!fields.some(s=>s.startsWith('  actual:')) && (
       (expectsThrow && /^(['"])Missing expected exception(?:\.|: .+)\1$/.test(message)) ||
+      (expectsThrow && /^(['"])Missing expected exception \(AssertionError\)(?:\.|: .+)\1$/.test(message)) ||
       (field('operator','rejects') && /^(['"])Missing expected rejection(?:\.|: .+)\1$/.test(message)))
     const assertion=result==='not ok' && field('failureType','testCodeFailure') &&
       (!matcher || missingCall) &&
@@ -125,17 +126,32 @@ export function parseJUnit(suites,expected) {
   return parsed(valid?[rows.length-failed,failed]:[],rows)
 }
 
+// A generated lambda or state enum also belongs to the selected class.
+// Never include a similarly named production or test class in its digest.
+export function startupFamily(files,stem) {
+  assert(files.includes(stem+'.class'),'Missing compiled startup class')
+  return files.filter(f=>f===stem+'.class' || (f.startsWith(stem+'$') && f.endsWith('.class'))).sort()
+}
+
+export function startupTarget(filter) {
+  const match=/^dev\.domport\.bench\.(TapSequence|FrameTimeline)Test(?:\.\w+)?$/.exec(filter)
+  assert(match,'Unknown startup test')
+  const name=match[1]
+  return {name,owner:'dev.domport.bench.'+name+'Test',
+    marker:name==='TapSequence'?'DP_STARTUP_TOUCH':'DP_STARTUP_FRAME'}
+}
+
 // A stale JUnit XML, a different Gradle task failure or a cached run
 // cannot prove that the instrument was compiled and the assertion ran.
-export function touchEvidence(log,report,filter,exit) {
-  const owner='dev.domport.bench.TapSequenceTest'
+export function startupEvidence(log,report,filter,exit) {
+  const {name,owner,marker:tag}=startupTarget(filter)
   assert(report.complete && report.rows.length>0)
   assert(report.rows.every(r=>r.name.startsWith(owner+'.')))
   if(filter!==owner)assert.deepEqual(report.rows.map(r=>r.name),[filter])
-  const marker=log.split(/\r?\n/).filter(s=>s.startsWith('DP_STARTUP_TOUCH'))
+  const marker=log.split(/\r?\n/).filter(s=>s.startsWith('DP_STARTUP_'))
   assert.equal(marker.length,1)
-  const fields=/^DP_STARTUP_TOUCH ([0-9a-f]{64}) ([0-9a-f]{64}) ([\w.]+)$/.exec(marker[0])
-  assert(fields && fields[3]===filter)
+  const fields=/^(?:DP_STARTUP_TOUCH|DP_STARTUP_FRAME) ([0-9a-f]{64}) ([0-9a-f]{64}) ([\w.]+)$/.exec(marker[0])
+  assert(fields && fields[3]===filter && marker[0].startsWith(tag+' '))
   const failures=report.rows.filter(r=>!r.ok)
   assert(failures.every(r=>r.assertion))
   assert.equal(exit,failures.length?1:0)
@@ -150,16 +166,18 @@ export function touchEvidence(log,report,filter,exit) {
   assert(builds[0].startsWith(exit?'BUILD FAILED in ':'BUILD SUCCESSFUL in '))
   const names=[]
   for(const [i,line] of lines.entries()) {
-    const failed=/^TapSequenceTest > (\w+) FAILED$/.exec(line)
+    const failed=/^(\w+) > (\w+) FAILED$/.exec(line)
     if(!failed)continue
-    assert.match(lines[i+1],/^ +java\.lang\.AssertionError at TapSequenceTest\.kt:[1-9]\d*$/)
-    names.push(owner+'.'+failed[1])
+    assert.equal(failed[1],name+'Test')
+    const trace=/^ +java\.lang\.AssertionError at (\w+)\.kt:[1-9]\d*$/.exec(lines[i+1])
+    assert.equal(trace?.[1],name+'Test')
+    names.push(owner+'.'+failed[2])
   }
   assert.deepEqual(names.sort(),failures.map(r=>r.name).sort())
   return {code:fields[1],test:fields[2],filter}
 }
 
-export function touchBuilds(before,mutant,after) {
+export function startupBuilds(before,mutant,after) {
   assert.deepEqual(before,after,'Restored startup bytecode changed')
   assert.equal(before.test,mutant.test,'Startup test bytecode changed')
   assert.equal(before.filter,mutant.filter,'Startup test selection changed')

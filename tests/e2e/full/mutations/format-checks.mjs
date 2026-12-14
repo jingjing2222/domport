@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { sourcePatch,beforeRustControls } from './isolate.mjs'
-import { parseNode,verdict } from './verdict.mjs'
+import { parseNode,verdict,startupEvidence,startupTarget,startupFamily,startupBuilds } from './verdict.mjs'
 
 test('isolated and grouped patches retain full object IDs when the repository grows',t=>{
   const temp=mkdtempSync(join(tmpdir(),'domport-index-'))
@@ -55,6 +55,7 @@ test('a missing-rejection mutation requires its own exact throws failure',()=>{
     f=>{ f.lines[0]="  failureType: 'testTimeoutFailure'" },
     f=>{ f.lines[1]="  error: 'Unexpected exception.'" },
     f=>{ f.lines[1]="  error: 'Missing expected exception. custom message'" },
+    f=>{ f.lines[1]="  error: 'Missing expected exception (AssertionError).'" },
     f=>{ f.lines[1]="  error: 'Missing expected exception: custom message'" },
     f=>{ f.lines[0]="  failureType: 'testCodeFailureExtra'" },
     f=>{ f.lines[4]="  operator: 'strictEqual'" },
@@ -123,6 +124,11 @@ test('a Node assertion belongs to a failed test with a single direct error messa
   const sync=match('throws','Missing expected exception.')
   const rejection=match('rejects','Missing expected rejection.')
   assert.equal(failed(sync),true)
+  const typed=match('throws','Missing expected exception (AssertionError).')
+  assert.equal(failed(typed),true)
+  assert.equal(failed(match('throws','Missing expected exception (AssertionError): altered')),true)
+  assert.equal(failed([failure,'  error: "Missing expected exception (AssertionError)."',
+    code,name,"  operator: 'throws'"]),true)
   assert.equal(failed(rejection),true)
   assert.equal(failed(match('throws','Missing expected exception: custom')),true)
   assert.equal(failed(match('rejects','Missing expected rejection: custom')),true)
@@ -146,6 +152,14 @@ test('a Node assertion belongs to a failed test with a single direct error messa
     [failure,`  error: "Missing expected exception.'`,code,name,"  operator: 'throws'"],
     [failure,`  error: "Missing expected rejection.'`,code,name,"  operator: 'rejects'"],
     [...sync,'  actual: ~'],
+    [...typed,'  actual: ~'],
+    [...typed,'  error: nested'],
+    [failure,`  error: "Missing expected exception (AssertionError).'`,code,name,"  operator: 'throws'"],
+    match('throws','Missing expected exception (Error).'),
+    match('throws','Missing expected exception (AssertionError)X'),
+    match('throws','Missing expected exception (AssertionError). detail'),
+    match('throws','Missing expected exception (AssertionError): '),
+    match('rejects','Missing expected exception (AssertionError).'),
     [...rejection,"  actual: ''"],
     [...direct,"  operator: 'throws'"],
     [...direct,"  operator: 'rejects'"],
@@ -175,4 +189,53 @@ test('Rust diagnostics stop at the first test or test module',()=>{
   }
   assert.equal(beforeRustControls(production,production),false)
   assert.equal(beforeRustControls(production+'#[test]'+check,check),false)
+})
+
+test('offline startup mutations bind the JUnit owner, marker and compiled class family',()=>{
+  const task='> Task :testReleaseUnitTest'
+  const owner='dev.domport.bench.FrameTimelineTest'
+  const filter=owner+'.countsFrames'
+  const code='2'.repeat(64), control='3'.repeat(64), source='4'.repeat(64)
+  const other='dev.domport.bench.TapSequenceTest'
+  const label='DP_STARTUP_FRAME'
+  const row={name:filter,ok:false,assertion:true}
+  const report={complete:true,rows:[row]}
+  const marker=[label,code,source,filter].join(' ')
+  const log=[task+' FAILED','FrameTimelineTest > countsFrames FAILED',
+    '    java.lang.AssertionError at FrameTimelineTest.kt:18',marker,
+    "Execution failed for task ':testReleaseUnitTest'.",'BUILD FAILED in 3s'].join('\n')
+  assert.deepEqual(startupTarget(filter),{name:'FrameTimeline',owner,marker:label})
+  assert.deepEqual(startupTarget(other),{name:'TapSequence',owner:other,marker:'DP_STARTUP_TOUCH'})
+  const reject=(body,results=report,selection=filter)=>assert.throws(
+    ()=>startupEvidence(body,results,selection,1),assert.AssertionError)
+  const observed=startupEvidence(log,report,filter,1)
+  const goodLog=[task,[label,control,source,filter].join(' '),'BUILD SUCCESSFUL in 2s'].join('\n')
+  const ok={complete:true,rows:[{...row,ok:true}]}
+  const restored=startupEvidence(goodLog,ok,filter,0)
+  startupBuilds(restored,observed,restored)
+  for (const attr of ['test','filter']) {
+    const corrupted={...observed,[attr]:control}
+    assert.throws(()=>startupBuilds(restored,corrupted,restored))
+  }
+  assert.throws(()=>startupBuilds(restored,restored,restored))
+  assert.throws(()=>startupBuilds(restored,observed,observed))
+  for(const s of [filter+'.more',owner+'.*',owner+'Other',owner+'.',owner+'$Nested.bad',
+    'dev.domport.bench.UnknownTest.method','another.bench.FrameTimelineTest'])assert.throws(()=>startupTarget(s))
+  for(const bad of [log.replace(label,'DP_STARTUP_TOUCH'),log.replace('FrameTimelineTest >','TapSequenceTest >'),
+    log.replace('FrameTimelineTest.kt','TapSequenceTest.kt'),log.replace('FrameTimelineTest.kt','FrameTimelineTest.ktx'),
+    log.replace('Test.kt:18','Test.kt:0'),log.replace('AssertionError','IllegalStateException'),
+    log.replace(filter,other+'.countsFrames'),log.replace(' countsFrames FAILED',' oldMethod FAILED'),
+    log.replace(task+' FAILED',task+' FROM-CACHE'),log.replace(task+' FAILED',task+' UP-TO-DATE'),
+    log+'\n'+marker.replace(label,'DP_STARTUP_TOUCH'),
+    log+'\nTapSequenceTest > stale FAILED\n    java.lang.AssertionError at TapSequenceTest.kt:33']) reject(bad)
+  reject(log,{...report,rows:[row,row]})
+  reject(log,{...report,rows:[row,{...row,ok:true,name:other+'.countsFrames'}]})
+  reject(log,{...report,rows:[row,{...row,ok:true,name:owner+'.extra'}]})
+  reject(log.replace(filter,owner),{...report,rows:[row,{...row,ok:true,name:other+'.extra'}]},owner)
+  const classes=['FrameTimeline$State.class','FrameTimelineTest.class','FrameTimelineTest$1.class',
+    'FrameTimeline.class','FrameTimelineTest$2.kt','FrameTimelineExtra.class','TapSequence.class']
+  assert.deepEqual(startupFamily(classes,'FrameTimeline'),['FrameTimeline$State.class','FrameTimeline.class'])
+  assert.deepEqual(startupFamily(classes,'FrameTimelineTest'),['FrameTimelineTest$1.class','FrameTimelineTest.class'])
+  assert.throws(()=>startupFamily(['TapSequence$State.class'],'TapSequence'))
+  assert.deepEqual(startupFamily(classes.toReversed(),'FrameTimeline'),startupFamily(classes,'FrameTimeline'))
 })

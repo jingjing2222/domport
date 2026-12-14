@@ -1,7 +1,8 @@
 // Compile the same Android sources as the release benchmark. Only JUnit
 // runs. No APK is installed and the mutation process never sends input.
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { startupTarget,startupFamily } from './verdict.mjs'
+import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -9,7 +10,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 const [option,filter,...extra]=process.argv.slice(2)
 assert.equal(option,'--tests')
 assert.equal(extra.length,0)
-assert(/^dev\.domport\.bench\.TapSequenceTest(?:\.\w+)?$/.test(filter))
+const {name,marker}=startupTarget(filter)
 const task='tests/bench-startup/android'
 const work=resolve(task,'build/tap')
 const raw=join(work,'res/raw')
@@ -28,8 +29,13 @@ assert.ifError(result.error)
 assert.equal(result.signal,null)
 assert(Number.isInteger(result.status))
 const classes=join(work,'app-build/tmp/kotlin-classes')
-const digest=file=>createHash('sha256').update(readFileSync(file)).digest('hex')
-const code=digest(join(classes,'release/dev/domport/bench/TapSequence.class'))
-const test=digest(join(classes,'releaseUnitTest/dev/domport/bench/TapSequenceTest.class'))
-console.log('DP_STARTUP_TOUCH',code,test,filter)
+function digest(variant,stem) {
+  const dir=join(classes,variant,'dev/domport/bench')
+  const family=startupFamily(readdirSync(dir),stem)
+  const parts=family.map(f=>[f,createHash('sha256').update(readFileSync(join(dir,f))).digest('hex')])
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+}
+const code=digest('release',name)
+const test=digest('releaseUnitTest',name+'Test')
+console.log(marker,code,test,filter)
 process.exitCode=result.status

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { parseNode, parseRust, parseSwift, parseUIKit, parseJUnit, select, verdict, touchEvidence, touchBuilds } from './verdict.mjs'
+import { parseNode, parseRust, parseSwift, parseUIKit, parseJUnit, select, verdict, startupEvidence, startupBuilds } from './verdict.mjs'
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync,spawnSync } from 'node:child_process'
@@ -301,7 +301,7 @@ test('one passing discovery identifies the sole test for each isolated source fa
 test('a compiled startup contact fault needs the exact Gradle task, method, assertion and changed class',()=>{
   const filter='dev.domport.bench.TapSequenceTest.contact'
   const test='d'.repeat(64),code='c'.repeat(64)
-  const run=report=>log=>touchEvidence(log,report,filter,1)
+  const run=report=>log=>startupEvidence(log,report,filter,1)
   const report={complete:true,rows:[{name:filter,ok:false,assertion:true}]}
   const proof=run(report)
   const log=['> Task :testReleaseUnitTest FAILED','TapSequenceTest > contact FAILED',
@@ -310,7 +310,7 @@ test('a compiled startup contact fault needs the exact Gradle task, method, asse
   const observed=proof(log)
   const control={...observed,code:'0'.repeat(64)}
   assert.deepEqual(observed,{code,test,filter})
-  touchBuilds(control,observed,control)
+  startupBuilds(control,observed,control)
   for(const bad of [
     log.replace(' contact FAILED',' stale FAILED'),
     log.replace('AssertionError','NullPointerException'),
@@ -326,9 +326,9 @@ test('a compiled startup contact fault needs the exact Gradle task, method, asse
   ])assert.throws(()=>proof(bad))
   assert.throws(()=>run({...report,complete:false})(log))
   assert.throws(()=>run({...report,rows:[{...report.rows[0],assertion:false}]})(log))
-  assert.throws(()=>touchEvidence(log,report,filter,0))
-  assert.throws(()=>touchBuilds(control,control,control))
-  assert.throws(()=>touchBuilds(control,observed,observed))
-  assert.throws(()=>touchBuilds(control,{...observed,filter:filter+'2'},control))
-  assert.throws(()=>touchBuilds(control,{...observed,test:code},control))
+  assert.throws(()=>startupEvidence(log,report,filter,0))
+  assert.throws(()=>startupBuilds(control,control,control))
+  assert.throws(()=>startupBuilds(control,observed,observed))
+  assert.throws(()=>startupBuilds(control,{...observed,filter:filter+'2'},control))
+  assert.throws(()=>startupBuilds(control,{...observed,test:code},control))
 })

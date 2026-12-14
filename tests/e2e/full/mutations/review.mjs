@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { parseJUnit, parseNode, parseRust, parseSwift, parseUIKit, select, verdict, touchEvidence, touchBuilds } from './verdict.mjs'
+import { parseJUnit, parseNode, parseRust, parseSwift, parseUIKit, select, verdict, startupTarget, startupEvidence, startupBuilds } from './verdict.mjs'
 
 import { batches,checkOnly } from './isolate.mjs'
 import { verifyRollover } from './ime-evidence.mjs'
@@ -42,7 +42,7 @@ function report(suite,key,head=sha) {
   const parser=suite.group==='rust'?parseRust:suite.format==='swift'?parseSwift:parseNode
   const parsed=suite.uikit ? parseUIKit(log,json(key+'-xcresult'),record.native.simulator)
     : suite.format==='junit'?parseJUnit(json(key+'-junit'),suite.classes):parser(log)
-  if (suite.tap) assert.deepEqual(record.native,touchEvidence(log,parsed,suite.command.at(-1),record.exit))
+  if (suite.startup) assert.deepEqual(record.native,startupEvidence(log,parsed,suite.command.at(-1),record.exit))
   if (suite.uikit) assert.equal(record.native.digest,hash(JSON.stringify(json(key+'-xcresult'))))
   if (suite.ime) {
     const fixture=hash(git(['show',sha+':tests/ime/assets/fixture.js']))
@@ -105,7 +105,11 @@ try {
         assert.equal(row.after,label+'-after')
         checkPatch(test,row)
         const mutant=report(suite,test.id,row.commit)
-        if (suite.tap) touchBuilds(before.native,mutant.native,after.native)
+        if (suite.startup) {
+          const {name}=startupTarget(suite.command.at(-1))
+          assert.equal(test.path,'tests/bench-startup/android/src/main/kotlin/dev/domport/bench/'+name+'.kt')
+          startupBuilds(before.native,mutant.native,after.native)
+        }
         if (suite.ime) {
           assert.equal(before.native.device,after.native.device)
           assert.equal(before.native.device,mutant.native.device)
