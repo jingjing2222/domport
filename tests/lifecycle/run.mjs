@@ -39,7 +39,11 @@ function verify(frames) {
 function ios(config) {
   process.env.DOMPORT_REMOTE_TEST_CA = '1'
   withSimulator('S05', ({ project, sim, test }) => {
-    const { names, device } = test('sdk', ['fontNegotiationRejectsStaleOrMalformedFaces'])
+    const { names, device } = test('sdk', [
+      'fontNegotiationRejectsStaleOrMalformedFaces',
+      'typographyRequiresItsOwnVersionAndValidStyleBytes',
+      'typographyUpdatesTheSameNativeViews'
+    ])
     const app = join(project, 'platforms/ios/RuntimeTests/App')
     copyFileSync('tests/lifecycle/ios/Controller.swift', join(app, 'RuntimePlayground.swift'))
     copyFileSync('tests/lifecycle/ios/UITests.swift', join(app, 'RuntimeUITests.swift'))
@@ -64,7 +68,7 @@ function ios(config) {
     const bundle = sim('get_app_container', 'dev.domport.playground', 'app')
     const binary = join(bundle, 'DomportPlayground.debug.dylib')
     const symbols = xc('nm', '-gj', binary).split('\n')
-    for (const symbol of ['dp_flush_with_fonts', 'dp_image_bytes', 'dp_click']) {
+    for (const symbol of ['dp_flush_with_language', 'dp_set_text_backend_v2', 'dp_image_bytes', 'dp_click']) {
       assert(symbols.includes('_' + symbol), 'Missing ' + symbol)
     }
     return { ...verify(frames), input, device, sdk: names, uiTest: testName, binary: digest(readFileSync(binary)) }

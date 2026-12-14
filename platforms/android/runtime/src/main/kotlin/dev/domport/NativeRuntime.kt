@@ -390,6 +390,70 @@ class NativeRuntime(
         } catch (_: RuntimeException) { complete(ExtensionResponse.Failed("domport.native_call")) }
     }
 
+    private val editorPublication = EditorPublication()
+
+    // Queue behind the native edits, then behind their main-looper plan
+    // installations. The original target is checked again before dispatch.
+    internal fun afterEditorPublication(generation: Long, action: () -> Unit) {
+        editorPublication.afterEdits({ ready ->
+            whenReady {
+                if (!pendingMount && generation == active.get()) main.post {
+                    if (!stopped.get() && generation == active.get()) ready()
+                }
+            }
+        }, action)
+    }
+
+    internal fun accessibility(request: AccessibilityRequest) {
+        positionSlot = null
+        moveSlot = null
+        whenReady {
+            val status = AccessibilityNative.action(handle, request.surface, request.generation,
+                request.revision, request.sequence, request.node, request.time, request.action)
+            if (status == OK) afterTurn() else if (status != STALE) error(status, "accessibilityAction")
+        }
+    }
+
+    private fun accessibilityPlan(generation: Long) {
+        val status = intArrayOf(FAILED)
+        val bytes = AccessibilityNative.plan(handle, generation, status)
+        if (status[0] == EMPTY) return
+        if (status[0] != OK || bytes == null) { error(status[0], "accessibilityPlan"); return }
+        val plan = AccessibilityPlan.decode(bytes)
+        main.post {
+            if (stopped.get() || generation != active.get()) return@post
+            try { view.get()?.installAccessibility(plan) }
+            catch (_: RuntimeException) { error(FAILED, "accessibility", generation) }
+        }
+    }
+
+    internal fun edit(sample: NativeEdit) {
+        editorPublication.edited()
+        positionSlot = null
+        moveSlot = null
+        whenReady {
+            val hit = sample.hit
+            val text = sample.text
+            val status = EditorNative.edit(handle, hit.surfaceId, hit.generation, hit.revision, hit.viewId,
+                hit.monotonicNs, sample.sequence, sample.basedOn, sample.intent.code, text.start,
+                text.end, text.backward, text.markedStart, text.markedEnd, text.value.encodeToByteArray())
+            if (status == OK) afterTurn() else if (status != STALE) error(status, "edit")
+        }
+    }
+
+    private fun editorPlan(generation: Long) {
+        val status = intArrayOf(FAILED)
+        val bytes = EditorNative.plan(handle, generation, status)
+        if (status[0] == EMPTY) return
+        if (status[0] != OK || bytes == null) { error(status[0], "editorPlan"); return }
+        val plan = EditorPlan.decode(bytes)
+        main.post {
+            if (stopped.get() || generation != active.get()) return@post
+            try { view.get()?.installEditors(plan) }
+            catch (_: RuntimeException) { error(FAILED, "editors", generation) }
+        }
+    }
+
     internal fun pointer(sample: NativePointer) {
         positionSlot = null
         val prior = moveSlot
@@ -399,12 +463,22 @@ class NativeRuntime(
             prior.compareAndSet(previous, sample)) return
         val slot = AtomicReference<NativePointer?>(sample)
         moveSlot = if (sample.phase == 2) slot else null
+        // Read the host's opt-in on the UI thread. General runtime traces
+        // have no additional event and pay no per-input clock overhead.
+        val timeDown = sample.phase == 1 && observe != null && view.get()?.onScrollObservation != null
         whenReady {
             val next = slot.getAndSet(null) ?: return@whenReady
             val tap = next.hit
+            // A measurement host can correlate a synchronous down handler
+            // with native scroll frames. Production surfaces read no clocks.
+            val begin = if (timeDown) System.nanoTime() else null
             val status = ScrollNative.pointer(handle, tap.surfaceId, tap.generation, tap.revision, tap.viewId,
                 tap.x, tap.y, tap.monotonicNs, next.pointer, next.phase, next.device, next.buttons,
                 next.pressure, next.width, next.height)
+            if (begin != null && status == OK) {
+                val end = System.nanoTime()
+                report("pointer-down", tap.generation, "startNs" to begin, "durationNs" to end - begin)
+            }
             if (status == OK) afterTurn() else if (status != STALE) error(status, "pointer")
         }
     }
@@ -513,7 +587,14 @@ class NativeRuntime(
         val output = longArrayOf(FAILED.toLong(), 0)
         val bytes = SurfaceNative.flush(handle, output)
         when (val status = output[0].toInt()) {
-            EMPTY -> { if (!pendingMount && generation > 0) inputPlan(generation); return false }
+            EMPTY -> {
+                if (!pendingMount && generation > 0) {
+                    inputPlan(generation)
+                    editorPlan(generation)
+                    accessibilityPlan(generation)
+                }
+                return false
+            }
             OK -> check(bytes != null && bytes.isDirect && output[1] != 0L)
             else -> { error(status, "flush"); return true }
         }
@@ -523,7 +604,8 @@ class NativeRuntime(
         var base = 0L
         val released: Int
         val prepared = try {
-            val batch = Dpm1.decode(bytes, layout = true, fonts = true, clipping = true)
+            val batch = Dpm1.decode(bytes, layout = true, fonts = true, clipping = true,
+                foreground = true, typography = true, language = true)
             base = batch.base
             require(batch.generation == generation && batch.surface == id)
             val images = batch.prepareImages { key -> SurfaceNative.image(handle, generation, key) }

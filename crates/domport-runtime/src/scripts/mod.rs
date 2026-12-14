@@ -647,13 +647,20 @@ impl Scripts {
                     module: false,
                     queue,
                 })?;
-                self.observe(node, queue, result);
+                self.observe_classic(node, queue, result);
                 if external {
                     self.report(Report::Element(node, true))
                 }
             }
         }
         self.deliver()
+    }
+    fn observe_classic(&self, node: NodeId, queue: Queue, evaluation: Evaluation) {
+        if let Evaluation::Exception(message) = evaluation {
+            self.note(node, queue, Stage::Exception(message));
+        } else {
+            self.observe(node, queue, evaluation);
+        }
     }
     fn observe(&self, node: NodeId, queue: Queue, evaluation: Evaluation) {
         match evaluation {
@@ -867,7 +874,7 @@ impl ScriptPort for Scripts {
         self.note(point.script, Queue::Blocking, Stage::Finished)
     }
     fn exception(&self, point: InsertionPoint, message: &str) {
-        self.observe(
+        self.observe_classic(
             point.script,
             Queue::Blocking,
             Evaluation::Exception(message.into()),

@@ -47,6 +47,9 @@ pub struct ParagraphLayout {
     pub font_revision: u64,
     pub utf16_length: u32,
     line_clusters: Vec<Range<usize>>,
+    font_extents: Vec<[f32; 2]>,
+    /// Optional selected-face average advance and horizontal bounds in em.
+    pub(crate) control_metrics: Option<[f32; 2]>,
 }
 impl ParagraphLayout {
     pub fn height(&self) -> f32 {
@@ -60,6 +63,17 @@ impl ParagraphLayout {
     }
     pub fn clusters_on_line(&self, index: usize) -> Option<&[Cluster]> {
         self.clusters.get(self.line_clusters.get(index)?.clone())
+    }
+    /// Font box in paragraph-local CSS pixels, excluding the leading above
+    /// and below this line. Legacy backends supply only the full line box.
+    pub fn font_bounds(&self, index: usize) -> Option<Frame> {
+        let [ascent, descent] = *self.font_extents.get(index)?;
+        let line = self.lines.get(index)?;
+        Some(Frame {
+            y: line.baseline - ascent,
+            height: ascent + descent,
+            ..line.frame
+        })
     }
     pub fn cluster_at(&self, offset: u32) -> Option<&Cluster> {
         let index = self
@@ -194,16 +208,42 @@ impl ParagraphLayout {
 }
 
 type Measure = dyn Fn(&[u8]) -> PortResult<Vec<u8>>;
+/// The native host's CSS line box convention. Keep this separate from the
+/// device scale used by shaping and from the CSS value exposed through CSSOM.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum LineProfile {
+    #[default]
+    Fractional,
+    WebKit,
+}
+
 /// Only the surface owns the backend. A document retained past replacement
 /// never extends the lifetime of a foreign callback or its context.
-pub struct NativeTextBackend(Rc<Measure>);
+pub struct NativeTextBackend(Rc<Measure>, Option<LineProfile>);
 impl NativeTextBackend {
     pub fn new(measure: impl Fn(&[u8]) -> PortResult<Vec<u8>> + 'static) -> Self {
-        Self(Rc::new(measure))
+        Self(Rc::new(measure), None)
+    }
+    /// Register a DPT2 reader accepting DPL1 or DPL2 replies. Callback
+    /// lifetime remains the same after document replacement.
+    pub fn with_typography(measure: impl Fn(&[u8]) -> PortResult<Vec<u8>> + 'static) -> Self {
+        let profile = if cfg!(target_os = "ios") {
+            LineProfile::WebKit
+        } else {
+            LineProfile::Fractional
+        };
+        Self::with_profile(measure, profile)
+    }
+    pub(crate) fn with_profile(
+        measure: impl Fn(&[u8]) -> PortResult<Vec<u8>> + 'static,
+        profile: LineProfile,
+    ) -> Self {
+        Self(Rc::new(measure), Some(profile))
     }
     pub fn port(&self) -> NativeTextPort {
         NativeTextPort {
             measure: Some(Rc::downgrade(&self.0)),
+            typography: self.1,
             ..Default::default()
         }
     }
@@ -218,12 +258,14 @@ pub struct TextStats {
 
 struct Cached {
     paragraph: Paragraph,
+    style: crate::contract::FontStyle,
     layout: Rc<ParagraphLayout>,
     weight: usize,
 }
 #[derive(Default)]
 pub struct NativeTextPort {
     measure: Option<Weak<Measure>>,
+    typography: Option<LineProfile>,
     cache: VecDeque<Cached>,
     bytes: usize,
     stats: TextStats,
@@ -234,6 +276,7 @@ impl NativeTextPort {
     pub(crate) fn next_document(&self) -> Self {
         Self {
             measure: self.measure.clone(),
+            typography: self.typography,
             ..Default::default()
         }
     }
@@ -243,11 +286,36 @@ impl NativeTextPort {
     pub fn available(&self) -> bool {
         self.measure.as_ref().is_some_and(|m| m.strong_count() != 0)
     }
+    pub(crate) fn line_profile(&self) -> LineProfile {
+        if self.available() {
+            self.typography.unwrap_or_default()
+        } else {
+            LineProfile::default()
+        }
+    }
+    pub(crate) fn supports_typography(&self) -> bool {
+        self.typography.is_some() && self.available()
+    }
     pub fn clear(&mut self) {
         self.cache.clear();
         self.bytes = 0;
     }
     pub fn layout(&mut self, paragraph: &Paragraph) -> PortResult<Rc<ParagraphLayout>> {
+        self.layout_styled(paragraph, Default::default())
+    }
+    pub fn layout_styled(
+        &mut self,
+        paragraph: &Paragraph,
+        style: crate::contract::FontStyle,
+    ) -> PortResult<Rc<ParagraphLayout>> {
+        if !style.valid() {
+            return Err(PortError::Invalid);
+        }
+        let style = if self.typography.is_some() {
+            style
+        } else {
+            Default::default()
+        };
         let measure = self
             .measure
             .as_ref()
@@ -257,7 +325,7 @@ impl NativeTextPort {
         if let Some(index) = self
             .cache
             .iter()
-            .position(|entry| entry.paragraph == *paragraph)
+            .position(|entry| entry.style == style && entry.paragraph == *paragraph)
         {
             self.stats.cache_hits += 1;
             let entry = self.cache.remove(index).ok_or(PortError::Invalid)?;
@@ -265,7 +333,11 @@ impl NativeTextPort {
             self.cache.push_front(entry);
             return Ok(result);
         }
-        let request = wire::Request::new(paragraph)?;
+        let request = if self.typography.is_some() {
+            wire::Request::styled(paragraph, style)?
+        } else {
+            wire::Request::new(paragraph)?
+        };
         self.stats.backend_calls += 1;
         self.stats.request_bytes += request.bytes.len() as u64;
         let bytes = measure(&request.bytes)?;
@@ -274,6 +346,7 @@ impl NativeTextPort {
         let weight = bytes.len()
             + request.bytes.len()
             + result.lines.len() * size_of::<LineFragment>()
+            + result.font_extents.len() * size_of::<[f32; 2]>()
             + result.clusters.len() * size_of::<Cluster>()
             + result.utf16_length as usize * size_of::<f32>();
         const LIMIT: usize = 8 << 20;
@@ -286,6 +359,7 @@ impl NativeTextPort {
             }
             self.cache.push_front(Cached {
                 paragraph: paragraph.clone(),
+                style,
                 layout: result.clone(),
                 weight,
             });

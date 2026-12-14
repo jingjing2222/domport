@@ -117,17 +117,19 @@ impl BlockLayout {
             .ancestors(root)
             .skip(1)
             .find_map(|n| tree.nodes[&n].attributes.get("lang"))
-            .map(|value| Rc::from(value.as_str()));
+            .map(|value| Rc::from(Tree::language_tag(value)));
         let mut tasks = vec![Task::Enter(root, viewport.width, locale)];
         self.stats.passes += 1;
         while let Some(task) = tasks.pop() {
             match task {
                 Task::Enter(id, available, inherited) => {
+                    #[cfg(feature = "engine-probe")]
+                    crate::counters::record(|c| c.layout_visits += 1);
                     let node = &tree.nodes[&id];
                     let locale = node
                         .attributes
                         .get("lang")
-                        .map(|value| Rc::from(value.as_str()))
+                        .map(|value| Rc::from(Tree::language_tag(value)))
                         .or(inherited);
                     // A parent's inherited font can change at a fixed width.
                     let shape = text.available() && matches!(node.kind, NodeKind::Text(_));
@@ -160,24 +162,16 @@ impl BlockLayout {
                         && !data.trim().is_empty()
                     {
                         let parent = node.parent.ok_or(PortError::Hierarchy)?;
-                        let font = tree
-                            .style(parent, "font-size")
-                            .strip_suffix("px")
-                            .and_then(|v| v.parse::<f32>().ok())
-                            .unwrap_or(16.);
-                        let paragraph = Paragraph {
-                            text: data.clone(),
-                            family: tree.style(parent, "font-family").into(),
-                            size: font,
-                            width: available,
-                            locale: locale.as_deref().unwrap_or_default().into(),
-                            rtl: tree.style(parent, "direction") == "rtl",
+                        let css = tree.css(parent).ok_or(PortError::Hierarchy)?;
+                        let layout = match layout::Content::text(
+                            data,
+                            css,
+                            locale.as_deref().unwrap_or_default(),
                             font_revision,
-                        };
-                        let layout = if font > 0. {
-                            Some(text.layout(&paragraph)?)
-                        } else {
-                            None
+                            text.line_profile(),
+                        ) {
+                            Some(mut content) => content.shape(available, text)?,
+                            None => None,
                         };
                         let frame = Frame {
                             x: 0.,
@@ -199,7 +193,19 @@ impl BlockLayout {
                         );
                         continue;
                     }
-                    let style = BoxStyle::resolve(tree, id, available);
+                    let editor = if let Some(css) = tree.css(id) {
+                        layout::editor_metrics(
+                            node,
+                            css,
+                            locale.as_deref().unwrap_or_default(),
+                            font_revision,
+                            viewport,
+                            text,
+                        )?
+                    } else {
+                        None
+                    };
+                    let style = BoxStyle::resolve(tree, id, available, editor, text.line_profile());
                     let inner = style.content_width;
                     tasks.push(Task::Finish(id, available, style, locale.clone()));
                     tasks.extend(
@@ -314,7 +320,7 @@ impl BlockLayout {
                     NodeKind::Text(data) => (ViewKind::Text, Some(data.clone())),
                     NodeKind::Element(tag) => match tag.as_str() {
                         "img" => (ViewKind::Image, None),
-                        "input" => (ViewKind::Editor, node.attributes.get("value").cloned()),
+                        "input" => input_view(node),
                         "textarea" => (
                             ViewKind::Editor,
                             Some(
@@ -354,6 +360,32 @@ impl BlockLayout {
             }
         }
         scene
+    }
+}
+
+// Use the same native kind for layout and editor delivery. An input button
+// does not accept keyboard text and must never receive an editor command.
+pub(crate) fn input_button(node: &NodeSnapshot) -> Option<&'static str> {
+    let kind = node.attributes.get("type")?;
+    if kind.eq_ignore_ascii_case("submit") {
+        Some("Submit")
+    } else if kind.eq_ignore_ascii_case("reset") {
+        Some("Reset")
+    } else if kind.eq_ignore_ascii_case("button") {
+        Some("")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn input_view(node: &NodeSnapshot) -> (ViewKind, Option<String>) {
+    let value = node.attributes.get("value").cloned();
+    match input_button(node) {
+        Some(label) => (
+            ViewKind::Button,
+            Some(value.unwrap_or_else(|| label.to_owned())),
+        ),
+        None => (ViewKind::Editor, value),
     }
 }
 

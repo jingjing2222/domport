@@ -91,14 +91,14 @@
       return result
     }
   }
-  dom.scriptReport = (policy, message) => {
+  dom.scriptReport = (policy, message, filename) => {
     if (policy) {
       const event = new Event('securitypolicyviolation', { bubbles:true })
       Object.assign(event,{blockedURI:message, effectiveDirective:'script-src-elem', disposition:'enforce'})
       dispatch([document],event,true)
     } else {
       const event = new Event('error',{cancelable:true})
-      Object.assign(event,{message, error:new Error(message), filename:document.URL ?? '', lineno:0, colno:0})
+      Object.assign(event,{message, error:new Error(message), filename:filename ?? document.URL ?? '', lineno:0, colno:0})
       dispatch([globalThis],event,true)
     }
   }

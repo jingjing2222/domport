@@ -174,6 +174,8 @@ impl Updater {
         if let Some(job) = slot.as_ref().filter(|job| job.result().is_none()) {
             return Ok(job.clone());
         }
+        #[cfg(feature = "startup-probe")]
+        crate::startup_probe::record("update", 0, 0, None);
         let (cancel, receiver) = watch::channel(false);
         let job = Update(Arc::new(Job {
             cancel,
@@ -214,6 +216,8 @@ impl Entry {
         if self.started || !meaningful_body || generation != self.generation || generation == 0 {
             return Ok(None);
         }
+        #[cfg(feature = "startup-probe")]
+        crate::startup_probe::record("post-presentation-update", generation, 0, None);
         let update = self.updater.prefetch()?;
         self.started = true;
         Ok(Some(update))

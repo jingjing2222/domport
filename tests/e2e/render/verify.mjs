@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
+import { invocation, verifyRecorded } from './report.mjs'
 import { androidImage, artifact, digest, fixtures, matrix, validateObservation, validateProof, validateRender } from '../../harness/evidence.mjs'
 import { cases, fixture, input, json, layouts, point } from './files.mjs'
 import { box, measure } from './pixels.mjs'
+import { xcodeProof } from './xcode.mjs'
 
 const blue = [0,0,255]
 const red = [255,0,0]
@@ -24,23 +26,33 @@ function probe(read, meta) {
       const [,key,hex]=packet
       assert.ok(!Object.hasOwn(packets,key))
       packets[key]=Buffer.from(hex,'hex')
-      assert.equal(packets[key].toString('ascii',0,4),'DPM1')
+      assert.equal(packets[key].toString('ascii',0,4),key.startsWith('language-')?'DPM3':key.startsWith('typography-')?'DPM2':'DPM1')
       assert.equal(packets[key].readBigUInt64LE(8),BigInt(point.surfaceId))
     }
   }
   assert.deepEqual(records,[
     'bridge standard first=300 after=200 reset=300 stale=-3 closed=-4',
     'bridge variant first=173 after=241 reset=173 stale=-3 closed=-4',
+    'bridge typography-standard first=300 after=200 reset=300 stale=-3 closed=-4',
+    'bridge typography-variant first=173 after=241 reset=173 stale=-3 closed=-4',
+    'bridge language-standard first=300 after=200 reset=300 stale=-3 closed=-4',
+    'bridge language-variant first=173 after=241 reset=173 stale=-3 closed=-4',
     'identity deliveries=1 dispose=1 abort=retained callback=closed',
     'pending last=211 discarded=2 retry=3 base=1',
     'movement retained=2 destroyed=3','complete'
   ])
+  const renders=cases.flatMap(({name})=>layouts.map(([,g,r])=>name+'-'+g+'-'+r))
   assert.deepEqual(Object.keys(packets),[
-    ...cases.flatMap(({name})=>layouts.map(([,g,r])=>name+'-'+g+'-'+r)),
+    ...renders,...renders.map(key=>'typography-'+key),...renders.map(key=>'language-'+key),
     'removed','retry','insert','move','destroy'
   ])
   for(const [i,key] of ['standard-1-1','standard-1-2','removed'].entries()) {
     assert.deepEqual(packets[key],fixture('mount-'+(i+1)+'.bin'))
+  }
+  // These scripts have no text. All encoders must produce precisely the
+  // same operations. Compare each negotiated header separately above.
+  for(const prefix of ['typography-', 'language-']) {
+    for(const key of renders) assert.deepEqual(packets[prefix+key].subarray(4),packets[key].subarray(4))
   }
   assert.equal(packets.retry.readBigUInt64LE(24),1n)
   assert.equal(packets.retry.readBigUInt64LE(32),3n)
@@ -53,7 +65,7 @@ function probe(read, meta) {
 // it against every event first. Revision, generation, opcodes, values and node
 // IDs remain byte-for-byte comparable to a separate mobile process.
 function canonical(bytes, surface, generation, revision) {
-  assert.equal(bytes.toString('ascii',0,4),'DPM1')
+  assert.equal(bytes.toString('ascii',0,4),'DPM3')
   assert.equal(bytes.readBigUInt64LE(8),BigInt(surface))
   assert.equal(bytes.readBigUInt64LE(16),BigInt(generation))
   assert.equal(bytes.readBigUInt64LE(24),BigInt(revision-1))
@@ -86,10 +98,9 @@ function verifyCase(read,meta,packets,config) {
   if(ios) {
     assert.deepEqual(install.tests,[config.method+'()'])
     const symbols=read(key+'symbols.txt').toString().trim().split('\n')
-    for(const fn of ['create','load','last_width_read','flush','ack','click','close','release_buffer']) {
+    for(const fn of ['create','load','last_width_read','flush','flush_with_language','ack','click','close','release_buffer']) {
       assert.ok(symbols.includes('_dp_'+fn))
     }
-    assert.match(read(name+'.log').toString(),/TEST SUCCEEDED/)
   } else {
     assert.equal(install.installed,meta.apk)
     assert.match(meta.apk,/^[a-f0-9]{64}$/)
@@ -155,7 +166,7 @@ function verifyCase(read,meta,packets,config) {
     const route=key+step
     const packet=read(route+'.bin')
     const packed=canonical(packet,frame.surfaceId,g,r)
-    assert.deepEqual(packed,packets[name+'-'+g+'-'+r])
+    assert.deepEqual(packed,packets['language-'+name+'-'+g+'-'+r])
     assert.equal(ack.data.bytes,packet.length)
     assert.equal(ack.data.released,true)
     assert.equal(Number(ack.generation),g)
@@ -221,7 +232,8 @@ export function inspect(read,expected) {
   const packets=probe(read,meta)
   const runs=cases.map(config=>verifyCase(read,meta,packets,config))
   assert.notEqual(runs[0].identity.bundleSha256,runs[1].identity.bundleSha256)
-  return {meta,runs}
+  const xcode=meta.platform==='ios'?xcodeProof(read,meta,cases):[]
+  return {meta,runs,xcode}
 }
 
 function negatives(read, expected) {
@@ -245,8 +257,20 @@ function negatives(read, expected) {
   trace('missing idle',rows=>rows.splice(9,1))
   trace('missing shutdown',rows=>rows.pop())
   invalid('changed input','render.js',read('variant.js'))
+  if(expected.platform==='ios') {
+    invalid('build without execution','standard.log',read('standard.build.log'))
+    invalid('unrelated test result','variant.xcresult.tests.json',read('standard.xcresult.tests.json'))
+  }
   invalid('missing probe','probe.log',Buffer.alloc(0))
   invalid('wrong transaction','standard-updated.bin',read('standard-first.bin'))
+  for(const magic of ['DPM1','DPM2']) {
+    const downgraded=Buffer.from(read('standard-first.bin'))
+    downgraded.write(magic)
+    invalid(magic+' packet on language surface','standard-first.bin',downgraded)
+  }
+  const corrupt=Buffer.from(read('standard-first.bin'))
+  corrupt[40]^=1
+  invalid('changed mount opcode','standard-first.bin',corrupt)
   invalid('wrong surface','standard-first.bin',Buffer.from(read('standard-first.bin')).fill(0,8,16))
   invalid('wrong pixels','variant-first.png',read('standard-first.png'))
   invalid('WebView tree','standard-first'+(expected.platform==='ios'?'.txt':'.xml'),Buffer.from('WKWebView'))
@@ -265,14 +289,16 @@ const coverage = {
 const summary=({name,identity,frames})=>({name,js:identity.bundleSha256,frames:frames.map(
   ({generation,revision,width,height,color,transaction})=>({generation,revision,width,height,color,transaction}))})
 
-export function record(out, expected, command) {
+// Use the native artifacts to derive the entire report. On replay, verify
+// the contents of every expected file before using its digest downstream.
+function derive(out,expected,command,publish) {
   const read=file=>artifact(out,'native/'+file)
-  const {runs,meta}=inspect(read,expected)
+  const {runs,meta,xcode}=inspect(read,expected)
   const [standard,variant]=runs
   const rejected=negatives(read,expected)
   const ref=path=>({path,sha256:digest(artifact(out,path))})
   const native=file=>ref('native/'+file)
-  const write=(file,data)=>{json(join(out,file),data);return ref(file)}
+  const write=(file,data)=>{publish(file,data);return ref(file)}
   const captures=runs.map(({name,frames,ext,identity})=>({
     name,identity, trace:native(name+'-trace.json'), frames:frames.map(frame=>({
       ...frame, packet:native(name+'-'+frame.step+'.bin'), screenshot:native(name+'-'+frame.step+'.png'),
@@ -281,7 +307,7 @@ export function record(out, expected, command) {
   }))
   const evidence=write('observations.json',{...expected,runtime:meta.runtime,installs:meta.installs,
     probe:native('probe.log'),probeBuild:native('probe-build.log'),native:native('observations.json'),
-    captures,rejected,common:runs.map(summary)})
+    captures,xcode,rejected,common:runs.map(summary)})
   const criteria={}
   for(const {id} of matrix.criteria.filter(row=>row.check==='render')) {
     const select=run=>run.events.filter(event=>coverage[id].includes(event.type)).map(event=>event.sequence)
@@ -298,7 +324,21 @@ export function record(out, expected, command) {
     criteria,evidence}
   assert.equal(validateProof(out,proof,{...expected,check:'render'}),fixtures['render.js'])
   write('proof.json',proof)
-  return {sha:expected.sha,status:'PASS',evidence:'proof.json',negativeChecks:rejected.length}
+  const result={sha:expected.sha,status:'PASS',evidence:'proof.json',negativeChecks:rejected.length}
+  return {result,runs}
+}
+
+export function record(out,expected,command) {
+  assert.equal(command,invocation(artifact(out,'execution.log'),expected))
+  return derive(out,expected,command,(file,data)=>json(join(out,file),data)).result
+}
+
+export function replay(out,expected) {
+  const command=invocation(artifact(out,'execution.log'),expected)
+  const verify=(file,data)=>verifyRecorded(file,artifact(out,file),data)
+  const {result,runs}=derive(out,expected,command,verify)
+  verify('result.json',result)
+  return runs
 }
 
 export function compare(ios,android,sha) {
@@ -309,17 +349,8 @@ export function compare(ios,android,sha) {
     const platform=i?'android':'ios'
     const expected={sha,platform,stage:proof.stage}
     assert.equal(validateProof(out,proof,{...expected,check:'render'}),fixtures['render.js'])
-    const read=file=>artifact(out,'native/'+file)
-    const {runs}=inspect(read,expected)
-    const detail=artifact(out,proof.evidence.path)
-    assert.equal(digest(detail),proof.evidence.sha256)
-    const observed=JSON.parse(detail)
-    for(const capture of observed.captures) {
-      const files=[capture.trace,...capture.disposed,...capture.frames.flatMap(f=>[f.hierarchy,f.packet,f.screenshot])]
-      for(const file of files) assert.equal(digest(artifact(out,file.path)),file.sha256)
-    }
-    assert.deepEqual(runs.map(summary),observed.common)
-    return {stage:proof.stage,platform,smoke:proof.smoke,proof:digest(artifact(out,data.evidence)),common:observed.common,
+    const runs=replay(out,expected)
+    return {stage:proof.stage,platform,smoke:proof.smoke,proof:digest(artifact(out,data.evidence)),common:runs.map(summary),
       pixels:runs.map(run=>run.frames.map(frame=>frame.painted.width))}
   })
   assert.equal(results[0].stage,results[1].stage)

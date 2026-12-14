@@ -459,6 +459,7 @@ dependencies = [
  "serde_json",
  "stacker",
  "taffy",
+ "ttf-parser",
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-segmentation",
@@ -469,9 +470,12 @@ dependencies = [
 name = "domport-ffi"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "bindgen",
+ "crc32fast",
  "domport-core",
  "domport-runtime",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -496,6 +500,7 @@ dependencies = [
  "percent-encoding",
  "psl",
  "reqwest",
+ "roxmltree",
  "rquickjs",
  "rusqlite",
  "serde",
@@ -1576,6 +1581,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxmltree"
+version = "0.21.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1964b10c76125c36f8afe190065a4bf9a87bf324842c05701330bba9f1cacbb"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "rquickjs"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2260,6 +2274,12 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
+
+[[package]]
+name = "ttf-parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
 name = "typenum"

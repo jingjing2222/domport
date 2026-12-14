@@ -63,6 +63,46 @@ fn batch(handle: DpHandle) -> Vec<u8> {
     payload
 }
 #[test]
+fn foreground_keeps_legacy_and_font_only_flushes_unchanged() {
+    use crate::surface::{dp_flush_with_fonts, dp_flush_with_text_styles};
+    let mut packets = Vec::new();
+    for flush in [dp_flush, dp_flush_with_fonts, dp_flush_with_text_styles] {
+        let handle = open();
+        let mut generation = 0;
+        let html = b"<!doctype html><button style='color:#3152ae80'>Ok</button>";
+        assert_eq!(
+            unsafe {
+                dp_load(
+                    handle,
+                    DP_HTML,
+                    content(html),
+                    content(b""),
+                    &mut generation,
+                )
+            },
+            DP_OK as DpStatus
+        );
+        let mut out = DpBuffer::default();
+        assert_eq!(unsafe { flush(handle, &mut out) }, DP_OK as DpStatus);
+        let bytes = unsafe { std::slice::from_raw_parts(out.data, out.len) }.to_vec();
+        packets.push(bytes);
+        assert_eq!(dp_release_buffer(out.token), DP_OK as DpStatus);
+        assert_eq!(dp_close(handle), DP_OK as DpStatus);
+    }
+    assert_eq!(packets[0], packets[1]);
+    let mut negotiated = packets.pop().unwrap();
+    assert_eq!(negotiated[49], 5);
+    assert_eq!(negotiated[50], packets[0][50] | 128);
+    negotiated[50] &= 127;
+    let end = negotiated.windows(2).position(|p| p == b"Ok").unwrap() + 2;
+    assert_eq!(
+        negotiated.drain(end..end + 4).collect::<Vec<_>>(),
+        0x3152_ae80u32.to_le_bytes()
+    );
+    assert_eq!(negotiated, packets[0]);
+}
+
+#[test]
 fn independent_clip_negotiation_preserves_layout_only_and_old_hosts() {
     let backend = DpImageBackend {
         context: std::ptr::null_mut(),

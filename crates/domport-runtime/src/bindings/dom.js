@@ -40,13 +40,18 @@
   }
   function create(handle) {
     const kind = port.kind(handle)
-    if (kind === 9) return document
+    if (kind === 9 && handle === root) return document
     const node = api.factory ? api.factory(handle, kind) : kind === 1 ? new HTMLElement(token)
       : kind === 3 ? new Text(token)
       : new Node(token)
     cache(handle, node)
     return node
   }
+  function created(owner, handle) {
+    if (owner !== document) port.adopt(id(owner), handle)
+    return wrap(handle)
+  }
+  api.created = created
   function link(handle, node) {
     // Walk only until reaching a previously materialized ancestor. The
     // native tree supplies all topology, order and mutation information.
@@ -91,7 +96,7 @@
       if (!arguments.length) throw new TypeError('Event type required')
       events.set(this, {
         type: String(type), bubbles: !!init?.bubbles, cancelable: !!init?.cancelable,
-        composed: !!init?.composed, timeStamp: Date.now(), target: null, currentTarget: null,
+        composed: !!init?.composed, timeStamp: api.eventNow?.() ?? Date.now(), target: null, currentTarget: null,
         phase: 0, dispatching: false, trusted: false, path: [], canceled: false,
         passive: false, stop: false, immediate: false
       })
@@ -186,6 +191,7 @@
       if (callback == null) return
       if (typeof callback !== 'function' && typeof callback !== 'object') throw new TypeError('Listener expected')
       type = String(type)
+      api.syncHandler?.(this, type)
       const capture = typeof options === 'boolean' ? options : !!options?.capture
       const once = !!options?.once, passive = !!options?.passive, signal = options?.signal
       if (signal?.aborted) return
@@ -215,6 +221,7 @@
       if (state.dispatching || state.uninitialized) throw new DOMException('Event is already being dispatched', 'InvalidStateError')
       if (ids.has(this)) {
         const path = port.path(id(this), state.type).map(wrap)
+        if (state.composed) api.extendComposedPath?.(path)
         if (state.type === 'click' && event instanceof MouseEvent && state.button === 0 &&
             api.activateCheckable && this.localName === 'input') {
           return api.activateCheckable(this, state.timeStamp, () => dispatch(path, event, false))
@@ -235,6 +242,7 @@
       e.currentTarget = target
       // Freeze listeners per invocation. Registration on a later ancestor
       // is visible during bubbling, even if the path itself is already fixed.
+      if (!capture) api.syncHandler?.(target,e.type)
       const list = listeners.get(target)?.slice() ?? []
       for (const entry of list) {
         if (e.immediate) break
@@ -288,9 +296,12 @@
       if (this === document) return '#document'
       if (this.nodeType !== 1) return port.name(id(this))
       const name = this.prefix ? this.prefix + ':' + this.localName : this.localName
-      return this.namespaceURI === 'http://www.w3.org/1999/xhtml' ? name.replace(/[a-z]/g, c => c.toUpperCase()) : name
+      return this.namespaceURI === 'http://www.w3.org/1999/xhtml' && (this.ownerDocument?.contentType ?? 'text/html') === 'text/html' ? name.replace(/[a-z]/g, c => c.toUpperCase()) : name
     }
-    get ownerDocument() { return this === document ? null : document }
+    get ownerDocument() {
+      if (this.nodeType === 9) return null
+      return port.nodeDocument ? wrap(port.nodeDocument(id(this))) : document
+    }
     get parentNode() { return this === document ? null : wrap(port.parent(id(this))) }
     get parentElement() { const parent = this.parentNode; return parent?.nodeType === 1 ? parent : null }
     get childNodes() { return port.children(id(this)).map(wrap) }
@@ -308,16 +319,16 @@
     }
     get isConnected() {
       for (let node = this; node; node = node.parentNode) {
-        if (node === document || (!ids.has(document) && node === document.body)) return true
+        if (node.nodeType === 9 || (!ids.has(document) && node === document.body)) return true
       }
       return false
     }
     get nodeValue() { return this === document ? null : port.data(id(this)) ?? null }
-    set nodeValue(value) { if ([3, 8].includes(this.nodeType)) port.setText(id(this), String(value ?? '')) }
+    set nodeValue(value) { if ([3, 4, 7, 8].includes(this.nodeType)) port.setText(id(this), String(value ?? '')) }
     get textContent() {
       if (this.nodeType === 9) return null
-      if ([3, 8].includes(this.nodeType)) return this.nodeValue
-      return Array.from(this.childNodes).filter(n => n.nodeType !== 8).map(n => n.textContent).join('')
+      if ([3, 4, 7, 8].includes(this.nodeType)) return this.nodeValue
+      return Array.from(this.childNodes).filter(n => ![7,8,10].includes(n.nodeType)).map(n => n.textContent).join('')
     }
     set textContent(value) { if (this !== document) port.setText(id(this), String(value ?? '')) }
     appendChild(child) { return this.insertBefore(child, null) }
@@ -330,7 +341,7 @@
       return false
     }
   }
-  for (const [name, value] of Object.entries({ ELEMENT_NODE: 1, TEXT_NODE: 3, COMMENT_NODE: 8, DOCUMENT_NODE: 9, DOCUMENT_FRAGMENT_NODE: 11 })) {
+  for (const [name, value] of Object.entries({ ELEMENT_NODE: 1, ATTRIBUTE_NODE: 2, TEXT_NODE: 3, COMMENT_NODE: 8, DOCUMENT_NODE: 9, DOCUMENT_FRAGMENT_NODE: 11 })) {
     for (const target of [Node, Node.prototype]) Object.defineProperty(target, name, { value })
   }
   class Text extends Node {
@@ -359,13 +370,28 @@
     removeAttribute(name) { port.setAttribute(id(this), attributeName(this, name), null) }
   }
   class HTMLElement extends Element {
+    constructor(secret) {
+      if (secret!==token && api.construction?.ctor===new.target) {
+        const element=api.construction.element
+        api.construction=null
+        return element
+      }
+      super(secret)
+    }
     get offsetWidth() { return port.width(id(this)) }
     get offsetHeight() { return Math.round(port.frame(id(this))[3]) }
     click() { this.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true })) }
   }
   class Document extends Node {
-    get defaultView() { return globalThis }
-    get body() { return wrap(port.body()) }
+    constructor(secret) {
+      super(token)
+      if (secret !== token) return api.newDocument('application/xml')
+    }
+    get defaultView() { return this === document ? globalThis : null }
+    get body() {
+      return this === document ? wrap(port.body())
+        : this.documentElement?.children.find(n => n.localName === 'body' || n.localName === 'frameset') ?? null
+    }
     get documentElement() { return this.childNodes.find(child => child.nodeType === 1) ?? null }
     get head() { return this.documentElement?.children.find(child => child.localName === 'head') ?? null }
     get childNodes() {
@@ -374,11 +400,12 @@
     }
     createElement(name) {
       if (!arguments.length) throw new TypeError('Tag name required')
-      return wrap(port.create(String(name)))
+      return created(this, port.create(String(name)))
     }
-    createTextNode(value) { return wrap(port.text(String(value))) }
+    createTextNode(value) { return created(this, port.text(String(value))) }
     getElementById(value) {
       const key = String(value)
+      if (port.elementById && ids.has(this)) return wrap(port.elementById(id(this),key))
       if (!key || !this.documentElement) return null
       const stack = [this.documentElement]
       while (stack.length) {

@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { artifact, digest, matrix, runners, validateMatrix, validateProof } from '../../tests/harness/evidence.mjs'
+import { partial } from '../../tests/e2e/full/partial.mjs'
 import { inspect, runtimeVersions } from '../../tests/harness/environment.mjs'
 import { Blocked, save } from '../../tests/harness/log.mjs'
 import { integrationEntry, verifyDevelopment } from './hosted-tasks.mjs'
@@ -29,6 +30,11 @@ const builtins = {
   '@css': ['tests/css', cargo('core', 'style::')]
 }
 
+export function builtinCommands(entry) {
+  assert(Object.hasOwn(builtins, entry), 'Unknown builtin ' + entry)
+  return builtins[entry].slice(1).map(argv => [...argv])
+}
+
 function ready(task) {
   return existsSync(builtins[task.entry]?.[0] ?? task.entry)
 }
@@ -53,7 +59,7 @@ export async function invokeTask(run, task, required = true) {
   const host = smoke ? 'development-' + platform : replay ? 'contract-' + platform : scope === 'shared' ? 'shared' : platform
   await run.step(id, host, async ({ exec }) => {
     if (entry in builtins) {
-      for (const cmd of builtins[entry].slice(1)) {
+      for (const cmd of builtinCommands(entry)) {
         if (id === 'P06') assert.ok(cmd.length > 2, 'No harness tests')
         const log = join(run.out, id + '.log')
         const offset = readFileSync(log).length
@@ -83,7 +89,8 @@ export async function invokeTask(run, task, required = true) {
     // An implemented suite with a missing or broken hosted entry must
     // fail. Only absent future work orders can be reported as NOT RUN.
     assert.ok(existsSync(entry),'Missing integration runner '+entry)
-    await exec(runArgs(entry, run.summary, out), {timeout: id === 'O06' && !smoke ? 72 * 60 * 60 * 1000 : 60 * 60 * 1000})
+    const identity = scope === 'shared' ? { ...run.summary, platform: 'shared' } : run.summary
+    await exec(runArgs(entry, identity, out), {timeout: id === 'O06' && !smoke ? 72 * 60 * 60 * 1000 : 60 * 60 * 1000})
     const result = JSON.parse(artifact(out, 'result.json'))
     assert.equal(result.sha, sha, 'Wrong execution SHA for ' + id)
     if (['BLOCKED', 'NOT RUN'].includes(result.status)) throw new Blocked(id + ' ' + result.status)
@@ -107,11 +114,15 @@ export async function prepare(run) {
   })
 }
 
-export async function fast(run) {
-  await run.step('rust', 'shared', async ({ exec }) => {
+export async function checkRust(run) {
+  return run.step('rust', 'shared', async ({ exec }) => {
     await exec(['cargo', 'fmt', '--all', '--check'])
     await exec(['cargo', 'clippy', '--locked', '--workspace', '--all-targets', '--', '-D', 'warnings'])
   })
+}
+
+export async function fast(run) {
+  await checkRust(run)
   for (const task of tasks.filter(t => t.scope === 'shared')) {
     await invokeTask(run, task, ['P00', 'P01', 'P02', 'P03', 'P06', 'P07', 'P08', 'P13', 'W01'].includes(task.id))
   }
@@ -146,7 +157,7 @@ async function buildNative(run, platform) {
   })
 }
 
-export async function integration(run) {
+export async function nativePrerequisites(run) {
   const { platform } = run.summary
   let environment
   const available = await run.step('environment', platform, () => {
@@ -167,6 +178,13 @@ export async function integration(run) {
       { env: { IPHONEOS_DEPLOYMENT_TARGET: undefined } })
   })
   await buildNative(run, platform)
+  return environment
+}
+
+export async function integration(run) {
+  const { platform } = run.summary
+  const environment = await nativePrerequisites(run)
+  if (!environment) return
   for (const task of tasks.filter(t => [platform, 'both'].includes(t.scope))) {
     if (task.id === 'P04' && !environment.pinnedSimulator) {
       run.unavailable(task.id, 'Pinned iOS simulator runtime unavailable', 'BLOCKED')
@@ -209,22 +227,30 @@ export async function full(run) {
   const { stage, platform } = run.summary
   const runner = tasks.find(task => task.id === (stage === 'w13' ? 'W13' : 'P16'))
   const out = join(run.out, 'execution')
-  let report
+  let report, interrupted
   const complete = await run.step(runner.id, 'native-' + platform, async ({ exec, write }) => {
     if (!ready(runner)) throw new Blocked('Missing full suite ' + runner.entry)
-    const environment = inspect(platform)
-    write(JSON.stringify(environment) + '\n')
-    if (!environment.pinnedPhysicalDevice) throw new Blocked('Missing pinned ' + platform + ' hardware')
+    write('Device and toolchain checks are recorded separately for each workload.\n')
     // The frozen startup matrix alone includes 6,930 trials with a
     // five-second settlement interval on each physical device.
-    await exec(runArgs(runner.entry, run.summary, out), { timeout: 7 * 24 * 60 * 60 * 1000 })
+    try {
+      await exec(runArgs(runner.entry, run.summary, out), { timeout: 7 * 24 * 60 * 60 * 1000 })
+    } catch (error) {
+      if (existsSync(join(out, 'result.json'))) {
+        const captured = JSON.parse(artifact(out, 'result.json'))
+        const status = partial(out, captured, run.summary)
+        interrupted = captured
+        if (error.exit === 2 && status !== 'FAIL') throw new Blocked('Incomplete physical or software coverage')
+      }
+      throw error
+    }
     report = JSON.parse(artifact(out, 'result.json'))
     const inputs = validateMatrix(out, report, run.summary)
     return { stage, platform, inputs, result: 'execution/result.json' }
   })
   if (!complete) {
     const step = run.summary.steps.at(-1)
-    report = pendingMatrix(run.summary, step.status, step.reason)
+    report = interrupted ?? pendingMatrix(run.summary, step.status, step.reason)
   }
   archive(run, report)
 }

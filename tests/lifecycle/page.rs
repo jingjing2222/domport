@@ -115,6 +115,278 @@ fn view(batch: &MountBatch, text: &str) -> NodeId {
 }
 
 #[test]
+fn browser_heading_paragraph_and_link_defaults_preserve_authored_styles() -> PortResult<()> {
+    let mut f = Fixture::new(URL)?;
+    let vm = f.page.vm()?;
+    vm.with_document(|doc| doc.set_native_scroll(true))?;
+    f.feed(
+        r#"<!doctype html><style>
+       body{color: #123456} h1 {height:38px} p{height:19px}
+       :where(.custom){font-size:13px;margin:3px 0;color:inherit}
+       </style><body><main><h1 id=title>Title</h1><p id=first>One</p>
+       <p id=second>Two</p><a href='/next' id=link>Next</a>
+       <a href='/next' class=custom id=override>Other</a>
+       <h2 class=custom id=small>Small</h2><p class=custom id=third>End</p></main>"#,
+        true,
+    )?;
+    let properties = vm.eval::<Vec<String>>(
+        r#"
+      ['title','first','second','link','override','small','third'].map(id=>{
+        const style=getComputedStyle(document.getElementById(id))
+        return [style.fontSize,style.marginTop,style.color].join('/')
+      })
+    "#,
+    )?;
+    assert_eq!(
+        properties,
+        [
+            "32px/21.44px/rgb(18, 52, 86)",
+            "16px/16px/rgb(18, 52, 86)",
+            "16px/16px/rgb(18, 52, 86)",
+            "16px/0px/rgb(0, 0, 238)",
+            "13px/3px/rgb(18, 52, 86)",
+            "13px/3px/rgb(18, 52, 86)",
+            "13px/3px/rgb(18, 52, 86)",
+        ]
+    );
+    let tops = vm.eval::<Vec<f64>>(r#"
+        ['title','first','second','link'].map(id=>document.getElementById(id).getBoundingClientRect().top)
+    "#)?;
+    for (observed, expected) in tops.iter().zip([21.44, 80.88, 115.88, 150.88]) {
+        assert!((observed - expected).abs() < 0.01, "{tops:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn browser_controls_use_platform_metrics_and_yield_to_ordinary_author_selectors() -> PortResult<()>
+{
+    for (os, font, button_border) in [("android", "13.3333px", "2px"), ("ios", "11px", "1px")] {
+        let mut f = Fixture::new(URL)?;
+        let vm = f.page.vm()?;
+        vm.with_document(|doc| realm::platform_defaults(doc, os))?;
+        f.feed(r#"<!doctype html><style>
+           body{font: 21px/34px monospace}
+           :where(.override) {font-size:18px;line-height:27px;border:0;padding:5px;box-sizing:content-box}
+           </style><body><button id=b>Save</button><input id=field><input id=search type=search>
+           <button id=own class=override>Own</button><button id=inherited style="font:inherit">Inherited</button>"#,true)?;
+        let out = vm.eval::<Vec<String>>(
+            r#"
+          ['b','field','search','own','inherited'].map(id=>{
+             let c=getComputedStyle(document.getElementById(id));
+             return [c.fontSize,c.lineHeight,c.boxSizing,c.borderTopWidth,c.paddingLeft].join('/')
+          })"#,
+        )?;
+        let padding = if os == "ios" { "11px" } else { "6px" };
+        assert_eq!(
+            out[0],
+            format!("{font}/normal/border-box/{button_border}/{padding}")
+        );
+        assert!(out[1].starts_with(&format!("{font}/normal/content-box/")));
+        assert!(out[2].starts_with(&format!("{font}/normal/border-box/")));
+        assert_eq!(out[3], "18px/27px/content-box/0px/5px");
+        assert!(out[4].starts_with("21px/34px/"));
+    }
+    Ok(())
+}
+
+#[test]
+fn ios_native_chrome_yields_to_styled_surfaces_and_authored_dimensions() -> PortResult<()> {
+    let mut f = Fixture::new(URL)?;
+    let vm = f.page.vm()?;
+    vm.with_document(|doc| realm::platform_defaults(doc, "ios"))?;
+    f.feed(
+        r#"<!doctype html><body>
+        <button id=a>Plain</button><button style="background:transparent">Transparent</button>
+        <input type=submit value=Submit><input type=button disabled value=Disabled>
+        <button style="border:0; padding-left:17px">Borderless</button>
+        <button style="appearance:none;min-height:41px">Custom</button>
+        <button style="font-size:22px;color:inherit">Larger</button>
+        <select><option>Default</option></select>
+        <input type=checkbox><input type=radio>
+        "#,
+        true,
+    )?;
+    let observed = vm.eval::<Vec<String>>(r#"
+        Array.from(document.querySelectorAll('button,input,select'), el=>{
+          const c=getComputedStyle(el);
+          return [c.paddingLeft,c.paddingRight,c.minHeight,c.borderTopWidth].map(parseFloat).map(Math.round).join('/');
+        })"#)?;
+    assert_eq!(
+        observed,
+        [
+            "11/11/20/1",
+            "6/6/0/1",
+            "11/11/20/1",
+            "11/11/20/1",
+            "17/6/0/0",
+            "6/6/41/1",
+            "22/22/40/1",
+            "5/5/20/1",
+            "0/0/16/0",
+            "0/0/16/0"
+        ]
+    );
+    assert_eq!(vm.eval::<String>("const target=document.getElementById('a');target.style.backgroundColor='red'; getComputedStyle(target).paddingRight")?, "6px");
+    assert_eq!(
+        vm.eval::<String>(
+            "target.style.removeProperty('background-color'); getComputedStyle(target).paddingRight"
+        )?,
+        "11px"
+    );
+    Ok(())
+}
+
+#[test]
+fn browser_form_foregrounds_follow_cascade_and_enabled_state() -> PortResult<()> {
+    form_foregrounds(std::env::consts::OS)
+}
+
+#[test]
+fn ios_button_foreground_yields_to_author_styles_and_disabled_state() -> PortResult<()> {
+    form_foregrounds("ios")
+}
+
+fn form_foregrounds(os: &str) -> PortResult<()> {
+    let mut f = Fixture::new(URL)?;
+    let ios = os == "ios";
+    if os != std::env::consts::OS {
+        f.page
+            .vm()?
+            .with_document(|doc| realm::platform_defaults(doc, os))?;
+    }
+    f.feed(
+        r#"<!doctype html><style>body{color:#213335}:where(.override){color:#123456}</style>
+        <button>Default</button><button id=disabled disabled>Disabled</button>
+        <button class=override disabled>Custom</button><input value=a>
+        <input disabled value=b><input type=button disabled value=blocked>
+        <input type=SUBMIT disabled value=post><input type=reset disabled value=restore>
+        <textarea disabled>text</textarea><select disabled><option>disabled</option></select>
+        <fieldset disabled><button>Field</button><input type=text></fieldset>
+        <button style="color:inherit">Inherited</button>
+        <button class=override>Author</button>
+        <button style="border:0">Border</button>
+        <button style="background:transparent">Background</button>
+        <input type=button style="appearance:none" value=Plain>
+        <input type=reset style="-webkit-appearance:none" value=Reset>
+        <input type=submit value=Submit>
+        <button class=override style="background:green">Branded</button>"#,
+        true,
+    )?;
+    let black = "rgb(0, 0, 0)";
+    let button = if ios {
+        "rgba(60, 60, 67, 0.298)"
+    } else {
+        "rgba(16, 16, 16, 0.3)"
+    };
+    let editor = if ios {
+        "rgb(87, 87, 87)"
+    } else {
+        "rgb(84, 84, 84)"
+    };
+    let styled = if ios { "rgb(0, 136, 255)" } else { black };
+    let colors = f.page.vm()?.eval::<Vec<String>>(
+        "Array.from(document.querySelectorAll('button,input,textarea,select'),e=>getComputedStyle(e).color)"
+    )?;
+    assert_eq!(
+        colors,
+        [
+            black,
+            button,
+            "rgb(18, 52, 86)",
+            black,
+            editor,
+            button,
+            button,
+            button,
+            editor,
+            if ios { button } else { "rgb(128, 128, 128)" },
+            button,
+            editor,
+            "rgb(33, 51, 53)",
+            "rgb(18, 52, 86)",
+            styled,
+            styled,
+            styled,
+            styled,
+            if ios { "rgb(255, 255, 255)" } else { black },
+            "rgb(18, 52, 86)",
+        ]
+    );
+    let batch = f.commit()?;
+    for (label, color) in [
+        ("Default", 0x0000_00ff),
+        ("Border", if ios { 0x0088_ffff } else { 0x0000_00ff }),
+        ("Branded", 0x1234_56ff),
+        ("Author", 0x1234_56ff),
+        ("Disabled", if ios { 0x3c3c_434c } else { 0x1010_104d }),
+        ("Custom", 0x1234_56ff),
+        ("Inherited", 0x2133_35ff),
+    ] {
+        let target = view(&batch, label);
+        let actual = batch.ops.iter().find_map(|op| match op {
+            MountOp::Create { id, initial, .. } if *id == target => initial.foreground,
+            _ => None,
+        });
+        assert_eq!(actual, Some(color), "{label}");
+    }
+    let disabled = view(&batch, "Disabled");
+    assert_eq!(
+        f.page.vm()?.eval::<String>(
+            "const control=document.querySelector('#disabled'); control.removeAttribute('disabled'); getComputedStyle(control).color"
+        )?,
+        black
+    );
+    let actual = f.commit()?.ops.iter().find_map(|op| match op {
+        MountOp::Update { id, patch } if *id == disabled => patch.foreground,
+        _ => None,
+    });
+    assert_eq!(actual, Some(0x0000_00ff));
+    Ok(())
+}
+
+#[test]
+fn resource_timing_keeps_network_order_while_the_document_turn_is_busy() -> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/index.html"))?;
+    f.feed(
+        r#"<script defer src="/a.js"></script><script defer src="/b.js"></script>"#,
+        true,
+    )?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/a.js") && s.requested("/b.js"))
+    })?;
+    // Drain neither request until both I/O tasks have finished. Each short
+    // response fits in the transport queue. No timer guesses at scheduling.
+    for (i, name) in ["/b.js", "/a.js"].iter().enumerate() {
+        server.send(name, 200, "Content-Type: text/javascript\r\n", b"void 0");
+        server.until(|_| Ok::<_, PortError>(f.page.realm.client.finished_transports() == i + 1))?;
+    }
+    let before_poll = f.page.vm()?.eval::<f64>("performance.now()")?;
+    f.drain()?;
+    let times = f.page.vm()?.eval::<Vec<f64>>(
+        r#"
+        ['b.js','a.js'].flatMap(file => {
+            const entry=performance.getEntriesByType('resource').find(r=>r.name.endsWith('/'+file));
+            return [entry.startTime,entry.responseStart,entry.responseEnd]
+        })
+    "#,
+    )?;
+    assert_eq!(times.len(), 6);
+    assert!(
+        times[0] <= times[1]
+            && times[1] <= times[2]
+            && times[3] <= times[4]
+            && times[4] <= times[5]
+    );
+    assert!(times[2] < times[4]);
+    assert!(times[5] <= before_poll);
+    assert!(f.page.complete());
+    Ok(())
+}
+
+#[test]
 fn open_stream_commits_the_first_body_and_signals_before_async_and_eof() -> PortResult<()> {
     let mut server = Server::new();
     let mut f = Fixture::new(&server.url("/index.html"))?;
@@ -166,7 +438,7 @@ fn open_stream_commits_the_first_body_and_signals_before_async_and_eof() -> Port
         "/hold.js",
         200,
         "Content-Type: text/javascript\r\n",
-        b"mark('async')",
+        b"globalThis.asyncTime=performance.now(); mark('async')",
     );
     server.until(|_| {
         f.drain()?;
@@ -187,7 +459,9 @@ fn open_stream_commits_the_first_body_and_signals_before_async_and_eof() -> Port
     );
     assert!(f.page.vm()?.eval::<bool>(r#"
       performance.getEntriesByType('resource').map(x=>x.name.split('/').pop()).join()==='ack.png,hold.js' &&
-      performance.getEntriesByType('resource')[0].responseEnd < performance.getEntriesByType('resource')[1].responseEnd
+      performance.getEntriesByType('resource')[0].responseEnd < performance.getEntriesByType('resource')[1].responseEnd &&
+      performance.getEntriesByType('resource')[1].responseEnd <= asyncTime &&
+      asyncTime <= performance.now()
     "#)?);
     println!(
         "Early native batch acknowledged before EOF and held async. Real image GET and incremental update observed."
@@ -305,9 +579,15 @@ fn persisted_restore_reuses_vm_dom_ack_and_timer_without_reinitializing() -> Por
     f.page.ack(DOC.generation, first.revision, true)?;
     let retained = f.page.vm()?;
     let deadline = retained.next_timer_ns()?.unwrap();
+    let timeline = f.page.realm.time_origin.clone();
+    let origin = retained.eval::<f64>("performance.timeOrigin")?;
+    let start = timeline.now_ms();
     let elapsed = retained.eval::<f64>("performance.now()")?;
-    assert!(elapsed < 1. && deadline > f.time);
+    assert!(start <= elapsed && elapsed <= timeline.now_ms());
+    assert!(deadline > f.time && deadline - f.time <= 20_000_000);
     f.page.hide(true, f.time)?;
+    let frozen = timeline.now_ms();
+    assert!(elapsed <= frozen);
     f.time += 4_000_000_000;
     assert_eq!(f.page.pump(f.time), Err(PortError::Stale));
     assert_eq!(
@@ -319,9 +599,14 @@ fn persisted_restore_reuses_vm_dom_ack_and_timer_without_reinitializing() -> Por
         retained.eval::<bool>("document.hidden"),
         Err(PortError::Stale)
     );
+    assert_eq!(timeline.now_ms(), frozen);
+    let before_restore = std::time::Instant::now();
     f.page.restore(f.time)?;
     assert_eq!(retained.next_timer_ns()?, Some(deadline + 4_000_000_000));
-    assert_eq!(retained.eval::<f64>("performance.now()")?, elapsed);
+    assert_eq!(retained.eval::<f64>("performance.timeOrigin")?, origin);
+    let restored = retained.eval::<f64>("performance.now()")?;
+    assert!(restored >= frozen);
+    assert!(restored - frozen <= before_restore.elapsed().as_secs_f64() * 1000.);
     assert_eq!(f.page.restore(f.time), Err(PortError::Stale));
     assert!(Rc::ptr_eq(&retained, &f.page.vm()?));
     assert!(retained.eval::<bool>("!document.hidden&&saved===document.querySelector('button')")?);
@@ -331,7 +616,12 @@ fn persisted_restore_reuses_vm_dom_ack_and_timer_without_reinitializing() -> Por
         monotonic_ns: f.time,
         ..click(&first, view(&first, "same"))
     })?;
-    assert!(retained.eval::<bool>("tapTime[0]===tapTime[1]&&tapTime[0]<1&&tapTime[2]")?);
+    let sample = retained.eval::<f64>("tapTime[0]")?;
+    assert!(sample >= frozen && sample <= timeline.now_ms());
+    assert!(
+        retained
+            .eval::<bool>("tapTime[0]<=tapTime[1]&&tapTime[1]<=performance.now()&&tapTime[2]")?
+    );
     f.time += 21_000_000;
     f.drain()?;
     assert_eq!(
@@ -355,6 +645,47 @@ fn persisted_restore_reuses_vm_dom_ack_and_timer_without_reinitializing() -> Por
         retained.execute("throw Error('stale')"),
         Err(PortError::Closed)
     );
+    Ok(())
+}
+
+#[test]
+fn measurements_advance_within_one_host_turn_and_input_keeps_the_sample_instant() -> PortResult<()>
+{
+    let mut f = Fixture::new(URL)?;
+    f.feed(
+        r#"<!doctype html><body><button>same</button><script>
+        globalThis.clicks=[];
+        document.querySelector('button').onclick=e=>clicks.push(e.timeStamp)
+        globalThis.frameSamples=[]
+        requestAnimationFrame(t=>frameSamples.push(t))
+        requestAnimationFrame(t=>frameSamples.push(t))
+        </script>"#,
+        true,
+    )?;
+    let first = f.commit()?;
+    let vm = f.page.vm()?;
+    let before = f.page.realm.time_origin.now_ms();
+    assert!(vm.eval::<bool>(r#"(()=>{
+        const first=performance.now()
+        const counts=Array.from({length:16},()=>new Event('test').timeStamp)
+        const last=performance.now()
+        return frameSamples.length===2 && frameSamples[0]===frameSamples[1] && frameSamples[0]<=first &&
+            first<=counts[0] && counts.every((n,i)=>i===0||counts[i-1]<=n) &&
+            counts[15]<=last && first<last
+    })()"#)?);
+    // No additional scheduler tick. The delay between these input samples
+    // must not include either the time in JS or native queueing.
+    for instant in [f.time - 1_000, f.time, f.time] {
+        f.page.click(Tap {
+            monotonic_ns: instant,
+            ..click(&first, view(&first, "same"))
+        })?;
+    }
+    let stamps = vm.eval::<Vec<f64>>("clicks")?;
+    assert_eq!(stamps.len(), 3);
+    assert!((stamps[1] - stamps[0] - 0.001).abs() < 1e-6);
+    assert_eq!(stamps[1], stamps[2]);
+    assert!(stamps[2] <= before);
     Ok(())
 }
 
@@ -416,6 +747,43 @@ fn replacement_from_a_timer_after_load_invalidates_old_input_and_ack() -> PortRe
     let batch = f.commit()?;
     view(&batch, "after");
     assert!(f.page.complete());
+    Ok(())
+}
+
+#[test]
+fn attached_frame_requires_an_active_same_origin_document() -> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/owner"))?;
+    f.feed(r#"<!doctype html><body><iframe id=plain></iframe>
+        <iframe id=blocked sandbox></iframe>
+        <iframe id=xml src="/doc.xml"></iframe>
+        <script>
+          const plainFrame=document.getElementById('plain'), xmlFrame=document.getElementById('xml')
+          globalThis.initial = frames[0]===plainFrame.contentWindow &&
+            frames[0].document===plainFrame.contentDocument && !!plainFrame.contentDocument.body &&
+            document.getElementById('blocked').contentDocument===null && xmlFrame.contentDocument===null
+        </script>"#, true)?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/doc.xml"))
+    })?;
+    server.send(
+        "/doc.xml",
+        200,
+        "Content-Type: application/xml\r\n",
+        b"<root>inert</root>",
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.complete())
+    })?;
+    let vm = f.page.vm()?;
+    assert!(vm.eval::<bool>("initial && frames.length===3 && frames[2]===xmlFrame.contentWindow")?);
+    vm.execute("const prior=frames[2], inert=prior.document")?;
+    assert!(vm.eval::<bool>("inert.defaultView===prior && inert.documentElement instanceof prior.Element && inert.documentElement.textContent==='inert'")?);
+    vm.execute("xmlFrame.src='data:text/html,<p>opaque</p>'")?;
+    f.drain()?;
+    assert!(vm.eval::<bool>("inert.defaultView===null && xmlFrame.contentDocument===null && (()=>{try { return !prior.document } catch(e) {return e.name==='SecurityError'}})()")?);
     Ok(())
 }
 
@@ -614,7 +982,9 @@ fn embedded_plan_tracks_hit_rules_and_sticky_owners_even_without_a_visual_diff()
     child.execute("document.getElementById('no').style.pointerEvents='auto'")?;
     f.drain()?;
     assert!(f.render()?.is_none());
-    let next = f.page.input_plan(Ok)?.expect("input-only update");
+    let next = f.page.input_plan(Ok)?;
+    assert!(next.is_some());
+    let next = next.unwrap();
     assert_eq!(flags(&next, button) & SKIP_HIT, 0);
     assert!(f.page.input_plan(Ok)?.is_none());
     f.page
@@ -622,7 +992,9 @@ fn embedded_plan_tracks_hit_rules_and_sticky_owners_even_without_a_visual_diff()
         .execute("document.querySelector('iframe').style.pointerEvents='none'")?;
     f.drain()?;
     assert!(f.render()?.is_none());
-    let blocked = f.page.input_plan(Ok)?.expect("iframe hit-test boundary");
+    let blocked = f.page.input_plan(Ok)?;
+    assert!(blocked.is_some());
+    let blocked = blocked.unwrap();
     assert_eq!(flags(&blocked, button) & SKIP_HIT, SKIP_HIT);
     assert_eq!(flags(&blocked, panel) & SKIP_HIT, SKIP_HIT);
     Ok(())
@@ -656,10 +1028,9 @@ fn embedded_scroll_uses_the_owning_document_and_never_echoes_native_offsets() ->
     sample.y = 36.;
     f.page.native_scroll(sample, 2, false)?;
     assert_eq!(child.eval::<i32>("panel.scrollTop")?, 47);
-    let changed = f
-        .page
-        .input_plan(Ok)?
-        .expect("script changed the accepted offset");
+    let changed = f.page.input_plan(Ok)?;
+    assert!(changed.is_some());
+    let changed = changed.unwrap();
     assert_eq!(&changed[32..40], &2u64.to_le_bytes());
     assert_eq!(
         &input_row(&changed, panel).unwrap()[28..32],
@@ -1063,6 +1434,40 @@ fn bounded_font_sources_validate_directories_before_native_registration() -> Por
     let start = overlapping[20..24].to_vec();
     overlapping[36..40].copy_from_slice(&start);
     assert!(super::fonts::decode(&overlapping).is_err());
+    Ok(())
+}
+
+#[test]
+fn svg_runs_inherit_web_font_metrics_and_body_defaults_yield_to_authors() -> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/page"))?;
+    f.feed(
+        r#"<!doctype html><style>
+        @font-face{font-family:Sample;src:url(sample.woff2)}
+        </style><body><svg><text x="10" y="75" font-size="50" font-family="Sample">I<tspan id="part">II</tspan></text></svg>"#,
+        true,
+    )?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/sample.woff2"))
+    })?;
+    server.send(
+        "/sample.woff2",
+        200,
+        "Content-Type: font/woff2\r\n",
+        include_bytes!("fonts/square.woff2"),
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.complete() && !f.page.graph.borrow().fonts_loading())
+    })?;
+    let vm = f.page.vm()?;
+    let bounds = "JSON.stringify((({left,top,width,height})=>[left,top,width,height])(document.querySelector('tspan').getBoundingClientRect()))";
+    assert_eq!(vm.eval::<String>(bounds)?, "[68,43,100,50]");
+    vm.execute("const reset=document.createElement('style');reset.textContent='* {margin:0}';document.head.appendChild(reset)")?;
+    assert_eq!(vm.eval::<String>(bounds)?, "[60,35,100,50]");
+    vm.execute("document.querySelector('tspan').style.fontSize='25px'")?;
+    assert_eq!(vm.eval::<String>(bounds)?, "[60,55,50,25]");
     Ok(())
 }
 
@@ -1815,6 +2220,166 @@ fn committed_cancel_keeps_the_live_scene_but_retires_old_work_before_or_after_eo
 }
 
 #[test]
+fn attribute_handlers_observe_csp_listener_order_and_replacement() -> PortResult<()> {
+    for (directive, enabled) in [("'none'", false), ("'unsafe-inline'", true)] {
+        let mut f = Fixture::with_headers(
+            URL,
+            vec![(
+                "Content-Security-Policy".into(),
+                format!("script-src 'nonce-ok'; script-src-attr {directive}"),
+            )],
+        )?;
+        f.feed(r#"<!doctype html><button id=b onclick="order.push(this.id+':'+event.type);return false">tap</button>
+        <script nonce=ok>
+          const order=globalThis.order=[], btn=document.getElementById('b')
+          document.addEventListener('securitypolicyviolation',e=>order.push(e.effectiveDirective))
+          btn.addEventListener('click',()=>order.push('listener'))
+          const fire=()=>btn.dispatchEvent(new Event('click',{cancelable:true}))
+          order.push(String(fire()))
+          btn.onclick=()=>order.push('assigned')
+          fire()
+          btn.removeAttribute('onclick')
+          fire()
+        </script>"#, true)?;
+        let seen = f.page.vm()?.eval::<Vec<String>>("order")?;
+        if enabled {
+            assert_eq!(
+                seen,
+                [
+                    "b:click", "listener", "false", "assigned", "listener", "listener"
+                ]
+            );
+        } else {
+            assert_eq!(
+                seen,
+                [
+                    "listener",
+                    "true",
+                    "listener",
+                    "assigned",
+                    "listener",
+                    "script-src-attr"
+                ]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn parser_script_reports_before_microtasks_and_load_writes_at_the_same_insertion_point()
+-> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/index"))?;
+    f.feed(r#"<!doctype html><script>globalThis.log=[];onerror=()=>log.push("error")</script>
+        <body><script src="/script" onload="log.push('load');document.write('&lt;i&gt;added&lt;/i&gt;')"></script><b>tail</b>"#,true)?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/script"))
+    })?;
+    server.send(
+        "/script",
+        200,
+        "Content-Type: text/javascript\r\n",
+        b"log.push('body'); queueMicrotask(()=>log.push('job'));throw Error('authored')",
+    );
+    server.until(|_| {
+        f.drain()?;
+        Ok::<_, PortError>(f.page.complete())
+    })?;
+    assert_eq!(f.log()?, ["body", "error", "job", "load"]);
+    assert_eq!(
+        f.page
+            .vm()?
+            .eval::<String>("document.body.textContent.trim()")?,
+        "addedtail"
+    );
+    Ok(())
+}
+
+#[test]
+fn inert_parse_and_nested_writes_share_the_arena_without_crossing_style_or_script_scopes()
+-> PortResult<()> {
+    let mut f = Fixture::new(URL)?;
+    f.feed(
+        "<!doctype html><body><style>body{color:red}</style><iframe></iframe>",
+        true,
+    )?;
+    let vm = f.page.vm()?;
+    vm.execute(r#"
+        const inert=new DOMParser().parseFromString('<!doctype html><p>first\rnext\nlast<script>globalThis.leak=true</script>','text/html')
+        const child=frames[0].document
+        child.open()
+        child.write('<style>body {color:rgb(1, 2, 3)}</style><body><div id=t>')
+        const t=child.getElementById('t')
+        const obs=new MutationObserver(()=>{})
+        obs.observe(t,{subtree:true,childList:true,characterData:true,characterDataOldValue:true})
+        child.write('a&amp;b</ignored>c')
+        child.write('d</div><script>document.write("<i>child</i>")</script>')
+        child.close()
+        const changes=obs.takeRecords().map(r=>[r.type,r.oldValue])
+    "#)?;
+    assert!(vm.eval::<bool>(r#"!globalThis.leak && inert.doctype.name==='html' &&
+        inert.querySelector('p').firstChild.data==='first\nnext\nlast' &&
+        child.querySelector('i').textContent==='child' && child.querySelector('i').ownerDocument===child &&
+        !document.querySelector('i') && t.textContent==='a&bcd'"#)?);
+    assert_eq!(
+        vm.eval::<String>("JSON.stringify(changes)")?,
+        r#"[["childList",null],["characterData","a&b"],["characterData","a&bc"]]"#
+    );
+    assert!(vm.eval::<bool>(
+        r#"child.querySelector('style').sheet.cssRules.length===1 &&
+        child.defaultView.getComputedStyle(child.body).color==='rgb(1, 2, 3)' &&
+        getComputedStyle(document.body).color!=='rgb(1, 2, 3)'"#
+    )?);
+    Ok(())
+}
+
+#[test]
+fn same_origin_streaming_frame_observers_see_prefix_and_stop_preserves_it() -> PortResult<()> {
+    let mut server = Server::new();
+    let mut f = Fixture::new(&server.url("/parent"))?;
+    f.feed(
+        r#"<!doctype html><body><script>
+       globalThis.logs=[]
+       globalThis.watchChild=d=>{
+         globalThis.seen=d
+         const observer=new MutationObserver(records=>{
+           const el=d.getElementById('child')
+           if(el) logs.push(el.textContent)
+         })
+         observer.observe(d,{childList:true,characterData:true,subtree:true})
+       }
+       </script><iframe id=embedded src="/stream"></iframe>"#,
+        true,
+    )?;
+    server.until(|s| {
+        f.drain()?;
+        Ok::<_, PortError>(s.requested("/stream"))
+    })?;
+    server.open_html(
+        "/stream",
+        br#"<!doctype html><script>parent.watchChild(document)</script><div id=child>prefix"#,
+    );
+    let vm = f.page.vm()?;
+    server.until(|_| {
+        f.drain()?;
+        vm.eval::<bool>("logs.includes('prefix')")
+    })?;
+    assert!(!f.page.complete());
+    assert!(vm.eval::<bool>(
+        "seen===frames[0].document && seen===document.querySelector('iframe').contentDocument"
+    )?);
+    vm.execute("frames[0].stop()")?;
+    f.drain()?;
+    assert!(vm.eval::<bool>("seen.getElementById('child').textContent==='prefix'")?);
+    vm.execute("document.querySelector('iframe').src='data:text/html,<p>opaque</p>'")?;
+    f.drain()?;
+    assert!(vm.eval::<bool>("document.querySelector('iframe').contentDocument===null && (()=>{try{seen.getElementById('child');return false}catch(e){return e.name==='SecurityError'}})()")?);
+    Ok(())
+}
+
+#[test]
 fn static_import_consumes_modulepreload_before_or_after_its_completion() -> PortResult<()> {
     use crate::resources::Phase;
     for preloaded in [true, false] {
@@ -2350,6 +2915,61 @@ fn frame_header<'a>(s: &'a Server, path: &str, name: &str) -> Option<&'a str> {
 }
 
 #[test]
+fn srcdoc_nested_frames_snapshot_their_containers_base_and_origin() -> PortResult<()> {
+    let mut f = Fixture::new("https://frame.test/path/owner#outer")?;
+    f.feed(r#"<!doctype html><base href="https://assets.test/a/"><body>
+      <iframe srcdoc="&lt;base href='b/'&gt;&lt;body&gt;&lt;iframe srcdoc='nested'&gt;&lt;/iframe&gt;"></iframe>"#, true)?;
+    f.drain()?;
+    let owner = f.page.vm()?;
+    assert_eq!(f.page.children.len(), 1);
+    let child = &f.page.children.values().next().unwrap().page;
+    let middle = child.vm()?;
+    assert_eq!(child.children.len(), 1);
+    let inner = child.children.values().next().unwrap().page.vm()?;
+    for vm in [&middle, &inner] {
+        assert_eq!(vm.eval::<String>("origin")?, "https://frame.test");
+        assert_eq!(vm.eval::<String>("location.href")?, "about:srcdoc");
+        assert_eq!(vm.eval::<String>("location.origin")?, "null");
+        assert_eq!(
+            vm.eval::<String>("document.baseURI")?,
+            "https://assets.test/a/b/"
+        );
+    }
+    owner.execute("document.querySelector('base').setAttribute('href','https://other.test/c/')")?;
+    f.drain()?;
+    assert_eq!(
+        owner.eval::<String>("document.baseURI")?,
+        "https://other.test/c/"
+    );
+    assert_eq!(
+        middle.eval::<String>("document.baseURI")?,
+        "https://assets.test/a/b/"
+    );
+    middle.execute("document.querySelector('base').remove()")?;
+    f.drain()?;
+    assert_eq!(
+        middle.eval::<String>("document.baseURI")?,
+        "https://assets.test/a/"
+    );
+    assert_eq!(
+        inner.eval::<String>("new Request('asset').url")?,
+        "https://assets.test/a/b/asset"
+    );
+    inner.execute("globalThis.hashes=[];addEventListener('hashchange', e=>hashes.push(e.oldURL,e.newURL));location.hash='one'")?;
+    f.drain()?;
+    assert_eq!(
+        inner.eval::<Vec<String>>("hashes")?,
+        ["about:srcdoc", "about:srcdoc#one"]
+    );
+    assert_eq!(
+        inner.eval::<String>("document.baseURI")?,
+        "https://assets.test/a/b/"
+    );
+    assert_eq!(f.page.graph.borrow().pending().load, 0);
+    Ok(())
+}
+
+#[test]
 fn srcdoc_inherits_resolution_without_changing_its_clients_origin() -> PortResult<()> {
     let mut server = Server::new();
     let base = server.url("/assets/").replace("127.0.0.1", "localhost");
@@ -2642,6 +3262,19 @@ fn child_navigation_form_preserves_post_and_honors_sandbox_and_form_action() -> 
         child.execute("document.querySelector('form').submit()")?;
         f.drain()?;
         assert_eq!(f.page.graph.borrow().pending().load, 0);
+        // The network client also enforces form-action. It can reject a
+        // wrongly queued request before this pump returns, hiding a transient
+        // load blocker. A rejected submit must never allocate a parent job.
+        assert_eq!(
+            f.page
+                .graph
+                .borrow()
+                .trace()
+                .filter(|row| row.url.ends_with("/save"))
+                .count(),
+            0,
+            "blocked form entered the parent frame resource graph"
+        );
         assert!(f.page.take_navigation()?.is_none());
         assert_eq!(
             child.eval::<String>("document.querySelector('input').value")?,
@@ -2658,6 +3291,18 @@ fn child_navigation_form_preserves_post_and_honors_sandbox_and_form_action() -> 
     })?;
     assert!(server.expected_posts.is_empty());
     assert_eq!(server.requests.len(), 2);
+    assert_eq!(
+        f.page
+            .graph
+            .borrow()
+            .trace()
+            .filter(|row| {
+                row.url.ends_with("/save")
+                    && matches!(row.phase, crate::resources::Phase::Requested(_))
+            })
+            .count(),
+        1
+    );
     server.send(
         "/save",
         200,

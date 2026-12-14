@@ -42,11 +42,19 @@ impl Document {
         let (x, y) = inverse.apply(x, y);
         Ok([x - frame.x, y - frame.y])
     }
-    pub(super) fn composite_scene(&self) -> PortResult<Scene> {
+    pub(super) fn composite_scene(&mut self, typography: bool) -> PortResult<Scene> {
         let mut scene = self.layout.scene(&self.tree);
-        if self.web_scope != 0 {
-            scene.project_fonts(|node| self.mounted_font(node));
-        }
+        self.project_list_markers(&mut scene)?;
+        // Text nodes use the computed style of their nearest element. Apply
+        // the resolved foreground even without a downloadable font registry.
+        scene.project_text(|node, props| {
+            if let Some(css) = self.mounted_text_style(node) {
+                props.foreground = crate::block::color(css.get("color"));
+                if self.web_scope != 0 || typography {
+                    props.font = Some(self.mounted_font(node, css));
+                }
+            }
+        });
         for (&owner, child) in &self.frames {
             if let Some(frame) = self.embedded_box(owner)
                 && frame.width > 0.
@@ -65,7 +73,7 @@ impl Document {
             return Ok(None);
         }
         self.update_layout()?;
-        let scene = FrameScene::capture(self.id, self.composite_scene()?, |key| {
+        let scene = FrameScene::capture(self.id, self.composite_scene(false)?, |key| {
             self.images.bytes(key)
         })?;
         self.render_dirty = false;

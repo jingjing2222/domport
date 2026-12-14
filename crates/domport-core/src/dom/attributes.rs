@@ -170,6 +170,9 @@ impl Document {
 
     fn plain_attribute(&mut self, id: NodeId, name: String, value: Option<&str>) -> PortResult<()> {
         self.attribute_room(id, &name, value)?;
+        if name.starts_with("on") {
+            self.mark_handler_origin(id, &name);
+        }
         if name == "style" {
             if let Some(css) = value {
                 // Preserve both the text visible through getAttribute and

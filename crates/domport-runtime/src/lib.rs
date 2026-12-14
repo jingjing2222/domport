@@ -1,7 +1,12 @@
 pub use domport_core::contract;
+pub mod accessibility;
 pub mod bindings;
 pub mod document;
+#[cfg(feature = "engine-probe")]
+#[path = "../../../tests/performance/engine/probe.rs"]
+pub mod engine;
 pub mod extensions;
+pub mod forms;
 pub mod lifecycle;
 pub mod loader;
 pub mod navigation;
@@ -14,6 +19,9 @@ pub mod resources;
 pub mod scheduler;
 pub mod scripts;
 pub mod sources;
+#[cfg(feature = "startup-probe")]
+#[path = "../../../tests/bench-startup/events.rs"]
+pub mod startup_probe;
 pub mod storage;
 pub mod streaming;
 pub mod updater;
@@ -21,3 +29,7 @@ pub mod versions;
 pub mod vm;
 pub mod web;
 pub mod web_integration;
+
+#[cfg(feature = "conformance")]
+#[path = "../../../tests/conformance/negative.rs"]
+pub mod conformance_checks;

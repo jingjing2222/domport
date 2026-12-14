@@ -82,7 +82,12 @@ try {
     else await delay(100)
   }
   save('root.json', JSON.stringify(root))
-  const { scroll, ...clicks } = root
+  const { scroll, reattach, ...clicks } = root
+  assert.deepEqual(reattach, {
+    first: true, from: 1, to: 0, detaches: 1, same: true,
+    attached: true, laidOut: true, unchangedMeasures: 0,
+    beforeShift: 0, afterShift: 1, branchLeft: 0
+  })
   assert.deepEqual(clicks, { stale: 0, received: 1, target: 1, generation: 3 })
   const viewport = [8, 7, 160, 100]
   assert.deepEqual(scroll, [

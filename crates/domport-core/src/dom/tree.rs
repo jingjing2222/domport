@@ -137,6 +137,17 @@ impl Document {
             .map(|n| n.id))
     }
 
+    /// HTML defines textarea default values, titles and inline sheets by
+    /// their direct text children, excluding descendants of other elements.
+    pub fn child_text(&self, id: NodeId) -> PortResult<String> {
+        let mut text = String::new();
+        for &child in &self.node_ref(id)?.children {
+            if let NodeKind::Text(value) = &self.node_ref(child)?.kind {
+                text.push_str(value);
+            }
+        }
+        Ok(text)
+    }
     pub fn text_content(&self, id: NodeId) -> PortResult<String> {
         if let NodeKind::Comment(data) | NodeKind::Text(data) = &self.node_ref(id)?.kind {
             return Ok(data.clone());
@@ -152,6 +163,68 @@ impl Document {
 
     pub fn create_comment(&mut self, data: &str) -> PortResult<NodeId> {
         self.allocate(NodeKind::Comment(data.into()))
+    }
+
+    /// An inert document shares the node arena and allocation budget, but is
+    /// never a navigation target, rendering root or script execution context.
+    pub fn create_inert_document(&mut self) -> PortResult<NodeId> {
+        let id = self.allocate(NodeKind::Document)?;
+        self.tree.detached_owners.insert(id, id);
+        Ok(id)
+    }
+
+    /// Parser and DOM-created templates share a single contents fragment.
+    pub fn template_contents(&mut self, id: NodeId) -> PortResult<NodeId> {
+        if !matches!(&self.node_ref(id)?.kind,NodeKind::Element(tag) if tag=="template") {
+            return Err(PortError::Invalid);
+        }
+        if let Some(&fragment) = self.tree.template_contents.get(&id) {
+            return Ok(fragment);
+        }
+        let fragment = self.create_fragment()?;
+        let owner = self.node_document(id)?;
+        self.assign_document(owner, fragment);
+        self.tree.template_contents.insert(id, fragment);
+        Ok(fragment)
+    }
+
+    pub fn node_document(&self, id: NodeId) -> PortResult<NodeId> {
+        self.node_ref(id)?;
+        Ok(self
+            .tree
+            .detached_owners
+            .get(&id)
+            .copied()
+            .unwrap_or(DOCUMENT_NODE))
+    }
+
+    pub fn adopt_node(&mut self, owner: NodeId, id: NodeId) -> PortResult<()> {
+        if !matches!(self.node_ref(owner)?.kind, NodeKind::Document)
+            || matches!(self.node_ref(id)?.kind, NodeKind::Document)
+        {
+            return Err(PortError::Unsupported);
+        }
+        if let Some(parent) = self.parent(id)? {
+            self.remove_child(parent, id)?;
+        }
+        self.assign_document(owner, id);
+        Ok(())
+    }
+
+    fn assign_document(&mut self, owner: NodeId, id: NodeId) {
+        let owners = &mut self.tree.detached_owners;
+        if owners.get(&id).copied().unwrap_or(DOCUMENT_NODE) == owner {
+            return;
+        }
+        let mut pending = vec![id];
+        while let Some(current) = pending.pop() {
+            if owner == DOCUMENT_NODE {
+                owners.remove(&current);
+            } else {
+                owners.insert(current, owner);
+            }
+            pending.extend(self.tree.nodes[&current].children.iter().copied());
+        }
     }
 
     pub fn create_fragment(&mut self) -> PortResult<NodeId> {
@@ -313,7 +386,9 @@ impl Document {
                     self.tree.nodes.get_mut(child).unwrap().parent = None;
                     self.images.discard_subtree(&self.tree, *child);
                 }
+                let owner = self.node_document(id)?;
                 for child in &added {
+                    self.assign_document(owner, *child);
                     self.tree.nodes.get_mut(child).unwrap().parent = Some(id);
                 }
                 if !added.is_empty() || !removed.is_empty() {
@@ -374,7 +449,9 @@ impl Document {
                 }
             }
         }
+        let owner = self.node_document(parent)?;
         if added.is_empty() {
+            self.assign_document(owner, child);
             return Ok(());
         }
         // Reserve room for both sides of a move before exposing either mutation.
@@ -386,6 +463,7 @@ impl Document {
             before
         };
         if fragment {
+            self.assign_document(owner, child);
             self.tree.nodes.get_mut(&child).unwrap().children.clear();
             self.record(
                 child,
@@ -411,6 +489,7 @@ impl Document {
         let previous_sibling = index.checked_sub(1).map(|i| children[i]);
         children.splice(index..index, added.iter().copied());
         for node in &added {
+            self.assign_document(owner, *node);
             self.tree.nodes.get_mut(node).unwrap().parent = Some(parent);
         }
         self.record(

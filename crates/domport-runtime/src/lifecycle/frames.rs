@@ -12,7 +12,7 @@ pub(super) struct Child {
     provisional: Option<Provisional>,
     pub page: Page,
     ticket: Option<Ticket>,
-    body: Option<Rc<Response>>,
+    ended: bool,
     offset: usize,
 }
 impl Child {
@@ -22,7 +22,7 @@ impl Child {
     pub(super) fn abort_loading(&mut self) -> PortResult<()> {
         self.ticket = None;
         self.provisional = None;
-        self.body = None;
+        self.ended = true;
         self.page.abort_loading()
     }
     fn navigate(&mut self, graph: &mut Resources, node: NodeId) -> PortResult<bool> {
@@ -86,8 +86,13 @@ impl Child {
         history.commit(id, nav, url)?;
         client.restore_history(history)
     }
-    fn advance(&mut self, now: u64) -> PortResult<bool> {
-        if let Some(response) = self.body.as_ref() {
+    fn advance(&mut self, now: u64, graph: &SharedResources) -> PortResult<bool> {
+        let mut remaining = false;
+        if !self.ended
+            && let Some(ticket) = self.ticket
+        {
+            let graph = graph.borrow();
+            let (response, eof) = graph.frame_progress(ticket)?;
             let page = &mut self.page;
             if self.offset < response.bytes().len() {
                 let end = response.bytes().len().min(self.offset + (64 << 10));
@@ -97,13 +102,14 @@ impl Child {
                     &response.bytes()[self.offset..end],
                 )?;
             }
-            if self.offset == response.bytes().len() {
+            remaining = self.offset < response.bytes().len();
+            if eof && !remaining {
                 page.stream.finish(page.identity(), page.request())?;
-                self.body = None;
+                self.ended = true;
             }
         }
         let more = self.page.pump(now)?;
-        Ok(more || self.body.is_some() && self.page.capacity() != 0)
+        Ok(more || remaining && self.page.capacity() != 0)
     }
 }
 
@@ -134,13 +140,9 @@ impl Page {
     pub(super) fn open_child(&mut self, node: NodeId, ticket: Ticket) -> PortResult<()> {
         let previous = self.children.get(&node).map(|child| child.page.identity());
         let id = self.realm.host.allocate(self.identity())?;
-        let (response, info, policy) = {
+        let (response_url, mime, mut headers, info, policy) = {
             let mut graph = self.graph.borrow_mut();
-            let response = graph
-                .outcome(ticket)
-                .ok_or(PortError::Stale)?
-                .map_err(|_| PortError::Io)?;
-            let info = graph.frame_info(node, ticket)?;
+            let (response, _) = graph.frame_progress(ticket)?;
             if matches!(response.status, 204 | 205)
                 && let Some(child) = self.children.get_mut(&node)
             {
@@ -148,15 +150,17 @@ impl Page {
                 child.provisional = None;
                 return Ok(());
             }
-            if crate::remote::attachment(&response.headers)
-                || !response.mime().eq_ignore_ascii_case("text/html")
-            {
+            if crate::remote::attachment(&response.headers) {
                 return Err(PortError::Unsupported);
             }
+            let url = response.url.clone();
+            let mime = response.mime().to_ascii_lowercase();
+            let headers = response.headers.clone();
+            let info = graph.frame_info(node, ticket)?;
             let policy = graph.prepare_child(node, ticket, id, previous)?;
-            (response, info, policy)
+            (url, mime, headers, info, policy)
         };
-        let srcdoc = response.url == "about:srcdoc";
+        let srcdoc = response_url == "about:srcdoc";
         let url = if srcdoc {
             let mut owner = self.realm.client.document_url()?;
             owner.set_fragment(None);
@@ -164,10 +168,49 @@ impl Page {
         } else {
             info.base.to_string()
         };
-        let mut headers = response.headers.clone();
+        if !matches!(mime.as_str(), "text/html" | "text/plain") {
+            let origin = &policy.principal().origin;
+            if !matches!(
+                mime.as_str(),
+                "text/xml" | "application/xml" | "application/xhtml+xml" | "image/svg+xml"
+            ) || self.realm.policy.realm() != crate::policy::Realm::Web
+                || origin == "null"
+                || *origin != self.realm.policy.principal().origin
+            {
+                return Err(PortError::Unsupported);
+            }
+            // The child has already passed response and sandbox checks. XML
+            // documents are inert and live in the embedding document arena.
+            let response = self
+                .graph
+                .borrow()
+                .outcome(ticket)
+                .ok_or(PortError::Stale)?
+                .map_err(|_| PortError::Io)?;
+            let source = std::str::from_utf8(response.bytes()).map_err(|_| PortError::Syntax)?;
+            if let Some(mut old) = self.children.remove(&node) {
+                old.page
+                    .hide(false, self.clock.previous.ok_or(PortError::Stale)?)?;
+                self.stream
+                    .vm()
+                    .with_document(|doc| doc.unpublish_frame(node, old.page.identity()))?;
+            }
+            self.vm()?
+                .turn(|ctx| web::call::<()>(ctx, "isolateFrame", (node,)))?;
+            self.graph.borrow_mut().commit_child(node, policy);
+            self.vm()?.turn(|ctx| {
+                web::call::<()>(
+                    ctx,
+                    "attachResponse",
+                    (node, id.generation, url, mime, source),
+                )
+            })?;
+            self.frame_list()?;
+            return self.graph.borrow_mut().finish_frame(node, ticket, Ok(()));
+        }
         // Local responses inherit the embedding document's policies. Their
         // opaque principal and storage restrictions remain independent.
-        if srcdoc || response.url.starts_with("data:") {
+        if srcdoc || response_url.starts_with("data:") {
             headers.extend(
                 self.realm
                     .headers
@@ -183,7 +226,12 @@ impl Page {
             policy.clone(),
             &url,
             headers.clone(),
-            response.frame.as_deref(),
+            self.graph
+                .borrow()
+                .frame_progress(ticket)?
+                .0
+                .frame
+                .as_deref(),
         )?;
         if srcdoc {
             client.srcdoc_base = Some(info.base);
@@ -196,6 +244,7 @@ impl Page {
             Some((node, Rc::downgrade(&self.realm.endpoint))),
         );
         let page = Self::open(Rc::new(Realm {
+            time_origin: Default::default(),
             fonts: fonts::Fonts::new()?,
             retired: Default::default(),
             policy: policy.clone(),
@@ -214,6 +263,8 @@ impl Page {
             old.page
                 .hide(false, self.clock.previous.ok_or(PortError::Stale)?)?;
         }
+        self.vm()?
+            .turn(|ctx| web::call::<()>(ctx, "isolateFrame", (node,)))?;
         self.graph.borrow_mut().commit_child(node, policy);
         page.realm.endpoint.publish();
         self.children.insert(
@@ -222,7 +273,7 @@ impl Page {
                 provisional: None,
                 page,
                 ticket: Some(ticket),
-                body: Some(response),
+                ended: false,
                 offset: 0,
             },
         );
@@ -251,6 +302,8 @@ impl Page {
             .finish_frame(node, ticket, Err(error.into()))
     }
     pub(super) fn detach_child(&mut self, node: NodeId, id: DocumentId) -> PortResult<()> {
+        self.vm()?
+            .turn(|ctx| web::call::<()>(ctx, "detachResponse", (node, id.generation)))?;
         if self
             .children
             .get(&node)
@@ -290,7 +343,14 @@ impl Page {
                 removed.push((node, child.page.identity()));
                 continue;
             }
-            match child.advance(now) {
+            if child.page.realm.endpoint.stopped.take()
+                && let Some(ticket) = child.ticket.take()
+            {
+                child.abort_loading()?;
+                self.graph.borrow_mut().stop_frame(node, ticket)?;
+                progress = true;
+            }
+            match child.advance(now, &self.graph) {
                 Ok(more) => {
                     progress |= more;
                     progress |= child.navigate(&mut self.graph.borrow_mut(), node)?;

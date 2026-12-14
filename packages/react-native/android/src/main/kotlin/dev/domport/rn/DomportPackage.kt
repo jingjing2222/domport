@@ -70,21 +70,39 @@ internal class Container(
     private val document = DomportView(react)
     private var closed = false
     private var sequence = 0L
+    // Fabric fixes this container’s size with Yoga. Android may stop
+    // propagating a descendant request when that parent is already dirty.
+    // Scroll and editor plans are installed after the last mount, so catch
+    // pending work at pre-draw without forcing any idle frame or new batch.
+    private val beforeDraw = android.view.ViewTreeObserver.OnPreDrawListener {
+        if (!closed && document.isLayoutRequested) layOutDocument()
+        true
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        viewTreeObserver.addOnPreDrawListener(beforeDraw)
+    }
+
+    override fun onDetachedFromWindow() {
+        if (viewTreeObserver.isAlive) viewTreeObserver.removeOnPreDrawListener(beforeDraw)
+        super.onDetachedFromWindow()
+    }
+
+    private fun layOutDocument() {
+        if (width <= 0 || height <= 0) return
+        document.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+        document.layout(0, 0, width, height)
+        document.invalidate()
+    }
 
     init {
         addView(document, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         document.attach(services.runtime(document))
         val observe = document.onApplied
         document.onApplied = { event ->
-            // Fabric sizes the outer view with Yoga. Descendant requestLayout
-            // can stop at that fixed root. Lay out just the native document
-            // after a successful transaction using its existing viewport.
-            if (width > 0 && height > 0) {
-                document.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
-                document.layout(0, 0, width, height)
-                document.invalidate()
-            }
+            layOutDocument()
             observe?.invoke(event)
         }
         document.onFirstMount = { emit("mount", it) }
@@ -150,6 +168,7 @@ internal class Container(
     fun release() {
         if (closed) return
         closed = true
+        if (viewTreeObserver.isAlive) viewTreeObserver.removeOnPreDrawListener(beforeDraw)
         document.dispose()
         removeView(document)
         services.disposed(document)

@@ -1,5 +1,7 @@
-//! Window proxies carry no document or JS values across realms. Only the
-//! private structured clone produced by QuickJS can reach a peer's inbox.
+//! Window proxies never export a JS object across runtimes. postMessage
+//! uses structured clone. Same-origin node reads use a checked live ID.
+#[path = "linked.rs"]
+mod linked;
 use super::*;
 use crate::{
     bindings::bridge,
@@ -35,6 +37,9 @@ pub(super) struct Endpoint {
     aliases: RefCell<BTreeMap<i32, Weak<WindowSlot>>>,
     next_alias: Cell<i32>,
     inbox: RefCell<VecDeque<Message>>,
+    pub(super) stopped: Cell<bool>,
+    vm: RefCell<Weak<Vm<Document>>>,
+    url: RefCell<String>,
 }
 impl Endpoint {
     pub fn new(policy: DocumentPolicy, parent: Option<(NodeId, Weak<Self>)>) -> Rc<Self> {
@@ -50,6 +55,9 @@ impl Endpoint {
             aliases: Default::default(),
             next_alias: Cell::new(-3),
             inbox: Default::default(),
+            stopped: Default::default(),
+            vm: Default::default(),
+            url: Default::default(),
         });
         if endpoint.parent.is_none() {
             endpoint.publish();
@@ -184,7 +192,7 @@ impl Endpoint {
         }
         Ok(())
     }
-    pub fn install(self: &Rc<Self>, vm: &Rc<Vm<Document>>) -> PortResult<()> {
+    pub fn install(self: &Rc<Self>, vm: &Rc<Vm<Document>>, owner: &Rc<Realm>) -> PortResult<()> {
         let endpoint = Rc::downgrade(self);
         let handle = Rc::downgrade(vm);
         let child = self.parent.is_some();
@@ -222,10 +230,52 @@ impl Endpoint {
                     }),
                 )
             })?;
+            let page = Rc::downgrade(owner);
+            let document = Rc::downgrade(vm);
+            let allowed = Function::new(
+                ctx.clone(),
+                move |node: NodeId, name: String, source: String| {
+                    let Some(page) = page.upgrade().filter(|p| p.scripting && !p.retired.get())
+                    else {
+                        return false;
+                    };
+                    let pinned = page.policy.realm() == crate::policy::Realm::Installed;
+                    if pinned
+                        && !document.upgrade().is_some_and(|vm| {
+                            vm.with_document(|doc| Ok(doc.response_handler(node, &name, &source)))
+                                .unwrap_or(false)
+                        })
+                    {
+                        return false;
+                    }
+                    page.client
+                        .check_inline("script-attr", "", &source, false, pinned)
+                        .is_ok()
+                },
+            )?;
+            let linked = self.connect(ctx, vm, &owner.url)?;
+            let owner = Rc::downgrade(owner);
+            let nested = Function::new(ctx.clone(), move |source: String, nonce: String| {
+                owner.upgrade().is_some_and(|page| {
+                    page.scripting
+                        && !page.retired.get()
+                        && page.policy.realm() == crate::policy::Realm::Web
+                        && page
+                            .client
+                            .check_inline("script", &nonce, &source, false, true)
+                            .is_ok()
+                })
+            })?;
             web::call(
                 ctx,
                 "setupPage",
-                (post, child, parent_is_top, origin.as_str(), sheet, closed),
+                (
+                    post,
+                    child,
+                    parent_is_top,
+                    origin.as_str(),
+                    vec![sheet, allowed, nested, linked, closed],
+                ),
             )
         })
     }

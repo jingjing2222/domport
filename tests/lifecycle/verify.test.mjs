@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { verifyAndroidProgress, verifyIOSTaps, verifyLifecycle } from './verify.mjs'
+import { runInNewContext } from 'node:vm'
+import { verifyAndroidProgress, verifyIOSTaps, verifyLifecycle, verifyLifecycleArchive } from './verify.mjs'
 
 // Deliberately independent of the phase list and time checks in the verifier.
 // A queued back/forward operation produces a second presentation on Android.
@@ -109,12 +111,73 @@ test('rejects a missing or premature return request and mistimed load blockers',
   reject((_, log) => { log.push({ name: 'request /bounce', ms: 2200 }) }, 'ios')
 })
 
-test('pairs all four UIKit hits with document deliveries and presented phases', () => {
-  const { frames } = fixture('ios')
-  const input = frames.slice(0, -1).flatMap(({ phase, generation, revision }, i) => {
+function taps(frames) {
+  return frames.slice(0, -1).flatMap(({ phase, generation, revision }, i) => {
     const tap = { surface: 7, view: 5, generation, revision, ns: String(1100 + i * 500), x: 30, y: 40 }
     return [{ ...tap, phase, stage: 'recognized', hit: true, inside: true }, { ...tap, stage: 'delivered' }]
   })
+}
+
+function androidReceipts(data) {
+  data.session = 'ba3b7030-94a6-4f7e-9bac-f9afb0307021'
+  data.sha = '3'.repeat(40)
+  return { samples: data.frames.map((_, i) => ({
+    sha: data.sha, session: data.session, focused: true, error: null,
+    frames: structuredClone(data.frames.slice(0, i + 1))
+  })) }
+}
+
+test('binds all focused Android receipts to the build and final native history', () => {
+  const { frames, log } = fixture('android')
+  const data = { platform: 'android', ...verifyLifecycle('android', frames, log) }
+  const rejectArchive = change => {
+    const copy = structuredClone(data)
+    const native = androidReceipts(copy)
+    change(native.samples, copy)
+    assert.throws(() => verifyLifecycleArchive('android', copy, log, native), { code: 'ERR_ASSERTION' })
+  }
+  rejectArchive(rows => rows.push(...rows.slice(-1)))
+  rejectArchive(rows => { rows[2].sha = '4'.repeat(40) })
+  rejectArchive((_, copy) => { copy.session = 'aa3b7030-94a6-4f7e-9bac-f9afb0307021' })
+  rejectArchive((_, copy) => { copy.frames[0].width = 208.125 })
+  rejectArchive(rows => { rows[3].focused = false })
+  rejectArchive(rows => { rows[1].frames[0].width = 208.125 })
+})
+
+test('binds each archive to its device and both measured HTTP delays', () => {
+  for (const platform of ['android', 'ios']) {
+    const { frames, log } = fixture(platform)
+    const data = { platform, ...verifyLifecycle(platform, frames, log) }
+    const native = platform === 'ios' ? { frames: structuredClone(frames), input: taps(frames) } : androidReceipts(data)
+    if (platform === 'ios') data.input = structuredClone(native.input)
+    verifyLifecycleArchive(platform, data, log, native)
+    for (const replacement of [
+      { platform: 'other' }, { trace: 'another.json' }, { streamHeldMs: 1 }, { stylesheetHeldMs: 1806 }
+    ]) {
+      assert.throws(() => verifyLifecycleArchive(platform, { ...data, ...replacement }, log, native),
+        { code: 'ERR_ASSERTION' })
+    }
+  }
+})
+
+test('binds archived iOS frames and taps to the unedited app receipts', () => {
+  const { frames, log } = fixture('ios')
+  const data = { platform: 'ios', ...verifyLifecycle('ios', frames, log), input: taps(frames) }
+  function rejectReceipt(change) {
+    const copy = structuredClone(data)
+    const native = structuredClone({ frames, input: data.input })
+    change(native, copy)
+    assert.throws(() => verifyLifecycleArchive('ios', copy, log, native), { code: 'ERR_ASSERTION' })
+  }
+  rejectReceipt(native => { native.frames[0].width = 208.25 })
+  rejectReceipt(native => { native.input[0].x = native.input[1].x = 31 })
+  rejectReceipt((native, copy) => { native.input[1].view = copy.input[1].view = 9 })
+  rejectReceipt((native, copy) => { delete native.input; delete copy.input })
+})
+
+test('pairs all four UIKit hits with document deliveries and presented phases', () => {
+  const { frames } = fixture('ios')
+  const input = taps(frames)
   verifyIOSTaps(frames, input)
   function rejectTap(change) {
     const copy = structuredClone(input)
@@ -135,4 +198,64 @@ test('pairs all four UIKit hits with document deliveries and presented phases', 
   })) rejectTap(rows => { rows[2][key] = rows[3][key] = value })
   rejectTap(rows => { rows[0].revision = rows[1].revision = 3 })
   rejectTap(rows => { rows[0].ns = rows[1].ns = '995' })
+})
+
+// Execute the script served inline by the TLS fixture. Server writes and
+// client-side response consumption can complete in different orders.
+test('history navigation waits for load and both control response bodies', async () => {
+  const source = readFileSync(new URL('./article.js', import.meta.url), 'utf8')
+  async function exercise(order, badPath, fault) {
+    const handlers = {}, requests = [], navigations = []
+    const addEventListener = (name, callback) => { handlers[name] = callback }
+    const button = { addEventListener }
+    const document = {
+      addEventListener, readyState: 'loading', body: { appendChild() {} },
+      getElementById: id => id === 'advance' ? button : document.readyState !== 'loading'
+    }
+    const runAsync = runInNewContext(source + '\n;() => log.push("async")', {
+      addEventListener, document, Image: class {}, location: { assign: url => navigations.push(url) },
+      fetch(path) {
+        const headers = Promise.withResolvers(), body = Promise.withResolvers()
+        requests.push({ path, headers, body })
+        return headers.promise
+      }
+    })
+    const tap = (isTrusted = true) => handlers.click({ isTrusted })
+    tap(false)
+    assert.equal(requests.length, 0)
+    tap()
+    document.readyState = 'interactive'
+    handlers.DOMContentLoaded()
+    tap()
+    assert.deepEqual(requests.map(r => r.path), ['/continue', '/finish'])
+    for (const { path, headers, body } of requests) {
+      headers.resolve({ ok: path !== badPath || fault !== 'status', text: () => body.promise })
+    }
+    for (const step of order) {
+      if (step === 'L') {
+        runAsync()
+        document.readyState = 'complete'
+        handlers.load()
+      } else {
+        const { path, body } = requests[Number(step)]
+        if (path === badPath && fault === 'abort') body.reject(new Error('body interrupted'))
+        else body.resolve(path === badPath && fault === 'body' ? 'wrong' : 'ok')
+      }
+      await new Promise(setImmediate)
+      if (step !== order.at(-1)) {
+        assert.equal(button.textContent, 'Interactive', order)
+        tap()
+        assert.equal(requests.length, 2)
+      }
+    }
+    assert.equal(button.textContent, badPath ? 'Incorrect load' : 'Ready')
+    tap(false)
+    assert.deepEqual(navigations, [])
+    tap()
+    assert.deepEqual(navigations, badPath ? [] : ['/blocked'])
+  }
+  for (const order of ['L01', 'L10', '01L', '0L1', '10L', '1L0']) await exercise(order)
+  for (const path of ['/continue', '/finish']) {
+    for (const fault of ['status', 'body', 'abort']) await exercise('L10', path, fault)
+  }
 })

@@ -4,6 +4,30 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class CssFamiliesTest {
+    @Test
+    fun genericSansUsesTheDocumentLanguageIndependentlyOfTheUi() {
+        for (ui in listOf(java.util.Locale.KOREA, java.util.Locale.US, java.util.Locale.JAPAN)) {
+            for (tag in listOf("", "en", "und", "zh-Hant", "ko-Latn", "xyzzy")) {
+                assertEquals("$ui / $tag", false, CssFamilies.useKoreanSans(tag, ui))
+            }
+            for (tag in listOf("ko", "KO-kr", "ko-Hang", "ko-Kore-KR")) {
+                assertEquals("$ui / $tag", true, CssFamilies.useKoreanSans(tag, ui))
+            }
+            assertEquals(ui.language == "ko", CssFamilies.useKoreanSans(null, ui))
+        }
+    }
+
+    @Test
+    fun malformedLanguageExtensionsCannotPromoteAKoreanPrefix() {
+        for (tag in listOf("ko-u", "ko-KR-x", "ko-Latn-u", "ko-123456789", "ko-u-ca-x")) {
+            assertEquals(tag, java.util.Locale.ROOT, CssFamilies.documentLocale(tag))
+            assertEquals(tag, false, CssFamilies.useKoreanSans(tag, java.util.Locale.KOREA))
+        }
+        for (tag in listOf("ko-u-ca-gregory", "ko-Hang-KR-x-reader", "ko-Kore-u-nu-latn")) {
+            assertEquals(tag, true, CssFamilies.useKoreanSans(tag, java.util.Locale.US))
+        }
+    }
+
     private fun pick(list: String): String = CssFamilies.select(list,
         { name -> mapOf("Local" to "file", "A, B" to "comma", "sans-serif" to "named-generic")[name] },
         { name -> if (name == "Available") "installed" else null },

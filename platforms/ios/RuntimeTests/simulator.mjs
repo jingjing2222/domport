@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import {
-  closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync
+  closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { checkInstallFailure, checkUITest, productFingerprint, runUIOnce } from './ui-install.mjs'
 import { runners } from '../../../tests/harness/evidence.mjs'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
@@ -31,12 +32,18 @@ function logged(log, cwd, tool, args, env = {}) {
   }
 }
 
-function inspectSuite(bundle, device, required) {
+function readSuite(bundle) {
   const probe = key => JSON.parse(xc('xcresulttool', 'get', 'test-results', key, '--path', bundle))
   const summary = probe('summary')
   const tests = probe('tests')
   json(bundle + '.summary.json', summary)
   json(bundle + '.tests.json', tests)
+  return { summary, tests }
+}
+
+function inspectSuite(bundle, device, required, uiTest) {
+  const { summary, tests } = readSuite(bundle)
+  if (uiTest) checkUITest({ summary, tests }, device, uiTest)
   assert.equal(summary.result, 'Passed')
   assert.equal(summary.totalTestCount, summary.passedTests)
   assert.equal(summary.failedTests + summary.skippedTests + summary.expectedFailures, 0)
@@ -103,8 +110,16 @@ export function withSimulator(label, run) {
     // before bootstatus completes. Keep its output even on a failed boot.
     // Use the existing bounded build-step budget, outside the measured run.
     logged(join(out, 'boot.log'), root, 'xcrun', ['simctl', 'bootstatus', device, '-b'])
+    // Xcode can lose the UI runner's install placeholder when first-boot
+    // migration restarts installcoordinationd. Finish migration and restart
+    // this empty, private simulator once before installing any test bundle.
+    // Never retry a failed install or test.
+    sim('shutdown')
+    logged(join(out, 'second-boot.log'), root, 'xcrun', ['simctl', 'bootstatus', device, '-b'])
+    assert(!sim('listapps').includes('dev.domport.playground'))
     const xcode = exec('xcodebuild', '-version')
     console.log('iOS Simulator', device, xcode)
+    const installations = []
     function test(name, required, uiTest) {
       const result = join(out, name + '.xcresult')
       const sdk = join(project, 'platforms/ios')
@@ -112,12 +127,35 @@ export function withSimulator(label, run) {
         'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) DOMPORT_RUNTIME',
         'DOMPORT_BUILD_SHA=' + sha, 'DOMPORT_RUNNER=' + runner, '-only-testing:DomportUITests/' + uiTest]
         : ['-scheme', 'Domport']
-      logged(join(out, name + '.log'), uiTest ? project : sdk, 'xcodebuild', [
+      const derived = join(work, uiTest ? 'ui' : 'sdk')
+      const log = join(out, name + '.log')
+      const flags = [
         ...mode, '-destination', 'platform=iOS Simulator,id=' + device, '-jobs', '2',
-        '-parallel-testing-enabled', 'NO', '-derivedDataPath', join(work, uiTest ? 'ui' : 'sdk'),
-        '-resultBundlePath', result, 'test'
-      ])
-      const summary = inspectSuite(result, device, required)
+        '-parallel-testing-enabled', 'NO', '-derivedDataPath', derived
+      ]
+      if (uiTest) {
+        logged(join(out, name + '.build.log'), project, 'xcodebuild', [...flags, 'build-for-testing'])
+        runUIOnce({
+          fingerprint: () => productFingerprint(join(derived, 'Build/Products')),
+          execute: () => logged(log, project, 'xcodebuild',
+            [...flags, '-resultBundlePath', result, 'test-without-building']),
+          inspectFailure: () => checkInstallFailure(readSuite(result), device, readFileSync(log, 'utf8')),
+          archive: proof => {
+            const previous = join(out, name + '.install-failed')
+            renameSync(log, previous + '.log')
+            for (const suffix of ['', '.summary.json', '.tests.json']) {
+              renameSync(result + suffix, previous + '.xcresult' + suffix)
+            }
+            const record = { name, device, uiTest, ...proof }
+            json(previous + '.json', record)
+            installations.push(record)
+            console.warn('Recovered build retained for one more install attempt:', previous)
+          }
+        })
+      } else {
+        logged(log, sdk, 'xcodebuild', [...flags, '-resultBundlePath', result, 'test'])
+      }
+      const summary = inspectSuite(result, device, required, uiTest)
       if (uiTest) {
         assert.equal(summary.names.length, 1)
         xc('xcresulttool', 'export', 'attachments', '--path', result,
@@ -127,7 +165,7 @@ export function withSimulator(label, run) {
       return summary
     }
     const evidence = run({ out, sha, stage, platform, runner, project, sim, test, device })
-    json(join(out, 'observations.json'), { sha, stage, platform, runner, xcode, ...evidence })
+    json(join(out, 'observations.json'), { sha, stage, platform, runner, xcode, ...evidence, installations })
     json(join(out, 'result.json'), { sha, status: 'PASS', evidence: 'observations.json' })
   } catch (error) {
     writeFileSync(join(out, 'failure.log'), String(error.stack ?? error))

@@ -33,11 +33,23 @@ impl Vm<Document> {
                 .input
                 .try_borrow_mut()
                 .map_err(|_| PortError::Busy)?;
+            let mut editors = self
+                .web
+                .forms
+                .try_borrow_mut()
+                .map_err(|_| PortError::Busy)?;
+            let mut tree = self
+                .web
+                .accessibility
+                .try_borrow_mut()
+                .map_err(|_| PortError::Busy)?;
             doc.resume_presentation(generation)?;
             *input = InputState {
                 native: input.native,
                 ..InputState::default()
             };
+            editors.resume_presentation();
+            *tree = Default::default();
             Ok(())
         })
     }

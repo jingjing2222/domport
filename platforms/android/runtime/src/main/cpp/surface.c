@@ -84,8 +84,12 @@ JNIEXPORT jobject JNICALL JNI_METHOD(flush)(JNIEnv *env, jclass cls, jlong h, jl
     NO_CLASS;
     if (!out || (*env)->GetArrayLength(env, out) != 2) return NULL;
     DpBuffer buffer = {0};
-#if __has_include("domport_text_android.h")
-    DpStatus status = dp_flush_with_fonts(h, &buffer);
+#if defined(DP_MOUNT_LANGUAGE_V3)
+    DpStatus status = dp_flush_with_language(h, &buffer);
+#elif defined(DP_TYPOGRAPHY_V2)
+    DpStatus status = dp_flush_with_typography(h, &buffer);
+#elif __has_include("domport_text_android.h")
+    DpStatus status = dp_flush_with_text_styles(h, &buffer);
 #else
     DpStatus status = dp_flush(h, &buffer);
 #endif
@@ -101,7 +105,7 @@ JNIEXPORT jobject JNICALL JNI_METHOD(flush)(JNIEnv *env, jclass cls, jlong h, jl
         (*env)->SetLongArrayRegion(env, out, 0, 2, values);
     }
     if (buffer.token && (!view || (*env)->ExceptionCheck(env))) {
-        // DPM1 contains generation and base at offsets 16 and 24. All
+        // All DPM versions store generation and base at offsets 16 and 24. All
         // supported Android ABIs are little-endian. No unaligned reads.
         uint64_t generation, base;
         memcpy(&generation, buffer.data + 16, sizeof(generation));

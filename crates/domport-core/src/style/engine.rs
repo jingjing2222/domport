@@ -102,6 +102,13 @@ impl StyleEngine {
             .is_none_or(|ns| ns == "http://www.w3.org/1999/xhtml")
     }
 
+    pub(crate) fn is_svg_element(&self, id: NodeId) -> bool {
+        self.options
+            .namespaces
+            .get(&id)
+            .is_some_and(|ns| ns == "http://www.w3.org/2000/svg")
+    }
+
     pub fn set_namespace(&mut self, id: NodeId, namespace: &str) {
         if self
             .options
@@ -118,6 +125,13 @@ impl StyleEngine {
     }
     pub(crate) fn control_state(&self, id: NodeId) -> Option<bool> {
         self.options.states.get(&id)?.get("checked").copied()
+    }
+    pub(crate) fn indeterminate(&self, id: NodeId) -> bool {
+        self.options
+            .states
+            .get(&id)
+            .and_then(|states| states.get("indeterminate"))
+            == Some(&true)
     }
     pub fn set_state(&mut self, id: NodeId, state: &str, value: Option<bool>) {
         let states = self.options.states.entry(id).or_default();
@@ -281,14 +295,11 @@ impl StyleEngine {
         }
         Ok(None)
     }
-    fn sync_sheets(&mut self, doc: &Document) -> PortResult<()> {
+    fn sync_sheets(&mut self, doc: &Document, document: NodeId) -> PortResult<()> {
         let mut order = vec![];
         let mut base = self.base.clone();
         let mut has_base = false;
-        for node in doc
-            .subtree(doc.document_node())?
-            .filter(|node| owner_element(node))
-        {
+        for node in doc.subtree(document)?.filter(|node| owner_element(node)) {
             let NodeKind::Element(tag) = &node.kind else {
                 continue;
             };
@@ -309,7 +320,7 @@ impl StyleEngine {
                 }) {
                     continue;
                 }
-                let text = doc.text_content(node.id)?;
+                let text = doc.child_text(node.id)?;
                 if !doc.allow_style(node.id, crate::dom::InlineKind::Element, &text) {
                     self.owners.remove(&node.id);
                     continue;
@@ -496,6 +507,7 @@ impl StyleEngine {
             doc.viewport(),
             self.matched(doc, id, &matching, true),
             true,
+            false,
         ))
     }
     fn resolve(
@@ -536,6 +548,7 @@ impl StyleEngine {
             viewport,
             self.matched(doc, id, &matches, false),
             false,
+            self.is_svg_element(id),
         );
         let delta = Delta {
             changed: old.as_ref().is_none_or(|prev| prev.computed != computed),
@@ -563,6 +576,24 @@ impl StyleEngine {
     /// Returns only elements whose computed values changed. Call on the
     /// document thread before consuming the mutation journal or reading boxes.
     pub fn update(&mut self, doc: &Document, viewport: Viewport) -> PortResult<Vec<NodeId>> {
+        self.update_document(doc, viewport, doc.document_node())
+    }
+    /// Snapshot an additional document in the same node arena. Its styles
+    /// must neither consume the main mutation cursor nor cascade into a peer.
+    pub(crate) fn snapshot(doc: &Document, document: NodeId) -> PortResult<Self> {
+        if !matches!(doc.node_ref(document)?.kind, NodeKind::Document) {
+            return Err(PortError::Invalid);
+        }
+        let mut engine = Self::default();
+        engine.update_document(doc, doc.viewport(), document)?;
+        Ok(engine)
+    }
+    fn update_document(
+        &mut self,
+        doc: &Document,
+        viewport: Viewport,
+        document: NodeId,
+    ) -> PortResult<Vec<NodeId>> {
         if !viewport.valid() {
             return Err(PortError::Invalid);
         }
@@ -570,7 +601,13 @@ impl StyleEngine {
         if self.is_current(doc, viewport) {
             return Ok(vec![]);
         }
-        let root = doc.document_element()?.unwrap_or(doc.document_node());
+        let root = doc
+            .node_ref(document)?
+            .children
+            .iter()
+            .copied()
+            .find(|&id| doc.node_ref(id).is_ok_and(element))
+            .unwrap_or(document);
         if self.identity.is_some_and(|id| id != doc.identity()) {
             return Err(PortError::Stale);
         }
@@ -582,7 +619,7 @@ impl StyleEngine {
         self.version = doc.mutation_version();
         self.viewport = Some(viewport);
         if self.rebuild {
-            self.sync_sheets(doc)?;
+            self.sync_sheets(doc, document)?;
             self.rules = rules::compile(
                 self.order
                     .iter()

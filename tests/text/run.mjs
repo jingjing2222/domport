@@ -6,17 +6,18 @@ import { parseArgs } from 'node:util'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const { values } = parseArgs({
-  options: Object.fromEntries(['stage', 'platform', 'sha', 'out'].map(key => [key, { type: 'string' }]))
+  options: Object.fromEntries(['stage', 'platform', 'sha', 'out', 'base', 'head'].map(key => [key, { type: 'string' }]))
 })
 const { stage, platform, sha, out } = values
 const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()
-if (!stage || !['ios', 'android'].includes(platform) || sha !== head || !out ||
+if (!['integration', 'w13', 'candidate', 'main'].includes(stage) || !['ios', 'android'].includes(platform) || sha !== head || !out ||
     !isAbsolute(out) || existsSync(out)) {
   throw new Error('Provide --stage, --platform ios|android, current --sha and a fresh absolute --out directory')
 }
 mkdirSync(out, { recursive: true })
 const evidence = 'native-text.log'
 const result = spawnSync('bash', ['tests/text/mobile.sh', platform], {
+  env: stage === 'integration' ? process.env : { ...process.env, DOMPORT_TEXT_RELEASE: '1' },
   cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024
 })
 const log = [stage, platform, sha, result.stdout, result.stderr, result.error?.message].filter(Boolean).join('\n')

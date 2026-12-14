@@ -38,7 +38,8 @@ internal class MountTree(val surface: Long, val generation: Long) {
                 pixel(it.y, scale)
                 pixel(it.y + it.height, scale)
             }
-            if (props.text != null || props.font != null) require(kind == ViewKind.TEXT || kind == ViewKind.EDITOR || kind == ViewKind.BUTTON)
+            if (props.text != null || props.font != null || props.foreground != null)
+                require(kind == ViewKind.TEXT || kind == ViewKind.EDITOR || kind == ViewKind.BUTTON)
             if (props.clipping != null) require(kind == ViewKind.BOX)
             if (props.image != null) require(kind == ViewKind.IMAGE)
         }

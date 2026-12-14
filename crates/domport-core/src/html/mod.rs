@@ -94,12 +94,24 @@ impl<A: DomAccess> HtmlParser<A> {
     }
 
     pub fn with_scripting(access: A, charset: Option<&str>, scripting: bool) -> PortResult<Self> {
-        let (document, root) = access.with_dom(|doc| {
-            let root = doc.document_node();
-            if !doc.children(root)?.is_empty() {
+        let root = access.with_dom(|doc| Ok(doc.document_node()))?;
+        Self::with_root(access, root, charset, scripting)
+    }
+    /// Parse a document allocated in this arena, including a document created
+    /// by DOMParser or an initially empty same-origin browsing context.
+    pub fn with_root(
+        access: A,
+        root: NodeId,
+        charset: Option<&str>,
+        scripting: bool,
+    ) -> PortResult<Self> {
+        let document = access.with_dom(|doc| {
+            if !matches!(doc.node_ref(root)?.kind, NodeKind::Document)
+                || !doc.children(root)?.is_empty()
+            {
                 return Err(PortError::Hierarchy);
             }
-            Ok((doc.identity(), root))
+            Ok(doc.identity())
         })?;
         let builder = TreeBuilder::new(
             Sink::new(access, document, root),
@@ -134,6 +146,17 @@ impl<A: DomAccess> HtmlParser<A> {
     pub fn observe_tokens(mut self, tokens: Box<dyn TokenPort>) -> Self {
         self.set_token_port(tokens);
         self
+    }
+    /// A plain-text navigation uses the same decoder and tree as HTML.
+    /// Tokens following the initial preformatted element are never markup.
+    pub fn plaintext(&mut self) -> PortResult<()> {
+        if self.eof || self.sequence != 0 || self.encoding().is_some() {
+            return Err(PortError::Busy);
+        }
+        self.input.push_back("<!doctype html><pre>\n".into());
+        self.pump()?;
+        self.tokenizer.set_plaintext_state();
+        Ok(())
     }
 
     pub fn set_token_port(&mut self, tokens: Box<dyn TokenPort>) {
@@ -227,6 +250,7 @@ impl<A: DomAccess> HtmlParser<A> {
         loop {
             let queue = self.pauses.last().map_or(&self.input, |p| &p.writes);
             let status = self.tokenizer.feed(queue);
+            self.sink().flush_text();
             self.sink().check()?;
             match status {
                 TokenizerResult::Done => {
@@ -245,7 +269,7 @@ impl<A: DomAccess> HtmlParser<A> {
                         || !self
                             .sink()
                             .access
-                            .with_dom(|doc| doc.is_connected(handle.id))?;
+                            .with_dom(|doc| doc.contains(self.sink().root, handle.id))?;
                     if inert {
                         self.sink()
                             .metadata
@@ -291,6 +315,11 @@ impl<A: DomAccess> ParserPort for HtmlParser<A> {
         // Synchronous nested script writes cross both the VM and C stacks.
         if self.pauses.len() >= 32 {
             return Err(PortError::Quota);
+        }
+        // A write may end inside a token completed by later response bytes.
+        // Never grant an installed app's response provenance to mixed input.
+        if !markup.is_empty() {
+            self.sink().scripted_input.set(true);
         }
         self.pauses.last().unwrap().writes.push_back(markup.into());
         self.pump()?;
@@ -407,6 +436,7 @@ fn fragment_in<A: DomAccess>(
     }
     tokenizer.end();
     let sink = tokenizer.sink.sink;
+    sink.flush_text();
     sink.check()?;
     sink.access.with_dom(|doc| {
         let container = doc.first_child(root)?.ok_or(PortError::Hierarchy)?;

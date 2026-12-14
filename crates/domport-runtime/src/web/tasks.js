@@ -5,8 +5,8 @@
   const readyStates = ['loading','interactive','complete']
   let currentScript = null, readyState = 'loading'
   define(Document.prototype, {
-    get currentScript() { return currentScript },
-    get readyState() { return readyState }
+    get currentScript() { return this === document ? currentScript : null },
+    get readyState() { return this === document ? readyState : 'complete' }
   })
   dom.currentScript = handle => {
     const previous = currentScript ? dom.id(currentScript) : 0
@@ -27,28 +27,47 @@
     return dispatch(path, new Event(type, { bubbles: type === 'DOMContentLoaded', cancelable: type === 'beforeunload' }), true)
   }
 
-  const handlers = new WeakMap()
+  const handlers = new WeakMap(), attributes = new WeakMap(), htmlHandlers = new Set()
+  function update(target,name,value,start) {
+    const old = handlers.get(target)?.get(name)
+    if (typeof value !== 'function') {
+      if (old) {
+        target.removeEventListener(name, old.run)
+        handlers.get(target).delete(name)
+      }
+      return
+    }
+    if (old) { old.value = value; return }
+    if (!handlers.has(target)) handlers.set(target, new Map())
+    const record = {value,run:event => {if (record.value.call(target, event) === false) event.preventDefault()}}
+    handlers.get(target).set(name, record)
+    target.addEventListener(name, record.run)
+    start?.(target)
+  }
+  function sync(target,name,replace=false) {
+    if (!dom.compileHandler || !htmlHandlers.has(name) || !(target instanceof HTMLElement)) return
+    const raw=port.attribute(dom.id(target),'on'+name) ?? null
+    const previous=attributes.get(target)?.get(name) ?? null
+    if (raw===previous) return
+    if (!attributes.has(target)) attributes.set(target,new Map())
+    attributes.get(target).set(name,raw)
+    if (replace) return
+    let value=null
+    if (raw!==null) {
+      try { value=dom.compileHandler(target,'on'+name,raw) }
+      catch (error) { report(error) }
+    }
+    update(target,name,value)
+  }
+  dom.syncHandler = sync
   function handler(prototype, name, start) {
+    if (prototype===HTMLElement.prototype) htmlHandlers.add(name)
     Object.defineProperty(prototype, 'on' + name, {
       configurable: true, enumerable: true,
-      get() { return handlers.get(this)?.get(name)?.value ?? null },
+      get() { sync(this,name); return handlers.get(this)?.get(name)?.value ?? null },
       set(value) {
-        const old = handlers.get(this)?.get(name)
-        if (typeof value !== 'function') {
-          if (old) {
-            this.removeEventListener(name, old.run)
-            handlers.get(this).delete(name)
-          }
-          return
-        }
-        // Replacing a handler changes the callback at the same position.
-        // Assigning null first is what releases its registration.
-        if (old) { old.value = value; return }
-        if (!handlers.has(this)) handlers.set(this, new Map())
-        const record = {value,run:event => {if (record.value.call(this, event) === false) event.preventDefault()}}
-        handlers.get(this).set(name, record)
-        this.addEventListener(name, record.run)
-        start?.(this)
+        sync(this,name,true)
+        update(this,name,value,start)
       }
     })
   }
@@ -113,12 +132,13 @@
     }
     return false
   }
-  dom.beginFrame = time => { clock = time; return [...frames.keys()] }
+  let frameTime = 0
+  dom.beginFrame = time => { clock = time; frameTime = dom.eventNow?.() ?? time; return [...frames.keys()] }
   dom.runFrame = id => {
     const callback = frames.get(id)
     if (!callback) return false
     frames.delete(id)
-    invoke(callback, clock)
+    invoke(callback, frameTime)
     return true
   }
   class Window extends EventTarget {
@@ -181,6 +201,21 @@
   }
   Object.assign(globalThis, { Window, AbortSignal, AbortController })
   dom.finish = () => {
+    // Window named properties live below regular Window members. Resolve
+    // IDs on demand, including elements inserted by the streaming parser.
+    const root = document
+    const inherited = Object.create(EventTarget.prototype)
+    const lookup = key => {
+      if (typeof key !== 'string' || !key || key.startsWith('__dp_')) return null
+      if (/^(0|[1-9]\d*)$/.test(key)) return dom.indexedFrame?.(key)
+      return root.getElementById(key)
+    }
+    Object.setPrototypeOf(Window.prototype, new Proxy(inherited, {
+      has(target,key) { return Reflect.has(target,key) || !!lookup(key) },
+      get(target,key,receiver) {
+        return Reflect.has(target,key) ? Reflect.get(target,key,receiver) : lookup(key) ?? undefined
+      }
+    }))
     Object.setPrototypeOf(globalThis, Window.prototype)
     for (const name of ['setTimeout','setInterval','clearTimeout','clearInterval','requestAnimationFrame',
       'cancelAnimationFrame','queueMicrotask','getComputedStyle','addEventListener','removeEventListener','dispatchEvent']) {

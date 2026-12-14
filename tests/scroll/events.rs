@@ -562,26 +562,56 @@ fn canceled_radio_click_rechecks_the_inclusive_group_in_its_own_tree() -> PortRe
     Ok(())
 }
 
-#[test]
-fn disabled_fieldset_skips_trusted_click_and_focus_except_in_first_legend() -> PortResult<()> {
-    for (parent, enabled) in [("fieldset", false), ("second", false), ("first", true)] {
-        let setup = format!(
-            "{}\n{parent}.append(control)",
-            include_str!("assets/disabled.js")
-        );
-        let (vm, mut input) = fixture(&setup)?;
-        input.hit.view_id = vm.with_document(|doc| {
-            let node = doc.query_selector(doc.body()?, "#subject")?.unwrap();
-            Ok(doc.applied_view(node)?.unwrap())
-        })?;
+fn activate_in_fieldset(
+    parent: &str,
+    listener: &str,
+    touch: bool,
+) -> PortResult<(Vm<Document>, bool)> {
+    let setup = format!(
+        "{}\n{parent}.append(control); {listener}",
+        include_str!("assets/disabled.js")
+    );
+    let (vm, mut input) = fixture(&setup)?;
+    input.hit.view_id = vm.with_document(|doc| {
+        let node = doc.query_selector(doc.body()?, "#subject")?.unwrap();
+        Ok(doc.applied_view(node)?.unwrap())
+    })?;
+    if touch {
         vm.pointer(input)?;
         input.phase = Phase::Up;
         input.buttons = 0;
         vm.pointer(input)?;
-        assert_eq!(vm.click(input.hit)?, enabled, "{parent}");
+    }
+    let accepted = vm.click(input.hit)?;
+    Ok((vm, accepted))
+}
+
+#[test]
+fn disabled_fieldset_skips_trusted_click_and_focus_except_in_first_legend() -> PortResult<()> {
+    // The compatibility mouse gate runs before the shared activation gate.
+    // A trusted click without a preceding pointer sequence must test the latter too.
+    for (parent, enabled, touch) in [
+        ("fieldset", false, false),
+        ("second", false, false),
+        ("first", true, false),
+        ("fieldset", false, true),
+        ("second", false, true),
+        ("first", true, true),
+    ] {
+        let (vm, accepted) = activate_in_fieldset(parent, "", touch)?;
+        assert_eq!(accepted, enabled, "{parent} touch={touch}");
         assert_eq!(
             vm.eval::<bool>("document.activeElement === control")?,
-            enabled
+            touch && enabled
+        );
+        assert_eq!(
+            vm.eval::<String>("mouseLog.join('|')")?,
+            if touch && enabled {
+                "mousemove:true|mousedown:true|mouseup:true"
+            } else {
+                ""
+            },
+            "{parent} touch={touch}"
         );
         let state = vm.eval::<String>("take()")?;
         if enabled {
@@ -592,6 +622,27 @@ fn disabled_fieldset_skips_trusted_click_and_focus_except_in_first_legend() -> P
         } else {
             assert_eq!(state, "false/false/true/");
         }
+        assert!(vm.take_diagnostics().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn compatibility_handlers_can_move_a_control_out_of_the_first_legend() -> PortResult<()> {
+    for phase in ["mousedown", "focus", "mouseup"] {
+        let (vm, accepted) = activate_in_fieldset("first", &format!("moveOn('{phase}')"), true)?;
+        assert!(vm.eval::<bool>("control.parentNode === second")?, "{phase}");
+        assert!(!accepted, "{phase}");
+        assert_eq!(
+            vm.eval::<String>("mouseLog.join('|')")?,
+            if phase == "mouseup" {
+                "mousemove:true|mousedown:true|mouseup:true"
+            } else {
+                "mousemove:true|mousedown:true"
+            },
+            "{phase}"
+        );
+        assert_eq!(vm.eval::<String>("take()")?, "false/false/true/", "{phase}");
         assert!(vm.take_diagnostics().is_empty());
     }
     Ok(())

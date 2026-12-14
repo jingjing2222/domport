@@ -7,6 +7,110 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class LayoutTest {
+    @Test fun foregroundRequiresASeparateOptInAndTextBearingViews() {
+        for (kind in 1..6) {
+            val bytes = ByteBuffer.allocate(55).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putInt(0x314d5044).putInt(1).putLong(7).putLong(1).putLong(0).putLong(1)
+                put(1).putLong(2).put(kind.toByte()).put(128.toByte()).putInt(0x3152ae80)
+                flip()
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                Dpm1.decode(bytes, layout = true, fonts = true, clipping = true)
+            }
+            if (kind in listOf(2, 4, 5)) {
+                val decoded = Dpm1.decode(bytes, foreground = true)
+                assertEquals(0x3152ae80, (decoded.ops.single() as Op.Create).props.foreground)
+            } else {
+                assertThrows(IllegalArgumentException::class.java) { Dpm1.decode(bytes, foreground = true) }
+            }
+            val prefix = bytes.duplicate().apply { limit(54) }
+            assertThrows(IllegalArgumentException::class.java) { Dpm1.decode(prefix, foreground = true) }
+        }
+    }
+
+    @Test fun typographyRequiresNegotiationAndChecksAllStyleBytes() {
+        fun packet(weight: Int = 650, italic: Int = 1, revision: Long = 0) =
+            ByteBuffer.allocate(90).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putInt(0x324d5044).putInt(1).putLong(7).putLong(1).putLong(0).putLong(1)
+                put(3).putLong(2).put(0xa0.toByte()).putLong(revision).putFloat(17f)
+                putInt(5).put("serif".encodeToByteArray()).putShort(weight.toShort()).put(italic.toByte())
+                putInt(0x123456ff)
+                flip()
+            }
+        fun decode(bytes: ByteBuffer) =
+            Dpm1.decode(bytes, fonts = true, foreground = true, typography = true)
+        val valid = packet()
+        assertThrows(IllegalArgumentException::class.java) { Dpm1.decode(valid, fonts = true, foreground = true) }
+        val patch = (decode(valid).ops.single() as Op.Update).props
+        assertEquals(0x123456ff, patch.foreground)
+        assertEquals(ViewFont(0,17f,"serif",null,650,true,true), patch.font)
+        for (weight in listOf(1, 400, 1000)) decode(packet(weight, 0, 3L shl 32))
+        for (end in 0 until valid.remaining()) {
+            val bytes = valid.duplicate().apply { limit(end) }
+            assertThrows(IllegalArgumentException::class.java) { decode(bytes) }
+        }
+        for (invalid in listOf(packet(0), packet(1001), packet(-1), packet(italic = 2),
+            packet(italic = 255), packet(revision = 1))) {
+            assertThrows(IllegalArgumentException::class.java) { decode(invalid) }
+        }
+    }
+    @Test fun languageRequiresDpm3AndValidBoundedTagsBeforeForeground() {
+        fun packet(tag: String, magic: Int = 0x334d5044, length: Int? = null) =
+            ByteBuffer.allocate(384).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putInt(magic).putInt(1).putLong(7).putLong(1).putLong(0).putLong(1)
+                put(3).putLong(2).put(0xa0.toByte()).putLong(0).putFloat(17f)
+                putInt(5).put("serif".encodeToByteArray()).putShort(650).put(1)
+                if (magic == 0x334d5044) {
+                    val bytes = tag.encodeToByteArray()
+                    put((length ?: bytes.size).toByte()).put(bytes)
+                }
+                putInt(0x123456ff)
+                flip()
+            }
+        fun decode(bytes: ByteBuffer) =
+            Dpm1.decode(bytes, fonts = true, foreground = true, typography = true, language = true)
+        for (tag in listOf("", "ko-KR", "zh-Hant", "es-419", "eng" + "-ab".repeat(84))) {
+            val bytes = packet(tag)
+            val decoded = try { decode(bytes) } catch (error: IllegalArgumentException) {
+                throw AssertionError("Valid tag with ${tag.length} bytes was rejected", error)
+            }
+            val patch = (decoded.ops.single() as Op.Update).props
+            assertEquals(ViewFont(0,17f,"serif",null,650,true,true,tag), patch.font)
+            assertEquals(0x123456ff, patch.foreground)
+            assertEquals(0, bytes.position())
+            assertThrows(IllegalArgumentException::class.java) {
+                Dpm1.decode(bytes, fonts = true, foreground = true, typography = true)
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                Dpm1.decode(bytes, fonts = true, foreground = true, language = true)
+            }
+            for (end in 0 until bytes.remaining()) {
+                val short = bytes.duplicate().apply { limit(end) }
+                assertThrows(IllegalArgumentException::class.java) { decode(short) }
+            }
+        }
+        for (tag in listOf("-ko", "ko-", "ko--KR", "ko_KR", "ko\u0000", "123", "ko-123456789", "한"))
+            assertThrows(IllegalArgumentException::class.java) { decode(packet(tag)) }
+        assertThrows(IllegalArgumentException::class.java) { decode(packet("ja", length = 255)) }
+        assertThrows(IllegalArgumentException::class.java) { decode(packet("", 0x324d5044)) }
+        val legacy = ByteBuffer.allocate(50).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(0x314d5044).putInt(1).putLong(7).putLong(1).putLong(0).putLong(1)
+            put(3).putLong(2).put(0)
+            flip()
+        }
+        assertThrows(IllegalArgumentException::class.java) { decode(legacy) }
+        // No font field, so only strict version negotiation can reject these.
+        val previous = legacy.duplicate().order(ByteOrder.LITTLE_ENDIAN).apply { putInt(0, 0x324d5044) }
+        assertThrows(IllegalArgumentException::class.java) { decode(previous) }
+        val next = legacy.duplicate().order(ByteOrder.LITTLE_ENDIAN).apply { putInt(0, 0x334d5044) }
+        assertThrows(IllegalArgumentException::class.java) {
+            Dpm1.decode(next, fonts = true, typography = true)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            Dpm1.decode(next, fonts = true, language = true)
+        }
+        decode(next)
+    }
     @Test fun fontNegotiationRejectsStaleOrMalformedFaces() {
         fun font(kind: Byte = 2, revision: Long = 7L shl 32, size: Float = 19f,
                  family: ByteArray = "serif".encodeToByteArray()): ByteBuffer =

@@ -136,6 +136,7 @@ pub(crate) struct FrameSource {
 }
 
 pub(crate) struct Delivery {
+    pub received: std::time::Instant,
     pub id: RequestId,
     pub part: ResponsePart,
     pub frame: Option<Box<FrameSource>>,
@@ -384,8 +385,24 @@ impl Client {
         self.web.clear();
         self.service.clear()
     }
+    #[cfg(test)]
+    pub(crate) fn finished_transports(&self) -> usize {
+        self.pending
+            .borrow()
+            .iter()
+            .filter(|item| item.transport_finished())
+            .count()
+    }
     pub fn pending(&self) -> usize {
         self.pending.borrow().len()
+    }
+    // Head delivery leaves the exchange queued through the terminal part.
+    // Keep source metadata out of web-visible response headers.
+    pub(crate) fn locally_served(&self, id: RequestId) -> bool {
+        self.pending
+            .borrow()
+            .iter()
+            .any(|item| item.id() == id && item.locally_served())
     }
     pub fn poll(&self) -> PortResult<Option<(RequestId, ResponsePart)>> {
         self.poll_matching(|id| !self.web.owns(id))
@@ -422,6 +439,7 @@ impl Client {
             if include(id)
                 && let Some(part) = item.next(self)
             {
+                let received = item.received(&part);
                 let frame = if matches!(part, ResponsePart::Head { .. }) {
                     item.frame.take()
                 } else {
@@ -433,7 +451,12 @@ impl Client {
                 ) {
                     queue.push_back(item)
                 }
-                return Ok(Some(Delivery { id, part, frame }));
+                return Ok(Some(Delivery {
+                    id,
+                    part,
+                    frame,
+                    received,
+                }));
             }
             queue.push_back(item)
         }

@@ -60,8 +60,15 @@ pub(super) struct Sink<A> {
     pub access: A,
     pub document: DocumentId,
     pub root: NodeId,
+    pub scripted_input: std::cell::Cell<bool>,
     pub metadata: RefCell<HtmlMetadata>,
+    pending: RefCell<Option<TextRun>>,
     error: RefCell<Option<PortError>>,
+}
+struct TextRun {
+    parent: NodeId,
+    before: Option<NodeId>,
+    text: StrTendril,
 }
 
 impl<A: DomAccess> Sink<A> {
@@ -70,7 +77,9 @@ impl<A: DomAccess> Sink<A> {
             access,
             document,
             root,
+            scripted_input: std::cell::Cell::new(false),
             metadata: RefCell::default(),
+            pending: RefCell::default(),
             error: RefCell::default(),
         }
     }
@@ -85,6 +94,44 @@ impl<A: DomAccess> Sink<A> {
             }
             doc.node_ref(self.root).map(|_| ())
         })
+    }
+
+    // Tokenizer boundaries (e.g. an entity) do not themselves cause a
+    // characterData mutation. Flush at structural tokens or task boundaries.
+    pub fn flush_text(&self) {
+        if let Some(run) = self.pending.take() {
+            self.apply(|doc| {
+                insert(
+                    doc,
+                    run.parent,
+                    run.before,
+                    NodeOrText::AppendText(run.text),
+                )
+            });
+        }
+    }
+    fn place(&self, parent: NodeId, before: Option<NodeId>, child: NodeOrText<Handle>) {
+        if let NodeOrText::AppendText(text) = child {
+            if text.is_empty() {
+                return;
+            }
+            if let Some(run) = self.pending.borrow_mut().as_mut()
+                && run.parent == parent
+                && run.before == before
+            {
+                run.text.push_tendril(&text);
+                return;
+            }
+            self.flush_text();
+            self.pending.replace(Some(TextRun {
+                parent,
+                before,
+                text,
+            }));
+        } else {
+            self.flush_text();
+            self.apply(|doc| insert(doc, parent, before, child));
+        }
     }
 
     /// TreeSink is infallible at its API boundary. Latch the first failure
@@ -178,19 +225,21 @@ impl<A: DomAccess> TreeSink for Sink<A> {
     }
 
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> Handle {
+        self.flush_text();
         let id = self.apply(|doc| {
             let id = doc.allocate_element(&name.local, &name.ns, true)?;
             doc.parser_attributes(
                 id,
                 flags.had_duplicate_attributes,
                 matches!(&*name.local, "style" | "link"),
+                self.root == doc.document_node() && !self.scripted_input.get(),
             );
             let added = add_attrs(doc, id, attrs);
             doc.end_parser_attributes();
             added?;
             let mut metadata = self.metadata.borrow_mut();
             if flags.template {
-                metadata.templates.insert(id, doc.create_fragment()?);
+                metadata.templates.insert(id, doc.template_contents(id)?);
             }
             if flags.had_duplicate_attributes {
                 metadata.duplicates.insert(id);
@@ -216,7 +265,7 @@ impl<A: DomAccess> TreeSink for Sink<A> {
     }
 
     fn append(&self, parent: &Handle, child: NodeOrText<Handle>) {
-        self.apply(|doc| insert(doc, parent.id, None, child));
+        self.place(parent.id, None, child);
     }
 
     fn append_based_on_parent_node(
@@ -225,17 +274,21 @@ impl<A: DomAccess> TreeSink for Sink<A> {
         previous: &Handle,
         child: NodeOrText<Handle>,
     ) {
-        self.apply(|doc| match doc.parent(element.id)? {
-            Some(parent) => insert(doc, parent, Some(element.id), child),
-            None => insert(doc, previous.id, None, child),
+        let (parent,before)=self.apply(|doc| match doc.parent(element.id)? {
+            Some(parent) if matches!(&doc.node_ref(parent)?.kind,NodeKind::Element(tag) if tag=="template") => {
+                let fragment=doc.template_contents(parent)?;
+                self.metadata.borrow_mut().templates.insert(parent,fragment);
+                Ok((fragment,None))
+            }
+            Some(parent)=>Ok((parent,Some(element.id))),
+            None=>Ok((previous.id,None)),
         });
+        self.place(parent, before, child);
     }
 
     fn append_before_sibling(&self, sibling: &Handle, child: NodeOrText<Handle>) {
-        self.apply(|doc| {
-            let parent = doc.parent(sibling.id)?.ok_or(PortError::NotFound)?;
-            insert(doc, parent, Some(sibling.id), child)
-        });
+        let parent = self.apply(|doc| doc.parent(sibling.id)?.ok_or(PortError::NotFound));
+        self.place(parent, Some(sibling.id), child);
     }
 
     fn append_doctype_to_document(&self, name: StrTendril, public: StrTendril, system: StrTendril) {
@@ -274,6 +327,7 @@ impl<A: DomAccess> TreeSink for Sink<A> {
     }
 
     fn remove_from_parent(&self, target: &Handle) {
+        self.flush_text();
         self.apply(|doc| {
             if let Some(parent) = doc.parent(target.id)? {
                 doc.remove_child(parent, target.id)?;
@@ -283,6 +337,7 @@ impl<A: DomAccess> TreeSink for Sink<A> {
     }
 
     fn reparent_children(&self, node: &Handle, new_parent: &Handle) {
+        self.flush_text();
         self.apply(|doc| {
             for child in doc.children(node.id)?.to_vec() {
                 doc.append_child(new_parent.id, child)?;
@@ -318,6 +373,12 @@ impl<A: DomAccess> TokenSink for Observed<A> {
 
     fn process_token(&self, token: Token, line: u64) -> TokenSinkResult<Handle> {
         let sink = &self.builder.sink;
+        if !matches!(
+            token,
+            Token::CharacterTokens(_) | Token::NullCharacterToken | Token::ParseError(_)
+        ) {
+            sink.flush_text();
+        }
         if sink.error.borrow().is_some() {
             return TokenSinkResult::Continue;
         }
@@ -351,7 +412,8 @@ impl<A: DomAccess> TokenSink for Observed<A> {
     }
 
     fn end(&self) {
-        self.builder.end()
+        self.builder.end();
+        self.builder.sink.flush_text();
     }
     fn adjusted_current_node_present_but_not_in_html_namespace(&self) -> bool {
         self.builder

@@ -15,7 +15,9 @@ const nested = box(inner, 'width:520px;height:490px;background:#f4a261;visibilit
 nested.setAttribute('tabindex', '0')
 const card = box(outer, 'position:sticky;top:0;width:96px;height:48px;transform-origin:0 0;transform:translate(60px,0) scale(1.5);background:#1555cf')
 card.setAttribute('tabindex', '0')
-const result = box(document.body, 'width:300px;height:44px', 'button')
+// The final trace is a single long JSON string. Keep the diagnostic text
+// inside its existing box so it cannot create a document-level scroller.
+const result = box(document.body, 'width:300px;height:44px;overflow:clip', 'button')
 // An empty scroll container is already at both scroll boundaries. A drag
 // here must not start the underlying list. The next ordinary strip may scroll.
 const shortPanel = box(outer, 'width:300px;height:80px;overflow:auto;overscroll-behavior:contain;background:#c8e4e7')

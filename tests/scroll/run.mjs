@@ -28,6 +28,7 @@ const host = execFileSync('cargo', ['test', '--locked', '-p', 'domport-core', '-
 for (const test of ['mobile_fixture_uses_inverse_coordinates_and_reports_native_inertia',
   'short_scroll_containers_retain_per_axis_overscroll_boundaries',
   'disabled_fieldset_skips_trusted_click_and_focus_except_in_first_legend',
+  'compatibility_handlers_can_move_a_control_out_of_the_first_legend',
   'checkbox_activation_notifies_even_when_a_click_listener_resets_its_value',
   'scripted_checkbox_cancels_mixed_state_and_limits_reentry_to_the_same_control',
   'inherited_disabled_state_is_live_for_scripted_focus_and_click',

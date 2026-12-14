@@ -82,6 +82,18 @@ impl HtmlLoader {
             written_results: RefCell::default(),
             evaluated: RefCell::default(),
         });
+        let doctype = Rc::downgrade(&stream);
+        vm.web.metadata.doctype.replace(Some(Box::new(move || {
+            let stream = doctype.upgrade()?;
+            let parser = stream.parser.try_borrow().ok()?;
+            let info = parser.metadata();
+            let name = info.doctype.as_ref()?;
+            Some([
+                name.name.clone(),
+                name.public_id.clone(),
+                name.system_id.clone(),
+            ])
+        })));
         let metadata = Rc::downgrade(&stream);
         vm.web.metadata.parser.replace(Some(Box::new(move |node| {
             let Some(stream) = metadata.upgrade() else {
@@ -142,6 +154,9 @@ impl HtmlLoader {
     pub fn state(&self) -> PortResult<ParserState> {
         self.stream.parser.borrow().state()
     }
+    pub(crate) fn plaintext(&self) -> PortResult<()> {
+        self.stream.parser.borrow_mut().plaintext()
+    }
     pub(crate) fn was_evaluated(&self, point: InsertionPoint) -> bool {
         point.document == self.identity()
             && self.stream.evaluated.borrow().contains(&point.sequence)
@@ -156,6 +171,18 @@ impl HtmlLoader {
     }
     pub(crate) fn take_written_results(&self) -> Vec<WrittenResult> {
         self.stream.written_results.take()
+    }
+    /// Deliver the parser-inserted script's completion event at its current
+    /// insertion point. A load listener can synchronously write more tokens.
+    pub(crate) fn script_event<T>(
+        &self,
+        point: InsertionPoint,
+        fire: impl FnOnce() -> PortResult<T>,
+    ) -> PortResult<T> {
+        let previous = self.stream.active.replace(Some(point));
+        let result = fire();
+        self.stream.active.set(previous);
+        result
     }
     pub fn script(&self, point: InsertionPoint) -> PortResult<ParserScript> {
         self.stream.parser.borrow().script(point)
@@ -199,6 +226,8 @@ impl HtmlLoader {
         source: &str,
         filename: &str,
     ) -> PortResult<()> {
+        #[cfg(feature = "startup-probe")]
+        crate::startup_probe::record("evaluate", 0, source.len() as u64, None);
         self.stream.begin(point)?;
         let result = self
             .vm

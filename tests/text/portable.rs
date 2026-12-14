@@ -50,6 +50,90 @@ fn reply(revision: u64) -> Vec<u8> {
     bytes
 }
 
+fn metrics(revision: u64, top: f32, bottom: f32) -> Vec<u8> {
+    let mut bytes = reply(revision);
+    bytes[3] = b'2';
+    bytes.splice(36..36, [top.to_le_bytes(), bottom.to_le_bytes()].concat());
+    bytes
+}
+
+#[test]
+fn dpl2_leading_requires_typography_and_a_positive_span_containing_the_baseline() -> PortResult<()>
+{
+    let p = paragraph();
+    let v2 = wire::Request::styled(&p, Default::default())?;
+    let v1 = wire::Request::new(&p)?;
+    let good = metrics(9, 1., 2.);
+    let old = reply(9);
+    assert_eq!(v2.decode(&old)?, v1.decode(&old)?);
+    assert_eq!(v1.decode(&good), Err(PortError::Incompatible));
+    assert_eq!(v2.decode(&metrics(8, 0., 0.)), Err(PortError::Stale));
+    for (a, b) in [
+        (f32::NAN, 1.),
+        (1., f32::INFINITY),
+        (-1., 0.),
+        (0., -1.),
+        (15.01, 0.),
+        (0., 5.01),
+        (15., 5.),
+    ] {
+        assert_eq!(v2.decode(&metrics(9, a, b)), Err(PortError::Invalid));
+    }
+    for end in 0..good.len() {
+        assert!(v2.decode(&good[..end]).is_err());
+    }
+    let layout = v2.decode(&good)?;
+    assert_eq!(layout.lines, v1.decode(&old)?.lines);
+    assert_eq!(layout.hit_test(49., 0.)?.utf16, 14);
+    Ok(())
+}
+
+#[test]
+fn dpl2_inline_font_bounds_preserve_line_flow_and_mixed_script_positions() -> PortResult<()> {
+    let backend = NativeTextBackend::with_typography(|request| {
+        Ok(metrics(
+            u64::from_le_bytes(request[4..12].try_into().unwrap()),
+            1.,
+            2.,
+        ))
+    });
+    let mut doc = Document::new(
+        DocumentId {
+            surface: 9,
+            generation: 1,
+        },
+        Viewport {
+            width: 300.,
+            height: 500.,
+            scale: 3.,
+        },
+    )?;
+    doc.set_text_backend(Some(&backend))?;
+    let body = doc.body()?;
+    let link = doc.create_element("a")?;
+    let span = doc.create_element("span")?;
+    let text = doc.create_text(&paragraph().text)?;
+    let next = doc.create_element("div")?;
+    doc.append_child(body, link)?;
+    doc.append_child(link, span)?;
+    doc.append_child(span, text)?;
+    doc.append_child(body, next)?;
+    doc.set_style(next, "height", "8px")?;
+    for (height, top, bottom) in [("normal", 1., 20.), ("30px", 6., 30.), ("12px", -3., 12.)] {
+        doc.set_style(link, "line-height", height)?;
+        for node in [link, span] {
+            let frame = doc.frame(node)?;
+            assert_eq!([frame.y, frame.width, frame.height], [top, 50., 17.]);
+        }
+        assert_eq!(doc.frame(next)?.y, bottom);
+        assert_eq!(doc.text_layout(text)?.height(), bottom);
+        assert_eq!(doc.text_layout(text)?.lines[0].baseline, top + 14.);
+    }
+    doc.set_style(link, "display", "block")?;
+    assert_eq!(doc.frame(link)?.height, 12.);
+    Ok(())
+}
+
 #[test]
 fn shared_geometry_tracks_utf16_graphemes_direction_and_selection() -> PortResult<()> {
     let p = paragraph();
@@ -123,6 +207,67 @@ fn malformed_truncated_and_stale_responses_are_never_cached() -> PortResult<()> 
     p.width = -1.;
     assert_eq!(port.layout(&p), Err(PortError::Invalid));
     assert_eq!(port.stats().backend_calls, 2);
+    Ok(())
+}
+
+#[test]
+fn dpt2_font_style_changes_remeasure_and_legacy_requests_stay_byte_identical() -> PortResult<()> {
+    use crate::contract::FontStyle;
+    let p = paragraph();
+    let initial = wire::Request::new(&p)?.bytes;
+    let mut extended = initial.clone();
+    extended[3] = b'2';
+    extended.splice(24..24, [0x8a, 0x02, 1]);
+    let face = FontStyle {
+        weight: 650,
+        italic: true,
+    };
+    assert_eq!(wire::Request::styled(&p, face)?.bytes, extended);
+    for weight in [0, 1001, u16::MAX] {
+        assert!(matches!(
+            wire::Request::styled(&p, FontStyle { weight, ..face }),
+            Err(PortError::Invalid)
+        ));
+    }
+    let expected = initial.clone();
+    let old = NativeTextBackend::new(move |bytes| {
+        assert_eq!(bytes, expected);
+        Ok(reply(9))
+    });
+    let mut legacy = old.port();
+    legacy.layout(&p)?;
+    legacy.layout_styled(&p, face)?;
+    assert_eq!(legacy.stats().backend_calls, 1);
+    let requests = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = requests.clone();
+    let current = NativeTextBackend::with_typography(move |bytes| {
+        assert_eq!(&bytes[..4], b"DPT2");
+        log.borrow_mut().push(bytes[24..27].to_vec());
+        Ok(reply(9))
+    });
+    let mut port = current.port();
+    let a = port.layout_styled(&p, face)?;
+    port.layout_styled(
+        &p,
+        FontStyle {
+            italic: false,
+            ..face
+        },
+    )?;
+    port.layout_styled(
+        &p,
+        FontStyle {
+            weight: 651,
+            ..face
+        },
+    )?;
+    assert!(Rc::ptr_eq(&a, &port.layout_styled(&p, face)?));
+    assert_eq!(port.stats().backend_calls, 3);
+    port.next_document().layout_styled(&p, face)?;
+    assert_eq!(
+        *requests.borrow(),
+        vec![[138, 2, 1], [138, 2, 0], [139, 2, 1], [138, 2, 1]]
+    );
     Ok(())
 }
 
@@ -251,14 +396,64 @@ fn rtl_and_inherited_language_follow_current_css_and_subtree_parent() -> PortRes
     doc.text_layout(text)?;
     doc.set_style(wrapper, "direction", "rtl")?;
     doc.text_layout(text)?;
+    doc.set_attribute(wrapper, "lang", Some(&"x".repeat(256)))?;
+    doc.text_layout(text)?;
+    doc.set_attribute(wrapper, "lang", Some("ko-KR"))?;
+    doc.text_layout(text)?;
+    doc.set_attribute(wrapper, "lang", Some(""))?;
+    doc.text_layout(text)?;
     assert_eq!(
         *recorded.borrow(),
         vec![
             (false, "ko".into()),
             (false, "he".into()),
             (false, "ja".into()),
-            (true, "ja".into())
+            (true, "ja".into()),
+            (true, "".into()),
+            (true, "ko-KR".into())
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn dpc1_is_optional_bounded_and_exclusive_to_styled_metric_replies() -> PortResult<()> {
+    let p = paragraph();
+    let v2 = wire::Request::styled(&p, Default::default())?;
+    let v1 = wire::Request::new(&p)?;
+    let mut good = metrics(9, 1., 2.);
+    let offset = good.len();
+    good.extend(b"DPC1");
+    good.extend(0.55_f32.to_le_bytes());
+    good.extend(2.75_f32.to_le_bytes());
+    assert!(v2.decode(&good).is_ok());
+    assert!(v1.decode(&good).is_err());
+    assert!(v2.decode(&good[..offset]).is_ok());
+    for end in offset + 1..good.len() {
+        assert!(v2.decode(&good[..end]).is_err());
+    }
+    let mut legacy = reply(9);
+    legacy.extend(&good[offset..]);
+    assert!(v1.decode(&legacy).is_err() && v2.decode(&legacy).is_err());
+    for extra in [&good[offset..], &[1][..]] {
+        let mut invalid = good.clone();
+        invalid.extend(extra);
+        assert!(v2.decode(&invalid).is_err());
+    }
+    let mut unknown = good.clone();
+    unknown[offset + 3] = b'2';
+    assert!(v2.decode(&unknown).is_err());
+    for [mean, max] in [
+        [0., 1.],
+        [-1., 1.],
+        [1.5, 1.],
+        [0.5, 65.],
+        [f32::NAN, 1.],
+        [0.5, f32::INFINITY],
+    ] {
+        let mut invalid = good.clone();
+        invalid[offset + 4..].copy_from_slice(&[mean.to_le_bytes(), max.to_le_bytes()].concat());
+        assert!(v2.decode(&invalid).is_err());
+    }
     Ok(())
 }

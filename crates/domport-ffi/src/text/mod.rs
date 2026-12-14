@@ -73,14 +73,36 @@ fn callback(backend: DpTextBackend, input: &[u8]) -> PortResult<Vec<u8>> {
 /// specified by domport_text.h and do not retain either borrowed argument.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dp_set_text_backend(handle: DpHandle, backend: DpTextBackend) -> DpStatus {
+    register(handle, backend, false)
+}
+
+/// # Safety
+/// Same context lifetime and synchronous delivery as dp_set_text_backend.
+/// The callback must accept DPT2 requests.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dp_set_text_backend_v2(
+    handle: DpHandle,
+    backend: DpTextBackend,
+) -> DpStatus {
+    register(handle, backend, true)
+}
+const _: unsafe extern "C" fn(DpHandle, DpTextBackend) -> DpStatus =
+    crate::abi::dp_set_text_backend_v2;
+
+fn register(handle: DpHandle, backend: DpTextBackend, typography: bool) -> DpStatus {
     guard(|| {
         with_surface(handle, |surface| {
             if backend.measure.is_none() && !backend.context.is_null() {
                 return Err(PortError::Invalid);
             }
-            let port = backend
-                .measure
-                .map(|_| NativeTextBackend::new(move |data| callback(backend, data)));
+            let port = backend.measure.map(|_| {
+                let measure = move |data: &[u8]| callback(backend, data);
+                if typography {
+                    NativeTextBackend::with_typography(measure)
+                } else {
+                    NativeTextBackend::new(measure)
+                }
+            });
             surface.set_text_backend(port)
         })
     })

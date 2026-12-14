@@ -28,8 +28,13 @@ struct Request {
 /// intermediate layouts never reach geometry readers or the mount queue.
 #[derive(Default)]
 pub(super) struct Measurements {
-    values: HashMap<Request, Option<Size<f32>>>,
+    values: HashMap<Request, Option<Measured>>,
     pending: Vec<Request>,
+}
+#[derive(Clone, Copy, Default)]
+struct Measured {
+    size: Size<f32>,
+    first_baseline: Option<f32>,
 }
 impl Measurements {
     pub fn solve(
@@ -50,18 +55,36 @@ impl Measurements {
                     root,
                     dimensions,
                     |params, node, content, style| {
-                        taffy::compute_leaf_layout(
+                        let mut baseline = None;
+                        let mut editor = None;
+                        let mut layout = taffy::compute_leaf_layout(
                             params,
                             style,
                             |_, _| 0.,
                             |known, available| match content {
                                 None => Size::ZERO,
                                 Some(Content::Image(size)) => intrinsic(*size, known),
+                                Some(Content::Editor { center_to_baseline }) => {
+                                    editor = Some(*center_to_baseline);
+                                    Size::ZERO
+                                }
                                 Some(Content::Text { .. }) => {
-                                    self.lookup(node, known, available.width)
+                                    let line = self.lookup(node, known, available.width);
+                                    baseline = line.first_baseline;
+                                    line.size
                                 }
                             },
-                        )
+                        );
+                        // A block propagates its first in-flow child's baseline.
+                        // Feed the actual native line to that same algorithm so
+                        // inline siblings in different fonts share a baseline.
+                        if let Some(offset) = editor {
+                            baseline = Some(layout.size.height * 0.5 + offset);
+                        }
+                        if let Some(y) = baseline {
+                            layout.baselines.first = Some(y);
+                        }
+                        layout
                     },
                 )
             })
@@ -97,7 +120,7 @@ impl Measurements {
         node: NodeId,
         known: Size<Option<f32>>,
         width: AvailableSpace,
-    ) -> Size<f32> {
+    ) -> Measured {
         let request = Request {
             node,
             width: known.width.map(f32::to_bits),
@@ -114,7 +137,7 @@ impl Measurements {
                 self.pending.push(request);
                 None
             })
-            .unwrap_or(Size::ZERO)
+            .unwrap_or_default()
     }
 }
 
@@ -131,17 +154,30 @@ fn intrinsic(size: ImageSize, known: Size<Option<f32>>) -> Size<f32> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Content {
+pub(crate) enum Content {
     Text {
         paragraph: Paragraph,
+        style: crate::contract::FontStyle,
         fixed_line: Option<f32>,
+        min_line: f32,
         nowrap: bool,
     },
     Image(ImageSize),
+    Editor {
+        center_to_baseline: f32,
+    },
 }
 impl Content {
-    pub fn text(data: &str, css: &ComputedStyle, locale: &str, revision: u64) -> Option<Self> {
-        if data.trim().is_empty()
+    pub fn text(
+        data: &str,
+        css: &ComputedStyle,
+        locale: &str,
+        revision: u64,
+        profile: crate::text::LineProfile,
+    ) -> Option<Self> {
+        if data
+            .bytes()
+            .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 12))
             && !matches!(css.get("white-space"), "pre" | "pre-wrap" | "break-spaces")
         {
             return None;
@@ -150,13 +186,9 @@ impl Content {
         if size <= 0. {
             return None;
         }
-        let line = css.get("line-height");
-        let fixed_line = line
-            .strip_suffix("px")
-            .and_then(|px| px.parse::<f32>().ok())
-            .or_else(|| line.parse::<f32>().ok().map(|v| v * size))
-            .filter(|n| n.is_finite() && *n > 0.);
+        let fixed_line = profile.line_height(css);
         Some(Self::Text {
+            style: css.font_style(),
             paragraph: Paragraph {
                 text: data.into(),
                 family: css.native_families(),
@@ -167,6 +199,7 @@ impl Content {
                 font_revision: revision,
             },
             fixed_line,
+            min_line: 0.,
             nowrap: matches!(css.get("white-space"), "pre" | "nowrap"),
         })
     }
@@ -177,7 +210,9 @@ impl Content {
     ) -> PortResult<Option<Rc<ParagraphLayout>>> {
         let Self::Text {
             paragraph,
+            style,
             fixed_line,
+            min_line,
             nowrap,
         } = self
         else {
@@ -189,15 +224,27 @@ impl Content {
         } else {
             width.clamp(0., 1_000_000.)
         };
-        let result = text.layout(paragraph);
+        let result = text.layout_styled(paragraph, *style);
         paragraph.width = old;
         let mut result = result?;
-        if let Some(h) = fixed_line {
+        if fixed_line.is_some()
+            || (*min_line > 0. && result.lines.iter().any(|l| l.frame.height < *min_line))
+        {
+            let mut extra = 0.;
             for (idx, line) in Rc::make_mut(&mut result).lines.iter_mut().enumerate() {
-                let offset = line.baseline - line.frame.y + (*h - line.frame.height) * 0.5;
-                line.frame.y = idx as f32 * *h;
-                line.frame.height = *h;
+                let height = fixed_line.unwrap_or(line.frame.height).max(*min_line);
+                let delta = height - line.frame.height;
+                let offset = line.baseline - line.frame.y + delta * 0.5;
+                // Preserve native spacing between normal lines, including
+                // fallback faces with different ascents and descents.
+                line.frame.y = if fixed_line.is_some() {
+                    idx as f32 * height
+                } else {
+                    line.frame.y + extra
+                };
+                line.frame.height = height;
                 line.baseline = line.frame.y + offset;
+                extra += delta;
             }
         }
         Ok(Some(result))
@@ -207,12 +254,13 @@ impl Content {
         known: Size<Option<f32>>,
         available: AvailableSpace,
         text: &mut NativeTextPort,
-    ) -> PortResult<Size<f32>> {
+    ) -> PortResult<Measured> {
         let width = known.width.unwrap_or(match available {
             AvailableSpace::Definite(width) => width,
             _ => 1_000_000.,
         });
         let measured = self.shape(width, text)?.unwrap();
+        let first_baseline = measured.font_bounds(0).map(|_| measured.lines[0].baseline);
         if known.width.is_none()
             && available == AvailableSpace::MinContent
             && let Self::Text {
@@ -237,14 +285,20 @@ impl Content {
                 }
                 longest = longest.max(length);
             }
-            return Ok(Size {
-                width: longest,
-                height: measured.height(),
+            return Ok(Measured {
+                size: Size {
+                    width: longest,
+                    height: measured.height(),
+                },
+                first_baseline,
             });
         }
-        Ok(Size {
-            width: known.width.unwrap_or_else(|| measured.width()),
-            height: known.height.unwrap_or_else(|| measured.height()),
+        Ok(Measured {
+            size: Size {
+                width: known.width.unwrap_or_else(|| measured.width()),
+                height: known.height.unwrap_or_else(|| measured.height()),
+            },
+            first_baseline,
         })
     }
 }

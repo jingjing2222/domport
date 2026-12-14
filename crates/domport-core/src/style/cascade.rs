@@ -76,6 +76,25 @@ impl ComputedStyle {
                     .map(|(name, value)| (name.as_str(), value.as_ref())),
             )
     }
+    /// CSS permits fractional weights. Native face requests use the nearest
+    /// supported integer and represent both slanted styles with the italic bit.
+    pub fn font_style(&self) -> crate::contract::FontStyle {
+        let weight = self
+            .get("font-weight")
+            .parse::<f32>()
+            .ok()
+            .filter(|weight| (1.0..=1000.0).contains(weight))
+            .unwrap_or(400.0)
+            .round() as u16;
+        let italic = self
+            .get("font-style")
+            .split_ascii_whitespace()
+            .next()
+            .is_some_and(|style| {
+                style.eq_ignore_ascii_case("italic") || style.eq_ignore_ascii_case("oblique")
+            });
+        crate::contract::FontStyle { weight, italic }
+    }
     pub fn font_size(&self) -> f32 {
         self.get("font-size")
             .strip_suffix("px")
@@ -136,6 +155,8 @@ impl<'a> Candidate<'a> {
 #[derive(Default)]
 struct Winners {
     values: BTreeMap<String, String>,
+    ua_foreground: bool,
+    custom_surface: bool,
     reverted: HashSet<(String, Origin)>,
     reverted_layers: HashSet<(String, Origin, Option<u32>, bool)>,
 }
@@ -163,6 +184,12 @@ impl Winners {
             self.reverted_layers
                 .insert((name.into(), source.origin, source.layer, source.rank.1));
         } else {
+            if name == "color" {
+                self.ua_foreground = source.origin == Origin::UserAgent;
+            }
+            self.custom_surface |= source.origin != Origin::UserAgent
+                && (name.starts_with("background-")
+                    || (name.starts_with("border-") && !name.ends_with("-radius")));
             self.values.insert(name.into(), value.into());
         }
     }
@@ -175,6 +202,7 @@ pub(super) fn compute<'a>(
     viewport: Viewport,
     matched: impl IntoIterator<Item = Match<'a>>,
     pseudo: bool,
+    svg: bool,
 ) -> ComputedStyle {
     let empty = ComputedStyle::default();
     let root = parent.is_none();
@@ -218,6 +246,22 @@ pub(super) fn compute<'a>(
         if tag == "pre" {
             style.values.insert("white-space".into(), "pre".into());
         }
+        if matches!(tag.as_str(), "ol" | "ul" | "li") {
+            let kind = match node.attributes.get("type").map(String::as_str) {
+                Some("I") => Some("upper-roman"),
+                Some("i") => Some("lower-roman"),
+                Some("A") => Some("upper-alpha"),
+                Some("a") => Some("lower-alpha"),
+                Some("1") => Some("decimal"),
+                Some(kind @ ("disc" | "circle" | "square")) => Some(kind),
+                _ if tag == "ol" => Some("decimal"),
+                _ if tag == "ul" => Some("disc"),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                style.values.insert("list-style-type".into(), kind.into());
+            }
+        }
     }
     let mut candidates = vec![];
     for rule in matched {
@@ -225,7 +269,7 @@ pub(super) fn compute<'a>(
             candidates.push(Candidate::new(&rule, d, candidates.len()))
         }
     }
-    if candidates.is_empty() {
+    if candidates.is_empty() && !svg {
         return style;
     }
     candidates.sort_unstable_by_key(|c| std::cmp::Reverse(c.rank));
@@ -300,6 +344,40 @@ pub(super) fn compute<'a>(
         });
     }
 
+    // UIKit changes the default padding and minimum height with the
+    // control's appearance. Only supply dimensions absent from the cascade.
+    if candidates.iter().any(|c| {
+        c.origin == Origin::UserAgent
+            && c.declaration.name == "appearance"
+            && c.declaration.value == "auto"
+    }) {
+        let plain = ["appearance", "-webkit-appearance"].iter().any(|p| {
+            winners
+                .values
+                .get(*p)
+                .is_some_and(|value| value.eq_ignore_ascii_case("none"))
+        });
+        let button = matches!(&node.kind,NodeKind::Element(tag) if tag=="button" || tag=="input");
+        let custom = plain || (button && winners.custom_surface);
+        if button {
+            for edge in ["padding-left", "padding-right"] {
+                winners
+                    .values
+                    .entry(edge.into())
+                    .or_insert_with(|| if custom { "6px" } else { "1em" }.into());
+            }
+            winners
+                .values
+                .entry("min-height".into())
+                .or_insert_with(|| if custom { "0px" } else { "1.8181818em" }.into());
+        }
+        if custom
+            && winners.ua_foreground
+            && winners.values.get("color").is_some_and(|v| v == "#000")
+        {
+            winners.values.insert("color".into(), "#0088ff".into());
+        }
+    }
     for (name, value) in &mut winners.values {
         if wide(value) {
             let inherit = value.eq_ignore_ascii_case("inherit")
@@ -309,6 +387,29 @@ pub(super) fn compute<'a>(
                 *value = parent.get(name).into();
             } else {
                 *value = initial(name).into();
+            }
+        }
+    }
+    // SVG presentation attributes rank below author rules and supply
+    // inherited values to text runs, including nested tspan elements.
+    if svg {
+        if let Some(family) = node
+            .attributes
+            .get("font-family")
+            .filter(|s| valid("font-family", s))
+        {
+            winners
+                .values
+                .entry("font-family".into())
+                .or_insert_with(|| family.clone());
+        }
+        if let Some(size) = node.attributes.get("font-size") {
+            let mut value = size.trim().to_owned();
+            if value.parse::<f32>().is_ok_and(|x| x.is_finite() && x >= 0.) {
+                value.push_str("px");
+            }
+            if valid("font-size", &value) {
+                winners.values.entry("font-size".into()).or_insert(value);
             }
         }
     }
@@ -417,9 +518,24 @@ pub(super) fn compute<'a>(
         let width = format!("border-{side}-width");
         if style.values.contains_key(&key) {
             if matches!(style.get(&key), "none" | "hidden") {
-                style.values.insert(width, "0px".into());
+                style.values.insert(width.clone(), "0px".into());
             } else {
-                style.values.entry(width).or_insert_with(|| "3px".into());
+                style
+                    .values
+                    .entry(width.clone())
+                    .or_insert_with(|| "3px".into());
+            }
+        }
+        // CSS border widths are snapped to whole device pixels. A positive
+        // hairline remains visible at fractional display densities.
+        if let Some(value) = style.values.get_mut(&width)
+            && let Some(n) = value.strip_suffix("px").and_then(|s| s.parse::<f32>().ok())
+            && n > 0.
+            && viewport.scale > 0.
+        {
+            let pixels = n * viewport.scale;
+            if pixels.is_finite() && pixels.fract() != 0. {
+                *value = format!("{}px", pixels.floor().max(1.) / viewport.scale);
             }
         }
     }

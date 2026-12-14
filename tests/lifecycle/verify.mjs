@@ -134,3 +134,27 @@ export function verifyLifecycle(platform, frames, log) {
   return { frames, streamHeldMs: at('end /article') - at('request /article'),
     stylesheetHeldMs: at('end /held.css') - at('styles blocked'), trace: 'http.json' }
 }
+
+export function verifyLifecycleArchive(platform, data, requests, native) {
+  assert.equal(data.platform, platform)
+  if (platform === 'ios') {
+    assert(native && Array.isArray(native.frames) && Array.isArray(native.input))
+    assert.deepEqual(data.frames, native.frames)
+    assert.deepEqual(data.input, native.input)
+    verifyIOSTaps(data.frames, data.input)
+  } else {
+    assert(native && Array.isArray(native.samples))
+    const { samples } = native
+    assert.equal(samples.length, lifecyclePhases('android').length)
+    for (const [i, sample] of samples.entries()) {
+      assert.equal(sample.sha, data.sha)
+      assert.equal(sample.session, data.session)
+      assert(verifyAndroidProgress(samples[i - 1], sample, i))
+    }
+    assert.deepEqual(samples.at(-1).frames, data.frames)
+  }
+  const measured = verifyLifecycle(platform, data.frames, requests)
+  assert.equal(data.trace, measured.trace)
+  assert.equal(data.stylesheetHeldMs, measured.stylesheetHeldMs)
+  assert.equal(data.streamHeldMs, measured.streamHeldMs)
+}

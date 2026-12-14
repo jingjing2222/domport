@@ -1,13 +1,14 @@
 //! Little-endian, length-delimited native measurement. The engine supplies
 //! Unicode grapheme boundaries so both hosts return the same logical ranges.
 use super::{Cluster, Glyph, ParagraphLayout};
-use crate::contract::{Frame, LineFragment, Paragraph, PortError, PortResult};
+use crate::contract::{FontStyle, Frame, LineFragment, Paragraph, PortError, PortResult};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub struct Request {
     pub bytes: Vec<u8>,
     ends: Vec<u32>,
     revision: u64,
+    typography: bool,
 }
 
 fn put_string(out: &mut Vec<u8>, value: &str) {
@@ -16,6 +17,12 @@ fn put_string(out: &mut Vec<u8>, value: &str) {
 }
 impl Request {
     pub fn new(p: &Paragraph) -> PortResult<Self> {
+        Self::encode(p, None)
+    }
+    pub fn styled(p: &Paragraph, style: FontStyle) -> PortResult<Self> {
+        Self::encode(p, Some(style))
+    }
+    fn encode(p: &Paragraph, style: Option<FontStyle>) -> PortResult<Self> {
         if !p.width.is_finite() || p.width < 0. || !p.size.is_finite() || p.size <= 0. {
             return Err(PortError::Invalid);
         }
@@ -27,11 +34,14 @@ impl Request {
         {
             return Err(PortError::Quota);
         }
-        let mut bytes = b"DPT1".to_vec();
+        let mut bytes = (if style.is_some() { b"DPT2" } else { b"DPT1" }).to_vec();
         bytes.extend_from_slice(&p.font_revision.to_le_bytes());
         bytes.extend_from_slice(&p.size.to_le_bytes());
         bytes.extend_from_slice(&p.width.to_le_bytes());
         bytes.extend_from_slice(&u32::from(p.rtl).to_le_bytes());
+        if let Some(style) = style {
+            style.encode(&mut bytes)?;
+        }
         for text in [&p.family, &p.locale, &p.text] {
             put_string(&mut bytes, text)
         }
@@ -52,6 +62,7 @@ impl Request {
             bytes,
             ends,
             revision: p.font_revision,
+            typography: style.is_some(),
         })
     }
 
@@ -60,9 +71,11 @@ impl Request {
             return Err(PortError::Quota);
         }
         let mut data = Reader(input);
-        if data.take(4)? != b"DPL1" {
-            return Err(PortError::Incompatible);
-        }
+        let has_metrics = match data.take(4)? {
+            b"DPL1" => false,
+            b"DPL2" if self.typography => true,
+            _ => return Err(PortError::Incompatible),
+        };
         if data.u64()? != self.revision {
             return Err(PortError::Stale);
         }
@@ -71,6 +84,7 @@ impl Request {
             return Err(PortError::Invalid);
         }
         let mut lines = vec![];
+        let mut font_extents = vec![];
         let mut line_clusters = vec![];
         let mut clusters = vec![];
         let mut glyphs = vec![];
@@ -95,6 +109,22 @@ impl Request {
                 return Err(PortError::Invalid);
             }
             prev_y = Some(frame.y);
+            if has_metrics {
+                let top = data.float()?;
+                let bottom = data.float()?;
+                let baseline_y = baseline - frame.y;
+                if top < 0.
+                    || bottom < 0.
+                    || top > baseline_y
+                    || bottom > frame.height - baseline_y
+                    || top + bottom >= frame.height
+                {
+                    return Err(PortError::Invalid);
+                }
+                // Retain distances from the baseline. CSS line-height can
+                // change the line box later without scaling the typeface.
+                font_extents.push([baseline_y - top, frame.height - baseline_y - bottom]);
+            }
             let n = data.u32()? as usize;
             if n > self.ends.len() - clusters.len() || n == 0 && index + 1 < count {
                 return Err(PortError::Invalid);
@@ -163,11 +193,26 @@ impl Request {
             let name = std::str::from_utf8(data.take(length)?).map_err(|_| PortError::Invalid)?;
             fonts.push(name.into());
         }
+        let control_metrics = if has_metrics && !data.0.is_empty() {
+            if data.take(4)? != b"DPC1" {
+                return Err(PortError::Incompatible);
+            }
+            let mean = data.float()?;
+            let max = data.float()?;
+            if mean <= 0. || max < mean || max > 64. {
+                return Err(PortError::Invalid);
+            }
+            Some([mean, max])
+        } else {
+            None
+        };
         if glyphs.iter().any(|g| g.font as usize >= fonts.len()) || !data.0.is_empty() {
             return Err(PortError::Invalid);
         }
         Ok(ParagraphLayout {
             lines,
+            font_extents,
+            control_metrics,
             line_clusters,
             clusters,
             glyphs,

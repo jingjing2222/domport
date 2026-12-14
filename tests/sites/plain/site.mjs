@@ -16,7 +16,8 @@ const mark = (list, event) => list.push({ event, ns: String(process.hrtime.bigin
 
 // No client JavaScript at any URL, including the streamed response. The caller
 // supplies a visible-frame observation before releasing the remaining bytes.
-export async function withPlainSite(use) {
+export async function withPlainSite(use, {port = 0, streamId} = {}) {
+  if (streamId !== undefined) assert.match(streamId,/^[0-9a-f]{24}$/)
   const streams = new Map()
   const requests = []
   return withHttpServer((req, res) => {
@@ -49,7 +50,8 @@ export async function withPlainSite(use) {
     res.on('close', () => clearTimeout(stream.timeout))
   }, async url => {
     function start() {
-      const path = '/stream/' + randomBytes(12).toString('hex')
+      const path = '/stream/' + (streamId ?? randomBytes(12).toString('hex'))
+      assert(!streams.has(path), 'A prior stream is still in flight')
       const state = { timeline: [] }
       streams.set(path, state)
       return {
@@ -67,5 +69,5 @@ export async function withPlainSite(use) {
       }
     }
     return use({ url, start, requests })
-  })
+  },port)
 }

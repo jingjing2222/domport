@@ -7,11 +7,17 @@ mod messages;
 mod realm;
 mod transport;
 
+/// Let the matched native controls use the same bounded SFNT decoder as pages.
+#[cfg(feature = "web-scene")]
+pub fn decode_scene_font(bytes: &[u8]) -> PortResult<std::borrow::Cow<'_, [u8]>> {
+    fonts::decode(bytes)
+}
+
 use crate::network::Client;
 use crate::{
     contract::*,
     policy::DocumentPolicy,
-    resources::{Asset, Discovery, Failure, Notice, Resources, Response, Ticket},
+    resources::{Asset, Discovery, Failure, Notice, Resources, Ticket},
     scripts::{Scripts, SharedResources, Step},
     streaming::{DocumentStream, Limits},
     vm::Vm,
@@ -106,6 +112,7 @@ pub struct Page {
     blocked: bool,
     displayed: bool,
     aborted: bool,
+    fonts_loading: bool,
     closed: bool,
     trace: VecDeque<Trace>,
     sequence: u64,
@@ -143,6 +150,7 @@ impl Page {
             assets: Default::default(),
         });
         let realm = Rc::new(Realm {
+            time_origin: Default::default(),
             fonts: fonts::Fonts::new()?,
             retired: Default::default(),
             endpoint: Endpoint::new(policy.clone(), None),
@@ -185,6 +193,7 @@ impl Page {
             blocked: false,
             displayed: false,
             aborted: false,
+            fonts_loading: false,
             closed: false,
             trace: Default::default(),
             sequence: 0,
@@ -328,6 +337,7 @@ impl Page {
         self.blocked = false;
         self.displayed = false;
         self.aborted = false;
+        self.fonts_loading = false;
         self.submitted = None;
         self.clock.elapsed = 0;
         self.note(Event::Replaced);
@@ -382,6 +392,12 @@ impl Page {
             return Ok(true);
         }
         progress |= self.refresh()?;
+        let loading = self.graph.borrow().fonts_loading();
+        if loading != self.fonts_loading {
+            self.fonts_loading = loading;
+            vm.turn(|ctx| web::call::<()>(ctx, "fontLoading", (loading,)))?;
+            progress = true;
+        }
         progress |= self.pending_child_navigations()?;
         if self.notice()? {
             return Ok(true);
@@ -450,7 +466,7 @@ impl Page {
                 let result = outcome.and_then(|response| {
                     self.realm
                         .fonts
-                        .install(&self.realm, &asset, response.bytes())
+                        .install(&self.realm, self.stream.vm(), &asset, response.bytes())
                         .map_err(Into::into)
                 });
                 self.stream.vm().with_document(|doc| {
@@ -491,6 +507,7 @@ impl Page {
         }
         if persisted {
             self.stream.vm().suspend(true)?;
+            self.realm.time_origin.freeze(std::time::Instant::now());
             self.clock.frozen = true;
         } else {
             self.close()
@@ -518,6 +535,7 @@ impl Page {
         }
         let time = self.clock.advance(monotonic_ns)?;
         self.stream.vm().suspend(false)?;
+        self.realm.time_origin.resume(std::time::Instant::now());
         self.clock.frozen = false;
         self.stream.vm().set_task_clock(monotonic_ns, time)?;
         // A cached page may have missed a rotation. Make the new viewport

@@ -5,6 +5,9 @@ mod attributes;
 mod controls;
 mod frames;
 mod limits;
+mod lists;
+#[cfg(feature = "web-scene")]
+mod observation;
 mod style_policy;
 mod tree;
 pub use frames::DocumentBackends;
@@ -66,22 +69,50 @@ pub enum MutationKind {
 #[derive(Default)]
 pub(crate) struct Tree {
     pub nodes: HashMap<NodeId, NodeSnapshot>,
+    // Ordinary nodes belong to DOCUMENT_NODE. Keep only exceptions for inert
+    // HTML documents, including nodes retained after their removal.
+    detached_owners: HashMap<NodeId, NodeId>,
+    template_contents: HashMap<NodeId, NodeId>,
     explicit_radios: HashMap<NodeId, Option<NodeId>>,
     dirty_controls: std::collections::HashSet<NodeId>,
     attribute_order: HashMap<NodeId, Vec<attributes::Entry>>,
     styles: HashMap<NodeId, Declarations>,
     style_policy: style_policy::StylePolicy,
     computed: StyleEngine,
+    font_data: HashMap<String, Rc<[u8]>>,
 }
 
 impl Tree {
     pub fn css(&self, id: NodeId) -> Option<&ComputedStyle> {
         self.computed.cached(id)
     }
+    pub fn is_svg(&self, id: NodeId) -> bool {
+        self.computed.is_svg_element(id)
+    }
+    pub fn font_face(&self, family: &str) -> Option<ttf_parser::Face<'_>> {
+        family.split(',').find_map(|part| {
+            let name = part.trim().trim_matches(['\'', '"']).to_lowercase();
+            ttf_parser::Face::parse(self.font_data.get(&name)?, 0).ok()
+        })
+    }
     pub fn style(&self, id: NodeId, name: &str) -> &str {
         self.computed.cached(id).map_or("", |style| style.get(name))
     }
 
+    // Empty or malformed lang explicitly resets inheritance. Never reject a
+    // document because an author supplied a tag larger than the native wire.
+    pub fn language(&self, id: NodeId) -> &str {
+        self.ancestors(id)
+            .find_map(|node| self.nodes[&node].attributes.get("lang"))
+            .map_or("", |tag| Self::language_tag(tag))
+    }
+    pub fn language_tag(tag: &str) -> &str {
+        if crate::contract::valid_text_language(tag) {
+            tag
+        } else {
+            ""
+        }
+    }
     pub fn ancestors(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         std::iter::successors(Some(id), |node| self.nodes[node].parent)
     }
@@ -107,6 +138,7 @@ pub struct Document {
     images: Images,
     native_scroll: bool,
     scroll_version: u64,
+    pub(crate) semantics_version: u64,
     font_revision: u64,
     web_scope: u32,
     web_fonts: HashMap<String, u64>,
@@ -153,6 +185,7 @@ impl Document {
             images: Images::default(),
             native_scroll: false,
             scroll_version: 0,
+            semantics_version: 0,
             font_revision: 0,
             web_scope: 0,
             web_fonts: Default::default(),
@@ -184,6 +217,28 @@ impl Document {
         }
         self.close();
         Ok(new)
+    }
+
+    /// Include system fonts on unscoped local documents for DPM2, independently
+    /// of which text measurement callback the host has registered.
+    pub fn flush_with_typography(&mut self) -> PortResult<Option<MountBatch>> {
+        self.flush_for_host(true)
+    }
+
+    fn flush_for_host(&mut self, typography: bool) -> PortResult<Option<MountBatch>> {
+        self.check()?;
+        #[cfg(feature = "engine-probe")]
+        crate::counters::record(|c| c.flushes += 1);
+        if !self.render_dirty || self.mount.busy() {
+            return Ok(None);
+        }
+        self.update_layout()?;
+        let scene = self.composite_scene(typography)?;
+        let batch = self.mount.submit(self.id, scene)?;
+        #[cfg(feature = "engine-probe")]
+        crate::counters::record(|c| c.mounts += u64::from(batch.is_some()));
+        self.render_dirty = false;
+        Ok(batch)
     }
 
     pub fn set_text_backend(&mut self, backend: Option<&NativeTextBackend>) -> PortResult<()> {
@@ -230,14 +285,40 @@ impl Document {
         self.web_fonts.insert(family.to_lowercase(), revision);
         Ok(())
     }
-    fn mounted_font(&self, node: NodeId) -> Option<TextFont> {
+    /// Validate the exact bytes before invoking an external registrar.
+    pub fn validate_font_metrics(&self, scope: u32, family: &str, data: &[u8]) -> PortResult<()> {
+        self.check()?;
+        if scope == 0 || scope != self.web_scope {
+            return Err(PortError::Stale);
+        }
+        if family.is_empty() || family.len() > 4096 || data.len() > (8 << 20) {
+            return Err(PortError::Invalid);
+        }
+        ttf_parser::Face::parse(data, 0)
+            .map(|_| ())
+            .map_err(|_| PortError::Invalid)
+    }
+    /// Supply bounded, decoded SFNT bytes for scalable vector text. The
+    /// owning page charges the retained copy to its response-data budget.
+    /// The corresponding publication revision invalidates layout.
+    pub fn retain_font_metrics(&mut self, scope: u32, family: &str, data: &[u8]) -> PortResult<()> {
+        self.validate_font_metrics(scope, family, data)?;
+        self.tree
+            .font_data
+            .insert(family.to_lowercase(), Rc::from(data));
+        Ok(())
+    }
+    fn mounted_text_style(&self, node: NodeId) -> Option<&ComputedStyle> {
         let source = &self.tree.nodes[&node];
         let styled = if matches!(source.kind, NodeKind::Text(_)) {
             source.parent?
         } else {
             node
         };
-        let css = self.tree.css(styled)?;
+        self.tree.css(styled)
+    }
+    fn mounted_font(&self, node: NodeId, css: &ComputedStyle) -> TextFont {
+        let locale = self.tree.language(node).to_owned();
         let size = css.font_size().clamp(0., 16384.);
         let list = css.native_families();
         let mut prefix = String::new();
@@ -254,11 +335,13 @@ impl Document {
                     if prefix.len() > 4096 {
                         break;
                     }
-                    return Some(TextFont {
+                    return TextFont {
                         revision,
                         size,
                         family: prefix,
-                    });
+                        locale,
+                        style: css.font_style(),
+                    };
                 }
             }
         }
@@ -267,14 +350,19 @@ impl Document {
         } else {
             list
         };
-        Some(TextFont {
+        TextFont {
             revision: self.font_revision & (!0u64 << 32),
             size,
             family,
-        })
+            locale,
+            style: css.font_style(),
+        }
     }
     pub fn text_layout(&mut self, node: NodeId) -> PortResult<Rc<ParagraphLayout>> {
-        if self.frame(node)?.height == 0. {
+        // Explicit zero leading can leave a shaped run with positive
+        // advance. An absent or hidden cached box has neither dimension.
+        let frame = self.frame(node)?;
+        if frame.height == 0. && frame.width == 0. {
             return Err(PortError::NotFound);
         }
         self.layout.paragraph(node).ok_or(PortError::NotFound)
@@ -437,6 +525,31 @@ impl Document {
         }
         self.parent(node)
     }
+    /// CSSOM exposes used margins and padding. Retain percentages in the
+    /// cascade so resizing the containing block also changes later reads.
+    pub fn resolved_property(&mut self, node: NodeId, name: &str) -> PortResult<String> {
+        use crate::style::used_length;
+        let value = self.computed_style(node)?.property_value(name);
+        if !(name.starts_with("margin-") || name.starts_with("padding-")) || !value.contains('%') {
+            return Ok(value);
+        }
+        let mut width = self.viewport().width;
+        if let Some(parent) = self.layout_parent(node)? {
+            let frame = self.frame(parent)?;
+            let style = self.computed_style(parent)?;
+            let inset: f32 = [
+                "border-left-width",
+                "border-right-width",
+                "padding-left",
+                "padding-right",
+            ]
+            .into_iter()
+            .filter_map(|key| used_length(style.get(key), frame.width))
+            .sum();
+            width = (frame.width - inset).max(0.);
+        }
+        Ok(used_length(&value, width).map_or(value, |px| format!("{px}px")))
+    }
     pub(crate) fn client_origin(&mut self, node: NodeId) -> PortResult<[f32; 2]> {
         self.node_ref(node)?;
         self.update_layout()?;
@@ -517,6 +630,14 @@ impl Document {
     }
     pub fn layout_stats(&self) -> LayoutStats {
         self.layout.stats()
+    }
+    /// Discard both cache layers without altering the document, its mutations
+    /// or the last native scene. Only the differential probe has this API.
+    #[cfg(feature = "engine-probe")]
+    pub fn cold_layout_for_probe(&mut self) {
+        self.tree.computed.force_recompute();
+        self.layout = Default::default();
+        self.invalidate(self.body().unwrap_or(DOCUMENT_NODE));
     }
     pub fn mutation_version(&self) -> u64 {
         self.sequence
@@ -606,9 +727,8 @@ impl Document {
         let mut chars = name.chars();
         if !chars
             .next()
-            .is_some_and(|c| c.is_alphabetic() || c == '_' || c == ':')
-            || !chars
-                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_' | ':') || !c.is_ascii())
+            .is_some_and(|c| !c.is_ascii() || c.is_ascii_alphabetic() || matches!(c, '_' | ':'))
+            || !chars.all(|c| !matches!(c, '\0' | '\t' | '\n' | '\x0c' | '\r' | ' ' | '/' | '>'))
         {
             return Err(PortError::Syntax);
         }
@@ -670,8 +790,16 @@ impl Document {
     }
     pub fn styles_mut(&mut self) -> PortResult<&mut StyleEngine> {
         self.resolve_styles(self.viewport)?;
+        self.semantics_version = self.semantics_version.wrapping_add(1);
         self.render_dirty = true;
         Ok(&mut self.tree.computed)
+    }
+    pub fn attached_styles(&self, node: NodeId) -> PortResult<StyleEngine> {
+        let owner = self.node_document(node)?;
+        if owner == self.document_node() || !self.contains(owner, node)? {
+            return Err(PortError::NotFound);
+        }
+        StyleEngine::snapshot(self, owner)
     }
     pub fn computed_style(&mut self, id: NodeId) -> PortResult<&ComputedStyle> {
         self.require_element(id)?;
@@ -756,7 +884,10 @@ impl DocumentPort for Document {
     }
 
     fn node(&self, id: NodeId) -> PortResult<NodeSnapshot> {
-        self.node_ref(id).cloned()
+        let node = self.node_ref(id)?;
+        #[cfg(feature = "engine-probe")]
+        crate::counters::record(|c| c.node_copies += 1);
+        Ok(node.clone())
     }
 
     fn create_element(&mut self, name: &str) -> PortResult<NodeId> {
@@ -892,19 +1023,13 @@ impl DocumentPort for Document {
     }
 
     fn flush(&mut self) -> PortResult<Option<MountBatch>> {
-        self.check()?;
-        if !self.render_dirty || self.mount.busy() {
-            return Ok(None);
-        }
-        self.update_layout()?;
-        let scene = self.composite_scene()?;
-        let batch = self.mount.submit(self.id, scene)?;
-        self.render_dirty = false;
-        Ok(batch)
+        self.flush_for_host(false)
     }
 
     fn ack(&mut self, generation: Generation, revision: Revision, applied: bool) -> PortResult<()> {
         self.check()?;
+        #[cfg(feature = "engine-probe")]
+        crate::counters::record(|c| c.acknowledgements += 1);
         if generation != self.id.generation {
             return Err(PortError::Stale);
         }

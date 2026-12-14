@@ -1,5 +1,6 @@
 package dev.domport;
 
+import android.content.res.Resources;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.fonts.Font;
@@ -26,15 +27,66 @@ import java.util.Locale;
 /** Called by the document thread. Never touches a View, Window or Looper. */
 public final class DomportText {
     static Typeface registeredTypeface(String family, int scope) {
+        return registeredTypeface(family, scope, null);
+    }
+    static Typeface registeredTypeface(String family, int scope, String language) {
         String registered = CssFamilies.registeredName(family);
         if (registered == null || DomportWebFonts.face(scope, registered) == null) return null;
-        return Paragraph.typeface(family, scope);
+        return Paragraph.typeface(family, scope, language);
     }
-    static Typeface systemTypeface(String family) {
-        return Paragraph.typeface(family, 0);
+    static Typeface systemTypeface(String family, String language) {
+        return Paragraph.typeface(family, 0, language);
     }
-    // StaticLayout requires an integer width. Measure in subpixels and convert
-    // every coordinate back to CSS units, independently of device density.
+    // Web text with unknown language must not pick up the UI's locale.
+    // Legacy DPT1 callers without a tag retain the native Paint defaults.
+    static void applyLocale(Paint paint, String tag, boolean typography) {
+        if (tag.isEmpty() && !typography) return;
+        Locale locale = CssFamilies.documentLocale(tag);
+        if (paint.getTextLocales().size() != 1 || !locale.equals(paint.getTextLocale())) {
+            paint.setTextLocales(new android.os.LocaleList(locale));
+        }
+    }
+
+    private static Typeface genericSans(String language) {
+        // Android WebView can resolve generic sans through a Korean primary
+        // family while system-ui and form controls continue to use the UI font.
+        if (Build.VERSION.SDK_INT >= 31 && CssFamilies.useKoreanSans(language, Locale.getDefault())) {
+            return KoreanSans.FACE;
+        }
+        return Typeface.SANS_SERIF;
+    }
+
+    // Only use the installed face selected by the OS shaper. Do not depend
+    // on private font file names, paths, vendors or a WebView instance.
+    @android.annotation.TargetApi(31)
+    private static final class KoreanSans {
+        static final Typeface FACE = resolve();
+
+        private static Typeface resolve() {
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            paint.setTypeface(Typeface.SANS_SERIF);
+            paint.setTextSize(40);
+            paint.setTextLocale(Locale.KOREAN);
+            PositionedGlyphs sample = TextRunShaper.shapeTextRun("한", 0, 1, 0, 1, 0, 0, false, paint);
+            if (sample.glyphCount() != 1 || sample.getGlyphId(0) == 0) return Typeface.SANS_SERIF;
+            Font selected = sample.getFont(0);
+            Locale locale = selected.getLocaleList().get(0);
+            if (locale == null || !locale.getLanguage().equals("ko")) return Typeface.SANS_SERIF;
+            android.graphics.fonts.FontFamily family =
+                    new android.graphics.fonts.FontFamily.Builder(selected).build();
+            return new Typeface.CustomFallbackBuilder(family).build();
+        }
+    }
+
+    static Typeface styled(Typeface face, int weight, boolean italic) {
+        if (Build.VERSION.SDK_INT >= 28) return Typeface.create(face, weight, italic);
+        return Typeface.create(face, (weight >= 600 ? Typeface.BOLD : 0) | (italic ? Typeface.ITALIC : 0));
+    }
+    static String variations(int weight, boolean italic) {
+        return "'wght' " + weight + ", 'ital' " + (italic ? 1 : 0);
+    }
+    // StaticLayout requires an integer width. Shape in subpixels, retaining
+    // fractional advances even at non-integral display densities.
     private static final float SCALE = 8f;
     private DomportText() {}
 
@@ -87,7 +139,10 @@ public final class DomportText {
     private static final class Paragraph {
         final long revision;
         final int width;
+        final boolean typography;
+        float[] controlMetrics;
         final boolean rtl;
+        final Paint.FontMetrics strut;
         final TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
         final String text;
         final char[] chars;
@@ -95,14 +150,24 @@ public final class DomportText {
         final LinkedHashMap<String, Integer> fonts = new LinkedHashMap<>();
 
         Paragraph(ByteBuffer in) {
-            if (in.getInt() != 0x31545044) throw new IllegalArgumentException("DPT1");
+            int magic = in.getInt();
+            typography = magic == 0x32545044;
+            if (!typography && magic != 0x31545044) throw new IllegalArgumentException("DPT magic");
             revision = in.getLong();
             float size = in.getFloat();
             float constraint = in.getFloat();
             if (!Float.isFinite(size) || size <= 0 || size > 16384 || !Float.isFinite(constraint)
                     || constraint < 0 || constraint > 1000000) throw new IllegalArgumentException("dimensions");
-            width = Math.max(1, Math.round(constraint * SCALE));
-            rtl = in.getInt() != 0;
+            // Rounding down a max-content advance can break the final word
+            // onto a second line when Taffy lays out the measured width.
+            width = Math.max(1, (int)Math.ceil(constraint * SCALE));
+            int direction = in.getInt();
+            if (direction != 0 && direction != 1) throw new IllegalArgumentException("direction");
+            rtl = direction == 1;
+            int weight = typography ? in.getShort() : 400;
+            int italic = typography ? in.get() : 0;
+            if (weight < 1 || weight > 1000 || italic < 0 || italic > 1)
+                throw new IllegalArgumentException("font style");
             String family = string(in);
             String locale = string(in);
             text = string(in);
@@ -120,15 +185,31 @@ public final class DomportText {
             }
             if (previous != chars.length) throw new IllegalArgumentException("incomplete boundaries");
             paint.setTextSize(size * SCALE);
-            paint.setTypeface(typeface(family, (int) (revision >>> 32)));
-            if (!locale.isEmpty()) paint.setTextLocale(Locale.forLanguageTag(locale));
+            if (typography) paint.setLinearText(true);
+            Typeface base = typeface(family, (int) (revision >>> 32), typography ? locale : null);
+            paint.setTypeface(typography ? styled(base, weight, italic == 1) : base);
+            if (typography && Build.VERSION.SDK_INT >= 26)
+                paint.setFontVariationSettings(variations(weight, italic == 1));
+            applyLocale(paint, locale, typography);
+            // For a Korean text run the generic sans glyphs may come from an
+            // installed regional face. Keep their advances, weights and glyphs,
+            // but take the normal line strut from Android's default sans.
+            if (typography && base != Typeface.SANS_SERIF && base == genericSans(locale)) {
+                TextPaint reference = new TextPaint(paint);
+                reference.setTypeface(styled(Typeface.SANS_SERIF, weight, italic == 1));
+                if (Build.VERSION.SDK_INT >= 26)
+                    reference.setFontVariationSettings(variations(weight, italic == 1));
+                strut = reference.getFontMetrics();
+            } else {
+                strut = null;
+            }
         }
 
-        private static Typeface typeface(String family, int scope) {
+        private static Typeface typeface(String family, int scope, String language) {
             return CssFamilies.select(family, name -> DomportWebFonts.face(scope, name), name -> {
                 Typeface face = Typeface.create(name, Typeface.NORMAL);
                 return face.equals(Typeface.DEFAULT) ? null : face;
-            }, Typeface.SANS_SERIF, () -> Typeface.SANS_SERIF, Typeface.SERIF, Typeface.MONOSPACE);
+            }, Typeface.SANS_SERIF, () -> genericSans(language), Typeface.SERIF, Typeface.MONOSPACE);
         }
 
         int cluster(int index) {
@@ -146,10 +227,14 @@ public final class DomportText {
             StaticLayout layout = builder.build();
             Bidi bidi = new Bidi(text, rtl ? Bidi.DIRECTION_RIGHT_TO_LEFT : Bidi.DIRECTION_LEFT_TO_RIGHT);
             Writer out = new Writer();
-            out.word(0x314c5044);
+            out.word(typography ? 0x324c5044 : 0x314c5044);
             out.word((int)revision);
             out.word((int)(revision >>> 32));
             out.word(layout.getLineCount());
+            float density = typography ? Resources.getSystem().getDisplayMetrics().density : 1f;
+            Paint.FontMetrics metrics = typography ? paint.getFontMetrics() : null;
+            Paint.FontMetrics lineFont = strut == null ? metrics : strut;
+            float top = 0;
             for (int line = 0; line < layout.getLineCount(); line++) {
                 int start = layout.getLineStart(line);
                 int end = layout.getLineEnd(line);
@@ -164,10 +249,27 @@ public final class DomportText {
                 float extent = layout.getLineWidth(line);
                 float x = rtl ? width - extent : layout.getLineLeft(line);
                 out.scalar(x);
-                out.scalar(layout.getLineTop(line));
-                out.scalar(extent);
-                out.scalar(layout.getLineBottom(line) - layout.getLineTop(line));
-                out.scalar(layout.getLineBaseline(line));
+                if (typography) {
+                    // Round the ascender and descender separately in device
+                    // pixels. Keep the platform's increased line spacing for
+                    // a fallback font that reaches outside the primary face.
+                    int up = layout.getLineBaseline(line) - layout.getLineTop(line);
+                    int down = layout.getLineBottom(line) - layout.getLineBaseline(line);
+                    float above = CssLineMetrics.side(-lineFont.ascent, -metrics.ascent, up, SCALE, density);
+                    float below = CssLineMetrics.side(lineFont.descent, metrics.descent, down, SCALE, density);
+                    out.scalar(top);
+                    out.scalar(extent);
+                    out.scalar(above + below);
+                    out.scalar(top + above);
+                    out.scalar(0);
+                    out.scalar(0);
+                    top += above + below;
+                } else {
+                    out.scalar(layout.getLineTop(line));
+                    out.scalar(extent);
+                    out.scalar(layout.getLineBottom(line) - layout.getLineTop(line));
+                    out.scalar(layout.getLineBaseline(line));
+                }
                 out.word(stop - first);
                 Cluster[] row = new Cluster[stop - first];
                 for (int i = 0; i < row.length; i++) row[i] = new Cluster(rtl ? x : x + extent, rtl);
@@ -212,6 +314,10 @@ public final class DomportText {
             }
             out.word(fonts.size());
             for (String name : fonts.keySet()) out.string(name);
+            if (controlMetrics != null) {
+                out.word(0x31435044); // DPC1, em ratios (not CSS coordinates)
+                for (float ratio : controlMetrics) out.word(Float.floatToRawIntBits(ratio));
+            }
             return out.toByteArray();
         }
 
@@ -271,6 +377,11 @@ public final class DomportText {
                 }
                 Cluster c = row[Math.min(low, end - 1) - first];
                 Font font = glyphs.getFont(i);
+                if (p.typography && i == 0 && p.text.equals("0")) {
+                    // Use the face selected for the editor's cached digit
+                    // probe. This requires no separate font lookup or run.
+                    p.controlMetrics = controlMetrics(font.getBuffer(), font.getTtcIndex());
+                }
                 File file = font.getFile();
                 String name = file == null ? "font-" + font.getSourceIdentifier() : file.getName();
                 Integer face = p.fonts.get(name);
@@ -278,5 +389,43 @@ public final class DomportText {
                 c.glyph(glyphs.getGlyphId(i), face);
             }
         }
+    }
+
+    // SFNT table offsets are file-relative, including in a TrueType Collection.
+    // A missing or unusable metric leaves the ordinary digit advance available.
+    static float[] controlMetrics(ByteBuffer source, int faceIndex) {
+        ByteBuffer data = source.duplicate().order(ByteOrder.BIG_ENDIAN);
+        int limit = data.limit();
+        if (limit < 12 || faceIndex < 0) return null;
+        int start = 0;
+        if (data.getInt(0) == 0x74746366) { // ttcf
+            int count = data.getInt(8);
+            if (faceIndex >= count || count > (limit - 12) / 4) return null;
+            start = data.getInt(12 + faceIndex * 4);
+        } else if (faceIndex != 0) return null;
+        if (start < 0 || start > limit - 12) return null;
+        int tables = data.getShort(start + 4) & 0xffff;
+        if (tables == 0 || tables > 512 || tables > (limit - start - 12) / 16) return null;
+        int head = -1, os = -1;
+        for (int i = 0; i < tables; i++) {
+            int entry = start + 12 + i * 16;
+            int tag = data.getInt(entry);
+            int offset = data.getInt(entry + 8);
+            int length = data.getInt(entry + 12);
+            if (offset < 0 || length < 0 || length > limit - offset) return null;
+            if (tag == 0x68656164) { // head
+                if (head >= 0 || length < 44) return null;
+                head = offset;
+            } else if (tag == 0x4f532f32) { // OS/2
+                if (os >= 0 || length < 4) return null;
+                os = offset;
+            }
+        }
+        if (head < 0 || os < 0) return null;
+        int units = data.getShort(head + 18) & 0xffff;
+        int mean = data.getShort(os + 2);
+        int max = data.getShort(head + 40) - data.getShort(head + 36);
+        if (units < 16 || units > 16384 || mean <= 0 || max < mean || max > 64 * units) return null;
+        return new float[] {(float)mean / units, (float)max / units};
     }
 }

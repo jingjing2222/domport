@@ -11,10 +11,12 @@ use std::{
     rc::Rc,
 };
 
+type DoctypeInfo = dyn Fn() -> Option<[String; 3]>;
 pub(crate) type ParserInfo = dyn Fn(NodeId) -> (Option<String>, Option<NodeId>);
 
 #[derive(Clone, Default)]
 pub(crate) struct Metadata {
+    pub(crate) doctype: Rc<RefCell<Option<Box<DoctypeInfo>>>>,
     pub(crate) parser: Rc<RefCell<Option<Box<ParserInfo>>>>,
     fragments: Rc<RefCell<HtmlMetadata>>,
 }
@@ -41,6 +43,46 @@ impl Metadata {
         }
         (namespace, template)
     }
+}
+
+// HTML hyperlink components follow the URL Standard setters, including
+// default-port removal and percent encoding. An invalid href stays literal.
+fn hyperlink(base: String, raw: String, key: String, value: Option<String>) -> Option<String> {
+    use url::{Url, quirks::*};
+    let base = Url::parse(&base).ok();
+    let mut url = Url::options().base_url(base.as_ref()).parse(&raw).ok()?;
+    if let Some(value) = value {
+        match key.as_str() {
+            "protocol" => set_protocol(&mut url, &value).ok()?,
+            "host" => set_host(&mut url, &value).ok()?,
+            "hostname" => set_hostname(&mut url, &value).ok()?,
+            "port" => set_port(&mut url, &value).ok()?,
+            "username" => set_username(&mut url, &value).ok()?,
+            "password" => set_password(&mut url, &value).ok()?,
+            "pathname" => set_pathname(&mut url, &value),
+            "search" => set_search(&mut url, &value),
+            "hash" => set_hash(&mut url, &value),
+            _ => return None,
+        }
+        return Some(url.into());
+    }
+    Some(
+        match key.as_str() {
+            "href" => href(&url),
+            "protocol" => protocol(&url),
+            "host" => host(&url),
+            "hostname" => hostname(&url),
+            "port" => port(&url),
+            "username" => username(&url),
+            "password" => password(&url),
+            "pathname" => pathname(&url),
+            "search" => search(&url),
+            "hash" => hash(&url),
+            "origin" => return Some(origin(&url)),
+            _ => return None,
+        }
+        .into(),
+    )
 }
 
 pub(super) fn install<'js>(
@@ -88,10 +130,37 @@ pub(super) fn install<'js>(
     bind!("checked", |d, id: u64| d.control_checked(id));
     bind!("setChecked", |d, id: u64, value: bool| d
         .set_control_checked(id, value));
+    bind!("indeterminate", |d, id: u64| d.control_indeterminate(id));
+    bind!("setIndeterminate", |d, id: u64, value: bool| d
+        .set_control_indeterminate(id, value));
     bind!("selectIndex", |d, id: u64, index: i32| d
         .select_index(id, index));
     bind!("comment", |d, value: String| d.create_comment(&value));
     bind!("fragment", |d| d.create_fragment());
+    port.set("hyperlink", Function::new(ctx.clone(), hyperlink)?)?;
+    let doctype = info.doctype.clone();
+    port.set(
+        "parserDoctype",
+        Function::new(ctx.clone(), move || {
+            doctype
+                .borrow()
+                .as_ref()
+                .and_then(|read| read())
+                .map(Vec::from)
+        })?,
+    )?;
+    bind!("inertDocument", |d| d.create_inert_document());
+    bind!("elementById", |d, id: u64, value: String| {
+        if value.is_empty() {
+            return Ok(None);
+        }
+        Ok(d.subtree(id)?
+            .skip(1)
+            .find(|n| n.attributes.get("id").is_some_and(|v| v == &value))
+            .map(|n| n.id))
+    });
+    bind!("nodeDocument", |d, id: u64| d.node_document(id));
+    bind!("adopt", |d, owner: u64, id: u64| d.adopt_node(owner, id));
     bind!("query", |d, id: u64, selector: String| d
         .query_selector(id, &selector));
     bind!("queryAll", |d, id: u64, selector: String| d
@@ -109,12 +178,39 @@ pub(super) fn install<'js>(
     });
     bind!("computed", |d, id: u64, name: String, pseudo: String| {
         if !d.is_connected(id)? {
-            Ok(String::new())
+            if d.node_document(id)? == d.document_node() || !d.contains(d.node_document(id)?, id)? {
+                return Ok(String::new());
+            }
+            Ok(d.attached_styles(id)?
+                .cached(id)
+                .map_or_else(String::new, |s| s.property_value(&name)))
         } else if pseudo.is_empty() {
-            Ok(d.computed_style(id)?.property_value(&name))
+            d.resolved_property(id, &name)
         } else {
             Ok(d.pseudo_style(id, &pseudo)?.property_value(&name))
         }
+    });
+    bind!("sheetRules", |d, id: u64| {
+        let detached;
+        let style = if d.is_connected(id)? {
+            d.styles()?
+        } else if d.node_document(id)? != d.document_node()
+            && d.contains(d.node_document(id)?, id)?
+        {
+            detached = d.attached_styles(id)?;
+            &detached
+        } else {
+            return Ok(None);
+        };
+        Ok(style
+            .sheet(domport_core::style::SheetId::Element(id))
+            .map(|sheet| {
+                sheet
+                    .rules()
+                    .iter()
+                    .map(|r| r.css_text())
+                    .collect::<Vec<_>>()
+            }))
     });
     bind!("setProperty", |d,
                           id: u64,
@@ -165,11 +261,7 @@ pub(super) fn install<'js>(
         "namespace",
         Function::new(ctx.clone(), move |id: u64| ns.get(id).0)?,
     )?;
-    let templates = info.clone();
-    port.set(
-        "template",
-        Function::new(ctx.clone(), move |id: u64| templates.get(id).1)?,
-    )?;
+    bind!("template", |d, id: u64| d.template_contents(id));
     let fragments = info.fragments.clone();
     let tree = doc.clone();
     port.set(

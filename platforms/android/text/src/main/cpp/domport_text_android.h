@@ -91,7 +91,11 @@ static inline DpStatus dp_register_android_text(JNIEnv *env, DpHandle handle) {
         (*env)->ExceptionClear(env);
         return DP_INCOMPATIBLE;
     }
+#if defined(DP_TYPOGRAPHY_V2)
+    DpStatus status = dp_set_text_backend_v2(handle, (DpTextBackend){env, dp_android_measure_text});
+#else
     DpStatus status = dp_set_text_backend(handle, (DpTextBackend){env, dp_android_measure_text});
+#endif
     if (status != DP_OK) return status;
     return dp_set_web_fonts(handle, (DpWebFonts){env, dp_install_android_font, dp_release_android_fonts});
 }

@@ -2,7 +2,7 @@
 //! closure invokes one real OS process for each cache miss and returns the
 //! platform bytes to the production decoder and layout APIs.
 use domport_core::{
-    contract::{Paragraph, PortResult, TextPort},
+    contract::{FontStyle, Paragraph, PortResult, TextPort},
     text::{Affinity, NativeTextBackend, ParagraphLayout, TextPosition},
 };
 use std::{env, fmt::Write, process::Command, rc::Rc};
@@ -241,6 +241,74 @@ fn main() -> PortResult<()> {
     let overflow = port.layout(&p)?;
     check("oversized graphemes", &p, &overflow)?;
     assert_eq!(overflow.lines.len(), 3);
+    let android = reference.iter().any(|a| a.ends_with("instrument.sh"));
+    let styled = NativeTextBackend::with_typography(move |bytes| {
+        let reply = call(&reference, bytes)?;
+        if android && bytes.ends_with(b"0\x01\0\0\0\x01\0\0\0") {
+            assert_eq!(&reply[reply.len() - 12..reply.len() - 8], b"DPC1");
+        }
+        Ok(reply)
+    });
+    let mut styled_port = styled.port();
+    p.width = 640.;
+    p.family = "sans-serif".into();
+    p.text = "Variable AV WMWi 012345".into();
+    let regular = styled_port.layout_styled(&p, FontStyle::default())?;
+    check("dpt2-regular", &p, &regular)?;
+    let heavy = styled_port.layout_styled(
+        &p,
+        FontStyle {
+            weight: 750,
+            italic: false,
+        },
+    )?;
+    check("dpt2-heavy", &p, &heavy)?;
+    let italic = styled_port.layout_styled(
+        &p,
+        FontStyle {
+            weight: 650,
+            italic: true,
+        },
+    )?;
+    check("dpt2-italic", &p, &italic)?;
+    assert!(
+        (regular.width() - heavy.width()).abs() > 0.05 || regular.fonts != heavy.fonts,
+        "weight did not change the native run"
+    );
+    assert_eq!(styled_port.stats().backend_calls, 3);
+    assert!(Rc::ptr_eq(&regular, &styled_port.layout(&p)?));
+    p.text = "Ridge 한👨‍👩‍👧‍👦אב\nMixed runs".into();
+    let mixed = styled_port.layout(&p)?;
+    check("dpt2-mixed-lines", &p, &mixed)?;
+    for (index, line) in mixed.lines.iter().enumerate() {
+        if let Some(bounds) = mixed.font_bounds(index) {
+            assert!(bounds.height > 0. && bounds.y >= line.frame.y);
+            assert!(bounds.y <= line.baseline && line.baseline <= bounds.y + bounds.height);
+            assert!(bounds.y + bounds.height <= line.frame.y + line.frame.height + 0.001);
+        }
+    }
+    if android {
+        p.family = "Arial".into();
+        p.size = 13.333333;
+        p.text = "0".into();
+        let digit = styled_port.layout(&p)?;
+        assert!(digit.font_bounds(0).is_some());
+        for (size, weight) in [(13.333333, 400), (20., 500)] {
+            p.size = size;
+            p.text = "Take one step".into();
+            p.width = 1_000_000.;
+            let face = FontStyle {
+                weight,
+                italic: false,
+            };
+            let natural = styled_port.layout_styled(&p, face)?;
+            p.width = natural.width();
+            assert_eq!(styled_port.layout_styled(&p, face)?.lines.len(), 1);
+            p.width *= 0.6;
+            assert!(styled_port.layout_styled(&p, face)?.lines.len() > 1);
+        }
+        println!("Android intrinsic width, constrained wrap and selected digit face verified");
+    }
     println!(
         "PASS real backend UTF-16 clusters, selections, carets, hits, family, font revision and width changes {:?}",
         port.stats()

@@ -156,6 +156,28 @@ impl Expression {
             Token::Function(name) => {
                 let name = name.to_ascii_lowercase();
                 p.parse_nested_block(|nested| {
+                    if name == "env" {
+                        let key = nested.expect_ident()?.to_string();
+                        // The CSS viewport supplied by both hosts excludes
+                        // system insets. No further safe-area space is owed.
+                        if matches!(
+                            key.as_str(),
+                            "safe-area-inset-top"
+                                | "safe-area-inset-right"
+                                | "safe-area-inset-bottom"
+                                | "safe-area-inset-left"
+                        ) {
+                            if nested.try_parse(|p| p.expect_comma()).is_ok() {
+                                while nested.next_including_whitespace_and_comments().is_ok() {}
+                            }
+                            return Ok(Quantity::Length {
+                                px: 0.,
+                                percent: 0.,
+                            });
+                        }
+                        nested.expect_comma()?;
+                        return self.sum(nested, depth + 1);
+                    }
                     if name == "calc" {
                         return self.sum(nested, depth + 1);
                     }

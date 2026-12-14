@@ -1,11 +1,17 @@
 //! Generated Web IDL, a per-document module graph and the HTML task model.
 //! The host supplies monotonic time and rendering opportunities separately.
+mod attached;
 mod document;
 mod modules;
+mod timeline;
 mod workers;
+mod xml;
 pub(crate) use workers::Packet;
 
-use crate::{contract::*, vm::Vm};
+use crate::{
+    contract::*,
+    vm::{Vm, builtin},
+};
 use domport_core::dom::Document;
 use rquickjs::{
     Ctx, Exception, Function, JsLifetime, Object, Result as JsResult, Runtime, function::IntoArgs,
@@ -17,16 +23,20 @@ use std::{
 };
 
 pub use modules::Execution;
+pub(crate) use timeline::Timeline;
 
 pub(crate) struct State {
     pub(crate) metadata: document::Metadata,
     pub(crate) input: RefCell<crate::pointer::InputState>,
+    pub(crate) forms: Rc<RefCell<domport_core::forms::Editors>>,
+    pub(crate) accessibility: RefCell<domport_core::accessibility::Tree>,
     pub(crate) resource_signals: crate::resources::bindings::Signals,
     pub(crate) script_signals: crate::scripts::Signals,
     modules: modules::Sources,
     resources: crate::policy::Budget,
     now: Cell<u64>,
     host_offset: Cell<u64>,
+    pub(crate) timeline: std::cell::OnceCell<Rc<Timeline>>,
     jobs: Rc<Cell<usize>>,
 }
 
@@ -44,12 +54,19 @@ impl State {
         Self {
             metadata: document::Metadata::default(),
             input: RefCell::default(),
+            forms: Rc::default(),
+            accessibility: if cfg!(target_os = "android") {
+                RefCell::new(domport_core::accessibility::Tree::with_integer_scroll())
+            } else {
+                RefCell::default()
+            },
             resource_signals: Default::default(),
             script_signals: Default::default(),
             modules,
             resources,
             now: Cell::new(0),
             host_offset: Cell::new(0),
+            timeline: Default::default(),
             jobs,
         }
     }
@@ -66,30 +83,22 @@ pub(crate) fn install<'js>(
     doc: Rc<dyn Any>,
 ) -> JsResult<Function<'js>> {
     if let Ok(doc) = doc.downcast::<RefCell<Document>>() {
+        crate::forms::install(ctx, &port, &doc, &state.forms)?;
         crate::scripts::install(ctx, &port, &state.script_signals, doc.clone())?;
         crate::resources::bindings::install(ctx, &port, &state.resource_signals, doc.clone())?;
+        attached::install(ctx, &port, doc.clone(), &state.metadata)?;
         document::install(ctx, &port, doc, &state.metadata)?;
     }
     workers::install(ctx, &port, state.modules.clone(), state.resources.clone())?;
     modules::install(ctx)?;
-    for source in [
-        include_str!("nodes.js"),
-        include_str!("elements.js"),
-        include_str!("../resources/elements.js"),
-        include_str!("style.js"),
-        include_str!("mutations.js"),
-        include_str!("tasks.js"),
-        include_str!("../scripts/elements.js"),
-        include_str!("workers.js"),
-        include_str!("../pointer/input.js"),
-        include_str!("../lifecycle/install.js"),
-    ] {
-        let install: Function = ctx.eval(source)?;
+    port.set("parseXML", Function::new(ctx.clone(), xml::decode)?)?;
+    for script in builtin::INSTALLERS {
+        let install = script.instantiate(ctx)?;
         install.call::<_, ()>((port.clone(), dom.clone()))?;
     }
-    let converters: Function = ctx.eval(include_str!("idl.js"))?;
+    let converters: Function = builtin::IDL.instantiate(ctx)?;
     let bind: Function = converters.call((dom.clone(),))?;
-    let generated: Function = ctx.eval(include_str!("../../../../generated/webidl/bindings.js"))?;
+    let generated: Function = builtin::BINDINGS.instantiate(ctx)?;
     generated.call::<_, ()>((bind,))?;
     dom.get::<_, Function>("finish")?.call::<_, ()>(())?;
     let click = dom.get("click")?;
@@ -113,26 +122,22 @@ pub(crate) fn call<'js, T: rquickjs::FromJs<'js>>(
 }
 
 pub(crate) fn classic(ctx: &Ctx<'_>, id: NodeId, source: &str, filename: &str) -> JsResult<()> {
-    classic_with_result(ctx, id, source, filename, std::convert::identity)
-}
-
-// Reentrant scripts report errors while the inserted element is still
-// currentScript. Keep both evaluation and the hook inside the same scope.
-pub(crate) fn classic_with_result<'js>(
-    ctx: &Ctx<'js>,
-    id: NodeId,
-    source: &str,
-    filename: &str,
-    finish: impl FnOnce(rquickjs::CaughtResult<'js, ()>) -> rquickjs::CaughtResult<'js, ()>,
-) -> JsResult<()> {
     use rquickjs::{CatchResultExt, ThrowResultExt, context::EvalOptions};
     let previous: NodeId = call(ctx, "currentScript", (id,))?;
     let mut options = EvalOptions::default();
     options.strict = false;
     options.filename = Some(filename.into());
     // A nested document.write must restore the outer script even on failure.
-    let result = finish(ctx.eval_with_options(source, options).catch(ctx));
+    let result = ctx.eval_with_options(source, options).catch(ctx);
+    // Report inside the failing script's scope. Even a reporting failure
+    // must not strand the nested element as document.currentScript.
+    let report = if let Err(error) = &result {
+        call::<()>(ctx, "scriptReport", (false, error.to_string(), filename)).catch(ctx)
+    } else {
+        Ok(())
+    };
     call::<()>(ctx, "currentScript", (previous,))?;
+    report.throw(ctx)?;
     result.throw(ctx)
 }
 
@@ -179,6 +184,9 @@ impl<D: DocumentPort + 'static> Vm<D> {
         let changed = self.web.now.get() != elapsed_ns;
         let time = self.advance(elapsed_ns)?;
         self.web.host_offset.set(offset);
+        if let Some(clock) = self.web.timeline.get() {
+            clock.tick(host_ns);
+        }
         if !changed {
             return Ok(());
         }
@@ -188,6 +196,9 @@ impl<D: DocumentPort + 'static> Vm<D> {
     /// Native input arrives on the same host uptime clock as frame ticks.
     /// Expose its original sample instant on this realm's paused timeline.
     pub(crate) fn event_timestamp_ms(&self, host_ns: u64) -> f64 {
+        if let Some(clock) = self.web.timeline.get() {
+            return clock.event_ms(host_ns);
+        }
         host_ns.saturating_sub(self.web.host_offset.get()) as f64 / 1e6
     }
 

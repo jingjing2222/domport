@@ -28,7 +28,11 @@ unsafe extern "C" fn measure(
     let Ok(request) = (unsafe { bytes(request) }) else {
         return DP_INVALID;
     };
-    if request.get(..4) != Some(b"DPT1") {
+    if context.mode.get() == 3 {
+        if request.get(..4) != Some(b"DPT2") || request.get(24..27) != Some(&[0x8a, 2, 1]) {
+            return DP_INVALID;
+        }
+    } else if request.get(..4) != Some(b"DPT1") {
         return DP_INVALID;
     }
     if context.mode.get() == 1 {
@@ -62,6 +66,102 @@ unsafe extern "C" fn measure(
     // Release and overwrite immediately. Rust must already own its copy.
     reply.fill(0);
     status
+}
+
+#[test]
+fn negotiation_is_independent_for_measurement_and_mount() {
+    use crate::surface::{
+        dp_ack, dp_flush, dp_flush_with_fonts, dp_flush_with_language, dp_flush_with_text_styles,
+        dp_flush_with_typography, dp_release_buffer,
+    };
+    let ok = DP_OK as DpStatus;
+    let mut legacy = None;
+    let mut modern = None;
+    let mut language = None;
+    let mut colored = None;
+    let html = input(b"<!doctype html><div id=p lang=ko-KR style='font-family:serif;font-weight:650;font-style:italic'>A</div><script>if(document.getElementById('p').offsetHeight!==20)throw Error('text')</script>");
+    for mode in [0, 3] {
+        for (version, flush) in [
+            dp_flush,
+            dp_flush_with_fonts,
+            dp_flush_with_text_styles,
+            dp_flush_with_typography,
+            dp_flush_with_language,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut handle = 0;
+            assert_eq!(
+                unsafe {
+                    dp_create(
+                        922,
+                        DpViewport {
+                            width: 300.,
+                            height: 500.,
+                            scale: 2.,
+                        },
+                        &mut handle,
+                    )
+                },
+                ok
+            );
+            let state = Context {
+                calls: Cell::new(0),
+                mode: Cell::new(mode),
+                handle,
+            };
+            let backend = DpTextBackend {
+                context: std::ptr::from_ref(&state).cast_mut().cast(),
+                measure: Some(measure),
+            };
+            let register = if mode == 3 {
+                dp_set_text_backend_v2
+            } else {
+                dp_set_text_backend
+            };
+            assert_eq!(unsafe { register(handle, backend) }, ok);
+            let mut generation = 0;
+            assert_eq!(
+                unsafe { dp_load(handle, DP_HTML, html, input(b""), &mut generation) },
+                ok
+            );
+            let mut out = DpBuffer::default();
+            assert_eq!(unsafe { flush(handle, &mut out) }, ok);
+            assert_eq!(state.calls.get(), 1);
+            let packet = unsafe { std::slice::from_raw_parts(out.data, out.len) }.to_vec();
+            assert_eq!(dp_release_buffer(out.token), ok);
+            assert_eq!(dp_ack(handle, generation, 1, 1), ok);
+            assert_eq!(unsafe { register(handle, DpTextBackend::default()) }, ok);
+            assert_eq!(dp_close(handle), ok);
+            let slot = match version {
+                4 => {
+                    assert_eq!(&packet[..4], b"DPM3");
+                    assert!(
+                        packet
+                            .windows(14)
+                            .any(|s| s == b"serif\x8a\x02\x01\x05ko-KR")
+                    );
+                    &mut language
+                }
+                3 => {
+                    assert_eq!(&packet[..4], b"DPM2");
+                    assert!(packet.windows(8).any(|s| s == b"serif\x8a\x02\x01"));
+                    &mut modern
+                }
+                2 => {
+                    assert_eq!(&packet[..4], b"DPM1");
+                    assert!(!packet.windows(5).any(|s| s == b"serif"));
+                    &mut colored
+                }
+                _ => {
+                    assert_eq!(&packet[..4], b"DPM1");
+                    &mut legacy
+                }
+            };
+            assert_eq!(slot.get_or_insert_with(|| packet.clone()), &packet);
+        }
+    }
 }
 
 #[test]

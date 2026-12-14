@@ -1,12 +1,14 @@
 //! CSS box generation, intrinsic measurement and viewport geometry. Taffy
 //! retains its caches across style edits. DOM identity stays with Document.
 mod images;
+mod inline;
 mod measure;
 mod style;
+mod svg;
 mod transform;
 
 use crate::{
-    block::{color, hidden},
+    block::{color, hidden, input_view},
     contract::*,
     dom::{HOST_ROOT, Tree},
     mount::Scene,
@@ -14,12 +16,12 @@ use crate::{
 };
 pub(crate) use images::Images;
 pub use images::{ImageBackend, ImageRequest, ImageSize, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS};
-use measure::Content;
+pub(crate) use measure::Content;
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
 };
-pub(crate) use style::control_size;
+pub(crate) use style::{EditorMetrics, control_size, editor_metrics};
 use taffy::{
     TaffyTree,
     geometry::Size,
@@ -32,8 +34,10 @@ pub use transform::Affine;
 mod tests;
 
 pub(crate) fn required(tree: &Tree, id: NodeId) -> bool {
-    tree.css(id)
-        .is_some_and(|css| style::needs_boxes(&tree.nodes[&id], css))
+    tree.is_svg(id)
+        || tree
+            .css(id)
+            .is_some_and(|css| style::needs_boxes(&tree.nodes[&id], css))
 }
 
 pub(crate) struct Inputs<'a> {
@@ -79,10 +83,12 @@ struct Topology {
     anchor: Option<NodeId>,
     order: i32,
     display: Display,
+    line: Option<NodeId>,
 }
 struct Plan {
     id: NodeId,
     parent: Option<NodeId>,
+    space_before: bool,
     anchor: Option<NodeId>,
     order: i32,
     style: Style,
@@ -153,6 +159,7 @@ impl Engine {
         root: NodeId,
         inputs: &mut Inputs<'_>,
     ) -> PortResult<usize> {
+        let profile = inputs.text.line_profile();
         let viewport = Size {
             width: inputs.viewport.width,
             height: inputs.viewport.height,
@@ -160,6 +167,7 @@ impl Engine {
         let mut plan = vec![Plan {
             id: 0,
             parent: None,
+            space_before: false,
             anchor: None,
             order: 0,
             style: Style {
@@ -177,16 +185,23 @@ impl Engine {
             .ancestors(root)
             .skip(1)
             .find_map(|id| tree.nodes[&id].attributes.get("lang"))
-            .map_or("", String::as_str);
+            .map_or("", |tag| Tree::language_tag(tag));
         let mut pending = vec![(root, 0_usize, lang, 1_usize, None::<usize>)];
         let mut depth = 1;
         let mut adjustable = vec![];
+        let mut adjustable_editors = HashMap::new();
+        let mut pending_spaces = HashSet::new();
         while let Some((id, parent, language, level, mut fixed_block)) = pending.pop() {
+            #[cfg(feature = "engine-probe")]
+            crate::counters::record(|c| c.layout_visits += 1);
             let node = &tree.nodes[&id];
             if hidden(tree, node) {
                 continue;
             }
-            let locale = node.attributes.get("lang").map_or(language, String::as_str);
+            let locale = node
+                .attributes
+                .get("lang")
+                .map_or(language, |tag| Tree::language_tag(tag));
             let css = tree.css(id);
             let contents = id != root && css.is_some_and(|s| s.get("display") == "contents");
             let mut index = parent;
@@ -216,10 +231,28 @@ impl Engine {
                             width: b.client[0],
                             height: b.client[1],
                         });
+                    let editor = editor_metrics(
+                        node,
+                        css,
+                        locale,
+                        inputs.revision,
+                        inputs.viewport,
+                        inputs.text,
+                    )?;
+                    if let Some(metrics) = editor
+                        && matches!(&node.kind, NodeKind::Element(tag) if tag == "input")
+                    {
+                        content = Some(Content::Editor {
+                            center_to_baseline: metrics.center_to_baseline,
+                        });
+                    }
                     if css.properties().any(|(_, v)| v.starts_with("calc(")) {
                         adjustable.push((plan.len(), basis_index));
+                        if let Some(metrics) = editor {
+                            adjustable_editors.insert(id, metrics);
+                        }
                     }
-                    style::resolve(node, css, basis)?
+                    style::resolve(node, css, basis, editor, profile)?
                 } else {
                     Style {
                         display: Display::Block,
@@ -235,16 +268,19 @@ impl Engine {
                             .parent
                             .and_then(|n| tree.css(n))
                             .ok_or(PortError::Hierarchy)?;
-                        if value.trim().is_empty()
+                        if value
+                            .bytes()
+                            .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 12))
                             && !matches!(
                                 css.get("white-space"),
                                 "pre" | "pre-wrap" | "break-spaces"
                             )
                         {
+                            pending_spaces.insert(parent);
                             continue;
                         }
                         if inputs.text.available() {
-                            content = Content::text(value, css, locale, inputs.revision)
+                            content = Content::text(value, css, locale, inputs.revision, profile)
                         }
                     }
                     NodeKind::Element(tag) if tag == "img" => {
@@ -280,6 +316,7 @@ impl Engine {
                 plan.push(Plan {
                     id,
                     parent: Some(plan[parent].id),
+                    space_before: pending_spaces.remove(&parent),
                     anchor,
                     style,
                     order,
@@ -303,6 +340,9 @@ impl Engine {
             self.topology.clear();
             return Ok(1);
         }
+        let lines = inline::Lines::collect(&mut plan, tree, inputs)?;
+        // Each anonymous row adds at most one stack frame on a DOM edge.
+        depth += lines.styles.len().min(depth);
         // Grid has the largest stack frames. Measurements of an unoptimized
         // arm64 build give 25 KiB/level. Leave headroom for a native measure.
         let stack = (depth + 2)
@@ -316,12 +356,14 @@ impl Engine {
         // must also unsort previously ordered children when returning to block.
         let topology: Vec<_> = plan
             .iter()
-            .map(|p| Topology {
+            .enumerate()
+            .map(|(index, p)| Topology {
                 id: p.id,
                 parent: p.parent,
                 anchor: p.anchor,
                 order: p.order,
                 display: p.style.display,
+                line: lines.member[index],
             })
             .collect();
         let rebuild = topology != self.topology;
@@ -333,6 +375,10 @@ impl Engine {
                 self.layout.disable_rounding();
                 self.keys.clear();
                 self.anchors.clear();
+                for (&line, style) in &lines.styles {
+                    let key = self.layout.new_leaf(style.clone()).map_err(internal)?;
+                    self.keys.insert(line, key);
+                }
                 for p in &plan {
                     let key = self.layout.new_leaf(p.style.clone()).map_err(internal)?;
                     if let Some(content) = p.content.clone() {
@@ -368,8 +414,13 @@ impl Engine {
                             }
                         })
                         .collect();
+                    let grouped = if children.iter().any(|&i| lines.member[i].is_some()) {
+                        lines.group(&children, &keys, &self.keys, &mut self.layout)?
+                    } else {
+                        keys
+                    };
                     self.layout
-                        .set_children(self.keys[&plan[index].id], &keys)
+                        .set_children(self.keys[&plan[index].id], &grouped)
                         .map_err(internal)?;
                     children.retain(|idx| plan[*idx].parent == Some(plan[index].id));
                     plan[index].children = children;
@@ -388,6 +439,14 @@ impl Engine {
                 visits = plan.len() - 1;
                 self.topology = topology;
             } else {
+                for (&line, style) in &lines.styles {
+                    let key = self.keys[&line];
+                    if self.layout.style(key).map_err(internal)? != style {
+                        self.layout
+                            .set_style(key, style.clone())
+                            .map_err(internal)?;
+                    }
+                }
                 for p in &plan {
                     let key = self.keys[&p.id];
                     let mut changed = false;
@@ -437,8 +496,23 @@ impl Engine {
                 let id = plan[idx].id;
                 let key = self.keys[&id];
                 let css = tree.css(id).ok_or(PortError::NotFound)?;
-                let mut resolved = style::resolve(&tree.nodes[&id], css, basis)?;
+                let mut resolved = style::resolve(
+                    &tree.nodes[&id],
+                    css,
+                    basis,
+                    adjustable_editors.get(&id).copied(),
+                    profile,
+                )?;
                 resolved.position = plan[idx].style.position;
+                if lines.member[idx].is_some() {
+                    inline::Lines::prepare(
+                        &mut resolved,
+                        tree,
+                        id,
+                        plan[idx].content.is_some(),
+                        profile,
+                    );
+                }
                 if *self.layout.style(key).map_err(internal)? != resolved {
                     stacker::maybe_grow(stack, stack, || self.layout.set_style(key, resolved))
                         .map_err(internal)?;
@@ -480,7 +554,8 @@ impl Engine {
         self.boxes.clear();
         self.extended = inputs.images.enabled();
         self.native_scroll = inputs.native_scroll;
-        for p in plan.into_iter().skip(1) {
+        let mut has_metrics = false;
+        for (index, p) in plan.iter().enumerate().skip(1) {
             let id = p.id;
             let key = self.keys[&id];
             let layout = *self.layout.layout(key).map_err(internal)?;
@@ -490,6 +565,17 @@ impl Engine {
                 width: layout.size.width,
                 height: layout.size.height,
             };
+            // Anonymous line boxes participate in layout only. Fold their
+            // offset into the authored parent's coordinate space once.
+            if let Some(row) = lines.member[index] {
+                let origin = self
+                    .layout
+                    .layout(self.keys[&row])
+                    .map_err(internal)?
+                    .location;
+                local.x += origin.x;
+                local.y += origin.y;
+            }
             if let Some(&marker) = self.anchors.get(&id) {
                 let anchor = self.layout.layout(marker).map_err(internal)?.location;
                 let base = self.boxes[&p.parent.ok_or(PortError::Hierarchy)?].frame;
@@ -551,6 +637,9 @@ impl Engine {
                 Some(content) => content.shape(layout.content_box_width(), inputs.text)?,
                 None => None,
             };
+            has_metrics |= paragraph
+                .as_ref()
+                .is_some_and(|p| p.font_bounds(0).is_some());
             let image = inputs.images.intrinsic(id).map(|(key, _)| key);
             let inherited = css.or_else(|| tree.nodes[&id].parent.and_then(|p| tree.css(p)));
             self.boxes.insert(
@@ -580,6 +669,11 @@ impl Engine {
                 },
             );
         }
+        if has_metrics {
+            self.inline_bounds(tree, &plan, &lines)?;
+        }
+        self.inline_markers(tree);
+        self.svg_text(tree)?;
         self.scroll.retain(|k, _| self.boxes.contains_key(k));
         self.project()?;
         Ok(visits)
@@ -834,7 +928,7 @@ impl Engine {
                 NodeKind::Text(value) => (ViewKind::Text, Some(value.clone())),
                 NodeKind::Element(tag) => match tag.as_str() {
                     "img" => (ViewKind::Image, None),
-                    "input" => (ViewKind::Editor, node.attributes.get("value").cloned()),
+                    "input" => input_view(node),
                     "textarea" => (
                         ViewKind::Editor,
                         Some(
@@ -891,6 +985,7 @@ impl Engine {
                     },
                     transform: (self.extended && matrix != Affine::IDENTITY).then_some(matrix.0),
                     font: None,
+                    foreground: None,
                     clipping: (self.extended
                         && kind == ViewKind::Box
                         && item.clipped != [false; 2])
