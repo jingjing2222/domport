@@ -759,6 +759,7 @@ test('one reveal preserves the original target and deadline before a tap',async 
           return
         }
         assert.equal(op,'inspect')
+        assert.equal(data.query.exchange,true)
         const revealed=calls.length>0
         assert(!(revealed && change==='late'),'Inspection started after reveal deadline')
         if (revealed && (change==='hidden'||change==='detached')) now+=3000
@@ -774,7 +775,7 @@ test('one reveal preserves the original target and deadline before a tap',async 
       }}
     const host=await open(device,{url:'https://example.test/'},true)
     try {
-      const action=host.tap('#end')
+      const action=host.tap('#end',undefined,{watch:['#status']})
       if(change==='none'){
         await action
         assert.deepEqual(calls,['reveal',[55,236]])
@@ -854,6 +855,7 @@ test('permission actions require a new web request and VM delivery of the matchi
   verifyExchanges(frames,responses)
   const changes=[
     (f,r)=>f.splice(0,2),
+    (f,r)=>{f.splice(0,2); r.splice(1,2)},
     (f,r)=>r.splice(1,1),
     (f,r)=>r[7].session.ajax=4,
     (f,r)=>r[7].session.rest='4',
@@ -864,6 +866,13 @@ test('permission actions require a new web request and VM delivery of the matchi
     f=>delete f[6].page.exchange.local,
     f=>f[6].page.exchange.unexpected=secret,
     f=>f[6].origin.exchange.sequence=-1,
+    f=>{
+      // Preserve both increments so that only the dirty starting sequence
+      // distinguishes this from a new client with no prior JS requests.
+      f[6].origin.exchange.sequence=1
+      f[6].page.exchange.sequence=f[7].origin.exchange.sequence=2
+      f[7].page.exchange.sequence=3
+    },
     f=>f[6].origin.exchange.ticket=-1,
     f=>f[6].origin.exchange.ticket=1,
     f=>f[6].origin.exchange.phase='pending',
@@ -882,6 +891,8 @@ test('permission actions require a new web request and VM delivery of the matchi
     f=>f[6].page.exchange.sequence=0,
     f=>f[6].page.exchange.sequence=2,
     f=>f[7].page.exchange.sequence=2.5,
+    f=>f[7].page.exchange.sequence=3,
+    f=>f[7].page.exchange.ticket=2**53,
     f=>f[6].page.exchange.ticket=2**53,
     f=>f[6].page.exchange.ticket='12',
     f=>f[6].page.exchange.ticket=0,
