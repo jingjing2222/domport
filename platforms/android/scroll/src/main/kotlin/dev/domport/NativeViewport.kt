@@ -81,6 +81,14 @@ internal class NativeViewport(val node: Long, val owner: NativeBox) : ScrollView
         scrollTo(x, y)
     }
 
+    // A retired document must release its mounted children, not move them
+    // back to a live owner as we do for an overflow style change.
+    fun discard() {
+        check(!isAttachedToWindow)
+        if (parent === owner) owner.removeView(this)
+        content.removeAllViews()
+    }
+
     fun detach() {
         owner.removeView(this)
         while (content.childCount > 0) {
