@@ -67,7 +67,8 @@ export async function runAndroid({ out, sha, stage, platform, source, verify }) 
       avd: prop('ro.boot.qemu.avd_name') }
     json('emulator.json', device)
     save('gesture-tests.log', execFileSync(process.execPath, ['--test', '--test-reporter=tap',
-      'tests/scroll/android/gesture.test.mjs', 'tests/scroll/android/sender.test.mjs']))
+      'tests/scroll/android/gesture.test.mjs', 'tests/scroll/android/sender.test.mjs',
+      'tests/scroll/android/terminal.test.mjs']))
     const log = openSync(join(out, 'build.log'), 'wx')
     try {
       execFileSync('platforms/android/gradlew', ['-p', 'platforms/android', '--no-daemon', '--max-workers=2',

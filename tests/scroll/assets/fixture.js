@@ -76,7 +76,7 @@ edge.onpointerdown = event => { if (event.isTrusted) stats.edgeDown.push(edgeTar
 edge.onclick = event => {
   if (!event.isTrusted) return
   stats.edgeClicks.push(edgeTarget(event))
-  if (terminal && stats.edgeClicks.length === 2) {
+  if (terminal && event.target === edge) {
     result.textContent = 'terminal:' + JSON.stringify({
       events: terminal, controls: stats.edgeClicks, short: stats.shortDown,
       locked: stats.down, captured: stats.capture, released: stats.released, rotated: stats.turnedDown
