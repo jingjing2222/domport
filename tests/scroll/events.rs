@@ -680,3 +680,6 @@ fn scripted_checkbox_cancels_mixed_state_and_limits_reentry_to_the_same_control(
     assert!(vm.take_diagnostics().is_empty());
     Ok(())
 }
+
+#[path = "activation.rs"]
+mod activation;

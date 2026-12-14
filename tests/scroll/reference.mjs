@@ -11,6 +11,7 @@ const offsetSource = asset('offsets.js')
 const radioSource = asset('radios.js')
 const detachedSource = asset('detached.js')
 const resetSource = asset('reset.js')
+const activationSource = asset('touch-activation.js')
 const disabledSource = asset('disabled.js')
 const results = []
 for (const engine of [chromium, webkit]) {
@@ -92,6 +93,23 @@ for (const engine of [chromium, webkit]) {
       [false, 'true/true/true/'],
       [true, 'false/false/false/click:false:false|input:false:true|change:false:true']
     ], engine.name())
+    const activations = {}
+    const contact = 'pointerdown|touchstart|pointerup|touchend'
+    for (const [cancel, suffix] of [
+      ['', 'mousemove|mousedown|blur|mouseup|click'],
+      ['mousedown', 'mousemove|mousedown|mouseup|click'],
+      ['pointerdown', 'click']
+    ]) {
+      await page.goto('about:blank')
+      await page.setContent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><body></body>')
+      await page.addScriptTag({ content: activationSource.toString() })
+      await page.evaluate(name => { block = name }, cancel)
+      await page.locator('#submit').tap()
+      await page.waitForFunction(() => trace.includes('click'), undefined, { timeout: 5000 })
+      const events = await page.evaluate(() => trace.join('|'))
+      assert.equal(events, contact + '|' + suffix, engine.name() + ' ' + cancel)
+      activations[cancel || 'normal'] = events
+    }
     const captures = {}
     for (const mode of ['detach', 'replace', 'switch', 'pending', 'during', 'release', 'got-release', 'got-transfer']) {
       await page.goto('about:blank')
@@ -120,7 +138,7 @@ for (const engine of [chromium, webkit]) {
     // Neither gives the disconnected target a new capture.
     assert(!captures.during.includes('got@b'))
     assert(!captures.pending.includes('got@b'))
-    results.push({ engine: engine.name(), version: browser.version(), trace, captures, offsets, selections, reset, detached, regrouped, states })
+    results.push({ engine: engine.name(), version: browser.version(), trace, activations, captures, offsets, selections, reset, detached, regrouped, states })
   } finally {
     await browser.close()
   }
@@ -131,4 +149,5 @@ console.log(JSON.stringify({ source: createHash('sha256').update(source).digest(
   radios: createHash('sha256').update(radioSource).digest('hex'),
   detached: createHash('sha256').update(detachedSource).digest('hex'),
   reset: createHash('sha256').update(resetSource).digest('hex'),
+  activation: createHash('sha256').update(activationSource).digest('hex'),
   disabled: createHash('sha256').update(disabledSource).digest('hex'), results }))
