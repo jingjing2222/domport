@@ -354,6 +354,7 @@ test('Android handoff accepts exactly one action on the current editor plan afte
     a => { a[4].data.step = 5 },
     a => { a[4].data.target = 'baseline' },
     a => { a[3].generation = '2' },
+    a => { a.splice(6, 0, structuredClone(a[3])); a[3].generation = '2' },
     a => { a[3].data.sequence = a[5].data.sequence = '20' },
     a => { a[3].data.revision = a[5].data.revision = 0 },
     a => { a[2].data.view++ },
@@ -445,7 +446,7 @@ function rejectChanges(check, rows, changes) {
   for (const edit of changes) {
     const altered = structuredClone(rows)
     edit(altered)
-    assert.throws(() => check(altered), { code: 'ERR_ASSERTION' }, String(edit))
+    assert.throws(() => check(altered), { code: 'ERR_ASSERTION' })
   }
 }
 
@@ -743,6 +744,7 @@ test('resize receipts require a mismatched installed client followed by a fresh 
     a => { sample(a).revision++ },
     a => { sample(a).revision = a.at(-4).data.revision = 0 },
     a => { sample(a).viewport.sequence-- },
+    a => { a.at(-4).data.sequence = 5 },
     a => { sample(a).viewport.sequence = a.at(-4).data.sequence = 3 },
     a => { sample(a).viewport.sequence = a.at(-4).data.sequence = 5 },
     a => { sample(a).viewport.sequence = a.at(-4).data.sequence = 3.5 },
