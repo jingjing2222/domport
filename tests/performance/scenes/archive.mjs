@@ -16,6 +16,7 @@ import { installCalibration, verifyCalibration, verifyCalibratedTrial } from '..
 import { prepareLocal, installLocal, localKeys, localInput } from './local.mjs'
 import { checkIdentity, schedules, warmupPlan } from './schedule.mjs'
 import { analyzeCell } from './verify.mjs'
+import { trialJournal, verifyTrialJournal } from './journal.mjs'
 
 const drivers = {
   ios: { viewport: viewportIOS, run: runIOS, verify: verifyIOS, bounds: iosBounds },
@@ -134,14 +135,14 @@ function replayCalibration(out, { plans, scenes, seen }, record) {
   return result
 }
 
-async function collectCalibration({ out, web, plans, scenes, seen, device }) {
+async function collectCalibration({ out, web, plans, scenes, seen, device, track }) {
   const dir = join(out, 'calibration')
   mkdirSync(dir, { mode: 0o700 })
   const plan = calibrationPlan(plans)
   const peer = renewWebIdentity(web)
   try {
     const recipes = installCalibration({ assets: peer.assets, scenes: peer.scenes })
-    const data = await capture(dir, plan, peer.assets, peer.identity)
+    const data = await capture(dir, plan, peer.assets, peer.identity, track)
     data.recipes = save(dir, 'recipes.json', recipes)
     const result = calibrate(out, plans, scenes, data, seen, device)
     data.provenance = save(out, 'calibration/provenance.json', result.provenance)
@@ -269,29 +270,27 @@ function localAssets(scenes) {
   }
 }
 
-async function capture(dir, plan, assets, tls) {
+async function capture(dir, plan, assets, tls, track) {
   const { cell, viewport, platform, trials } = plan
   const views = JSON.parse(readFileSync(join(assets, 'views.json')))
   const selected = templates(plan, views)
   const scheduled = { ...plan, templates: selected }
   const pin = save(dir, 'schedule.json', scheduled)
-  const journal = join(dir, 'trials.jsonl')
-  let index = 0
+  const journal = trialJournal(dir, plan)
+  track({ dir, plan, journal })
   const native = await drivers[platform].run({ ...id(plan), out: dir, assets,
-    schedule: scheduled, viewport, onTrial: async row => {
-      appendFileSync(journal, line(row), { mode: 0o600, flush: true })
-      assert.equal(row.sha, plan.sha)
-      assert.deepEqual(row.trial, trials[index++])
-    } })
-  assert.equal(index, trials.length)
-  return { cell, plan: pin, tls, ...native, templates: selected, trials: reference(dir, 'trials.jsonl') }
+    schedule: scheduled, viewport, onTrial: journal.append })
+  const snapshot = journal.snapshot()
+  assert.equal(snapshot.count, trials.length)
+  return { cell, plan: pin, tls, ...native, templates: selected,
+    trials: { path: 'trials.jsonl', sha256: snapshot.sha256 } }
 }
 
-async function executeCell({ out, plan, scenes, assets, tls, seen, provenance, device }) {
+async function executeCell({ out, plan, scenes, assets, tls, seen, provenance, device, track }) {
   const { cell } = plan
   const dir = join(out, location(cell))
   mkdirSync(dir, { mode: 0o700 })
-  const record = await capture(dir, plan, assets, tls)
+  const record = await capture(dir, plan, assets, tls, track)
   const scene = scenes[plan.trials[0].key]
   const verdict = auditCell(dir, plan, scene, record, seen, provenance, device)
   record.analysis = save(dir, 'analysis.json', verdict)
@@ -322,7 +321,8 @@ async function collectScenes({ out, sha, stage, platform, physical = stage !== '
     { mode: 0o600, flush: true })
   const record = { protocol: 1, ...identity, treatment: protocol, cells: [] }
   event('prepare', { warmupsOnly })
-  let web, local
+  let web, local, pending
+  const track = value => { pending = value }
   try {
     record.device = deviceFor(identity)
     const viewport = await drivers[platform].viewport({ out, ...identity })
@@ -335,7 +335,8 @@ async function collectScenes({ out, sha, stage, platform, physical = stage !== '
     const source = inputs(out, identity, record)
     const { plans, seen } = source
     event('calibration-begin')
-    const { scenes, provenance, ref } = await collectCalibration({ out, web, ...source, device: record.device })
+    const { scenes, provenance, ref } = await collectCalibration({ out, web, ...source, device: record.device, track })
+    pending = undefined
     record.calibration = ref
     event('calibration-end', { ref, count: webKeys.length })
     save(out, 'inputs.json', record)
@@ -347,12 +348,13 @@ async function collectScenes({ out, sha, stage, platform, physical = stage !== '
       try {
         event('begin', { cell: plan.cell, key: plan.trials[0].key })
         completed = await executeCell({ out, plan, scenes, assets: peer.assets, tls: peer.identity, seen,
-          provenance, device: record.device })
+          provenance, device: record.device, track })
       } finally {
         if (peer !== local) peer.dispose()
       }
       const { ref, verdict } = completed
       record.cells.push(ref)
+      pending = undefined
       const progress = { cell: plan.cell, cells: plans.length, rows: verdict.recorded,
         key: verdict.key, status: verdict.status, record: ref }
       event('cell', progress)
@@ -381,10 +383,21 @@ async function collectScenes({ out, sha, stage, platform, physical = stage !== '
     event('finished', { status: report.status, trials: report.total })
     return receipt
   } catch (error) {
-    const blocked = error instanceof Unavailable || error.code === 'DOMPORT_UNAVAILABLE'
+    const partial = pending?.journal.snapshot()
+    if (partial?.count) {
+      try {
+        verifyTrialJournal(pending.dir, pending.plan, partial)
+        partial.verified = true
+      } catch {
+        partial.verified = false
+      }
+    }
+    const blocked = (error instanceof Unavailable || error.code === 'DOMPORT_UNAVAILABLE') &&
+      !(partial?.failed || partial?.verified === false)
     const reason = blocked ? error.message : 'Capture or independent validation failed'
     const receipt = { ...identity, status: blocked ? 'BLOCKED' : 'FAIL', reason,
       completedCells: record.cells.length, acceptance: false, evidence: 'execution.jsonl' }
+    if (partial?.count) receipt.partial = partial
     event('interrupted', { status: receipt.status, completedCells: record.cells.length, reason })
     save(out, 'incomplete.json', receipt)
     if (!blocked) throw error
