@@ -282,6 +282,12 @@ private class Trial(
         if (!timersDone || !changed) return
         if (!tap.complete) { fail("Incomplete touch sequence"); return }
         if (host=="native" && !nativeResponse) { fail("Unexpected native dispatch"); return }
+        with(display.timeline) {
+            clocks.put("firstFrameNs",firstFrameNs.toString())
+            clocks.put("lastFrameNs",lastFrameNs.toString())
+            clocks.put("firstCallbackNs",firstCallbackNs.toString())
+            clocks.put("callbackCount",callbackCount)
+        }
         clocks.put("periods",display.intervals).put("expectedPeriods",display.expectedPeriods)
         val env=record("viewport" to JSONArray(listOf(root.width/density,root.height/density)),
             "scale" to density,"textScale" to activity.resources.configuration.fontScale,

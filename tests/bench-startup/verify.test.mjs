@@ -476,6 +476,7 @@ function androidRow() {
     widths:[],lifecycle:[],presentedGenerations:[],primed:null,
     environment:{viewport:[360,780],scale:2,textScale:1,fonts:[],thermal:'nominal',power:'ac',webview:'local'},
     clock:{entry,body,input,inputDispatch:'4600',response,apiWait:'0',settled:'5000003000',settledEnd:'5000013000',
+      firstFrameNs:'800',firstCallbackNs:'1250',lastFrameNs:'91667468',callbackCount:7,
       periods:['8333333',...Array(5).fill('16666667')],expectedPeriods:Array(6).fill('16666667')},
     display:{quantized:true,method:'PixelCopy.window',before:panel('#0066ff',240,entry,body),
       after:panel('#ffaa00',190,input,response)},
@@ -489,6 +490,7 @@ test('a successful Android startup proves one acknowledged tap and one complete 
   const verify=value=>verifyCell([value],[trial],schedule,assets).status
   const baseline=structuredClone(row)
   baseline.clock.periods[0]='16666667'
+  baseline.clock.lastFrameNs='100000802'
   assert.equal(observation(baseline,trial,schedule,assets).memory,200)
   assert.equal(verify(row),'BLOCKED')
   // Even a blocked refresh-rate comparison must first reject missing,
@@ -530,6 +532,7 @@ test('a variable display cannot hide an invalid completed memory snapshot',()=>{
   const check=(a,b)=>status({metric:'pss',idle:a,settled:b})
   const stable=structuredClone(row)
   stable.clock.periods[0]='16666667'
+  stable.clock.lastFrameNs='100000802'
   assert.equal(observation(stable,trial,schedule,assets).memory,200)
   stable.memory.settled=partial
   assert.throws(()=>observation(stable,trial,schedule,assets),/incomplete child-process attribution/)
@@ -551,7 +554,8 @@ test('display proof requires sampled edge, dispatched input and bounded memory s
   const frame=(color,width,lo,hi)=>({color,width,height:48,right:'#ffffff',bottom:'#ffffff',
     samples:1,earliestNs:lo,sampleStartNs:String(Number(lo)+100),latestNs:hi})
   const row={clock:{entry,body,input,inputDispatch,response,apiWait:'0',settled:'5000003000',
-    settledEnd:'5000013000'},environment:{scale:2},lostInput:0,display:{quantized:true,method:'PixelCopy.window',
+    settledEnd:'5000013000',firstFrameNs:'800',firstCallbackNs:'1250',lastFrameNs:'83334135',callbackCount:6,
+    periods:Array(5).fill('16666667'),expectedPeriods:Array(5).fill('16666667')},environment:{scale:2},lostInput:0,display:{quantized:true,method:'PixelCopy.window',
     before:frame('#0066ff',240,entry,body),after:frame('#ffaa00',190,input,response)}}
   const trial={version:1,host:'native'}
   const check=r=>timing(r,trial,'android')
@@ -705,4 +709,73 @@ test('a partial startup dispatch is persisted exactly once without losing the or
     assert.deepEqual(errors,[['Could not preserve Android command history']])
     assert.deepEqual(load(),[expected,{sha,index:1,events:[['row-fail','34']]}])
   } finally {rmSync(out,{recursive:true,force:true})}
+})
+
+test('Android frame endpoints and counted callbacks bind the interval tape',()=>{
+  const {row,trial}=androidRow()
+  const clock=row.clock
+  const verify=changes=>timing({...row,clock:{...clock,...changes}},trial,'android')
+  // postOnAnimation can deliver a nominal frame timestamp before entry.
+  assert(BigInt(clock.firstFrameNs)<BigInt(clock.entry))
+  assert.equal(verify({}).onTime,true)
+  const periods=clock.periods.slice()
+  periods.splice(1,0,'0')
+  const expectedPeriods=[...clock.expectedPeriods,'16666667']
+  assert.equal(verify({periods,expectedPeriods,callbackCount:8}).onTime,true)
+  const delta=BigInt(clock.lastFrameNs)-BigInt(clock.firstFrameNs)
+  const at=last=>({firstFrameNs:String(last-delta),firstCallbackNs:String(last-delta),
+    lastFrameNs:String(last)})
+  const settled=BigInt(clock.settled)
+  assert.equal(verify(at(settled)).onTime,true)
+  assert.equal(verify({firstCallbackNs:clock.entry}).onTime,true)
+  for(const change of [
+    {firstFrameNs:undefined},{lastFrameNs:undefined},{firstCallbackNs:undefined},
+    {callbackCount:undefined},{callbackCount:6},{callbackCount:8},{callbackCount:'7'},
+    {callbackCount:7.1},{periods,expectedPeriods},{expectedPeriods:expectedPeriods.slice(2)},
+    {periods:clock.periods.slice(1),expectedPeriods:clock.expectedPeriods.slice(1),callbackCount:6},
+    {firstFrameNs:0},{firstFrameNs:'0',lastFrameNs:String(delta)},{firstFrameNs:'0800'},
+    {firstCallbackNs:'999'},{...at(settled),firstCallbackNs:'1000'},
+    {firstCallbackNs:String(settled+1n)},{...at(settled+1n)},
+    {firstFrameNs:'799'},{firstFrameNs:'801'},{lastFrameNs:String(BigInt(clock.lastFrameNs)-1n)},
+    {lastFrameNs:String(BigInt(clock.lastFrameNs)+1n)},
+    {periods:['1','2','3','4','5','6'],firstFrameNs:'979',lastFrameNs:'1000'},
+    {periods:Array(6).fill('0'),firstFrameNs:'2000',lastFrameNs:'2000'}
+  ]) assert.throws(()=>verify(change),assert.AssertionError,JSON.stringify(change))
+})
+
+test('Android frame endpoints use integer nanoseconds beyond Number precision',()=>{
+  const {row,trial}=androidRow()
+  const shift=by=>{
+    const value=structuredClone(row)
+    const add=x=>String(BigInt(x)+by)
+    for(const k of ['entry','body','input','inputDispatch','response','settled','settledEnd',
+      'firstFrameNs','lastFrameNs','firstCallbackNs'])value.clock[k]=add(value.clock[k])
+    for(const frame of [value.display.before,value.display.after])
+      for(const k of ['earliestNs','latestNs','sampleStartNs'])frame[k]=add(frame[k])
+    return value
+  }
+  const good=shift(2n**54n)
+  assert.equal(timing(good,trial,'android').onTime,true)
+  for(const key of ['firstFrameNs','lastFrameNs']) {
+    const copy=structuredClone(good)
+    copy.clock[key]=String(BigInt(copy.clock[key])+1n)
+    assert.throws(()=>timing(copy,trial,'android'),assert.AssertionError)
+  }
+  const max=2n**63n-1n
+  const wide=shift(max-BigInt(row.clock.settledEnd))
+  assert.equal(timing(wide,trial,'android').onTime,true)
+  assert.throws(()=>timing(shift(2n**63n),trial,'android'),assert.AssertionError)
+})
+
+test('functional startup rejects a missing or truncated Android frame tape',()=>{
+  const {row,trial,schedule,assets}=androidRow()
+  row.server.origin='https://127.0.0.1:43443'
+  const check=value=>checkFunctional([value],{...schedule,stage:'integration',trials:[trial]},assets)
+  assert.equal(check(row).status,'PASS')
+  for(const k of ['firstFrameNs','lastFrameNs','firstCallbackNs','callbackCount']) {
+    const altered=structuredClone(row)
+    delete altered.clock[k]
+    assert.throws(()=>check(altered),assert.AssertionError)
+    assert.equal(verifyCell([altered],[trial],schedule,assets).status,'FAIL')
+  }
 })
