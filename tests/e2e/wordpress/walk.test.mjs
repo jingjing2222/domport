@@ -468,11 +468,16 @@ test('an idle gateway reports zero requests per visit only when script observati
     if (scripting) assert.deepEqual(JSON.parse(readFileSync(assets,'utf8')),{sha,assets:[]})
     const path=join(folder,scripting?'scripts.jsonl':'document.jsonl')
     const rows=readFileSync(path,'utf8').trim().split('\n').map(line=>JSON.parse(line))
-    assert.deepEqual(rows.slice(3,-1),scripting ? [
-      {event:'gateway-requests',mode:'live',count:0},
-      {event:'gateway-requests',mode:'replay',count:0}
-    ] : [])
-    assert.deepEqual(rows.at(-1),{event:'failed',phase:'replay'})
+    assert.deepEqual(rows,[
+      {event:'started',sha,scripting},
+      {event:'opening',mode:'live'},
+      {event:'opening',mode:'replay'},
+      ...(scripting ? [
+        {event:'gateway-requests',mode:'live',count:0},
+        {event:'gateway-requests',mode:'replay',count:0}
+      ] : []),
+      {event:'failed',phase:'replay'}
+    ])
   }
 })
 
