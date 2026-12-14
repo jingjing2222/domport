@@ -112,6 +112,18 @@ within the same clock. No host timestamp contributes to app latency.
 | jank, lostInput | Counts from actual frame intervals and input tracking |
 | unavailable | Array of explanations, empty when complete |
 
+On Android record `clock.firstFrameNs`, `clock.firstCallbackNs`, and
+`clock.lastFrameNs` as decimal nanosecond strings. Keep `clock.callbackCount`
+as an independent integer. Both the period and target arrays have one fewer
+entry than that count. Retain zero intervals and their corresponding targets.
+The integer sum of the periods must equal the difference between the last
+and first frame timestamps. Stop collecting before measuring settled memory.
+
+The first scheduled frame can predate host entry. Its callback is observed
+after entry, on the same monotonic clock. These endpoints locate callback
+intervals relative to input. Only the independent sampled pixels bound body
+and response presentation.
+
 Take the settled memory snapshot five seconds after first body presentation.
 Input and response may occur within that interval. A native and WebView baseline
 must use the same observation and input mechanisms as Domport. The host's own

@@ -20,7 +20,7 @@ internal class Display(private val activity: Activity, private val root: View) :
     private val handler = Handler(Looper.getMainLooper())
     private val pixels = Bitmap.createBitmap((251 * density).roundToInt(), (57 * density).roundToInt(),
         Bitmap.Config.ARGB_8888)
-    private var latestFrame = 0L
+    val timeline = FrameTimeline(::now)
     private var waiting = false
     private var live = true
     private var bounds = 0L
@@ -30,7 +30,6 @@ internal class Display(private val activity: Activity, private val root: View) :
     private var color = 0
     private var callback: ((Long, JSONObject) -> Unit)? = null
     private var sequence = 0
-    private var measuring = false
     val intervals = JSONArray()
     val expectedPeriods = JSONArray()
     var jank = 0
@@ -59,13 +58,9 @@ internal class Display(private val activity: Activity, private val root: View) :
         choreographer.postFrameCallback(this)
     }
 
-    fun beginMeasurement() {
-        check(!measuring)
-        measuring = true
-        latestFrame = 0L
-    }
+    fun beginMeasurement() = timeline.begin()
 
-    fun endMeasurement() { measuring = false }
+    fun endMeasurement() = timeline.finish()
 
     fun observe(since: Long, width: Int, orange: Boolean, found: (Long, JSONObject) -> Unit) {
         check(callback == null)
@@ -81,14 +76,13 @@ internal class Display(private val activity: Activity, private val root: View) :
 
     override fun doFrame(frameTimeNanos: Long) {
         if (!live) return
-        if (measuring && latestFrame > 0) {
-            val interval = frameTimeNanos - latestFrame
+        val interval = timeline.interval(frameTimeNanos)
+        if (interval >= 0L) {
             val intended = 1e9 / checkNotNull(root.display).refreshRate
             if (interval > intended * 1.5) jank += 1
             intervals.put(interval.toString())
             expectedPeriods.put(intended.roundToInt().toString())
         }
-        latestFrame = frameTimeNanos
         sample()
         choreographer.postFrameCallback(this)
     }

@@ -231,6 +231,22 @@ function visible(frame,expected,color,origin,time,scale,platform) {
   return {lo:diff(lower>origin?lower:origin,origin),hi:diff(upper,origin)}
 }
 
+// Android keeps the Choreographer timestamp separate from callback
+// delivery. In particular a frame can be scheduled before host entry.
+function checkAndroidFrames(clock,start,settled) {
+  const first=ns(clock.firstFrameNs),last=ns(clock.lastFrameNs)
+  const arrived=ns(clock.firstCallbackNs)
+  assert(first>0n && first<last && last>start && last<=settled && settled<2n**63n,
+    'Android frame endpoints outside measurement')
+  assert(first<=arrived && start<=arrived && arrived<=settled,
+    'Android callback observation outside measurement')
+  assert(Array.isArray(clock.periods) && Array.isArray(clock.expectedPeriods))
+  assert.equal(clock.callbackCount,clock.periods.length+1,'Incomplete Android callback tape')
+  assert.equal(clock.expectedPeriods.length,clock.periods.length,'Missing Android frame targets')
+  const elapsed=clock.periods.reduce((sum,p)=>sum+ns(p),0n)
+  assert.equal(last-first,elapsed,'Android frame intervals do not join the endpoints')
+}
+
 export function timing(row,t,platform) {
   const {clock,display,environment}=row
   const {scale}=environment
@@ -243,6 +259,7 @@ export function timing(row,t,platform) {
   assert.equal(display.quantized,true)
   assert.equal(display.method,platform==='ios'?'XCUIApplication.screenshot':'PixelCopy.window')
   if(platform==='ios')checkClock(row)
+  else checkAndroidFrames(clock,start,at)
   const width=260-t.version*20
   const content=visible(display.before,width,'#0066ff',start,body,scale,platform)
   const latency=visible(display.after,width-50,'#ffaa00',input,response,scale,platform)
