@@ -90,6 +90,7 @@ test('each screenshot belongs to its stage and lies inside the observed signal w
   for (const ns of ['10', '9', '30', '31', ' 20', '020', 20]) reject(first => { first.ns = ns })
   reject(first => { first.pixels++ })
   reject((first, last) => { last.path = first.path })
+  reject((_, last) => { last.path = 'reverse-late-complete.png' })
   reject((_, last) => { last.ns = '40' })
   reject((_, last, signals) => { signals[1].name = 'release:tail' })
   reject((_, last, signals) => { signals.push({ name: 'release:tail', ns: '35' }) })
