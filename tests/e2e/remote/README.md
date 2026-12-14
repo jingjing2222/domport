@@ -62,6 +62,16 @@ Each sample includes elapsed and round-trip times on the controller clock
 and identifies mount and presentation events for the current generation.
 The journal omits field values, paths, request bodies and response text.
 
+For every REST or AJAX activation, the staged client exposes its latest
+fetch or XMLHttpRequest through the test observer. It records a per-realm
+sequence, request ID, method category, delivery stage, status, byte count
+and local-response flag. Each pair begins in a fresh document. The action
+must span exactly one new request, with an uncompressed body matching the
+gateway's status and byte count. Only a completed VM turn delivering the
+end of that request qualifies. The separate native action, visible output,
+cookie, nonce and route checks still apply. These observations show what
+occurred in the interval. They do not identify arbitrary JS callbacks.
+
 Before checking each pair, the harness writes a private traffic summary
 alongside the journal. Numeric labels connect gateway requests to resource
 events and local cache hits, including the logout and post-expiry pages.

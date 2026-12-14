@@ -20,6 +20,7 @@ final class RuntimePlaygroundController: UIViewController, UITextFieldDelegate {
     private var output = ""
     private var error = ""
     private var digest = ""
+    private var taps: [UInt64] = []
     private var baselineDone = false
     private var lastSent: UInt64 = 0
     private var lastApplied: UInt64 = 0
@@ -41,6 +42,7 @@ final class RuntimePlaygroundController: UIViewController, UITextFieldDelegate {
             reference.delegate = self
             reference.addTarget(self, action: #selector(baselineChanged), for: [.editingChanged, .editingDidEnd])
         }
+        if automated { host.onTap = { [weak self] tap in self?.taps.append(tap.viewId) } }
         host.onError = { [weak self] failure in self?.fail(failure.code) }
         host.onEditorObservation = { [weak self] event in self?.observe(event) }
         runtime.onEvent = { [weak self] event in
@@ -206,7 +208,7 @@ final class RuntimePlaygroundController: UIViewController, UITextFieldDelegate {
         let trace: [String: Any] = [
             "sha": Bundle.main.infoDictionary?["DomportBuild"] as? String ?? "",
             "digest": digest, "phase": phase, "events": events, "baseline": baseline, "hosted": hosted,
-            "output": output, "error": error, "automated": automated, "native": first?.text ?? "",
+            "taps": taps, "output": output, "error": error, "automated": automated, "native": first?.text ?? "",
             "area": second?.text ?? "", "generation": host.generation, "revision": host.revision,
             "same": first != nil && first === host.nativeEditor(id: 2) && second === host.nativeEditor(id: 3)
         ]

@@ -37,6 +37,17 @@ const resourceFailures = new Set([
   'denied','syntax','policy','cancelled','http-status','mime','decode','cycle'
 ])
 
+const phases = new Set(['starting','rejected','pending','head','body','end','delivered',
+  'cancelled','network-or-tls','connection-lost','timeout','response-body','cors','offline','failed'])
+const counter = value=>Number.isSafeInteger(value) && value>=0 ? value : null
+function webRequest(row) {
+  if (!row) return null
+  return {sequence:counter(row.sequence),ticket:counter(row.ticket),
+    kind:['fetch-get','xhr-post','other'].includes(row.kind) ? row.kind : null,
+    phase:phases.has(row.phase) ? row.phase : null,status:counter(row.status),bytes:counter(row.bytes),
+    local:typeof row.local==='boolean' ? row.local : null}
+}
+
 // A path label connects parser tickets and local cache hits to gateway
 // requests, including requests that differ in their query strings. The table
 // is scoped to one pair and discarded. The verifier compares exact routes.
@@ -132,7 +143,7 @@ export function journal({out,sha},site,device,scripting) {
         if (pending!==undefined && /-(rest|ajax)$/.test(pending)) {
           const key = pending.endsWith('-rest') ? '#rest' : '#ajax'
           const button = nodes?.[key]
-          probe = {pending,control:rect(button?.native),answer:rect(nodes?.[key+'-result']?.native),
+          probe = {pending,exchange:webRequest(page?.exchange),control:rect(button?.native),answer:rect(nodes?.[key+'-result']?.native),
             actions:events?.filter(e=>Number.isSafeInteger(button?.id) && (e.type==='tap' || e.type==='activate') &&
               e.generation===page?.generation && e.id===button?.id).length ?? 0}
         }

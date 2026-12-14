@@ -15,6 +15,8 @@ struct Inspection {
     traces: bool,
     #[serde(default)]
     class: bool,
+    #[serde(default)]
+    exchange: bool,
 }
 
 // Failure messages may include arbitrary exception text, private request
@@ -151,6 +153,9 @@ impl Page {
             json!({"request":id, "origin":url.origin().ascii_serialization(), "path":url.path()})
         });
         data["localResponses"] = Value::Array(hits.collect());
+        if read.exchange {
+            data["exchange"] = self.active_client().observed_web_request();
+        }
         if read.traces {
             let mut activity = Vec::new();
             for row in &self.trace {
