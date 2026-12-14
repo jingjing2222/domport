@@ -54,6 +54,7 @@ for (const c of active) {
       'tests/e2e/full/remote.mjs',
       'tests/e2e/remote/surface.mjs','tests/e2e/remote/scroll-window.mjs',
       'tests/e2e/remote/android/mailbox.mjs',
+      'tests/e2e/remote/request_probe.rs','tests/e2e/remote/send_probe.rs','tests/e2e/remote/stage.mjs',
       'tests/e2e/wordpress/verify.mjs','tests/e2e/wordpress/diagnostics.mjs','tests/e2e/wordpress/walk.mjs',
       'tests/e2e/wordpress/transitions.mjs',
       'tests/performance/ios/instruments.mjs',
@@ -197,7 +198,13 @@ try {
   for (const test of active) {
     const file=join(project,test.path)
     assert.equal(relative(project,realpathSync(file)),test.path)
-    assertSource(readFileSync(file,'utf8'),test)
+    const source=readFileSync(file,'utf8')
+    assertSource(source,test)
+    if (instruments && test.path.endsWith('.rs')) {
+      // The inline test modules are controls, never mutation targets.
+      const boundary=source.indexOf('#[cfg(test)]')
+      assert(boundary>0 && source.indexOf(test.from)+test.from.length<=boundary)
+    }
   }
   // Several Rust integration tests spawn real JS fixture servers. Give
   // filtered and full runs the same locked dependencies before any control.
