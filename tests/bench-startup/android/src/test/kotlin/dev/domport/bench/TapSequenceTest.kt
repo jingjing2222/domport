@@ -73,4 +73,55 @@ class TapSequenceTest {
         assertThrows(IllegalStateException::class.java) { tap.arm(200_000_000L) }
         assertThrows(IllegalStateException::class.java) { armed().arm(0L) }
     }
+
+    @Test fun matchesTruncatedDownTimeAtTheRequestBoundary() {
+        // downTime has millisecond resolution, while eventTimeNanos can
+        // distinguish a later event within that same uptime millisecond.
+        assertFalse(armed().observe(ACTION_DOWN, 100, 99_999_999L, 1, 7))
+        val same = armed()
+        assertTrue(same.observe(ACTION_DOWN, 99, 99_999_999L, 1, 0))
+        assertTrue(same.observe(ACTION_UP, 99, 99_999_999L, 1, 0))
+        assertTrue(same.complete)
+        val earlier = armed()
+        assertTrue(earlier.event(ACTION_DOWN, contact = 99))
+        assertTrue(earlier.event(ACTION_UP, 101, contact = 99))
+        assertTrue(earlier.complete)
+    }
+
+    @Test fun checksNanosecondsAndKeepsTheSameContactUntilRelease() {
+        val tap = pressed()
+        assertTrue(tap.observe(ACTION_MOVE, 100, 100_000_002L, 1, 7))
+        assertFalse(tap.observe(ACTION_UP, 100, 100_000_001L, 1, 7))
+        assertFalse(tap.complete)
+        val delayed = pressed()
+        assertTrue(delayed.event(ACTION_UP, 601))
+        assertTrue(delayed.complete)
+    }
+
+    @Test fun invalidatesACompletedSequenceAndSaturatesCounts() {
+        for (action in listOf(ACTION_MOVE, ACTION_CANCEL)) {
+            val tap = pressed()
+            assertTrue(tap.event(ACTION_UP))
+            assertFalse(tap.event(action, n = if (action == ACTION_MOVE) 2 else 1))
+            assertFalse(tap.complete)
+        }
+        val tap = pressed()
+        repeat(2) { assertFalse(tap.event(ACTION_DOWN)) }
+        assertEquals(2, tap.down)
+        val aborted = pressed()
+        repeat(3) { assertFalse(aborted.event(ACTION_CANCEL)) }
+        assertEquals(2, aborted.cancel)
+    }
+
+    @Test fun requiresAnArmedClockAndPreservesUntrustedInputCounts() {
+        assertThrows(IllegalStateException::class.java) { TapSequence().arm(-1L) }
+        val tap = armed()
+        assertFalse(tap.event(ACTION_DOWN, id = -1))
+        assertEquals(1, tap.down)
+        assertFalse(tap.complete)
+        val idle = TapSequence()
+        assertFalse(idle.event(ACTION_UP))
+        assertEquals(0, idle.up)
+        assertThrows(IllegalStateException::class.java) { idle.arm(100L) }
+    }
 }
