@@ -509,8 +509,9 @@ test('Android waits for the same post-edit window and control coordinates before
       const sample=editor?{x:20,cy:300,ready:true}:sequence.shift()
       assert.ok(sample)
       const {x,cy,ready,revision=4,handle=11}=sample
-      const view={x,y:275,w:100,h:68,cx:70,cy,handle,ready,attached:true,visible:true,focused:editor}
+      const view={x,y:275,w:100,h:68,cx:70,cy,handle,ready,tapReady:ready,attached:true,visible:true,focused:editor}
       const page={generation:6,revision,complete:true,viewCount:2,webViews:0,
+        androidBounds:{host:[0,0,1080,900],window:[0,0,1080,900]},
         policy:{realm:'Web',installed:false,grants:0,dispatched:0},
         nodes:{[key]:{id:editor?12:21,native:view}}}
       return {events:[...events],generation:6,revision,page}
@@ -521,6 +522,51 @@ test('Android waits for the same post-edit window and control coordinates before
   await host.tap('#wp-submit')
   assert.deepEqual(calls,[[70,310,0]])
   await host.close()
+})
+
+
+test('Android edits only the same stable field after focus, including with an open keyboard',async()=>{
+  const key='#user_login',baseline={generation:6,revision:4}
+  async function run(samples,expected,stale=false) {
+    const actions=[],events=[{type:'present',generation:6}]
+    const host=await open({
+      platform:'android',kind:'rn',start:async()=>({kind:'rn'}),
+      tap:async(x,y)=>actions.push(['tap',x,y,samples.length]),
+      async command(op,data) {
+        if (op==='dispose') return
+        if (op==='edit') {
+          actions.push(['edit',data.generation,data.node,data.handle,samples.length])
+          events.push({type:'edit',generation:6,id:12},{type:'ime-hidden',generation:6,frames:3,height:2025})
+          return {events}
+        }
+        assert.equal(op,'inspect')
+        assert.equal(data.query.selectors[0],key)
+        assert(samples.length)
+        const [cy,focused=false,id=12,handle=11,tapReady=true,height=1205]=samples.shift()
+        const native={x:20,y:cy-34,w:100,h:68,cx:70,cy,handle,ready:false,tapReady,
+          attached:true,visible:true,focused}
+        const bounds=[0,0,1080,height]
+        return {...baseline,events:[...events],page:{...baseline,complete:true,viewCount:2,webViews:0,
+          policy:{realm:'Web',installed:false,grants:0,dispatched:0},
+          androidBounds:{host:bounds,window:bounds},nodes:{[key]:{id,native}}}}
+      }
+    },{url:'https://example.test/'},true)
+    try {
+      const fill=host.fill(key,'fixture')
+      if (stale) await assert.rejects(fill,/Stale editor/)
+      else await fill
+      assert.deepEqual(actions,expected)
+    } finally { await host.close() }
+  }
+  const tap=['tap',70,310,1], edit=['edit',6,12,11,0]
+  await run([[300],[310],[310],[310,true]],[tap,edit])
+  await run([[310,true,12,11,false],[310,true],[310,true]],[edit])
+  await run([[310,false,12,11,true,2025],[310],[310],[310,true]],[tap,edit])
+  await run([[310],[310,true],[310,true]],[edit])
+  for (const replacement of [[310,true,13],[310,true,12,99]]) {
+    await run([[310],replacement],[],true)
+    await run([[310],[310],replacement],[tap],true)
+  }
 })
 
 test('one reveal preserves the original target and deadline before a tap',async t=>{

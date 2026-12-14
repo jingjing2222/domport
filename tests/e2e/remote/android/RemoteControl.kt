@@ -196,7 +196,8 @@ class RemoteControl(private val host: DomportView, private val runtime: NativeRu
             }
             "edit" -> {
                 val editor = target(request) as EditText
-                check(editor.requestFocus())
+                check(System.identityHashCode(editor) == request.getInt("handle"))
+                check(editor.isAttachedToWindow && editor.hasWindowFocus() && editor.isFocused)
                 val connection = checkNotNull(editor.onCreateInputConnection(EditorInfo()))
                 check(connection.setSelection(0,editor.length()))
                 check(connection.commitText(request.getString("value"),1))
@@ -248,6 +249,16 @@ class RemoteControl(private val host: DomportView, private val runtime: NativeRu
         host.postOnAnimation { frame() }
     }
 
+    private fun placed(view: View): Boolean {
+        var current = view
+        while (true) {
+            if (!current.isAttachedToWindow || !current.isLaidOut || current.isInLayout ||
+                current.isLayoutRequested || current.width <= 0 || current.height <= 0) return false
+            if (current === host) return true
+            current = current.parent as? View ?: return false
+        }
+    }
+
     // The Fabric parent can finish layout after the node is attached.
     // Keep the same native target throughout and send one scroll request.
     // An off-screen child need not be visible to be ready for scrolling.
@@ -263,16 +274,6 @@ class RemoteControl(private val host: DomportView, private val runtime: NativeRu
                 frames.removeFrameCallback(this)
             }
 
-            private fun ready(view: View): Boolean {
-                var current = view
-                while (true) {
-                    if (!current.isAttachedToWindow || !current.isLaidOut || current.isInLayout ||
-                        current.isLayoutRequested || current.width <= 0 || current.height <= 0) return false
-                    if (current === host) return true
-                    current = current.parent as? View ?: return false
-                }
-            }
-
             override fun doFrame(frameTimeNanos: Long) = run()
             override fun run() {
                 if (stopped) return clear()
@@ -280,7 +281,7 @@ class RemoteControl(private val host: DomportView, private val runtime: NativeRu
                     check(SystemClock.uptimeMillis() < deadline)
                     val view = target(request)
                     check(view === original)
-                    if (ready(view)) {
+                    if (placed(view)) {
                         if (sent) {
                             // A large control can be only partly visible. The
                             // next inspection checks its actual window clip.
@@ -321,7 +322,9 @@ class RemoteControl(private val host: DomportView, private val runtime: NativeRu
         page.put("androidBounds",JSONObject()
             .put("host",JSONArray(listOf(origin[0],origin[1],origin[0]+host.width,origin[1]+host.height)))
             .put("window",JSONArray(listOf(window.left,window.top,window.right,window.bottom))))
-        val ready = host.hasWindowFocus() && !host.isLayoutRequested && insets != null &&
+        // Login pages can already have the keyboard open when an editor is inspected.
+        val active = host.hasWindowFocus() && !host.isLayoutRequested && insets != null
+        val ready = active && insets != null &&
             !insets.isVisible(WindowInsets.Type.ime()) && insets.getInsets(WindowInsets.Type.ime()).bottom == 0
         for (selector in nodes.keys()) {
             val node = nodes.optJSONObject(selector) ?: continue
@@ -341,6 +344,7 @@ class RemoteControl(private val host: DomportView, private val runtime: NativeRu
                 window.right-position[0],window.bottom-position[1])
             val native = JSONObject().put("class",view.javaClass.name).put("handle",System.identityHashCode(view))
                 .put("ready",ready && !view.isLayoutRequested)
+                .put("tapReady",active && placed(view))
                 .put("clipped",visible && (box.width()<view.width || box.height()<view.height))
                 .put("attached",view.isAttachedToWindow).put("focused",view.isFocused)
                 .put("x",position[0]).put("y",position[1]).put("w",view.width).put("h",view.height)
