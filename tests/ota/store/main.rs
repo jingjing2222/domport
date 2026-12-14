@@ -639,3 +639,27 @@ fn admission_and_caches_use_the_immutable_release_held_by_each_document() {
     assert_eq!(p.check_lease(&first.identity()), Err(PortError::Stale));
     newer.require_live().unwrap();
 }
+
+#[test]
+fn a_pinned_lazy_import_keeps_its_original_inode_after_a_path_replacement() {
+    let temp = tempdir().unwrap();
+    let store = installed(temp.path());
+    let lease = update(&store, 2);
+    let file = slot(temp.path()).join(format!("{}.dpk", lease.release().digest));
+    let retired = file.with_extension("retired");
+    let vm = Vm::new(DocumentDouble::default()).unwrap();
+    vm.execute(std::str::from_utf8(&lease.read("version.js").unwrap()).unwrap())
+        .unwrap();
+    // Replace only the directory entry in this private fixture. A lazy read
+    // must keep using the verified descriptor, even across a replacement.
+    fs::rename(&file, &retired).unwrap();
+    fs::write(&file, fixture("3.dpk")).unwrap();
+    let lazy = lease.read("lazy.js");
+    fs::rename(&retired, &file).unwrap();
+    assert!(lazy.is_ok());
+    vm.execute(std::str::from_utf8(&lazy.unwrap()).unwrap())
+        .unwrap();
+    assert_eq!(vm.eval::<u32>("revision").unwrap(), 2);
+    assert_eq!(vm.eval::<u32>("lazyRevision").unwrap(), 2);
+    assert_eq!(lease.reads().0, 2);
+}
