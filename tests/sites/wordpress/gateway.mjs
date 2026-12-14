@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:https'
@@ -15,7 +16,9 @@ export function certificates() {
   const read = name => readFileSync(join(dir, name))
   try {
     const req = ['req', '-newkey', 'rsa:2048', '-nodes']
-    ssl(...req, '-x509', '-days', '1', '-subj', '/CN=Private Domport origin',
+    // Without a key identifier, a same-name root can be selected as the
+    // issuer before signature validation. Keep independent fixtures distinct.
+    ssl(...req, '-x509', '-days', '1', '-subj', '/CN=Private Domport origin-' + randomUUID(),
       '-addext', 'basicConstraints=critical,CA:TRUE', '-keyout', 'root.key', '-out', 'root.pem')
     ssl(...req, '-subj', '/CN=localhost', '-keyout', 'site.key', '-out', 'site.csr')
     writeFileSync(join(dir, 'ext'),
