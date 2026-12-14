@@ -134,6 +134,8 @@ import UIKit
     private var ids: [ObjectIdentifier: UInt64] = [:]
     private var lastViewport: HostViewport?
     private var presented = false
+    private let hostTap = UITapGestureRecognizer()
+    private weak var touchView: UIView?
     private var touchTarget: (id: UInt64, generation: UInt64, revision: UInt64)?
     private struct Parked {
         let generation: UInt64
@@ -159,10 +161,10 @@ import UIKit
         if let port = runtime as? any NativeAccessibilityPort {
             semantics = AccessibilityCoordinator(host: self, port: port)
         }
-        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
-        tap.delegate = self
-        tap.cancelsTouchesInView = false
-        addGestureRecognizer(tap)
+        hostTap.addTarget(self, action: #selector(tapped(_:)))
+        hostTap.delegate = self
+        hostTap.cancelsTouchesInView = false
+        addGestureRecognizer(hostTap)
         runtime?.attach(to: self, extensions: extensions)
     }
 
@@ -434,6 +436,7 @@ import UIKit
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         touchTarget = nil
         guard !isDisposed, revision > 0 else { return false }
+        touchView = touch.view
         var current = touch.view
         while let view = current {
             if let id = ids[ObjectIdentifier(view)] {
@@ -447,6 +450,17 @@ import UIKit
             current = view.superview
         }
         return false
+    }
+
+    // UITextInput can win recognition before its shouldBeginEditing delegate
+    // accepts focus. Let our single tap reach the DOM, which still owns focus.
+    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                                  shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === hostTap, !isDisposed, let target = touchTarget,
+              target.generation == generation, target.revision == revision,
+              let input = nativeEditor(id: target.id), input.window != nil, input.isDescendant(of: self),
+              let hit = touchView else { return false }
+        return allowsEditorTap(with: other, input: input, hit: hit)
     }
 
     @objc private func tapped(_ sender: UITapGestureRecognizer) {
