@@ -140,7 +140,37 @@ const documents = new Set(['home','post','search','post-redirect','first-login',
   'first-subscriber','logout','second-login','second-subscriber','reload'])
 const positive = n => Number.isSafeInteger(n) && n>0
 
-export function verifyDocumentAssets(frames,site) {
+const readerScripts = new Map([
+  ['wp-includes/js/jquery/jquery.min.js','Blocking'],
+  ['wp-includes/js/jquery/jquery-migrate.min.js','Blocking'],
+  ...['header','footer','async','deferred'].map(name=>[
+    'wp-content/mu-plugins/field-notes/'+name+'.js',
+    name==='async'?'Async':name==='deferred'?'Deferred':'Blocking'
+  ]),
+  ['wp-content/mu-plugins/field-notes/counter.mjs','Deferred']
+])
+
+function verifyExecutions(page,expected,label) {
+  const scripts=page.traces.scripts
+  assert(positive(page.request) && Array.isArray(scripts),'Missing script execution trace at '+label)
+  let last=0
+  const events=new Map()
+  for (const row of scripts) {
+    if (!expected.has(row.element)) continue
+    assert(row.generation===page.realmGeneration && row.request===page.request &&
+      row.queue===expected.get(row.element) && row.failure==null,'Mismatched script owner at '+label)
+    assert(positive(row.sequence) && row.sequence>last,'Invalid script sequence at '+label)
+    last=row.sequence
+    if (!events.has(row.element)) events.set(row.element,[])
+    events.get(row.element).push(row.event)
+  }
+  for (const element of expected.keys()) {
+    assert(isDeepStrictEqual(events.get(element),['Prepared','Started','Finished']),
+      'Required reader script did not finish at '+label)
+  }
+}
+
+export function verifyDocumentAssets(frames,site,scripting=false) {
   const prefix = new URL(site.coreURL).pathname
   const theme = site.key.split('-')[0]
   assert(Object.hasOwn(themeAssets,theme),'Unknown WordPress theme')
@@ -151,7 +181,12 @@ export function verifyDocumentAssets(frames,site) {
     assert(positive(page.realmGeneration) && Array.isArray(rows),'Missing document resources at '+label)
     // A ticket cannot turn into a different destination on failure. Keep
     // every row for a watched ticket, even those that claim a new type.
-    const watched = new Set(rows.filter(r=>r.destination==='style'||r.destination==='font').map(r=>r.ticket))
+    const reader=scripting && !label.endsWith('-login')
+    const code=new Map()
+    const pinned=path=>reader && typeof path==='string' && path.startsWith(prefix) &&
+      readerScripts.has(path.slice(prefix.length))
+    const watched = new Set(rows.filter(r=>r.destination==='style' || r.destination==='font' ||
+      pinned(r.address?.path)).map(r=>r.ticket))
     const tickets = new Map(), requests = new Map()
     let previous
     for (const row of rows) {
@@ -188,7 +223,17 @@ export function verifyDocumentAssets(frames,site) {
       // This is the redacted URL shape of the pinned fixture. Never log
       // the full address or reconstruct private query values here.
       const path=address.path.slice(prefix.length)
-      if (required.includes(path)) {
+      if (pinned(address.path)) {
+        // Only the fixture's own script elements are required here. Imported
+        // modules can legitimately reuse a preload without a second request.
+        const kind=path.endsWith('.mjs')?'module':'script'
+        assert(first.destination===kind && positive(first.element) &&
+          ticket.every(row=>row.element===first.element),'Mismatched script ticket at '+label)
+        assert(!code.has(first.element) && !applied.has(kind+' '+address.path),
+          'Reused reader script identity at '+label)
+        code.set(first.element,readerScripts.get(path))
+      }
+      if (required.includes(path) || pinned(address.path)) {
         const names=path.endsWith('.woff2')?[]:path==='wp-admin/load-styles.php'?
           ['c','dir','load[chunk_0]','ver']:['ver']
         assert(address.fragment==='' && isDeepStrictEqual(address.query,names),
@@ -200,6 +245,10 @@ export function verifyDocumentAssets(frames,site) {
       const type = path.endsWith('.woff2')?'font':'style'
       assert(applied.has(type+' '+prefix+path),'Missing required '+type+' at '+label)
     }
+    if (reader) {
+      assert(code.size===readerScripts.size,'Missing required reader script at '+label)
+      verifyExecutions(page,code,label)
+    }
   }
 }
 
@@ -209,7 +258,7 @@ export function verifyWalk(observation,site,scripting) {
   assert(!events.some(e => e.type === 'error'))
   events.forEach(checkNavigation)
   verifyTransitions(observation,site)
-  verifyDocumentAssets(frames,site)
+  verifyDocumentAssets(frames,site,scripting)
   for (const f of frames) {
     const p = f.page
     assert.equal(p.address.origin,site.origin)

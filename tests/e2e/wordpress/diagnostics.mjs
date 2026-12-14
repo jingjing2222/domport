@@ -48,6 +48,30 @@ function webRequest(row) {
     local:typeof row.local==='boolean' ? row.local : null}
 }
 
+// Preserve evidence even if the next action times out and no complete tape
+// can be written. Only retain fixed role names, counters and closed codes.
+function loadSummary(traces) {
+  if (!traces) return
+  const resources=traces.resources ?? []
+  const scripts=traces.scripts ?? []
+  const failure = code=>resourceFailures.has(code)?code:'unknown'
+  function role(file) {
+    const matches=resources.filter(r=>typeof r.address?.path==='string' && r.address.path.endsWith('/'+file))
+    const first=matches.find(r=>r.event==='Discovered')
+    const id=counter(first?.element)
+    const execution=id>0?scripts.filter(s=>s.element===id):[]
+    return {ticket:counter(first?.ticket),element:id,received:counter(matches.find(r=>r.event==='Received')?.status),
+      applied:matches.filter(r=>r.event==='Applied').length,
+      finished:execution.filter(s=>s.event==='Finished').length}
+  }
+  return {styles:role('notes.css'),jquery:role('jquery.min.js'),footer:role('footer.js'),
+    failures:resources.filter(r=>r.event==='Failed'||r.event==='Cancelled').map(r=>({
+      ticket:counter(r.ticket),request:counter(r.request),element:counter(r.element),
+      cause:r.event==='Cancelled'?'cancelled':failure(r.failure)
+    })),
+    exceptions:scripts.filter(r=>r.event==='Exception'||r.event==='Failed').map(r=>counter(r.element))}
+}
+
 // A path label connects parser tickets and local cache hits to gateway
 // requests, including requests that differ in their query strings. The table
 // is scoped to one pair and discarded. The verifier compares exact routes.
@@ -164,7 +188,7 @@ export function journal({out,sha},site,device,scripting) {
               ready:submit.ready===true,clipped:submit.clipped===true}
           }
         }
-        write({event:label,mode,probe,ns:process.hrtime.bigint().toString(),
+        write({event:label,mode,probe,loads:label==='inspect'?undefined:loadSummary(page?.traces),ns:process.hrtime.bigint().toString(),
           generation:number(page?.generation),revision:number(page?.revision),
           events:number(eventCount ?? events?.length),width:number(width),height:number(height),
           complete:page?.complete===true,views:number(page?.viewCount),
