@@ -466,8 +466,10 @@ test('the Android driver never issues a second tap or reuses an acknowledgement'
   assert.equal(calls,0)
   assert.deepEqual(gate.issue(0,send),{tapIndex:0})
   assert.throws(()=>gate.issue(0,send),/Duplicate tap command/)
-  assert.throws(()=>gate.finish({trial:{index:1},status:'PASS'}),/Wrong tap result/)
   gate.queued(0)
+  // All other prerequisites must be satisfied. A missing reply must not
+  // conceal an incorrect association between two trial indices.
+  assert.throws(()=>gate.finish({trial:{index:1},status:'PASS'}),/Wrong tap result/)
   gate.finish(pass)
   assert.throws(()=>gate.finish(pass),/Duplicate tap result/)
   assert.equal(calls,1)
@@ -479,7 +481,7 @@ test('the Android driver never issues a second tap or reuses an acknowledgement'
   const early=tapCommand(0)
   assert.throws(()=>early.finish(pass),/No successful tap command/)
   assert.throws(()=>early.issue(0,send),/Duplicate tap command/)
-  assert.throws(()=>early.finish(pass),/Duplicate tap result/)
+  assert.throws(()=>early.finish({trial,status:'FAIL'}),/Duplicate tap result/)
   const stopped=tapCommand(0)
   stopped.finish({trial,status:'FAIL',reason:'stopped before input'})
   assert.throws(()=>stopped.issue(0,send),/Duplicate tap command/)
@@ -520,7 +522,7 @@ test('the startup command log separates focus, issue, return and queuing without
     const gate=make()
     const fail=start=>{if(started)start();throw new Error('sensitive command data')}
     assert.throws(()=>gate.issue(12,fail),/sensitive command data/)
-    assert.throws(()=>gate.issue(12,fail),/Duplicate tap command/)
+    assert.throws(()=>gate.issue(12,start=>start()),/Duplicate tap command/)
     assert.throws(()=>gate.queued(12),/Invalid tap reply/)
     gate.finish(failure)
     assert.deepEqual(gate.receipt().events.map(e=>e[0]),
