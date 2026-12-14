@@ -5,7 +5,7 @@ import { mkdtempSync,rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cells, plan, hosts } from './plan.mjs'
-import { checkTrace, comparison, frameStats, nearestRank, timing, verifyCell } from './verify.mjs'
+import { checkTrace, comparison, frameStats, nearestRank, observation, timing, verifyCell } from './verify.mjs'
 import { focused, launcherFocused, pss, webChildren, readMemory } from './android/control.mjs'
 
 const sha='0'.repeat(40)
@@ -342,6 +342,46 @@ test('a fresh URL or acquisition requires a real body before any conditional rep
   }
   checkTrace(make('url-warm',[ok,conditional]),assets)
   assert.throws(()=>checkTrace(make('url-warm',[conditional,ok]),assets))
+})
+
+test('a variable display cannot hide an invalid completed memory snapshot',()=>{
+  const schedule=plan({...hardware,physical:false})
+  const trial=schedule.trials.find(t=>t.host==='webview' && t.scenario==='bundled-first-install')
+  const payload={version:1,html:'a'.repeat(64)}
+  const assets={payloads:[payload]}
+  const panel=(color,width,earliestNs,latestNs)=>({color,width,height:48,right:'#ffffff',bottom:'#ffffff',
+    samples:1,earliestNs,sampleStartNs:earliestNs,latestNs})
+  const entry='1000',body='3000',input='4500',response='6000'
+  const row={sha,status:'PASS',trial,unavailable:[],lostInput:0,cleanProfile:true,jank:0,
+    server:{index:trial.index,payload,requests:[],events:[],connections:0,before:null,after:null,freezeNs:'400'},
+    widths:[],lifecycle:[],presentedGenerations:[],primed:null,
+    environment:{viewport:[360,780],scale:2,textScale:1,fonts:[],thermal:'nominal',power:'ac',webview:'local'},
+    clock:{entry,body,input,inputDispatch:'4600',response,apiWait:'0',settled:'5000003000',settledEnd:'5000013000',
+      periods:['8333333',...Array(5).fill('16666667')],expectedPeriods:Array(6).fill('16666667')},
+    display:{quantized:true,method:'PixelCopy.window',before:panel('#0066ff',240,entry,body),
+      after:panel('#ffaa00',190,input,response)},
+    memory:{metric:'pss',idle:{self:100,children:[],complete:true},
+      settled:{self:200,children:[50,50],complete:true}}}
+  const status=memory=>verifyCell([{...row,memory}],[trial],schedule,assets).status
+  const {idle,settled}=row.memory
+  const partial={self:null,children:[],complete:false}
+  const check=(a,b)=>status({metric:'pss',idle:a,settled:b})
+  const stable=structuredClone(row)
+  stable.clock.periods[0]='16666667'
+  assert.equal(observation(stable,trial,schedule,assets).memory,200)
+  stable.memory.settled=partial
+  assert.throws(()=>observation(stable,trial,schedule,assets),/incomplete child-process attribution/)
+  assert.equal(check(idle,settled),'BLOCKED')
+  assert.equal(check(partial,partial),'BLOCKED')
+  assert.equal(check(idle,partial),'BLOCKED')
+  assert.equal(check(partial,settled),'BLOCKED')
+  assert.equal(check(idle,{...settled,children:[]}),'FAIL')
+  assert.equal(check({...idle,self:0},partial),'FAIL')
+  assert.equal(check(partial,{...settled,self:null}),'FAIL')
+  assert.equal(check(idle,{...settled,children:[1,-1]}),'FAIL')
+  assert.equal(check(idle,{...settled,children:[1.5,2.5]}),'FAIL')
+  assert.equal(check(idle,{...settled,self:100.5,children:[1.5]}),'FAIL')
+  assert.equal(check(idle,{...settled,self:Number.MAX_SAFE_INTEGER}),'FAIL')
 })
 
 test('display proof requires sampled edge, dispatched input and bounded memory settlement',()=>{
