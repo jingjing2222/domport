@@ -69,7 +69,7 @@ test('W07 binds each end acknowledgement and counts distinct native samples duri
   rejected(x => { x.events[10].sequence = 100 })
   rejected(x => { x.events[10].sequence = '4' })
   rejected(x => { x.events[10].x = 1 })
-  rejected(x => { x.events[10].y = 21 })
+  rejected(x => { x.events[10].y = 181 })
   rejected(x => { x.events[5].view = 75 })
   rejected(x => { x.events[5].phase = 'script' })
   rejected(x => { x.events[5].duration = '1' })

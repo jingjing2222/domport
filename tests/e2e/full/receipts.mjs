@@ -107,7 +107,7 @@ function scrollProof(out, { sha, stage, platform }, pointer) {
   // without requiring a turn for every position. The callback arrives on
   // the UI thread later. Its timestamp is the start on the document thread.
   const positions = new Map()
-  let prior = 0, free = 0n
+  let prior = 0, free = 0n, busy
   for (const event of events) {
     if (['drag', 'momentum', 'script'].includes(event.phase)) {
       assert.equal(ns(event.duration), 0n)
@@ -124,13 +124,15 @@ function scrollProof(out, { sha, stage, platform }, pointer) {
     free = time + duration
     assert(free <= max, 'Scroll turn exceeds the clock range')
     prior = event.sequence
+    if (!busy && event.view === 2 && duration >= 200000000n) {
+      // The pinned fixture starts the intentional delay only after the outer
+      // view passes 170 CSS pixels under inertia, beyond the short drag.
+      assert(origin.phase === 'momentum' && event.y > 170,
+        'Long turn is unrelated to the fixture trigger')
+      busy = event
+    }
   }
-  const busy = events.find(e => e.view === 2 && e.phase === 'processed' && ns(e.duration) >= 200000000n)
   assert(busy)
-  // The pinned fixture starts the intentional delay only after the outer
-  // view passes 170 CSS pixels under inertia, beyond the short drag.
-  assert(positions.get(busy.sequence).phase === 'momentum' && busy.y > 170,
-    'Long turn is unrelated to the fixture trigger')
   assert.equal(report.longTurnNs, busy.duration)
   const start = ns(busy.time), stop = start + ns(busy.duration)
   const during = e => start < ns(e.time) && ns(e.time) < stop
