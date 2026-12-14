@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { runInNewContext } from 'node:vm'
 import { verifyAndroidProgress, verifyIOSTaps, verifyLifecycle } from './verify.mjs'
 
 // Deliberately independent of the phase list and time checks in the verifier.
@@ -135,4 +137,64 @@ test('pairs all four UIKit hits with document deliveries and presented phases', 
   })) rejectTap(rows => { rows[2][key] = rows[3][key] = value })
   rejectTap(rows => { rows[0].revision = rows[1].revision = 3 })
   rejectTap(rows => { rows[0].ns = rows[1].ns = '995' })
+})
+
+// Execute the script served inline by the TLS fixture. Server writes and
+// client-side response consumption can complete in different orders.
+test('history navigation waits for load and both control response bodies', async () => {
+  const source = readFileSync(new URL('./article.js', import.meta.url), 'utf8')
+  async function exercise(order, badPath, fault) {
+    const handlers = {}, requests = [], navigations = []
+    const addEventListener = (name, callback) => { handlers[name] = callback }
+    const button = { addEventListener }
+    const document = {
+      addEventListener, readyState: 'loading', body: { appendChild() {} },
+      getElementById: id => id === 'advance' ? button : document.readyState !== 'loading'
+    }
+    const runAsync = runInNewContext(source + '\n;() => log.push("async")', {
+      addEventListener, document, Image: class {}, location: { assign: url => navigations.push(url) },
+      fetch(path) {
+        const headers = Promise.withResolvers(), body = Promise.withResolvers()
+        requests.push({ path, headers, body })
+        return headers.promise
+      }
+    })
+    const tap = (isTrusted = true) => handlers.click({ isTrusted })
+    tap(false)
+    assert.equal(requests.length, 0)
+    tap()
+    document.readyState = 'interactive'
+    handlers.DOMContentLoaded()
+    tap()
+    assert.deepEqual(requests.map(r => r.path), ['/continue', '/finish'])
+    for (const { path, headers, body } of requests) {
+      headers.resolve({ ok: path !== badPath || fault !== 'status', text: () => body.promise })
+    }
+    for (const step of order) {
+      if (step === 'L') {
+        runAsync()
+        document.readyState = 'complete'
+        handlers.load()
+      } else {
+        const { path, body } = requests[Number(step)]
+        if (path === badPath && fault === 'abort') body.reject(new Error('body interrupted'))
+        else body.resolve(path === badPath && fault === 'body' ? 'wrong' : 'ok')
+      }
+      await new Promise(setImmediate)
+      if (step !== order.at(-1)) {
+        assert.equal(button.textContent, 'Interactive', order)
+        tap()
+        assert.equal(requests.length, 2)
+      }
+    }
+    assert.equal(button.textContent, badPath ? 'Incorrect load' : 'Ready')
+    tap(false)
+    assert.deepEqual(navigations, [])
+    tap()
+    assert.deepEqual(navigations, badPath ? [] : ['/blocked'])
+  }
+  for (const order of ['L01', 'L10', '01L', '0L1', '10L', '1L0']) await exercise(order)
+  for (const path of ['/continue', '/finish']) {
+    for (const fault of ['status', 'body', 'abort']) await exercise('L10', path, fault)
+  }
 })

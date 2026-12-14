@@ -1,0 +1,30 @@
+{
+  "replacement": [
+    ["ab가나fg", 6, 6, "none"],
+    ["ab가\n나fg", 2, 6, "none"],
+    ["abfg", 3, 3, "none"],
+    ["ab가나", 4, 4, "none"],
+    ["abc😀defg", 2, 7, "none"],
+    ["a가efg", 1, 3, "none"],
+    ["ab가나cdefg", 2, 7, "none"],
+    ["가나bcdefg", 3, 6, "none"],
+    ["a가cdefg", 1, 5, "none"],
+    ["abc가g", 3, 3, "none"],
+    ["abcdefg가", 7, 8, "none"],
+    ["ab😀\n가cdefg", 2, 10, "none"],
+    ["a나g", 1, 2, "none"]
+  ],
+  "assignment": [
+    ["abcd", 1, 3, "backward"],
+    ["wxyz", 4, 4, "none"],
+    ["a\nbc", 1, 3, "backward"],
+    ["wxyz", 4, 4, "none"]
+  ],
+  "direction": {
+    "default": "none/none/none/none/none/none/none/none/none/none/backward/forward/none/none",
+    "invalid": "none/none/none/none/none/none/none/none/none/none/backward/forward/none/none",
+    "none": "none/none/none/none/none/none/none/none/none/none/backward/forward/none/none",
+    "forward": "forward/forward/forward/forward/forward/forward/forward/none/none/none/backward/forward/none/none",
+    "backward": "backward/backward/backward/backward/forward/forward/forward/none/none/none/backward/forward/none/none"
+  }
+}

@@ -119,6 +119,13 @@ impl StyleEngine {
     pub(crate) fn control_state(&self, id: NodeId) -> Option<bool> {
         self.options.states.get(&id)?.get("checked").copied()
     }
+    pub(crate) fn indeterminate(&self, id: NodeId) -> bool {
+        self.options
+            .states
+            .get(&id)
+            .and_then(|states| states.get("indeterminate"))
+            == Some(&true)
+    }
     pub fn set_state(&mut self, id: NodeId, state: &str, value: Option<bool>) {
         let states = self.options.states.entry(id).or_default();
         let old = match value {

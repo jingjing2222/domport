@@ -21,6 +21,8 @@ pub use modules::Execution;
 pub(crate) struct State {
     pub(crate) metadata: document::Metadata,
     pub(crate) input: RefCell<crate::pointer::InputState>,
+    pub(crate) forms: Rc<RefCell<domport_core::forms::Editors>>,
+    pub(crate) accessibility: RefCell<domport_core::accessibility::Tree>,
     pub(crate) resource_signals: crate::resources::bindings::Signals,
     pub(crate) script_signals: crate::scripts::Signals,
     modules: modules::Sources,
@@ -44,6 +46,12 @@ impl State {
         Self {
             metadata: document::Metadata::default(),
             input: RefCell::default(),
+            forms: Rc::default(),
+            accessibility: if cfg!(target_os = "android") {
+                RefCell::new(domport_core::accessibility::Tree::with_integer_scroll())
+            } else {
+                RefCell::default()
+            },
             resource_signals: Default::default(),
             script_signals: Default::default(),
             modules,
@@ -66,6 +74,7 @@ pub(crate) fn install<'js>(
     doc: Rc<dyn Any>,
 ) -> JsResult<Function<'js>> {
     if let Ok(doc) = doc.downcast::<RefCell<Document>>() {
+        crate::forms::install(ctx, &port, &doc, &state.forms)?;
         crate::scripts::install(ctx, &port, &state.script_signals, doc.clone())?;
         crate::resources::bindings::install(ctx, &port, &state.resource_signals, doc.clone())?;
         document::install(ctx, &port, doc, &state.metadata)?;
@@ -82,6 +91,8 @@ pub(crate) fn install<'js>(
         include_str!("../scripts/elements.js"),
         include_str!("workers.js"),
         include_str!("../pointer/input.js"),
+        include_str!("../forms/editing.js"),
+        include_str!("../accessibility/actions.js"),
         include_str!("../lifecycle/install.js"),
     ] {
         let install: Function = ctx.eval(source)?;

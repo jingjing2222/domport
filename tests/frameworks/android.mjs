@@ -83,7 +83,7 @@ export async function android({out, stage, platform, sha}, referenceDirectory, f
       const png = adb('exec-out','screencap','-p')
       assert.equal(png.readUInt32BE(),0x89504e47)
       log(key + '.png',png)
-      checkHierarchy('android',name,label,xml)
+      checkHierarchy('android',name,label,xml,trace.records.at(-1)?.snapshot.nodes)
       return trace
     }
     for (const name of names) {

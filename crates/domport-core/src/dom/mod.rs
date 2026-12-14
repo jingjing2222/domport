@@ -107,6 +107,7 @@ pub struct Document {
     images: Images,
     native_scroll: bool,
     scroll_version: u64,
+    pub(crate) semantics_version: u64,
     font_revision: u64,
     web_scope: u32,
     web_fonts: HashMap<String, u64>,
@@ -153,6 +154,7 @@ impl Document {
             images: Images::default(),
             native_scroll: false,
             scroll_version: 0,
+            semantics_version: 0,
             font_revision: 0,
             web_scope: 0,
             web_fonts: Default::default(),
@@ -670,6 +672,7 @@ impl Document {
     }
     pub fn styles_mut(&mut self) -> PortResult<&mut StyleEngine> {
         self.resolve_styles(self.viewport)?;
+        self.semantics_version = self.semantics_version.wrapping_add(1);
         self.render_dirty = true;
         Ok(&mut self.tree.computed)
     }

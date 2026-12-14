@@ -2,6 +2,8 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+val accessibilityProbe = providers.gradleProperty("domportAccessibilityProbe").isPresent
+val imeProbe = providers.gradleProperty("domportImeProbe").isPresent
 val scrollProbe = providers.gradleProperty("domportScrollProbe").isPresent
 val bridgeProbe = providers.gradleProperty("domportBridgeProbe").isPresent
 val frameworks = providers.gradleProperty("domportFrameworkFixtures").orNull
@@ -15,6 +17,8 @@ android {
     buildToolsVersion = "36.0.0"
     defaultConfig {
         applicationId = when {
+            accessibilityProbe -> "dev.domport.accessibilityprobe"
+            imeProbe -> "dev.domport.imeprobe"
             sourceProbe != null -> "dev.domport.sourceprobe"
             lifecycleProbe != null -> "dev.domport.lifecycleprobe"
             scrollProbe -> "dev.domport.scrollprobe"
@@ -38,8 +42,18 @@ android {
         val runtimeSample = file("../../platforms/android/runtime/sample")
         val provisional = project.providers.gradleProperty("domportProvisional").isPresent
         require(listOf(provisional, lifecycleProbe != null, layoutProbe, scrollProbe, frameworks != null,
-            urlProbe != null, bridgeProbe, sourceProbe != null).count { it } <= 1)
+            urlProbe != null, bridgeProbe, imeProbe, accessibilityProbe, sourceProbe != null).count { it } <= 1)
         when {
+            accessibilityProbe -> {
+                require(!provisional && !imeProbe && !scrollProbe && !bridgeProbe && !layoutProbe && frameworks == null && urlProbe == null)
+                assets.srcDir("../../tests/accessibility/assets")
+                java.srcDir("../../tests/accessibility/android")
+            }
+            imeProbe -> {
+                require(!provisional && !scrollProbe && !bridgeProbe && !layoutProbe && frameworks == null && urlProbe == null)
+                assets.srcDir("../../tests/ime/assets")
+                java.srcDir("../../tests/ime/android")
+            }
             sourceProbe != null -> {
                 require(!provisional && !layoutProbe && !bridgeProbe && urlProbe == null && lifecycleProbe == null)
                 require(project.hasProperty("domportRemoteTestCA") && file(sourceProbe).resolve("entry.json").isFile)
