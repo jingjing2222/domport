@@ -170,45 +170,67 @@ function verifyScroll(rows, android) {
   assert(end && end.sequence === done?.sequence && Math.abs(end.y - stats.finalPosition) < 1)
 }
 
-function verifyReader(rows, platform, human) {
-  const history = by(rows, 'hierarchy').map(r => r.data)
+export function verifyReader(rows, platform, human) {
+  const hierarchies = by(rows, 'hierarchy')
+  const history = hierarchies.map(r => r.data)
+  assert(hierarchies.every(r => r.phase === 'reader'))
   assert.deepEqual(history.map(s => s.stage), [0, 1, 2])
   const names = ['Reader list', 'Your name', 'Save reader', 'Unavailable', 'Reminders',
     'Number of copies', 'Privacy', 'Waiting', '안녕 World שלום']
   const roles = ['heading', 'editor', 'button', 'button', 'checkbox', 'slider', 'link', 'text', 'text']
   for (const [index, state] of history.entries()) {
+    assert(Number.isSafeInteger(state.revision) && state.revision > 0)
+    if (human) assert.equal(state.screenReader, true)
     if (index) {
       names[2] = 'Save again'
       names[7] = index === 1 ? 'Saved 7' : 'Updated 2 7'
       assert(state.revision > history[index - 1].revision)
-      if (human) assert.equal(state.screenReader, true)
       assert.equal(state.focused, 5)
-      assert(state.nodes[1].value7)
+      assert.equal(state.nodes[1].value7, true)
     }
-    assert(state.same && state.hasView === !index)
+    assert.equal(state.same, true)
+    assert.equal(state.hasView, !index)
     assert.deepEqual(state.nodes.map(n => n.name), names)
     assert.deepEqual(state.nodes.map(n => n.role), roles)
     assert.equal(state.nodes[2].selected, Boolean(index))
-    assert(state.nodes[3].disabled && state.nodes[5].value3)
+    assert.equal(state.nodes[3].disabled, true)
+    assert.equal(state.nodes[5].value3, true)
     assert.equal(state.nodes[4].checked, Boolean(index))
     assert(state.nodes.every(n => n.frame.length === 4 && n.frame.every(Number.isFinite) &&
       n.frame[2] > 0 && n.frame[3] > 0))
   }
-  const actions = by(rows, 'access').map(r => r.data).filter(e => e.operation === 'action')
-  assert(actions.length >= 3)
-  if (human) assert(actions.every(e => e.screenReader))
-  assert(actions.some(e => e.node === 4 && e.action === 2))
-  assert.equal(actions.filter(e => e.node === 5 && e.action === 1).length, 2)
-  if (human) assert.deepEqual(one(by(rows, 'confirmed')), { service: platform === 'ios' ? 'VoiceOver' : 'TalkBack', enabled: true })
+  const actions = by(rows, 'access').filter(r => r.data.operation === 'action')
+  assert(actions.every(r => r.phase === 'reader'))
+  const positions = (node, action) => actions.filter(r => r.data.node === node && r.data.action === action)
+    .map(r => rows.indexOf(r))
+  const [initial, saved, updated] = hierarchies.map(r => rows.indexOf(r))
+  const saves = positions(5, 1)
+  assert.equal(saves.length, 2)
+  const [first, second] = saves
+  assert(positions(4, 2).some(edit => initial < edit && edit < first))
+  assert(first < saved && saved < second && second < updated)
+  if (human) {
+    assert(actions.every(r => r.data.screenReader === true))
+    const confirmations = by(rows, 'confirmed')
+    assert.deepEqual(one(confirmations), { service: platform === 'ios' ? 'VoiceOver' : 'TalkBack', enabled: true })
+    assert(confirmations[0].phase === 'reader' && rows.indexOf(confirmations[0]) > updated)
+  }
 }
 
-function verifyHaptics(rows, platform, human) {
+export function verifyHaptics(rows, platform, human) {
   const calls = by(rows, 'haptic')
   assert.equal(calls.length, 2)
-  const { statuses } = one(by(rows, 'haptic-result'))
-  assert.equal(statuses.length, 4)
+  const results = by(rows, 'haptic-result')
+  const { statuses } = one(results)
+  assert([...calls, ...results].every(r => r.phase === 'feedback'))
+  assert(rows.indexOf(calls[1]) < rows.indexOf(results[0]))
+  // Only selection feedback is registered. Both platform probes must be unavailable.
+  assert(Array.isArray(statuses))
+  assert.deepEqual(statuses.slice(2), ['unavailable', 'unavailable'])
   for (const [i, { data: call }] of calls.entries()) {
-    assert(call.invoked && decimal(call.observedNs))
+    assert.equal(call.invoked, true)
+    assert(decimal(call.observedNs))
+    if (i) assert(BigInt(call.observedNs) >= BigInt(calls[i - 1].data.observedNs))
     assert(BigInt(call.observedNs) <= BigInt(calls[i].ns))
     if (platform === 'ios') {
       assert.equal(call.api, 'UISelectionFeedbackGenerator.selectionChanged')
@@ -218,15 +240,16 @@ function verifyHaptics(rows, platform, human) {
     } else {
       assert.equal(call.api, 'View.performHapticFeedback')
       assert.equal(typeof call.returned, 'boolean')
-      assert.equal(call.returned, call.outcome === 'ok')
+      assert.equal(call.outcome, statuses[i])
       assert.equal(statuses[i], call.returned ? 'ok' : 'failed')
     }
   }
   if (platform === 'ios') assert.notEqual(calls[0].data.request, calls[1].data.request)
   if (!human) return
-  const answer = one(by(rows, 'perceived'))
-  assert.equal(typeof answer.felt, 'boolean')
-  assert(BigInt(by(rows, 'perceived')[0].ns) > BigInt(calls.at(-1).ns))
+  const perceptions = by(rows, 'perceived')
+  assert.equal(typeof one(perceptions).felt, 'boolean')
+  assert(perceptions[0].phase === 'feedback' && rows.indexOf(perceptions[0]) > rows.indexOf(results[0]))
+  assert(BigInt(perceptions[0].ns) > BigInt(calls[1].ns))
 }
 
 export function verifyKeyboard(rows) {

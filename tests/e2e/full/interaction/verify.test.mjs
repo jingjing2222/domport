@@ -7,7 +7,7 @@ import { runners } from '../../../harness/evidence.mjs'
 import { fixtures, plan, source, sha256 } from './assets.mjs'
 import { checkFocus, emulatorSerial, keycaps, verifyGboard, verifyGboardEvents, verifyGboardSteps } from './gboard.mjs'
 import { interaction } from './index.mjs'
-import { verify, verifyAndroidFrames, verifyAndroidFocus, verifyKeyboard, verifyReplacementEvents, verifySimulator } from './verify.mjs'
+import { verify, verifyAndroidFrames, verifyAndroidFocus, verifyHaptics, verifyKeyboard, verifyReader, verifyReplacementEvents, verifySimulator } from './verify.mjs'
 
 test('staged fixtures include the unmodified haptic entry and linked React renderer', () => {
   const files = fixtures()
@@ -314,5 +314,87 @@ test('Android animation receipts distinguish stationary frames from missing call
     const altered = structuredClone(rows)
     change(altered)
     assert.throws(() => verifyAndroidFrames(altered, during), { code: 'ERR_ASSERTION' })
+  }
+})
+
+function readerRows(service) {
+  const screenReader = Boolean(service)
+  const record = (name, data) => ({ name, data, phase: 'reader' })
+  const action = (node, action) => record('access', { operation: 'action', node, action, screenReader })
+  const hierarchy = stage => {
+    const changed = stage !== 0
+    const names = ['Reader list', 'Your name', changed ? 'Save again' : 'Save reader', 'Unavailable',
+      'Reminders', 'Number of copies', 'Privacy', ['Waiting', 'Saved 7', 'Updated 2 7'][stage], '안녕 World שלום']
+    const nodes = ['heading', 'editor', 'button', 'button', 'checkbox', 'slider', 'link', 'text', 'text']
+      .map((role, i) => ({ role, name: names[i], frame: [0, 45*i, 80, 40] }))
+    nodes[1].value7 = changed
+    nodes[2].selected = changed
+    nodes[3].disabled = true
+    nodes[4].checked = changed
+    nodes[5].value3 = true
+    return record('hierarchy', { stage, revision: [1, 3, 6][stage], same: true, hasView: !changed,
+      focused: changed ? 5 : 0, screenReader, nodes })
+  }
+  const rows = [hierarchy(0), action(4, 2), action(5, 1), hierarchy(1), action(5, 1), hierarchy(2)]
+  if (service) rows.push(record('confirmed', { enabled: true, service }))
+  return rows
+}
+
+function rejectChanges(check, rows, changes) {
+  check(rows)
+  for (const edit of changes) {
+    const altered = structuredClone(rows)
+    edit(altered)
+    assert.throws(() => check(altered), { code: 'ERR_ASSERTION' }, String(edit))
+  }
+}
+
+test('reader actions must precede the individual hierarchy updates they claim', () => {
+  verifyReader(readerRows(), 'ios', false)
+  for (const [platform, service] of [['ios', 'VoiceOver'], ['android', 'TalkBack']]) {
+    const rows = readerRows(service)
+    const check = data => verifyReader(data, platform, true)
+    rejectChanges(check, rows, [
+      r => r.splice(1, 0, r.splice(2, 1)[0]), r => r.splice(3, 0, r.splice(4, 1)[0]),
+      r => r.splice(4, 0, r.splice(5, 1)[0]), r => r.unshift(r.splice(1, 1)[0]),
+      r => { r[1].phase = 'feedback' }, r => { r[4].phase = 'feedback' },
+      r => { r[3].phase = 'scroll' }, r => { r[6].phase = 'feedback' },
+      r => { r[4].data.screenReader = 'false' }, r => { r[0].data.screenReader = false },
+      r => { r[3].data.revision = '3' }, r => { r[0].data.same = 'false' },
+      r => { r[3].data.nodes[1].value7 = 1 }, r => { r[5].data.nodes[3].disabled = 'false' },
+      r => { r[3].data.nodes[5].value3 = 1 }, r => r.splice(5, 0, r.pop()),
+      r => r.pop(), r => { r[6].data.enabled = false }
+    ])
+    rows.splice(2, 0, { phase: 'reader', name: 'access', data: { operation: 'focus', node: 4 } })
+    check(rows)
+  }
+})
+
+function feedbackRows(ios) {
+  const call = n => ({
+    phase: 'feedback', name: 'haptic', ns: String(n*10+2),
+    data: { invoked: true, observedNs: String(n*10), ...(ios
+      ? { api: 'UISelectionFeedbackGenerator.selectionChanged', returned: null, request: String(n) }
+      : { api: 'View.performHapticFeedback', returned: n === 1, outcome: n === 1 ? 'ok' : 'failed' }) }
+  })
+  return [call(1), call(2), { phase: 'feedback', name: 'haptic-result', ns: '30',
+    data: { statuses: ['ok', ios ? 'ok' : 'failed', 'unavailable', 'unavailable'] } },
+    { phase: 'feedback', name: 'perceived', ns: '40', data: { felt: false } }]
+}
+
+test('haptic evidence binds ordered calls, outcomes and disabled probes to feedback', () => {
+  for (const platform of ['ios', 'android']) {
+    const rows = feedbackRows(platform === 'ios')
+    verifyHaptics(rows.slice(0, 3), platform, false)
+    rejectChanges(data => verifyHaptics(data, platform, true), rows, [
+      r => r.splice(1, 0, r.splice(2, 1)[0]), r => r.splice(2, 0, r.pop()),
+      r => { r[0].phase = 'scroll' }, r => { r[2].phase = 'reader' }, r => { r[3].phase = 'reader' },
+      r => { r[0].data.invoked = 1 }, r => { r[1].data.observedNs = '9' },
+      r => { r[1].data.observedNs = '23' }, r => { r[3].data.felt = 'false' },
+      r => { r[2].data.statuses[2] = 'ok' }, r => { r[2].data.statuses[3] = 'failed' },
+      r => r.pop(), r => { r[2].data.statuses = { ...r[2].data.statuses, length: 4 } },
+      ...(platform === 'android' ? [r => { delete r[1].data.outcome }, r => { r[1].data.outcome = 'cancelled' }]
+        : [r => { r[1].data.request = '1' }, r => { r[2].data.statuses[1] = 'failed' }])
+    ])
   }
 })
