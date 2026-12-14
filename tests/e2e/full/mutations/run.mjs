@@ -43,7 +43,7 @@ for (const c of active) {
       'tests/performance/web/visual.mjs','tests/performance/web/calibration.mjs',
       'tests/performance/android/control.mjs',
       'tests/conformance/inventory.mjs',
-      'tests/lifecycle/verify.mjs',
+      'tests/lifecycle/verify.mjs','tests/lifecycle/article.js',
       'tests/scroll/android/gesture.mjs',
       'tests/scroll/android/stops.mjs',
       'tests/url/hosts/markers.mjs',
