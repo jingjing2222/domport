@@ -136,9 +136,12 @@ test('Node distinguishes a missing check from an incidental TypeError with real 
     const before=run(good)
     const missing=run('return true')
     const wrong=run("throw new TypeError('not iterable')")
+    const mismatch=run("throw new Error('other failure')")
     const after=run(good)
     assert.equal(status(missing,before,after,'input'),'KILLED')
     assert.equal(status(wrong,before,after,'input'),'INVALID')
+    assert.equal(verdict(before,missing,after,'input','missing-throws').status,'KILLED')
+    assert.equal(verdict(before,mismatch,after,'input','missing-throws').status,'INVALID')
   } finally {rmSync(temp,{recursive:true,force:true})}
 })
 

@@ -55,7 +55,9 @@ function report(suite,key,head=sha) {
   assert.deepEqual(record.rows,parsed.rows.map(({name,ok,assertion})=>({name,ok,assertion})))
   assert.equal(record.testFailure,suite.group==='rust'?101:suite.uikit?65:1)
   assert(Date.parse(record.finished)>=Date.parse(record.started))
-  return record
+  // Derive the matching diagnostic from the sealed transcript. The compact
+  // JSON rows intentionally do not carry a self-reported rejection reason.
+  return {...record,rows:parsed.rows}
 }
 
 function checkPatch(item,row) {
@@ -112,7 +114,8 @@ try {
         checkOnly(mutant,name)
         assert(Date.parse(before.finished)<=Date.parse(mutant.started))
         assert(Date.parse(mutant.finished)<=Date.parse(after.started))
-        const decision=verdict(before,mutant,after,test.test)
+        assert.equal(row.expect,test.expect)
+        const decision=verdict(before,mutant,after,test.test,test.expect)
         assert.equal(decision.status,'KILLED',test.id+' lacks a verified assertion failure')
         assert.deepEqual(row,{...row,...decision})
         records.push(row)

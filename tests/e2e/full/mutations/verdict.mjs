@@ -28,7 +28,13 @@ export function parseNode(log) {
     const assertion=codes.length===1 && names.length===1 &&
       /^  code: (['"]?)ERR_ASSERTION\1$/.test(codes[0]) &&
       /^  name: (['"]?)AssertionError\1$/.test(names[0])
-    return {name,ok:result==='ok',assertion,detail}
+    const field=(key,value)=>{
+      const hits=fields.filter(s=>s.startsWith('  '+key+':'))
+      return hits.length===1 && hits[0]==="  "+key+": '"+value+"'"
+    }
+    const missingThrows=assertion && field('failureType','testCodeFailure') &&
+      field('operator','throws') && field('error','Missing expected exception.')
+    return {name,ok:result==='ok',assertion,missingThrows,detail}
   })
   const count = field=>{
     const matches = [...log.matchAll(new RegExp('^# '+field+' (\\d+)$','gm'))]
@@ -105,7 +111,9 @@ function parsed(counts,rows) {
 }
 
 function inventory(report) { return report.rows.map(r=>r.name).sort() }
-export function verdict(before,mutant,after,target) {
+export function verdict(before,mutant,after,target,expect='assertion') {
+  if (!['assertion','missing-throws'].includes(expect))
+    return {status:'INVALID',reason:'unknown expected failure'}
   const controls = [before,after]
   const valid = report=>report.complete && !report.signal && !report.error
   const same = report=>JSON.stringify(inventory(report))===JSON.stringify(inventory(before))
@@ -116,6 +124,11 @@ export function verdict(before,mutant,after,target) {
   if (!valid(mutant) || !same(mutant)) return {status:'INVALID',reason:'incomplete mutant run or changed tests'}
   const failed = mutant.rows.filter(r=>!r.ok)
   if (mutant.exit===0 && !failed.length) return {status:'SURVIVED',failed:[]}
+  // A rejection check is only broken if it returned without throwing.
+  // A mismatched exception or an unrelated sibling crash is inconclusive.
+  if (expect==='missing-throws' && (failed.some(r=>!r.assertion) ||
+      !failed.some(r=>r.name===target && r.missingThrows===true)))
+    return {status:'INVALID',reason:'expected a direct missing rejection',failed:failed.map(r=>r.name)}
   const kills = failed.filter(r=>r.name.includes(target) && r.assertion).map(r=>r.name)
   if (![1,65,101].includes(mutant.testFailure) || mutant.exit!==mutant.testFailure || !kills.length)
     return {status:'INVALID',reason:'no matching assertion failure',failed:failed.map(r=>r.name)}

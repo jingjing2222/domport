@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { sourcePatch } from './isolate.mjs'
-import { parseNode } from './verdict.mjs'
+import { parseNode,verdict } from './verdict.mjs'
 
 test('isolated and grouped patches retain full object IDs when the repository grows',t=>{
   const temp=mkdtempSync(join(tmpdir(),'domport-index-'))
@@ -28,6 +28,43 @@ test('isolated and grouped patches retain full object IDs when the repository gr
   const old=git('rev-parse',':'+path),next=git('hash-object','--',path)
   assert(grouped.includes('\nindex '+old+'..'+next+' '))
   assert(grouped.endsWith('\n-valid\n+defect\n'))
+})
+
+test('a missing-rejection mutation requires its own exact throws failure',()=>{
+  const clean={exit:0,testFailure:1,...parseNode([
+    'TAP version 13','ok 1 - ordering','ok 2 - sibling','1..2',
+    '# tests 2','# pass 2','# fail 0','# cancelled 0','# skipped 0','# todo 0',''
+  ].join('\n'))}
+  const check=(change=()=>{},target='ordering')=>{
+    const fixture={
+      lines:["  failureType: 'testCodeFailure'","  error: 'Missing expected exception.'",
+        "  code: 'ERR_ASSERTION'","  name: 'AssertionError'","  operator: 'throws'"],
+      tail:[], sibling:['ok 2 - sibling']
+    }
+    change(fixture)
+    const {lines,tail,sibling}=fixture
+    const count=sibling[0].startsWith('not ok')?2:1
+    const log=['TAP version 13','not ok 1 - ordering','  ---',...lines,'  ...',...tail,...sibling,'1..2',
+      '# tests 2','# pass '+(2-count),'# fail '+count,'# cancelled 0','# skipped 0','# todo 0',''].join('\r\n')
+    const parsed={exit:1,testFailure:1,...parseNode(log)}
+    return verdict(clean,parsed,clean,target,'missing-throws').status
+  }
+  assert.equal(check(),'KILLED')
+  assert.equal(check(undefined,'order'),'INVALID')
+  for(const change of [
+    f=>{ f.lines[0]="  failureType: 'testTimeoutFailure'" },
+    f=>{ f.lines[1]="  error: 'Unexpected exception.'" },
+    f=>{ f.lines[1]="  error: 'Missing expected exception. custom message'" },
+    f=>{ f.lines[4]="  operator: 'strictEqual'" },
+    f=>{ f.lines.push(f.lines[1]) },
+    f=>{ f.lines.push(f.lines[4]) },
+    f=>{ f.tail.push(f.lines.splice(1,1)[0]) },
+    f=>{ f.lines.push('  expected:','  '+f.lines.splice(1,1)[0]) },
+    f=>{ f.lines.push('  stack: |-','    '+f.lines.splice(1,1)[0]) },
+    f=>{ f.sibling.push('  ---',f.lines.splice(1,1)[0],'  ...') },
+    f=>{ f.sibling=['not ok 2 - sibling','  ---',"  name: 'TypeError'","  code: 'ERR_INVALID_ARG_TYPE'",'  ...'] }
+  ])assert.equal(check(change),'INVALID',String(change))
+  assert.equal(verdict(clean,clean,clean,'ordering','unknown').status,'INVALID')
 })
 
 test('only the failing test diagnostic block can identify a Node assertion',()=>{

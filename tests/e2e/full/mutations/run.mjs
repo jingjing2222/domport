@@ -174,7 +174,7 @@ function exercise(key,{suite,label,name,mutants}) {
       mutant=execute(suite,id)
       checkOnly(mutant,name)
       observations.push({id,mutant,commit,tree,beforeSource:hash(original),mutantSource:hash(source),patch:hash(patch),
-        test:test.test,defect:test.defect})
+        test:test.test,defect:test.defect,expect:test.expect})
       console.log(id,mutant.exit,mutant.rows.filter(r=>!r.ok).map(r=>r.name).join(','))
     } finally {
       restoreSource((...args)=>git(project,...args),sha,path)
@@ -185,7 +185,7 @@ function exercise(key,{suite,label,name,mutants}) {
   const after=execute(suite,controls.after)
   checkOnly(after,name)
   for (const {mutant,...record} of observations) {
-    const result={...record,suite:key,...controls,...verdict(before,mutant,after,record.test)}
+    const result={...record,suite:key,...controls,...verdict(before,mutant,after,record.test,record.expect)}
     json(record.id+'-result.json',result)
     results.push(result)
   }
