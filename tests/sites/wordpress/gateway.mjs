@@ -6,6 +6,7 @@ import { createServer, request } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { isDeepStrictEqual } from 'node:util'
 import { prepareOriginClock } from '../../harness/wordpress.mjs'
 import { run, sha256 } from './assets.mjs'
 
@@ -150,6 +151,24 @@ function staticFile(path, sessions) {
   return /^\/(?:wp\/|blog\/)?wp-(content|includes)\/.*\.(?:m?js|css|woff2?|png|svg|jpe?g)$/.test(path) ||
     (sessions && /^\/(?:wp\/|blog\/)?wp-content\/mu-plugins\/field-notes\/forecast\.html$/.test(path))
 }
+
+// Incoming names are already lower-case. Date reflects the time of the
+// request, and deliver() replaces Content-Length with the actual body size.
+// All other end-to-end fields (including unknown ones) stay private here.
+function representationHeaders({date, 'content-length': length, ...fields}) {
+  return fields
+}
+
+// A 304 can omit metadata. Any fields it does supply must agree with the
+// corresponding 200, regardless of which one finished first.
+function consistentHeaders(file,status,headers) {
+  const fields = representationHeaders(headers)
+  if (file.has(status)) return isDeepStrictEqual(file.get(status),fields)
+  file.set(status,fields)
+  const full = file.get(200), cached = file.get(304)
+  return !full || !cached || Object.entries(cached).every(([k,v])=>isDeepStrictEqual(full[k],v))
+}
+
 function captureReader(origin) {
   const routes = new Map(), variants = new Map(), requests = new Map()
   const sources = new WeakMap(), files = new Map()
@@ -163,7 +182,7 @@ function captureReader(origin) {
     const request = label(requests,JSON.stringify([route,credentials(req)]))
     if (scope.mode === 'live') {
       sources.set(response,{index:scope.log.length,request})
-      if (!files.has(route)) files.set(route,{eligible:true,rows:[]})
+      if (!files.has(route)) files.set(route,{eligible:true,rows:[],headers:new Map()})
       const file = files.get(route)
       file.rows.push(entry)
       const {headers,status,body} = response
@@ -178,10 +197,7 @@ function captureReader(origin) {
         file.body ??= body
         file.eligible &&= file.body.equals(body)
       }
-      for (const name of ['etag','last-modified']) if (headers[name]) {
-        file[name] ??= headers[name]
-        file.eligible &&= file[name] === headers[name]
-      }
+      file.eligible &&= consistentHeaders(file.headers,status,headers)
     }
     const source = sources.get(response)
     assert(source)
@@ -247,8 +263,7 @@ export async function withGateway(upstream, use, port = 0) {
               !r.headers['set-cookie'] && !r.headers.location &&
               !/\b(private|no-store)\b/i.test(r.headers['cache-control'] ?? '') &&
               (r.headers.vary ?? '').split(',').every(v => !v.trim() || v.trim().toLowerCase() === 'accept-encoding') &&
-              r.headers.etag === records[0].headers.etag &&
-              r.headers['last-modified'] === records[0].headers['last-modified'] &&
+              isDeepStrictEqual(representationHeaders(r.headers),representationHeaders(records[0].headers)) &&
               r.body.equals(records[0].body))) {
           response = records[0]
           reused = true
