@@ -15,7 +15,15 @@ export function parseRust(log) {
 export function parseNode(log) {
   const rows = [...log.matchAll(/^(not ok|ok) \d+ - (.+)$/gm)].map(([line,result,name],i,all)=>{
     const detail = log.slice(all[i].index+line.length,all[i+1]?.index ?? log.length)
-    return {name,ok:result==='ok',assertion:/^\s*code: ['"]?ERR_ASSERTION\b/m.test(detail),detail}
+    // TAP indents diagnostic fields by two spaces. A nested expected.code
+    // is data. A second exception name can be the error caught by an
+    // assert.throws matcher, rather than the intended regression.
+    const codes=detail.match(/^  code: .*$/gm)??[]
+    const names=detail.match(/^  name: .*$/gm)??[]
+    const assertion=codes.length===1 && names.length===1 &&
+      /^  code: (['"]?)ERR_ASSERTION\1$/.test(codes[0]) &&
+      /^  name: (['"]?)AssertionError\1$/.test(names[0])
+    return {name,ok:result==='ok',assertion,detail}
   })
   const count = field=>{
     const matches = [...log.matchAll(new RegExp('^# '+field+' (\\d+)$','gm'))]

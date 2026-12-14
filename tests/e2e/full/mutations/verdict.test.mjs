@@ -3,7 +3,7 @@ import test from 'node:test'
 import { parseNode, parseRust, parseSwift, parseUIKit, parseJUnit, select, verdict } from './verdict.mjs'
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
+import { execFileSync,spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { assertSource,restoreSource,only,batches,checkOnly,sourcePatch } from './isolate.mjs'
@@ -102,13 +102,63 @@ function rust(failed = '', message = 'assertion failed: order.is_empty()') {
 function tap(code = '',extra = '') {
   const log = [
     'TAP version 13', (code?'not ':'')+'ok 1 - ordering',
-    ...(code?['  ---',"  code: '"+code+"'",'  ...']:[]),
+    ...(code?['  ---',"  code: '"+code+"'","  name: 'AssertionError'",'  ...']:[]),
     'ok 2 - sibling','1..2','# tests 2','# pass '+(code?1:2),'# fail '+(code?1:0),
     '# cancelled 0','# skipped 0','# todo 0',extra,
   ].join('\n')
   return {exit:code?1:0,testFailure:1,...parseNode(log)}
 }
 const status = (mutant,before=rust(),after=rust(),target='ordering')=>verdict(before,mutant,after,target).status
+
+
+test('a wrapped engine exception is not an assertion kill in a Node transcript',()=>{
+  const verdictFor=lines=>{
+    const log=['TAP version 13','not ok 1 - ordering','  ---',...lines,'  ...','ok 2 - sibling',
+      '1..2','# tests 2','# pass 1','# fail 1','# cancelled 0','# skipped 0','# todo 0'].join('\n')
+    return status({exit:1,testFailure:1,...parseNode(log)},tap(),tap())
+  }
+  const assertion=["  code: 'ERR_ASSERTION'","  name: 'AssertionError'"]
+  assert.equal(verdictFor([...assertion,'  actual:',"    name: 'collection'"]),'KILLED')
+  for(const lines of [
+    [...assertion,'  actual:',"  error: 'not iterable'","  name: 'TypeError'","  operator: 'throws'"],
+    [...assertion,"  name: 'ReferenceError'"],
+    [...assertion,"  code: 'ERR_TEST_FAILURE'"],
+    ["  name: 'Error'","  code: 'ERR_ASSERTION'"],
+    ["  name: 'AssertionError'",'  expected:',"    code: 'ERR_ASSERTION'"],
+    ["  code: 'ERR_ASSERTION_FOREIGN'","  name: 'AssertionError'"],
+    ["  code: 'ERR_ASSERTION'"],
+  ])assert.equal(verdictFor(lines),'INVALID')
+})
+
+test('Node distinguishes a missing check from an incidental TypeError with real TAP',()=>{
+  const temp=mkdtempSync(join(tmpdir(),'domport-tap-'))
+  try {
+    const file=join(temp,'input.test.mjs')
+    const run=body=>{
+      writeFileSync(file,[
+        "import test from 'node:test'",
+        "import assert from 'node:assert/strict'",
+        "test('input',()=>assert.throws(()=>{"+body+"},/bad input/))",
+      ].join('\n'))
+      const env={...process.env}
+      delete env.NODE_TEST_CONTEXT
+      const execution=spawnSync(process.execPath,['--test','--test-reporter=tap',file],
+        {encoding:'utf8',env,timeout:30000})
+      assert.ifError(execution.error)
+      const report=parseNode(execution.stdout)
+      assert.equal(report.complete,true,execution.stderr)
+      assert.equal(report.rows.length,1)
+      return {exit:execution.status,signal:execution.signal,testFailure:1,...report}
+    }
+    const good="throw new Error('bad input')"
+    const before=run(good)
+    const missing=run('return true')
+    const wrong=run("throw new TypeError('not iterable')")
+    const after=run(good)
+    assert.equal(status(missing,before,after,'input'),'KILLED')
+    assert.equal(status(wrong,before,after,'input'),'INVALID')
+  } finally {rmSync(temp,{recursive:true,force:true})}
+})
 
 test('only the specified assertion counts, including the expected error path',()=>{
   assert.equal(status(rust('ordering')),'KILLED')
