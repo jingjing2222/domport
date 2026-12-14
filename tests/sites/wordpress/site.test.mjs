@@ -110,6 +110,20 @@ test('strict per-origin TLS, immutable replay, request matching and in-memory te
   const url = 'https://127.0.0.1:' + server.address().port
   try {
     await withGateway({ url, ca: crypto.ca }, async ({ origin, ca, pair }) => {
+      const issuer = new X509Certificate(crypto.ca)
+      const gateway = new X509Certificate(ca)
+      const leaf = new X509Certificate(crypto.cert)
+      assert.equal(leaf.issuer, issuer.subject)
+      assert.notEqual(leaf.issuer, gateway.subject, 'Each fixture needs a distinct issuer name')
+      assert(leaf.checkIssued(issuer))
+      assert(leaf.verify(issuer.publicKey))
+      assert(!leaf.verify(gateway.publicKey))
+      assert(!leaf.checkIssued(gateway))
+      // A caller cannot override strict trust, even for an otherwise valid IP.
+      await assert.rejects(exchange(url, ca, { rejectUnauthorized: false }), {
+        code: /^(UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT_LOCALLY|SELF_SIGNED_CERT_IN_CHAIN)$/
+      })
+      assert.equal(hits, 0)
       const perform = payload => exchange(origin + '/wp-login.php', ca, {
         method: 'POST', headers: { Cookie: 'id=secret-123' }
       }, payload)
@@ -294,19 +308,35 @@ test('the private origin is valid for clients one second ahead or behind at publ
   const earliest = Math.max(root.validFromDate.getTime(), leaf.validFromDate.getTime()) / 1000
   const expiry = Math.min(root.validToDate.getTime(), leaf.validToDate.getTime()) / 1000
   const trust = join(dir, 'root.pem')
+  const server = join(dir, 'leaf.pem')
   writeFileSync(trust, ca, { mode: 0o600 })
-  const verify = (at, ip = '127.0.0.1') => {
+  writeFileSync(server, cert, { mode: 0o600 })
+  // Keep the chain check at each supplied instant. LibreSSL lacks -verify_ip,
+  // so check the actual leaf SAN with Node's X509 implementation.
+  assert.equal(leaf.checkIP('127.0.0.1'), '127.0.0.1')
+  assert.equal(leaf.checkIP('127.0.0.2'), undefined)
+  function verify(at, error) {
     const result = spawnSync('openssl', ['verify', '-CAfile', trust, '-purpose', 'sslserver',
-      '-attime', String(at), '-verify_ip', ip], { input: cert, timeout: 5000 })
+      '-attime', String(at), server], { encoding: 'utf8', timeout: 5000 })
     assert.ifError(result.error)
-    return result.status === 0
+    assert.equal(result.signal, null)
+    const output = result.stdout + result.stderr
+    if (error) {
+      assert.equal(result.status, 2, 'Expected a certificate rejection at ' + at)
+      assert.match(output, error)
+    } else {
+      assert.equal(result.status, 0, 'Expected a valid chain at ' + at)
+      assert.match(result.stdout, /: OK\s*$/)
+    }
   }
-  assert(!verify(earliest - 1))
-  assert(verify(earliest))
-  assert(!verify(expiry))
-  assert(!verify(published, '127.0.0.2'))
-  assert(verify(published + 1))
-  assert(verify(published - 1), 'The trailing client clock still precedes certificate validity')
+  verify(earliest - 1, /error 9 at [01] depth/)
+  verify(earliest)
+  verify(published - 1)
+  verify(published + 1)
+  verify(expiry - 1)
+  verify(expiry, /error 10 at [01] depth/)
+  verify(expiry + 1, /error 10 at [01] depth/)
+  assert.throws(() => publicationDelay(root, leaf, (expiry - 1) * 1000), /expiring/)
 })
 
 test('both certificate dates bound publication even if only one clock is ahead or expired', () => {
