@@ -169,19 +169,37 @@ export function validate(trace) {
   const generations = trace.scenario === 'cache' ? [1,2] : trace.scenario === 'abort' ? [2] : [1]
   assert.equal(trace.reports.length, generations.length)
   generations.forEach((n, i) => verifyPage(trace, trace.reports[i], n))
-  const presentations = trace.presentations
-  const stream = trace.scenario.startsWith('stream')
-  const reverse = trace.scenario.startsWith('reverse')
+  verifyPresentations(trace, generations.at(-1))
+}
+
+function timestamp({ ns }) {
+  assert.match(ns, /^[1-9][0-9]*$/)
+  return BigInt(ns)
+}
+
+export function verifyPresentations({ scenario, signals, presentations }, finalGeneration) {
+  const stream = scenario.startsWith('stream')
+  const reverse = scenario.startsWith('reverse')
   const expected = [...(stream ? ['pre-eof'] : reverse ? ['css-blocked'] : []), 'complete']
   assert.deepEqual(presentations.map(frame => frame.stage), expected)
   for (const frame of presentations) {
+    assert.equal(frame.path, scenario + '-' + frame.stage + '.png')
     assert.match(frame.sha256, /^[0-9a-f]{64}$/)
+    assert.ok(Number.isSafeInteger(frame.pixels))
     assert.ok(frame.stage === 'css-blocked' ? frame.pixels === 0 : frame.pixels > 2500)
   }
+  const at = name => timestamp(one(signals, signal => signal.name === name, name))
+  const releases = signals.filter(signal => signal.name.startsWith('release:'))
+  const order = []
   if (stream || reverse) {
-    const release = trace.signals.find(signal => signal.name.startsWith('release:'))
-    assert.ok(BigInt(presentations[0].ns) < BigInt(release.ns))
+    assert.equal(releases.length, 1)
+    order.push(at(reverse ? 'finish:second.css' : 'request:ack.png'), timestamp(presentations[0]),
+      at(reverse ? 'release:css' : 'release:tail'))
+  } else {
+    assert.equal(releases.length, 0)
   }
+  order.push(at('report:' + finalGeneration), timestamp(presentations.at(-1)))
+  increasing(order, scenario + ' presentation')
 }
 
 export function negativeChecks(trace) {

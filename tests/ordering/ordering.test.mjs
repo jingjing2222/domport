@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { exchange } from '../sites/wordpress/gateway.mjs'
 import { scenarios } from './probes.mjs'
 import { withProbes } from './server.mjs'
+import { verifyPresentations } from './validate.mjs'
 
 test('each navigation owns fresh routes and signal gates', async () => {
   await withProbes(async server => {
@@ -65,4 +66,43 @@ test('an unrecognized scenario cannot create an endpoint', async () => {
   await withProbes(async server => {
     assert.throws(() => server.start('unknown'), /Unknown/)
   })
+})
+
+test('each screenshot belongs to its stage and lies inside the observed signal window', () => {
+  const frame = (stage, ns, pixels) => ({
+    stage, ns, pixels, path: 'reverse-early-' + stage + '.png', sha256: 'f'.repeat(64)
+  })
+  const trace = {
+    scenario: 'reverse-early',
+    signals: [
+      { name: 'finish:second.css', ns: '10' }, { name: 'release:css', ns: '30' },
+      { name: 'report:1', ns: '40' }
+    ],
+    presentations: [frame('css-blocked', '20', 0), frame('complete', '50', 2501)]
+  }
+  verifyPresentations(trace, 1)
+  const reject = edit => {
+    const copy = structuredClone(trace)
+    edit(copy.presentations[0], copy.presentations[1], copy.signals)
+    assert.throws(() => verifyPresentations(copy, 1), assert.AssertionError)
+  }
+  for (const pixels of ['2501', 2500.5, 2500, 2 ** 53]) reject((_, last) => { last.pixels = pixels })
+  for (const ns of ['10', '9', '30', '31', ' 20', '020', 20]) reject(first => { first.ns = ns })
+  reject(first => { first.pixels++ })
+  reject((first, last) => { last.path = first.path })
+  reject((_, last) => { last.ns = '40' })
+  reject((_, last, signals) => { signals[1].name = 'release:tail' })
+  reject((_, last, signals) => { signals.push({ name: 'release:tail', ns: '35' }) })
+  reject((_, last, signals) => { signals.push(signals[1]) })
+})
+
+test('a cached navigation needs a frame after the second report', () => {
+  const trace = {
+    scenario: 'cache',
+    signals: [{ name: 'report:1', ns: '1' }, { name: 'report:2', ns: '3' }],
+    presentations: [{ stage: 'complete', ns: '4', pixels: 3000, path: 'cache-complete.png', sha256: 'a'.repeat(64) }]
+  }
+  verifyPresentations(trace, 2)
+  trace.presentations[0].ns = '2'
+  assert.throws(() => verifyPresentations(trace, 2), assert.AssertionError)
 })
