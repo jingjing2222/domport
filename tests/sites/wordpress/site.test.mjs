@@ -110,6 +110,19 @@ test('strict per-origin TLS, immutable replay, request matching and in-memory te
   const url = 'https://127.0.0.1:' + server.address().port
   try {
     await withGateway({ url, ca: crypto.ca }, async ({ origin, ca, pair }) => {
+      const issuer = new X509Certificate(crypto.ca)
+      const gateway = new X509Certificate(ca)
+      const leaf = new X509Certificate(crypto.cert)
+      assert.equal(leaf.issuer, issuer.subject)
+      assert.notEqual(leaf.issuer, gateway.subject, 'Each fixture needs a distinct issuer name')
+      assert(leaf.checkIssued(issuer))
+      assert(leaf.verify(issuer.publicKey))
+      assert(!leaf.verify(gateway.publicKey))
+      assert(!leaf.checkIssued(gateway))
+      await assert.rejects(exchange(url, ca, { rejectUnauthorized: false }), {
+        code: /^(UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT_LOCALLY|SELF_SIGNED_CERT_IN_CHAIN)$/
+      })
+      assert.equal(hits, 0)
       const perform = payload => exchange(origin + '/wp-login.php', ca, {
         method: 'POST', headers: { Cookie: 'id=secret-123' }
       }, payload)
