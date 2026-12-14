@@ -68,9 +68,13 @@ internal class NativeViewport(val node: Long, val owner: NativeBox) : ScrollView
         content.layout(0, 0, contentWidth, contentHeight)
         if (pendingX != null || pendingY != null) {
             scrollTo(pendingX ?: scrollX, pendingY ?: scrollY)
-            pendingX = null
-            pendingY = null
+            cancelPending()
         }
+    }
+
+    fun cancelPending() {
+        pendingX = null
+        pendingY = null
     }
 
     fun requestOffset(x: Int, y: Int) {
