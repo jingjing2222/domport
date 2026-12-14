@@ -137,6 +137,8 @@ pub struct Scripts {
     realm: RefCell<Realm>,
     queues: RefCell<Queues>,
     trace: RefCell<VecDeque<Trace>>,
+    startup: RefCell<HashSet<NodeId>>,
+    startup_failed: Cell<bool>,
     serial: Cell<u64>,
     epoch: Instant,
     closed: Cell<bool>,
@@ -164,6 +166,8 @@ impl Scripts {
             owner: owner.clone(),
             queues: Default::default(),
             trace: Default::default(),
+            startup: Default::default(),
+            startup_failed: Cell::new(false),
             serial: Cell::new(0),
             epoch: Instant::now(),
             closed: Cell::new(false),
@@ -184,7 +188,31 @@ impl Scripts {
     pub fn take_trace(&self) -> Vec<Trace> {
         self.trace.borrow_mut().drain(..).collect()
     }
+    /// Native initialization waits for the evaluation result of required
+    /// modules, including top-level await. HTML load ordering stays unchanged.
+    pub(crate) fn startup_result(&self) -> Option<bool> {
+        if self.startup_failed.get() {
+            Some(false)
+        } else {
+            self.startup.borrow().is_empty().then_some(true)
+        }
+    }
     fn note(&self, node: NodeId, queue: Queue, stage: Stage) {
+        // Transfer and permission failures do not establish either successful
+        // evaluation or a deterministic failure of the signed application.
+        let failed = matches!(
+            stage,
+            Stage::Exception(_)
+                | Stage::Failed(
+                    Failure::Policy(PortError::Exception(_)) | Failure::Decode | Failure::Mime
+                )
+        );
+        if failed || matches!(stage, Stage::Finished) {
+            let tracked = self.startup.borrow_mut().remove(&node);
+            if tracked && failed {
+                self.startup_failed.set(true);
+            }
+        }
         let Some(vm) = self.realm.borrow().vm.upgrade() else {
             return;
         };
@@ -330,6 +358,11 @@ impl Scripts {
             parser_inserted,
         })
     }
+    fn track_startup(&self, node: NodeId, source: Option<&Url>) {
+        if self.realm.borrow().policy.startup_script(source) {
+            self.startup.borrow_mut().insert(node);
+        }
+    }
     fn skip(&self, node: NodeId) {
         self.note(node, Queue::Blocking, Stage::Skipped)
     }
@@ -373,6 +406,18 @@ impl Scripts {
         let resources = self.resources();
         let base = resources.borrow().base().clone();
         self.note(node, queue, Stage::Prepared);
+        // Record the obligation before an inline policy check can return.
+        // Permission denial establishes neither success nor an app failure.
+        if point.is_some()
+            && kind != Kind::ImportMap
+            && matches!(queue, Queue::Blocking | Queue::Deferred)
+        {
+            if !external {
+                self.track_startup(node, None);
+            } else if let Ok(url) = base.join(attr(&attrs, "src")) {
+                self.track_startup(node, Some(&url));
+            }
+        }
         if !external
             && let Err(err) =
                 self.permitted(node, kind, &attrs, &source, duplicate, point.is_some())
@@ -808,10 +853,18 @@ impl ScriptPort for Scripts {
                 true,
             )
             .is_ok();
+        // A refused script is routed back through prepare_element. Accepted
+        // ones instead complete in the writer's active QuickJS context.
         if ok {
+            if !script.source.is_empty() {
+                self.track_startup(script.point.script, None);
+            }
             self.note(script.point.script, Queue::Blocking, Stage::Started)
         }
         Ok(ok)
+    }
+    fn written_finished(&self, point: InsertionPoint) {
+        self.note(point.script, Queue::Blocking, Stage::Finished)
     }
     fn exception(&self, point: InsertionPoint, message: &str) {
         self.observe(
@@ -871,6 +924,8 @@ impl ScriptPort for Scripts {
         });
         prior.resources.borrow_mut().close();
         self.queues.replace(Queues::default());
+        self.startup.borrow_mut().clear();
+        self.startup_failed.set(false);
         Ok(streaming::Replacement { vm, request })
     }
 }

@@ -18,7 +18,7 @@ test('RN uses a logged cold boot before app inspection and leaves borrowed simul
   }
   prepareSimulator(base)
   assert.deepEqual(events.splice(0), [
-    ['/results/boot.log', 'xcrun', ['simctl', 'bootstatus', 'dedicated', '-b']], 'listapps'
+    ['/results/rn-boot.log', 'xcrun', ['simctl', 'bootstatus', 'dedicated', '-b']], 'listapps'
   ])
   prepareSimulator({ ...base, existing: 'dedicated' })
   assert.deepEqual(events.splice(0), ['listapps'])

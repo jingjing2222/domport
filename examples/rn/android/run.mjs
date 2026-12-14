@@ -6,7 +6,7 @@ import { digest, exec, logged, readRows } from '../native.mjs'
 
 import { androidImage } from '../../../tests/harness/evidence.mjs'
 
-export async function android({ sha, stage, standard, work, out, app, sourceBytes, bundle }) {
+export async function android({ sha, stage, standard, work, out, app, sourceBytes, bundle, recovery = false }) {
   const serial = process.env.ANDROID_SERIAL
   assert.match(serial ?? '', /^emulator-\d+$/, 'Set ANDROID_SERIAL to the dedicated Android emulator')
   const adb = (...args) => exec('adb', '-s', serial, ...args)
@@ -22,10 +22,12 @@ export async function android({ sha, stage, standard, work, out, app, sourceByte
   logged(join(out, 'gradle.log'), 'platforms/android/gradlew', [
     '--max-workers', '2', '-p', 'examples/rn/android', '-PdomportAbi=' + abi, '-PdomportPackage=' + app,
     '-PdomportAssets=' + join(work, 'assets'), '-PdomportRNOut=' + build,
+    ...(recovery ? ['-PdomportRecoveryProbe', '-PdomportRemoteTestCA'] : []),
     '-PdomportBuildSha=' + sha, ':application:assembleRelease'
   ])
   const apk = join(build, 'application/outputs/apk/release/application-release.apk')
   const read = name => exec('unzip', '-p', apk, 'assets/' + name)
+  if (recovery) assert.ok(read('bundled.dpk').equals(readFileSync(join(work, 'assets/bundled.dpk'))))
   assert.ok(read('input.json').equals(sourceBytes))
   assert.ok(read('index.android.bundle').equals(bundle))
   for (const library of ['reactnative','hermesvm','appmodules','domport_android']) {
@@ -90,7 +92,15 @@ export async function android({ sha, stage, standard, work, out, app, sourceByte
         event.generation === generation && (!standard || event.revision === 1)))
       const status = 'Presented ' + generation
       let tree
-      if (standard) {
+      if (standard || recovery) {
+        if (recovery) {
+          await wait('activation', () => {
+            try {
+              const rows = readRows(adb('exec-out', 'run-as', app, 'cat', 'files/launches.jsonl'))
+              return rows.some(row => row.generation === generation)
+            } catch { return false }
+          })
+        }
         const frame = await find('frame', 1)
         assert.ok(frame.pxWidth > 0 && frame.pxHeight > 0)
         capture(generation + '-before', status)
@@ -105,6 +115,7 @@ export async function android({ sha, stage, standard, work, out, app, sourceByte
     await wait('closed', rows => rows.some(row => row.type === 'closed'))
     capture('closed', 'Closed')
     save('trace.jsonl', trace())
+    if (recovery) save('launches.jsonl', adb('exec-out', 'run-as', app, 'cat', 'files/launches.jsonl'))
     return { device: pin.model + ' ' + serial, osBuild, apkSha256: digest(readFileSync(apk)),
       abi, api: pin.api, package: app, smoke: pin.smoke === true }
   } catch (error) {

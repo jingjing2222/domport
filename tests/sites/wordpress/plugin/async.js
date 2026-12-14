@@ -1,0 +1,1 @@
+walkLog.push('async')
