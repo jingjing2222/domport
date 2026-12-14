@@ -14,7 +14,8 @@ test('a real conditional module race preserves both captured packets and ordered
   const script = '/wp-includes/shared.mjs?ver=private-version'
   let requests = 0
   const service = createServer(tls,(req,res)=>{
-    res.setHeader('X-Original-Response',String(++requests))
+    // Distinguish the original packets without changing their policies.
+    res.setHeader('Date',new Date(Date.UTC(2025,0,1,0,0,++requests)).toUTCString())
     if (req.url.startsWith('/wp-content/private-')) {
       const mode = req.url.split('-').at(-1)
       if (mode === 'cache.js') res.setHeader('Cache-Control','private')
@@ -178,3 +179,123 @@ test('a delayed static frame can repeat only its own captured public response',a
     await new Promise(resolve=>service.close(resolve))
   }
 })
+
+// A replay may issue fewer or more requests for a public script. Keep the
+// bytes and ETag constant while changing the headers on one response.
+const conditional = {'if-none-match':'"module"'}
+const excess = /Unrecorded replay|Private replay cannot repeat/
+async function withScript(use) {
+  const tls = certificates()
+  let count,changes
+  const service = createServer(tls,(req,res)=>{
+    const update = changes[count++] ?? {}
+    const checked = req.headers['if-none-match'] === '"module"'
+    const fields = { Date:new Date(Date.UTC(2025,0,1,0,0,count)).toUTCString(),
+      ETag:'"module"', 'Cache-Control':'public, max-age=60', 'X-Private-Test':'private-response-canary',
+      ...(!checked && {'Content-Type':'text/javascript'}), ...update }
+    const reversed = Object.entries(fields).reverse().map(([k,v])=>[k.toLowerCase(),v])
+    res.writeHead(checked ? 304 : 200,count === 1 ? fields : Object.fromEntries(reversed))
+    res.end(checked ? undefined : 'window.loaded = true')
+  })
+  service.listen(0,'127.0.0.1')
+  await once(service,'listening')
+  try {
+    const upstream = {url:'https://127.0.0.1:'+service.address().port,ca:tls.ca}
+    await withGateway(upstream,async({origin,ca,pair})=>{
+      const record = async (updates,{extra=false,sessions=true,requests=[{},{}]}={})=>{
+        count = 0
+        changes = updates
+        const tape = await pair(async mode=>{
+          const order = mode === 'replay' && extra ? [...requests,requests[0]] : requests
+          for (const headers of order) await exchange(origin+'/wp-includes/js/module.js',ca,{headers})
+          return {frames:[]}
+        },{sessions})
+        assert.equal(count,requests.length)
+        checkSecrets(tape,['private-response-canary'])
+        return tape
+      }
+      await use(record,origin)
+    })
+  } finally {
+    service.closeAllConnections()
+    await new Promise(resolve=>service.close(resolve))
+  }
+}
+
+test('Date, header order and a replaced length do not prevent a public repeat',()=>withScript(async(record,origin)=>{
+  for (const sessions of [true,false]) {
+    const length = String(Buffer.byteLength('window.loaded = true'))
+    const tape = await record([{}, {'Content-Length':length}],{extra:true,sessions})
+    const rows = tape.replay.responses
+    assert.deepEqual(rows.map(r=>r.reused),[false,false,true])
+    assert.notEqual(rows[0].headersSHA256,rows[1].headersSHA256)
+    assert.equal(rows[2].headersSHA256,rows[0].headersSHA256)
+    if (sessions) assert.equal(verifyRecording(tape.live,tape.replay,origin).immutable.repeats,1)
+  }
+}))
+
+test('identical script bytes with distinct response policies require exact replay',()=>withScript(async(record,origin)=>{
+  for (const [field,value] of Object.entries({
+    'Content-Type':'text/plain', 'X-Content-Type-Options':'nosniff', 'Cache-Control':'public, max-age=61',
+    'Access-Control-Allow-Origin':'https://example.invalid', 'Content-Encoding':'identity'
+  })) {
+    const updates = [{},{[field]:value}]
+    const {live,replay} = await record(updates)
+    assert.equal(live.responses[0].sha256,live.responses[1].sha256)
+    assert.deepEqual(replay.responses,live.responses)
+    assert.deepEqual(live.responses.map(r=>r.capture.shareable),[false,false],field)
+    assert.equal(verifyRecording(live,replay,origin).mutable,2)
+    const reversed = {...replay,responses:[...replay.responses].reverse()}
+    assert.throws(()=>verifyRecording(live,reversed,origin),/Duplicate or reordered captured response/)
+    const fewer = {...replay,responses:replay.responses.slice(0,1)}
+    assert.throws(()=>verifyRecording(live,fewer,origin),/mutable request was omitted/)
+    for (const sessions of [true,false]) await assert.rejects(record(updates,{extra:true,sessions}),excess)
+  }
+  const last = [{},{},{'X-Content-Type-Options':'nosniff'}]
+  await assert.rejects(record(last,{extra:true,sessions:false,requests:[{},{},{}]}),excess)
+}))
+
+test('different credential and validator variants cannot hide a policy change',()=>withScript(async record=>{
+  const auth = {cookie:'wordpress_logged_in_site=member'}
+  const stale = {'if-none-match':'"stale"'}
+  for (const headers of [auth,stale]) {
+    const changes = [{},{'X-Content-Type-Options':'nosniff'}]
+    await assert.rejects(record(changes,{extra:true,requests:[{},headers]}),excess)
+  }
+}))
+
+test('a conditional reply may omit the MIME type but cannot contradict it',()=>withScript(async(record,origin)=>{
+  for (const requests of [[{},conditional],[conditional,{}]]) {
+    const {live,replay} = await record([],{extra:true,requests})
+    assert.equal(verifyRecording(live,replay,origin).immutable.repeats,1)
+    const index = requests.indexOf(conditional)
+    const changes = requests.map(h=>h===conditional ? {'Content-Type':'text/plain'} : {})
+    await assert.rejects(record(changes,{extra:true,requests}),excess)
+    live.responses[index].type = 'text/plain'
+    assert.throws(()=>verifyRecording(live,replay,origin),/validator changed content type/)
+  }
+}))
+
+test('changing a second 304 prevents extra copies even when both fit the 200',()=>withScript(async record=>{
+  const requests = [{},conditional,conditional]
+  const changes = [{},{},{'Content-Type':'text/javascript'}]
+  const {live,replay} = await record(changes,{requests})
+  assert.deepEqual(live.responses.map(r=>r.status),[200,304,304])
+  assert.deepEqual(live.responses.map(r=>r.capture.shareable),[false,false,false])
+  assert.deepEqual(replay.responses,live.responses)
+  await assert.rejects(record(changes,{extra:true,requests}),excess)
+}))
+
+test('the public audit compares omitted script replies across variants',()=>withScript(async(record,origin)=>{
+  const {live,replay} = await record([],{requests:[{},{'if-none-match':'"old"'}]})
+  const split = structuredClone({live,replay})
+  for (const record of [split.live,split.replay]) record.responses[1].capture.shareable = false
+  assert.throws(()=>verifyRecording(split.live,split.replay,origin),/sharing policy changed within a route/)
+  replay.responses.pop()
+  assert.equal(verifyRecording(live,replay,origin).immutable.omissions,1)
+  for (const [field,value] of [['type','text/plain'],['bytes',1],['sha256','0'.repeat(64)]]) {
+    const bad = structuredClone(live)
+    bad.responses[1][field] = value
+    assert.throws(()=>verifyRecording(bad,replay,origin),/Shared WordPress representation changed/)
+  }
+}))
