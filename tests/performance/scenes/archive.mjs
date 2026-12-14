@@ -16,7 +16,7 @@ import { installCalibration, verifyCalibration, verifyCalibratedTrial } from '..
 import { prepareLocal, installLocal, localKeys, localInput } from './local.mjs'
 import { checkIdentity, schedules, warmupPlan } from './schedule.mjs'
 import { analyzeCell } from './verify.mjs'
-import { trialJournal, verifyTrialJournal } from './journal.mjs'
+import { trialJournal, sceneProgress } from './journal.mjs'
 
 const drivers = {
   ios: { viewport: viewportIOS, run: runIOS, verify: verifyIOS, bounds: iosBounds },
@@ -321,8 +321,9 @@ async function collectScenes({ out, sha, stage, platform, physical = stage !== '
     { mode: 0o600, flush: true })
   const record = { protocol: 1, ...identity, treatment: protocol, cells: [] }
   event('prepare', { warmupsOnly })
-  let web, local, pending
-  const track = value => { pending = value }
+  let web, local
+  const tracker = sceneProgress()
+  const { track } = tracker
   try {
     record.device = deviceFor(identity)
     const viewport = await drivers[platform].viewport({ out, ...identity })
@@ -336,7 +337,7 @@ async function collectScenes({ out, sha, stage, platform, physical = stage !== '
     const { plans, seen } = source
     event('calibration-begin')
     const { scenes, provenance, ref } = await collectCalibration({ out, web, ...source, device: record.device, track })
-    pending = undefined
+    tracker.finish()
     record.calibration = ref
     event('calibration-end', { ref, count: webKeys.length })
     save(out, 'inputs.json', record)
@@ -354,7 +355,7 @@ async function collectScenes({ out, sha, stage, platform, physical = stage !== '
       }
       const { ref, verdict } = completed
       record.cells.push(ref)
-      pending = undefined
+      tracker.finish(verdict.status)
       const progress = { cell: plan.cell, cells: plans.length, rows: verdict.recorded,
         key: verdict.key, status: verdict.status, record: ref }
       event('cell', progress)
@@ -383,21 +384,11 @@ async function collectScenes({ out, sha, stage, platform, physical = stage !== '
     event('finished', { status: report.status, trials: report.total })
     return receipt
   } catch (error) {
-    const partial = pending?.journal.snapshot()
-    if (partial?.count) {
-      try {
-        verifyTrialJournal(pending.dir, pending.plan, partial)
-        partial.verified = true
-      } catch {
-        partial.verified = false
-      }
-    }
-    const blocked = (error instanceof Unavailable || error.code === 'DOMPORT_UNAVAILABLE') &&
-      !(partial?.failed || partial?.verified === false)
+    const outcome = tracker.interrupted(error instanceof Unavailable || error.code === 'DOMPORT_UNAVAILABLE')
+    const blocked = outcome.status === 'BLOCKED'
     const reason = blocked ? error.message : 'Capture or independent validation failed'
-    const receipt = { ...identity, status: blocked ? 'BLOCKED' : 'FAIL', reason,
-      completedCells: record.cells.length, acceptance: false, evidence: 'execution.jsonl' }
-    if (partial?.count) receipt.partial = partial
+    const receipt = { ...identity, ...outcome, reason,
+      completedCells: record.cells.length, evidence: 'execution.jsonl' }
     event('interrupted', { status: receipt.status, completedCells: record.cells.length, reason })
     save(out, 'incomplete.json', receipt)
     if (!blocked) throw error

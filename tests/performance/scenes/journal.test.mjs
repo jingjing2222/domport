@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync,readFileSync,rmSync,writeFileSync } from 'node:fs'
+import { existsSync,mkdtempSync,readFileSync,rmSync,symlinkSync,writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { digest } from '../../harness/evidence.mjs'
-import { trialJournal,verifyTrialJournal } from './journal.mjs'
+import { sceneProgress,trialJournal,verifyTrialJournal } from './journal.mjs'
 
 test('partial scene journals preserve measured bytes and failures without crediting a cell',t=>{
   const root=mkdtempSync(join(tmpdir(),'domport-journal-'))
@@ -50,4 +50,72 @@ test('partial scene journals preserve measured bytes and failures without credit
   }
   rmSync(file)
   assert.throws(()=>verify())
+})
+
+test('interrupted scenes preserve completed failures and verify every attempted prefix',t=>{
+  const root=mkdtempSync(join(tmpdir(),'domport-interrupted-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  let cell=0
+  function fixture(calibration=false) {
+    const dir=mkdtempSync(join(root,'cell-'))
+    const sha='d'.repeat(40)
+    const trials=['native','webview'].map((host,index)=>({cell,index,host}))
+    const plan={sha,trials,calibration,cell:cell++}
+    const journal=trialJournal(dir,plan)
+    const pass={sha,trial:trials[0],status:'PASS'}
+    const fail={...pass,status:'FAIL',reason:'Lost input'}
+    const tracker=sceneProgress()
+    tracker.track({dir,plan,journal})
+    return {dir,file:join(dir,'trials.jsonl'),plan,journal,pass,fail,tracker}
+  }
+  function expect(tracker,status,details,unavailable=true) {
+    const receipt=tracker.interrupted(unavailable)
+    assert.equal(receipt.acceptance,false)
+    assert.equal(receipt.status,status)
+    const {partial}=receipt
+    assert.deepEqual(partial && [partial.count,partial.failed,partial.verified],details)
+  }
+  expect(sceneProgress(),'BLOCKED')
+  expect(sceneProgress(),'FAIL',undefined,false)
+  const previous=fixture()
+  previous.journal.append(previous.fail)
+  previous.tracker.finish('FAIL')
+  const next=fixture()
+  previous.tracker.track(next)
+  expect(previous.tracker,'FAIL')
+  next.journal.append(next.pass)
+  previous.tracker.finish('PASS')
+  expect(previous.tracker,'FAIL')
+
+  const calibration=fixture(true)
+  calibration.journal.append(calibration.pass)
+  assert.equal(calibration.tracker.interrupted(true).partial.calibration,true)
+  calibration.tracker.finish()
+  expect(calibration.tracker,'BLOCKED')
+
+  for(const change of [{sha:'stale'},{status:'PENDING'}]) {
+    const {journal,pass,file,tracker}=fixture()
+    const rejected={...pass,...change}
+    assert.throws(()=>journal.append(rejected))
+    assert.throws(()=>journal.append(pass))
+    assert.equal(readFileSync(file,'utf8'),JSON.stringify(rejected)+'\n')
+    expect(tracker,'FAIL',[0,0,false])
+  }
+  const failed=fixture()
+  failed.journal.append(failed.fail)
+  expect(failed.tracker,'FAIL',[1,1,true])
+  const valid=fixture()
+  valid.journal.append(valid.pass)
+  expect(valid.tracker,'BLOCKED',[1,0,true])
+  expect(valid.tracker,'FAIL',[1,0,true],false)
+  writeFileSync(valid.file,readFileSync(valid.file).subarray(0,-1))
+  expect(valid.tracker,'FAIL',[1,0,false])
+
+  const target=fixture()
+  const alias=join(root,'alias')
+  symlinkSync(target.dir,alias,'dir')
+  assert.throws(()=>trialJournal(alias,target.plan).append(target.pass))
+  assert(!existsSync(target.file))
+  target.journal.append(target.pass)
+  assert.throws(()=>verifyTrialJournal(alias,target.plan,target.journal.snapshot()))
 })
