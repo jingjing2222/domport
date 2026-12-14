@@ -48,29 +48,48 @@ fn main() {
     assert_eq!(original.role(), Role::Bundled);
     assert_eq!(original.reads(), (0, 0));
     let bad = read("falsified.dpk");
-    let stage = |bytes: &[u8]| InstallMode::Staged {
+    let stage = |bytes: &[u8], version| InstallMode::Staged {
         expected: Expected {
             digest: digest(bytes),
             size: bytes.len() as u64,
-            version: 2,
+            version,
         },
         approval: None,
     };
     assert_eq!(
-        store.install(bad.as_slice(), stage(&bad)),
+        store.install(bad.as_slice(), stage(&bad, 2)),
         Err(Error::Integrity)
     );
     let next = read("2.dpk");
     assert_eq!(
-        store.install(&next[..next.len() - 1], stage(&next)),
+        store.install(&next[..next.len() - 1], stage(&next, 2)),
         Err(Error::Incomplete)
     );
-    store.install(next.as_slice(), stage(&next)).unwrap();
+    store.install(next.as_slice(), stage(&next, 2)).unwrap();
     let candidate = store.pin().unwrap();
     assert_eq!(candidate.role(), Role::Staged);
     store.promote(&candidate).unwrap();
     assert_eq!(store.pin().unwrap().release().version, 2);
     let os = std::env::consts::OS;
+    // Keep a cloned document and a second independent pin on the same
+    // package while it falls out of the stable and previous slots.
+    let nested = candidate.clone();
+    let independent = store.pin().unwrap();
+    for version in [3, 4] {
+        let bytes = read(&format!("{version}.dpk"));
+        store
+            .install(bytes.as_slice(), stage(&bytes, version))
+            .unwrap();
+        store.promote(&store.pin().unwrap()).unwrap();
+        let active = store.pin().unwrap();
+        let vm = Vm::new(DocumentDouble::default()).unwrap();
+        vm.execute(std::str::from_utf8(&active.read("version.js").unwrap()).unwrap())
+            .unwrap();
+        assert_eq!(vm.eval::<u32>("revision").unwrap(), version);
+        assert_eq!(candidate.reads(), (0, 0));
+        println!("{os} active version {version} {}", active.release().digest);
+    }
+    assert_eq!(store.collect_unused().unwrap(), 0);
     for (lease, version) in [(original, 1), (candidate, 2)] {
         let vm = Vm::new(DocumentDouble::default()).unwrap();
         for name in ["version.js", "lazy.js"] {
@@ -88,4 +107,16 @@ fn main() {
             lease.index_bytes()
         );
     }
+    assert_eq!(store.collect_unused().unwrap(), 0);
+    drop(independent);
+    assert_eq!(store.collect_unused().unwrap(), 0);
+    assert_eq!(
+        nested.read("lazy.js").unwrap(),
+        b"globalThis.lazyRevision=2;"
+    );
+    drop(nested);
+    assert_eq!(store.collect_unused().unwrap(), 1);
+    assert_eq!(store.collect_unused().unwrap(), 0);
+    assert_eq!(store.pin().unwrap().release().version, 4);
+    println!("{os} reclaimed version 2 after the final lease");
 }
