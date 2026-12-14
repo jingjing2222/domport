@@ -64,7 +64,7 @@ export function launcherFocused(list,home) {
   return current===pkg+'/'+full || full.startsWith(pkg+'.')&&current===pkg+'/'+full.slice(pkg.length)
 }
 
-// One shell round trip for the host and a second only for its renderers.
+// WebView uses two batches. Single-process hosts need only one.
 // Keep both process-ownership checks inside each batch. Acquiring a new
 // transport for each command can exceed the 500 ms collection window.
 export async function readMemory(shell,appId,pid,host,key,primed) {
@@ -87,20 +87,19 @@ export async function readMemory(shell,appId,pid,host,key,primed) {
     const services=parts.pop()
     return {values:parts.map(pss),ids:webChildren(services,appId,pid)}
   }
-  const {values:[self],ids}=await snapshot([pid])
-  const children=[]
-  let complete=self!==null&&ids!==null
-  if(host==='webview'&&key==='settled'&&!ids?.length ||
-    (host!=='webview'||key==='idle'&&!primed)&&ids?.length)complete=false
-  if (ids?.length) {
-    const current=await snapshot(ids)
-    if(!current.ids||current.ids.length!==ids.length||current.ids.some((id,i)=>id!==ids[i]))complete=false
-    for(const value of current.values) {
-      if(value===null)complete=false
-      else children.push(value)
-    }
-  }
-  return {self,children,complete}
+  // Collect an initial binding list before reading any WebView memory.
+  // The next list must identify the same renderers after all PSS reads.
+  const web=host==='webview'
+  const ids=web?(await snapshot([])).ids:[]
+  const current=await snapshot([pid,...(ids??[])])
+  const [self,...values]=current.values
+  const children=values.filter(value=>value!==null)
+  const stable=ids!==null&&current.ids!==null&&current.ids.length===ids.length&&
+    current.ids.every((id,i)=>id===ids[i])
+  let complete=stable&&self!==null&&children.length===values.length
+  if(web&&key==='settled'&&!ids?.length)complete=false
+  if(key==='idle'&&!primed&&ids?.length)complete=false
+  return {self,children:stable?children:[],complete}
 }
 
 // Keep the USB transport open during the run. Only the fixed commands in
