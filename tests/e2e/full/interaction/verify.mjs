@@ -140,34 +140,71 @@ function verifyEditors(rows, mode) {
   }
 }
 
-// Count UI callbacks independently of visible movement. In particular, a
-// stationary callback cannot be substituted for a missing presentation.
-export function verifyAndroidFrames(rows, during) {
-  let previous, callbacks = 0
+function duringTurn(busy) {
+  const start = BigInt(busy.time)
+  return time => BigInt(time) > start && BigInt(time) < start + BigInt(busy.duration)
+}
+
+// A callback samples the live ScrollView. Android may supply the same frame
+// time again after a new native position was published. A worker receipt
+// can lag that publication and cannot explain a change by itself.
+function verifyRedispatch(previous, current, last) {
+  assert(last && last.phase === 'scroll' && last.main === true &&
+    last.surface === previous.surface && last.generation === previous.generation &&
+    last.surface === current.surface && last.generation === current.generation,
+  'Missing native position in the same scroll session')
+  const e = last.data
+  assert(e.view === 2 && ['drag', 'momentum'].includes(e.operation) &&
+    e.duration === '0' && e.y === current.data.y, 'Invalid repeated position')
+  assert(decimal(e.time) && BigInt(previous.ns) < BigInt(e.time) &&
+    BigInt(e.time) <= BigInt(last.ns) && BigInt(last.ns) < BigInt(current.ns),
+  'Native movement must occur between callbacks')
+}
+
+// Keep all callbacks but count only the first observation of each vsync.
+// A changed repeat is diagnostic only, wholly outside the protected turn.
+export function verifyAndroidFrames(rows, busy) {
+  const during = duringTurn(busy)
+  const moving = []
+  let previous, last, changed, callbacks = 0
   for (const [i, row] of rows.entries()) {
     if (row.name === 'frame') assert.equal(rows[i - 1]?.name, 'choreographer')
+    if (row.name === 'scroll' && row.data?.view === 2 &&
+      !['processed', 'processedEnd'].includes(row.data.operation)) last = row
     if (row.name !== 'choreographer') continue
     assert.equal(row.phase, 'scroll')
     const { vsyncNs, y } = row.data
     assert(decimal(vsyncNs) && BigInt(vsyncNs) <= BigInt(row.ns))
     assert(!previous || BigInt(vsyncNs) >= BigInt(previous.vsyncNs))
     assert(Number.isFinite(y))
-    // Android can redispatch the same vsync after a missed frame. Retain
-    // both callbacks but never credit two presentations for one refresh.
     const repeated = vsyncNs === previous?.vsyncNs
-    if (repeated) assert.equal(y, previous.y, 'Two positions on the same vsync')
+    if (!repeated) changed = false
+    if (repeated && y !== previous.y) {
+      verifyRedispatch(previous, row, last)
+      changed = true
+    }
     const frame = rows[i + 1]
     if (previous?.y === y) {
       assert.notEqual(frame?.name, 'frame', 'Repeated stationary frame')
     } else {
       assert.equal(frame?.name, 'frame', 'Missing changed position')
       assert.equal(frame.data.y, y, 'Frame does not match native scroll position')
+      assert.equal(frame.phase, 'scroll')
+      assert(BigInt(frame.ns) >= BigInt(row.ns), 'Frame precedes callback')
+      if (previous && !repeated && during(row.ns) && during(frame.ns)) moving.push(frame)
+    }
+    const ns = frame?.name === 'frame' ? frame.ns : row.ns
+    if (changed) {
+      assert(BigInt(ns) < BigInt(busy.time) ||
+        BigInt(vsyncNs) > BigInt(busy.time) + BigInt(busy.duration),
+      'Changed repeat overlaps the busy turn')
     }
     if (!repeated && during(row.ns)) callbacks++
-    previous = row.data
+    previous = { vsyncNs, y, ns, surface: row.surface, generation: row.generation }
+    last = undefined
   }
   assert(previous, 'No callbacks from Android Choreographer')
-  return callbacks
+  return { callbacks, moving }
 }
 
 // Native positions may coalesce before the serial document thread runs.
@@ -250,10 +287,9 @@ export function verifyScroll(rows, android, platform) {
   const samples = by(rows, 'scroll')
   const busy = verifyScrollTurns(samples, platform)
   const scroll = samples.map(r => r.data)
-  const start = BigInt(busy.time)
-  const during = time => BigInt(time) > start && BigInt(time) < start + BigInt(busy.duration)
-  const moving = frames.filter(r => during(r.ns))
-  const callbacks = android ? verifyAndroidFrames(rows, during) : 'unmeasured'
+  const during = duringTurn(busy)
+  const { callbacks, moving } = android ? verifyAndroidFrames(rows, busy) :
+    { callbacks: 'unmeasured', moving: frames.filter(r => during(r.ns)) }
   assert(moving.length >= 3 && moving.at(-1).data.y - moving[0].data.y > 5,
     `Busy interval ${busy.duration}ns had ${moving.length} moving frames and ${callbacks} distinct UI refreshes`)
   assert(moving.every((r, i) => r.phase === 'scroll' && Number.isFinite(r.data.y) &&

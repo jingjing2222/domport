@@ -318,17 +318,81 @@ test('Android input waits for actual editor focus across a slow React mount', ()
   }
 })
 
+const clockBase = 1n << 54n
+const clock = t => String(clockBase + BigInt(t))
+const turn = { time: clock(40), duration: '30' }
+const sample = (name, t, data) => ({
+  name, ns: clock(t), phase: 'scroll', surface: '71', generation: '3', main: true, data
+})
+const callback = (t, sync, y) => sample('choreographer', t, { vsyncNs: clock(sync), y })
+const position = (t, y) => sample('frame', t, { y })
+
+function redispatch() {
+  const publication = (t, sequence, y, operation = 'drag') => sample('scroll', t, {
+    operation, time: clock(t - 1), duration: '0', view: 2, sequence, y
+  })
+  return [callback(10, 9, 51), position(11, 51),
+    publication(15, 34, 64), publication(18, 35, 77), publication(20, 33, 51, 'processed'),
+    callback(24, 9, 77), position(25, 77)]
+}
+
+test('a changed Android redispatch needs the most recent native movement in the same session', () => {
+  const rows = redispatch()
+  assert.deepEqual(verifyAndroidFrames(rows, turn), { callbacks: 0, moving: [] })
+  const other = structuredClone(rows)
+  other.splice(4, 0, sample('scroll', 19, { operation: 'drag', view: 5, y: 123 }))
+  assert.deepEqual(verifyAndroidFrames(other, turn), { callbacks: 0, moving: [] })
+  for (const edit of [
+    r => r.splice(2, 3), r => r.splice(3, 1), r => r[3].main = false,
+    r => r[3].phase = 'reader', r => r[3].surface = '72', r => r[3].generation = '1',
+    r => r[0].surface = '72', r => r[0].generation = '2',
+    r => r[5].surface = '72', r => r[5].generation = '2', r => r[3].data.view = 5,
+    r => r[3].data.duration = '1', r => r[3].data.operation = 'script',
+    r => r[3].data.operation = 'processed', r => r[3].data.operation = 'processedEnd',
+    r => { r[2].data.y = 77; r[3].data.y = 78 },
+    r => r[3].data.time = clock(11), r => r[3].data.time = clock(19),
+    r => r[3].data.time = '0' + clock(17), r => r[3].ns = clock(24),
+    r => r[6].ns = clock(23), r => r[6].phase = 'reader'
+  ]) {
+    const altered = structuredClone(rows)
+    edit(altered)
+    assert.throws(() => verifyAndroidFrames(altered, turn), { code: 'ERR_ASSERTION' }, String(edit))
+  }
+})
+
+test('a changed vsync group cannot enter or straddle the protected turn', () => {
+  const rows = redispatch()
+  rows[3].data.operation = 'momentum'
+  rows[3].data.time = rows[3].ns
+  const check = (start, duration) => verifyAndroidFrames(rows, { time: clock(start), duration: String(duration) })
+  assert.deepEqual(check(1, 7), { callbacks: 0, moving: [] })
+  assert.deepEqual(check(26, 6), { callbacks: 0, moving: [] })
+  for (const window of [[1, 8], [1, 30], [14, 4], [25, 5], [24, 6]]) {
+    assert.throws(() => check(...window), /overlaps the busy turn/)
+  }
+  rows.push(callback(41, 9, 77))
+  assert.throws(() => verifyAndroidFrames(rows, turn), /overlaps the busy turn/)
+})
+
+test('each Android movement needs both callback and changed frame inside the busy window', () => {
+  const rows = [callback(39, 37, 50), position(41, 50), callback(42, 37, 50),
+    callback(44, 43, 67), position(45, 67), callback(50, 48, 85), position(50, 85),
+    callback(55, 53, 93), position(56, 93), callback(69, 68, 99), position(70, 99)]
+  assert.deepEqual(verifyAndroidFrames(rows, turn), { callbacks: 4, moving: [rows[4], rows[6], rows[8]] })
+  assert.deepEqual(verifyAndroidFrames(rows.slice(3), turn), { callbacks: 4, moving: [rows[6], rows[8]] })
+})
+
 test('Android animation receipts distinguish stationary frames from missing callbacks', () => {
   const tick = (time, y) => ({ name: 'choreographer', phase: 'scroll', ns: String(time + 2),
     data: { vsyncNs: String(time), y } })
   const frame = (time, y) => ({ name: 'frame', phase: 'scroll', ns: String(time + 3), data: { y } })
   const rows = [tick(10, 0), frame(10, 0), tick(20, 0), tick(30, 7), frame(30, 7),
     tick(45, 7), tick(60, 8), frame(60, 8)]
-  const during = ns => BigInt(ns) > 21n && BigInt(ns) < 50n
-  assert.equal(verifyAndroidFrames(rows, during), 3)
+  const busy = { time: '21', duration: '29' }
+  assert.equal(verifyAndroidFrames(rows, busy).callbacks, 3)
   const redispatched = structuredClone(rows)
   redispatched.splice(3, 0, { ...tick(20, 0), ns: '28' })
-  assert.equal(verifyAndroidFrames(redispatched, during), 3)
+  assert.equal(verifyAndroidFrames(redispatched, busy).callbacks, 3)
   for (const change of [
     x => { x[2].data.vsyncNs = '9' }, x => { x[2].data.vsyncNs = '23' },
     x => { x[3].data.vsyncNs = '20' },
@@ -338,7 +402,7 @@ test('Android animation receipts distinguish stationary frames from missing call
   ]) {
     const altered = structuredClone(rows)
     change(altered)
-    assert.throws(() => verifyAndroidFrames(altered, during), { code: 'ERR_ASSERTION' })
+    assert.throws(() => verifyAndroidFrames(altered, busy), { code: 'ERR_ASSERTION' })
   }
 })
 
