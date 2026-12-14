@@ -263,33 +263,42 @@ export function timing(row,t,platform) {
 export function frameStats(clock,jank) {
   assert(Array.isArray(clock.periods)&&clock.periods.length>=5)
   assert.equal(clock.periods.length,clock.expectedPeriods.length)
-  const observed=clock.periods.map(p=>Number(ns(p)))
-  const expected=clock.expectedPeriods.map(p=>Number(ns(p)))
-  assert(expected.every(p=>Number.isSafeInteger(p)&&p>0))
-  assert(observed.every(p=>Number.isSafeInteger(p)&&p>=0))
-  // Choreographer can call back twice for a single vsync after a missed
-  // frame. Keep both raw callbacks, but count that vsync only once.
-  const duplicates=observed.filter(p=>p===0).length
-  assert(observed.length-duplicates>=5,'Too few distinct frames')
-  // The device compares unrounded intervals. A borderline interval can
-  // contribute zero or one miss, never cancel a different frame's miss.
+  const observed=Array.from(clock.periods,ns)
+  const expected=Array.from(clock.expectedPeriods,ns)
+  const limit=BigInt(Number.MAX_SAFE_INTEGER)
+  assert(expected.every(p=>p>0n&&p<=limit))
+  assert(observed.every(p=>p<=limit))
+  // Choreographer may call back twice for one vsync. Preserve the
+  // original indices when pairing later intervals with their targets.
+  const positive=observed.filter(p=>p>0n)
+  const duplicates=observed.length-positive.length
+  assert(positive.length>=5,'Too few distinct frames')
+  // Double both sides so the +/- 1.5 ns rounding window stays exact.
   let definite=0,possible=0
   observed.forEach((interval,i)=>{
-    if(!interval) return
-    const delta=interval-expected[i]*1.5
-    if(delta>1.5) definite++
-    if(delta>=-1.5) possible++
+    if(!interval)return
+    const delta=2n*interval-3n*expected[i]
+    if(delta>3n) definite++
+    if(delta>=-3n) possible++
   })
   const reported=count(jank)
   assert(definite<=reported&&reported<=possible,'Jank counter mismatch')
-  const periods=observed.map((value,i)=>value/Math.max(1,Math.round(value/expected[i])))
-    .filter(p=>p>0)
+
+  // Compare integer nanoseconds without dividing by a rounded period.
+  // In floating point, 1.05 - 1 is greater than 0.05.
+  function matches(period,hz,frames=1n) {
+    const actual=20n*period*BigInt(hz)
+    const target=frames*1_000_000_000n
+    return actual>=19n*target && actual<=21n*target
+  }
+  const spans=observed.map((p,i)=>(2n*p+expected[i])/(2n*expected[i])||1n)
   const stratum=protocol.refresh.requestedHz.find(hz=>
-    expected.every(p=>Math.abs(p*hz/1e9-1)<=.05)&&periods.every(p=>Math.abs(p*hz/1e9-1)<=.05)&&
-    observed.filter(p=>Math.abs(p*hz/1e9-1)<=.05).length>=5)??'variable'
-  const direct=observed.filter(p=>p>0&&typeof stratum==='number'&&Math.abs(p*stratum/1e9-1)<=.05)
-  return {period:nearestRank(direct.length?direct:observed.filter(p=>p>0),.5),
-    stratum,jank,frames:periods.length,duplicates}
+    expected.every(p=>matches(p,hz)) &&
+    observed.every((p,i)=>!p||matches(p,hz,spans[i])) &&
+    positive.filter(p=>matches(p,hz)).length>=5)??'variable'
+  const direct=stratum==='variable'?positive:positive.filter(p=>matches(p,stratum))
+  return {period:nearestRank(direct.map(Number),.5),
+    stratum,jank,frames:positive.length,duplicates}
 }
 
 export function observation(row,t,schedule,assets) {
