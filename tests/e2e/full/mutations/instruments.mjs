@@ -1004,7 +1004,7 @@ export const cases=[
     from:"failed.some(r=>!r.assertion)",
     to:"failed.every(r=>!r.assertion)" },
   { id:"rejection-tail", suite:"patchFormat", path:"tests/e2e/full/mutations/verdict.mjs",
-    defect:"Borrow the failure message from outside the target diagnostic.",
+    defect:"Borrow a rejection field from outside the target diagnostic.",
     test:"a missing-rejection mutation requires its own exact throws failure",
     from:"const hits=fields.filter(s=>s.startsWith",
     to:"const hits=lines.filter(s=>s.startsWith" },

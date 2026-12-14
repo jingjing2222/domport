@@ -59,6 +59,9 @@ test('a missing-rejection mutation requires its own exact throws failure',()=>{
     f=>{ f.lines.push(f.lines[1]) },
     f=>{ f.lines.push(f.lines[4]) },
     f=>{ f.tail.push(f.lines.splice(1,1)[0]) },
+    // Moving the operator leaves the required message inside the block.
+    // That isolates the field boundary from the error-count check.
+    f=>{ f.tail.push(f.lines.splice(4,1)[0]) },
     f=>{ f.lines.push('  expected:','  '+f.lines.splice(1,1)[0]) },
     f=>{ f.lines.push('  stack: |-','    '+f.lines.splice(1,1)[0]) },
     f=>{ f.sibling.push('  ---',f.lines.splice(1,1)[0],'  ...') },
